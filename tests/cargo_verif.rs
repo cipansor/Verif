@@ -487,16 +487,19 @@ pub fn assign_then_match_bad() -> u8 {
     c.op = Op::B;
     match c.op { Op::A => 1, Op::B => 2 }
 }
+// `d` is taken by value: `c = *d` through a `&C` is `E0507` (a non-`Copy` struct
+// cannot be moved out of a shared reference), so the fixture would not compile
+// and the test would report a frontend failure instead of the shape it names.
 spec! { requires: true, ensures: ret >= 1, }
-pub fn copy_then_match(d: &C) -> u8 {
+pub fn copy_then_match(d: C) -> u8 {
     let mut c = C { op: Op::A };
-    c = *d;
+    c = d;
     match c.op { Op::A => 1, Op::B => 2 }
 }
 spec! { requires: true, ensures: ret == 1, }
-pub fn copy_then_match_bad(d: &C) -> u8 {
+pub fn copy_then_match_bad(d: C) -> u8 {
     let mut c = C { op: Op::A };
-    c = *d;
+    c = d;
     match c.op { Op::A => 1, Op::B => 2 }
 }
 fn pick(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
