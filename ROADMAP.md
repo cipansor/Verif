@@ -1023,6 +1023,63 @@ Remaining, in priority order:
     the diagram budget runs out.
 
 
+### Round-3 review of the enum-field work: six findings, all open (2026-11-26)
+
+An adversarial review of the commit above found six defects in it. Every one is
+reproduced by reading the code against the reviewer's example; **none is fixed
+here**, because the container lost its Rust toolchain mid-round (`cargo` and
+`rustc` are gone, so nothing can be built, tested or measured). A verifier's fix
+that has not been run is not a fix, so the code was reverted rather than shipped:
+the tree stays at the last *verified* commit. The patch is saved at
+`.openhands/findings-round3.patch` and each item names the test that must pin it.
+
+- **R1. A write to an enum-typed field leaves the seeded tag behind.** · **P0**
+  `Env::set` updates `fields[(local, field)]` and not `field_tags`, so `c.op =
+  Op::B; match c.op` takes the arm for the tag the field had *before* the write --
+  a wrong verdict in both directions (the true postcondition refuted, the false one
+  proved). Same for a whole-value copy (`c = d`, via `forget_parts`) and a loop
+  havoc (`havoc_parts`, where the head is an arbitrary value). Fix: a `retag_field`
+  helper on the two `set` field arms (`Val::Sym` → the new tag; anything else →
+  drop the entry), `field_tags.retain(..)` in `forget_parts` and `havoc_parts`.
+  Test: `assign_then_match` (true, must verify) and `assign_then_match_bad` (must
+  refute), plus the `c = d` copy and the loop-havoc shapes.
+
+- **R2. Two modules that both declare `Op` share one enum layout.** · **P0**
+  `specs.enums` is keyed by the **bare** name, so the later declaration overwrites
+  the earlier and a field's tag domain can exclude real match arms -- a false
+  proof. Structs already solved this (`struct_name_counts` + qualified keys, bare
+  only when unique); enums never got the same treatment. Fix: key enums by the
+  module-qualified path and back-insert the bare key only when the name is unique
+  crate-wide. Test: two `Op` enums with different domains, one per module; the
+  function in `a` must still decide and its false twin must refute.
+
+- **R3. A `#[cfg]`-disabled field shifts the compiled field indices.** · **P1**
+  The struct scanner keeps every field line, including one under a field-level
+  `#[cfg(...)]`, while MIR field indices describe the *compiled* struct. A tag
+  seeded at the source position then lands on a different field -- a wrong tag
+  domain, hence a false proof. Fix: refuse a struct layout whose body carries a
+  field-level attribute (the conservative direction; contracts naming its fields
+  become unreadable rather than wrong). Test: a disabled enum field before an
+  active one with a different tag domain.
+
+- **R4. A type fact conjoined after the vacuity check escapes detection.** · **P1**
+  `verify_fn` checked satisfiability *before* conjoining the enum tag domains, so
+  `requires: c.op == Op::VariantThatDoesNotExist` was reported proved while no
+  Rust input satisfies it -- the vacuity class this crate tracks. Fix: move the
+  check after the conjunction. Test: the impossible-tag precondition must report
+  `VacuousPrecondition`.
+
+- **R5. An inlined callee loses the caller's field tags.** · **P2**
+  `seed_callee_env` copies `fields` and not `field_tags`, so a helper that matches
+  on a struct argument is `incomplete` where the same match verifies inline -- a
+  lost proof. Fix: carry the tags alongside the fields. Test: `helper_match`
+  (true) verifies and its false twin refutes.
+
+- **R6. The destructor test accepts a failed lookup.** · **P2** `tests/cargo_verif.rs`
+  asserts `out.contains("64-bit engine") || out.contains("not modelled")`, and the
+  second arm is satisfied when the destructor was never found -- the test can pass
+  without exercising the guard. Fix: assert the width message alone.
+
 Exit: one real `no_std` crate with a dependency verified end to end with
 `cargo verif`; Kani agrees on every function both tools decide.
 
