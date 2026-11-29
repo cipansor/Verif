@@ -476,6 +476,14 @@ pub struct StructDef {
     /// index, because a struct without `repr(transparent)`/reordering has its
     /// fields in declaration order and rustc prints `.0` for the first one.
     pub fields: Vec<(String, Ty)>,
+    /// The module-qualified path this layout was filed under (`a::C`).
+    ///
+    /// A field's type is stored as the *source* spelled it (`op: Op`), and rustc
+    /// prints the argument's type by its shortest unique path (`C`, not `a::C`), so
+    /// neither spelling says which module's `Op` the field means. The declaration's
+    /// own path does: `a::C` looks for `a::Op` first. Without it a crate-root `Op`
+    /// answered for a module's field and the tag domain excluded real arms.
+    pub key: String,
 }
 
 impl StructDef {
@@ -3543,6 +3551,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     if key != name {
                         struct_paths.insert(name, key.clone());
                     }
+                    def.key = key.clone();
                     specs.structs.insert(key, def);
                 }
                 // A unit struct (`struct Guard;`) is a zero-field layout: the
@@ -3555,7 +3564,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     if key != name {
                         struct_paths.insert(name, key.clone());
                     }
-                    specs.structs.insert(key, StructDef::default());
+                    specs.structs.insert(key.clone(), StructDef { key, ..Default::default() });
                 }
                 StructHead::Named { name, closed_inline } => {
                     // A one-line body is complete already; opening a cursor would run
@@ -3581,7 +3590,8 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                         if key != name {
                             struct_paths.insert(name, key.clone());
                         }
-                        specs.structs.insert(key, def);
+                        def.key = key.clone();
+                    specs.structs.insert(key, def);
                     } else {
                         let key = key_of(&name);
                         *struct_name_counts.entry(name.clone()).or_insert(0) += 1;
@@ -9680,12 +9690,11 @@ enum EnumHead {
 /// looks for `a::Op` first, then the spelling as written.
 fn enum_in_scope<'a>(
     enums: &'a BTreeMap<String, EnumDef>,
-    struct_ty: &str,
+    decl_key: &str,
     field_ty: &str,
 ) -> Option<&'a EnumDef> {
     if !field_ty.contains("::") {
-        let base = struct_ty.split('<').next().unwrap_or(struct_ty);
-        if let Some((scope, _)) = base.rsplit_once("::") {
+        if let Some((scope, _)) = decl_key.rsplit_once("::") {
             if let Some(def) = enums.get(&format!("{scope}::{field_ty}")) {
                 return Some(def);
             }
@@ -10311,7 +10320,7 @@ pub fn field_env_named(
             // `match` on it reads. Checked before `bind`, because `bind` returns
             // `None` for a type with no width and the field would stay unseeded.
             if let Ty::Other(fname_ty) = fty {
-                let def = enum_in_scope(enums, name, fname_ty)
+                let def = enum_in_scope(enums, &def.key, fname_ty)
                     .cloned()
                     .or_else(|| std_enum_def(fname_ty));
                 if let Some(def) = def {

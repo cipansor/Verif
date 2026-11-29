@@ -23,7 +23,11 @@ out=$(cargo test --workspace --features std 2>&1) || {
   # Name the failing tests, not just the fact that something failed: a gate that
   # hides *which* test broke cannot be acted on from a CI log, and the summary
   # line alone ("13 passed; 2 failed") leaves the reader to guess.
-  printf '%s\n' "$out" | grep -E '^(test result: FAILED|error(\[|:)|failures:|    [a-z0-9_:]+$|---- [a-z0-9_:]+ stdout ----)' >&2 || true
+  # Print the whole `failures:` section: each test's `stdout` block carries the
+  # assertion message, which is the only thing that says *why* it failed. Printing
+  # the headers alone lost those messages, so a CI failure could not be diagnosed.
+  printf '%s\n' "$out" | grep -E '^(test result: FAILED|error(\[|:))' >&2 || true
+  printf '%s\n' "$out" | sed -n '/^failures:/,$p' | head -400 >&2 || true
   exit 1
 }
 
