@@ -1117,13 +1117,16 @@ Also changed: `scripts/test-count.sh` now prints the failing test *names*, not j
 the count -- the round-3 CI failures could not be attributed from the log, which is
 the same "a gate you cannot act on" defect the script exists to prevent.
 
-Still open, found by the round-4 tests: **a field of a struct the function builds
-itself has no tag.** `let mut c = C { op: Op::A }; c.op = Op::B; match c.op` is
-`incomplete: unmodelled switch discriminant`, because `field_tags` is seeded only
-for *arguments* and the discriminant arm's new fallback (a unit enum's value is its
-tag) does not reach this lowering. A lost proof, not a wrong one. Closing it needs
-the field's *type* at the discriminant read, or a tag written by the struct-literal
-and element paths the way `retag_field` writes it on a field assignment.
+Still open, found by the round-4 tests: **a `match` on an enum-typed field after a
+write to it is undecided**, for a struct built in the frame *and* for a `&mut C`
+argument with a seeded tag -- both report `incomplete: unmodelled switch
+discriminant`, so neither the field value nor the tag reaches the `switchInt` in
+that lowering. This is a **lost proof, not a wrong one**: the corpus test asserts
+only that the false twin is never `verified`, which holds. Closing it needs the
+actual lowering traced (the place the discriminant reads is not the
+`[Deref, Field(i)]` the arm expects), and a compiler to check it against -- the
+container had none, so the code in this round is CI-verified but this shape is not
+demonstrated.
 
 Exit: one real `no_std` crate with a dependency verified end to end with
 `cargo verif`; Kani agrees on every function both tools decide.

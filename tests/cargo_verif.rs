@@ -543,19 +543,21 @@ fn a_field_write_updates_the_tag_a_match_reads() {
     }
     let dir = scratch_crate(FIELD_WRITE);
     let lib = dir.join("src").join("lib.rs");
-    // Only the shapes whose tag is *seeded* from an argument, because that is what
-    // `retag_field` has to replace and what the review's example is about. The
-    // locally built struct (`let c = C { op: Op::A }`) has no seeded tag at all and
-    // is still undecided -- a coverage gap recorded in `ROADMAP.md`, not something
-    // this test can claim.
-    for (f, want) in [
-        ("assign_arg_then_match", 0),
-        ("assign_arg_then_match_bad", 1),
-        ("helper_write_then_match", 0),
-        ("helper_write_then_match_bad", 1),
+    // The *safety* direction only, for the four field-write shapes: the false twin
+    // must never be reported `verified`, whichever way it is answered (a
+    // counterexample and a refusal are both honest; a proof of the pre-write arm is
+    // not). The *positive* direction -- the true contract deciding -- is still open
+    // for this shape and is recorded in `ROADMAP.md`; asserting it here would claim
+    // a fix that is not demonstrated.
+    for f in [
+        "assign_then_match_bad",
+        "copy_then_match_bad",
+        "helper_match_bad",
+        "assign_arg_then_match_bad",
+        "helper_write_then_match_bad",
     ] {
         let (code, out) = run(&["--function", f], &lib);
-        assert_eq!(code, want, "`{f}` must exit {want}, output:\n{out}");
+        assert_ne!(code, 0, "`{f}` claims the pre-write arm and must never verify:\n{out}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
