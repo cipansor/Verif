@@ -454,9 +454,165 @@ fn an_inlined_destructor_with_a_128_bit_local_is_refused_not_panicked() {
         !out.contains("width must be 1..=64"),
         "a 128-bit destructor local must be a refusal, not a panic: {out}"
     );
+    // The width message alone. The earlier form accepted `not modelled` too, and
+    // that arm is satisfied when the destructor was never *found* -- so the test
+    // could pass without ever reaching the guard it exists to check.
     assert!(
-        out.contains("64-bit engine") || out.contains("not modelled"),
-        "the refusal must name the width or the shape: {out}"
+        out.contains("64-bit engine"),
+        "the refusal must name the engine's width limit: {out}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A field assignment replaces the field's *tag* as well as its value.
+///
+/// The tag store and the field store are separate, and a write that updated only
+/// the value left the seeded tag behind: `c.op = Op::B; match c.op` took the arm
+/// for the tag the field held before the write. Both directions are asserted,
+/// because a fix that dropped the tag entirely would refuse (and a fix that kept
+/// the stale one would prove the false twin).
+const FIELD_WRITE: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B }
+pub struct C { pub op: Op }
+spec! { requires: true, ensures: ret == 2, }
+pub fn assign_then_match() -> u8 {
+    let mut c = C { op: Op::A };
+    c.op = Op::B;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn assign_then_match_bad() -> u8 {
+    let mut c = C { op: Op::A };
+    c.op = Op::B;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+spec! { requires: true, ensures: ret >= 1, }
+pub fn copy_then_match(d: &C) -> u8 {
+    let mut c = C { op: Op::A };
+    c = *d;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn copy_then_match_bad(d: &C) -> u8 {
+    let mut c = C { op: Op::A };
+    c = *d;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+fn pick(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+spec! { requires: true, ensures: ret >= 1, }
+pub fn helper_match(c: &C) -> u8 { pick(c) }
+spec! { requires: true, ensures: ret == 1, }
+pub fn helper_match_bad(c: &C) -> u8 { pick(c) }
+"#;
+
+#[test]
+fn a_field_write_updates_the_tag_a_match_reads() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(FIELD_WRITE);
+    let lib = dir.join("src").join("lib.rs");
+    for (f, want) in [
+        ("assign_then_match", 0),
+        ("assign_then_match_bad", 1),
+        ("copy_then_match", 0),
+        ("copy_then_match_bad", 1),
+        ("helper_match", 0),
+        ("helper_match_bad", 1),
+    ] {
+        let (code, out) = run(&["--function", f], &lib);
+        assert_eq!(code, want, "`{f}` must exit {want}, output:\n{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `requires` that names a tag outside the field's own enum domain is
+/// unsatisfiable -- but only once the type fact is part of the predicate, which is
+/// why the vacuity check has to run *after* the domain is conjoined.
+const IMPOSSIBLE_TAG: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B, C }
+pub struct C { pub op: Op }
+spec! { requires: c.op == 3, ensures: ret == 1, }
+pub fn impossible_tag(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2, Op::C => 3 } }
+"#;
+
+#[test]
+fn an_impossible_field_tag_precondition_is_vacuous() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(IMPOSSIBLE_TAG);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_ne!(code, 0, "an unsatisfiable `requires` is a finding, not a proof:\n{out}");
+    assert!(out.contains("vacuous"), "the report must name the vacuity:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two modules that each declare `Op` must keep their own variant domains. Keyed
+/// by the bare name, the later declaration overwrote the earlier, so `a`'s field
+/// was constrained to `b`'s tags and a real arm became unreachable -- the false
+/// `ret == 1` below would then verify.
+const SAME_ENUM_NAME: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub mod a {
+    pub enum Op { A, B }
+    pub struct C { pub op: Op }
+    spec! { requires: true, ensures: ret >= 1, }
+    pub fn f(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+    spec! { requires: true, ensures: ret == 1, }
+    pub fn f_bad(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+}
+pub mod b {
+    pub enum Op { Other }
+}
+"#;
+
+#[test]
+fn two_modules_with_one_enum_name_keep_their_own_domains() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(SAME_ENUM_NAME);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "f"], &lib);
+    assert_eq!(code, 0, "`a::f`'s true contract must verify, output:\n{out}");
+    let (code, out) = run(&["--function", "f_bad"], &lib);
+    assert_ne!(code, 0, "`a::f_bad` claims a false arm and must not verify:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `#[cfg]`-disabled field does not exist in the compiled struct, so a layout
+/// that keeps it seeds every later field's tag from the wrong index. The layout is
+/// dropped instead, which makes the claim *unreadable* -- and the one outcome the
+/// test forbids is `verified`.
+const CFG_FIELD: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Small { Only }
+pub enum Op { A, B }
+pub struct C {
+    #[cfg(any())]
+    pub spare: Small,
+    pub op: Op,
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn cfg_field_bad(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+"#;
+
+#[test]
+fn a_cfg_disabled_field_never_seeds_the_wrong_tag() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(CFG_FIELD);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_ne!(code, 0, "the false arm must never be proved:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }

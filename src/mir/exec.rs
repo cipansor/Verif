@@ -1504,6 +1504,16 @@ impl Env {
         let payloads: Vec<(u64, (Val, u8))> =
             self.payloads.iter().filter(|((l, _), _)| *l == s).map(|((_, k), v)| (*k, *v)).collect();
         let disc = self.discriminants.get(&s).copied();
+        // A field tag is a part of the value like the field itself: `c = d` makes
+        // `c.op`'s discriminant `d.op`'s. Without the carry the destination's tag
+        // would be dropped by `forget_parts` and a later `match c.op` would refuse
+        // -- a lost proof rather than a wrong one, but the copy can decide it.
+        let tags: Vec<(u32, (Var, u8))> = self
+            .field_tags
+            .iter()
+            .filter(|((l, _), _)| *l == s)
+            .map(|((_, f), t)| (*f, *t))
+            .collect();
         let indexed = self.indexed.get(&s).cloned();
         // A slice-iterator cursor is a part of the local too: `_4 = move _3` copies
         // the iterator out of the temp, and without carrying the cursor the later
@@ -1577,6 +1587,9 @@ impl Env {
         }
         for (k, v) in fields {
             self.fields.insert((dst, k), v);
+        }
+        for (f, t) in tags {
+            self.field_tags.insert((dst, f), t);
         }
         for (k, v) in elems {
             self.elems.insert((dst, k), v);
@@ -1917,6 +1930,7 @@ impl Env {
         match p.proj.as_slice() {
             [Proj::Field(i)] => {
                 self.fields.insert((p.local, *i), v);
+                self.retag_field(p.local, *i, v);
                 // A write to the aggregate `o.i` makes every nested path through it
                 // describe a value that is no longer there. `o.i.v` is seeded
                 // separately, so leaving it would let a later read return the
@@ -1959,6 +1973,7 @@ impl Env {
             // == 0` was **proved** against a body that returns 5.
             [Proj::Deref, Proj::Field(i)] => {
                 self.fields.insert((p.local, *i), v);
+                self.retag_field(p.local, *i, v);
                 self.forget_nested_under(p.local, &[*i]);
             }
             // A nested write through a reference: `((*_1).0).0 = v` falls to the
@@ -2136,6 +2151,12 @@ impl Env {
                 Val::Agg | Val::Unknown => None,
             }
         }
+        // A loop head is an *arbitrary* value of the local's type, so a seeded
+        // field tag is no longer a fact about it: the body may have replaced the
+        // field. Dropping the entry makes a later `discriminant` read `Unknown` (a
+        // refusal) where keeping it would send the match down the arm the field
+        // held before the loop.
+        self.field_tags.retain(|(l, _), _| *l != local);
         for ((l, _), v) in self.fields.iter_mut() {
             if *l == local {
                 match refresh(v) {
@@ -2205,6 +2226,11 @@ impl Env {
 
     fn forget_parts(&mut self, local: u32) {
         self.fields.retain(|(l, _), _| *l != local);
+        // A field *tag* describes the field of the value that is being replaced,
+        // so it goes with it. Keeping it let `c = d; match c.op` read `c`'s
+        // pre-copy tag -- a stale discriminant, which selects a wrong arm rather
+        // than refusing.
+        self.field_tags.retain(|(l, _), _| *l != local);
         self.nested.retain(|(l, _), _| *l != local);
         self.elems.retain(|(l, _), _| *l != local);
         // Elements of field-path arrays under a whole-value write describe a value that is no
@@ -2494,6 +2520,30 @@ impl Env {
         match p.proj.as_slice() {
             [Proj::Field(i)] => self.field_tags.get(&(p.local, *i)).copied(),
             _ => None,
+        }
+    }
+
+    /// Keep an enum-typed field's *tag* in step with a write to the field.
+    ///
+    /// A struct field's value and its discriminant are two entries in this
+    /// environment, and a write that updated only the value left the seeded tag
+    /// behind: `c.op = Op::B; match c.op` then took the arm for the tag the field
+    /// held *before* the write. That is a wrong verdict in both directions -- the
+    /// true postcondition refuted and the false one proved -- because the arm a
+    /// `switchInt` takes is the whole content of the function.
+    ///
+    /// A unit-only enum's value *is* its tag, so a written word is the new tag.
+    /// Anything else (an unknown value, an aggregate) drops the entry, and a later
+    /// `discriminant` read is `Unknown` -- a refusal, never a stale tag.
+    fn retag_field(&mut self, local: u32, field: u32, v: Val) {
+        let Some(&(_, w)) = self.field_tags.get(&(local, field)) else { return };
+        match v {
+            Val::Sym(x, _) => {
+                self.field_tags.insert((local, field), (x, w));
+            }
+            _ => {
+                self.field_tags.remove(&(local, field));
+            }
         }
     }
 
@@ -3059,20 +3109,6 @@ where
 {
     let mut report = MirReport { function: f.name.clone(), ..Default::default() };
 
-    // Does the precondition even describe an input? An unsatisfiable `requires`
-    // makes every downstream proof vacuous, which is a finding, not a success.
-    if let Some(p) = pre {
-        if smt::find_model(p) == Verdict::Unsat {
-            report.obligations.push(Obligation {
-                kind: ObligationKind::VacuousPrecondition,
-                // `Unsat` is exactly the finding: the engine reports that no
-                // input satisfies the precondition.
-                verdict: Verdict::Unsat,
-            });
-            return report;
-        }
-    }
-
     let root = match prog.fns.iter().position(|g| std::ptr::eq(g, f)) {
         Some(i) => i,
         None => {
@@ -3290,6 +3326,26 @@ where
                 None => bound,
                 Some(p) => smt::and(p, bound),
             });
+        }
+    }
+    // Does the precondition even describe an input? An unsatisfiable `requires`
+    // makes every downstream proof vacuous, which is a finding, not a success.
+    //
+    // This runs *after* the type facts above are conjoined, and the ordering is
+    // the point: an enum tag's domain is a fact about its type, so a `requires`
+    // that names a tag outside that domain (`requires: c.op == 3` for a two-variant
+    // field) is unsatisfiable only once the domain is part of the predicate.
+    // Checking earlier reported such a contract as proved -- the vacuity this
+    // check exists to catch, one conjunct away from being visible.
+    if let Some(p) = pre {
+        if smt::find_model(p) == Verdict::Unsat {
+            report.obligations.push(Obligation {
+                kind: ObligationKind::VacuousPrecondition,
+                // `Unsat` is exactly the finding: the engine reports that no
+                // input satisfies the precondition.
+                verdict: Verdict::Unsat,
+            });
+            return report;
         }
     }
     let start = match f.blocks.first() {
@@ -8568,6 +8624,15 @@ fn seed_callee_env(
             for ((l0, f), v) in caller_env.fields.iter() {
                 if *l0 == sl {
                     env.fields.insert((l, *f), *v);
+                }
+            }
+            // An enum-typed field's tag travels with the field. Without it a helper
+            // that matches on a struct argument reported "unmodelled switch
+            // discriminant" while the very same match verified inline -- a lost
+            // proof, and a confusing one, since the callee's body is the caller's.
+            for ((l0, f), t) in caller_env.field_tags.iter() {
+                if *l0 == sl {
+                    env.field_tags.insert((l, *f), *t);
                 }
             }
             for ((l0, chain), v) in caller_env.nested.iter() {

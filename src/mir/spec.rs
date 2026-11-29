@@ -3285,6 +3285,20 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
     // share a bare name. See `Specs::structs` and `Specs::struct_of`.
     let mut struct_paths: BTreeMap<String, String> = BTreeMap::new();
     let mut struct_name_counts: BTreeMap<String, u32> = BTreeMap::new();
+    // The same keying for enums, and for the same reason: two modules that each
+    // declare `Op` must not share one layout, or a field's tag domain can be the
+    // *other* module's variants and exclude real arms -- a wrong arm, hence a
+    // false proof. `Specs::enums` was keyed by the bare name alone, so the later
+    // declaration silently overwrote the earlier one.
+    let mut enum_paths: BTreeMap<String, String> = BTreeMap::new();
+    let mut enum_name_counts: BTreeMap<String, u32> = BTreeMap::new();
+    // A struct whose body carries a field-level attribute (`#[cfg(...)] spare: T`).
+    // The layout reader cannot evaluate an arbitrary `cfg`, and MIR field indices
+    // describe the *compiled* struct, in which a disabled field does not exist. A
+    // layout that kept it would seed each later field's tag from the wrong index,
+    // so such a struct's layout is dropped: a contract naming its fields is then
+    // refused rather than checked against another field.
+    let mut struct_attr_field = false;
     // Last line index consumed by a multi-line `spec! { … }` block, so the loop
     // below does not re-read its contents as ordinary lines.
     let mut skip_through: Option<usize> = None;
@@ -3349,13 +3363,13 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                 continue;
             }
             if line.starts_with('}') {
-                let (name, def) = cur_enum.take().unwrap();
+                let (key, def) = cur_enum.take().unwrap();
                 // A variant whose cfg could not be decided means the tags this
                 // reader would assign may not be the ones rustc compiled, so the
                 // layout is dropped: a contract naming a variant is then refused
                 // instead of being checked against another variant's arm.
                 if !enum_undecidable {
-                    specs.enums.insert(name, def);
+                    specs.enums.insert(key, def);
                 }
                 enum_undecidable = false;
                 enum_comment_depth = 0;
@@ -3470,8 +3484,16 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
         if cur_struct.is_some() {
             if line.starts_with('}') {
                 let (name, def) = cur_struct.take().unwrap();
-                specs.structs.insert(name, def);
+                // A body with a field-level attribute is not a layout this reader
+                // can trust: see `struct_attr_field`.
+                if !struct_attr_field {
+                    specs.structs.insert(name, def);
+                }
+                struct_attr_field = false;
                 continue;
+            }
+            if line.starts_with('#') || line.contains("#[") {
+                struct_attr_field = true;
             }
             if let Some((fname, fty)) = struct_field(line) {
                 if let Some((_, def)) = cur_struct.as_mut() {
@@ -3493,6 +3515,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
             // must not share one layout: the drop-glue check would otherwise read
             // whichever was recorded last, and if that one is glue-free a
             // panicking field destructor vanishes from the proof.
+            struct_attr_field = false;
             let scope = scope_path.get(lineno).cloned().unwrap_or_default();
             let key_of = |name: &str| -> String {
                 if scope.is_empty() {
@@ -3575,10 +3598,20 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
             match head {
                 // A one-line body is complete already; it needs no cursor.
                 EnumHead::Inline(variants) => {
-                    specs.enums.insert(name, EnumDef { variants });
+                    let key = enum_key_of(&name, lineno, &scope_path);
+                    *enum_name_counts.entry(name.clone()).or_insert(0) += 1;
+                    if key != name {
+                        enum_paths.insert(name, key.clone());
+                    }
+                    specs.enums.insert(key, EnumDef { variants });
                 }
                 EnumHead::MultiLine => {
-                    cur_enum = Some((name, EnumDef::default()));
+                    let key = enum_key_of(&name, lineno, &scope_path);
+                    *enum_name_counts.entry(name.clone()).or_insert(0) += 1;
+                    if key != name {
+                        enum_paths.insert(name.clone(), key.clone());
+                    }
+                    cur_enum = Some((key, EnumDef::default()));
                     enum_undecidable = false;
                     variant_depth = 0;
                     cfg_pending_unknown = false;
@@ -3751,6 +3784,19 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
     // misses, and the caller reports the layout as not modelled rather than
     // reading whichever of the two happened to be inserted last (the false proof
     // this keying exists to prevent).
+    for (bare, count) in &enum_name_counts {
+        if *count != 1 {
+            continue;
+        }
+        if specs.enums.contains_key(bare) {
+            continue;
+        }
+        if let Some(qualified) = enum_paths.get(bare) {
+            if let Some(def) = specs.enums.get(qualified).cloned() {
+                specs.enums.insert(bare.clone(), def);
+            }
+        }
+    }
     for (bare, count) in &struct_name_counts {
         if *count != 1 {
             continue;
@@ -9615,6 +9661,22 @@ enum EnumHead {
 /// the head text, and getting that wrong would number the variants wrongly, which
 /// is the one thing this layout must not do. A missing layout makes a contract
 /// naming a variant a refusal, which is the safe direction.
+/// The key an enum layout is filed under: its module-qualified source path, and
+/// the bare name only when the crate declares exactly one enum of that name (see
+/// the post-pass in [`extract`]). The bare key is what a *bare* field type resolves
+/// through, and rustc prints a type bare exactly when it could shorten it that far
+/// -- so a bare answer is sound only while the name is unique.
+fn enum_key_of(name: &str, lineno: usize, scope_path: &[Vec<String>]) -> String {
+    let scope = scope_path.get(lineno).cloned().unwrap_or_default();
+    if scope.is_empty() {
+        name.to_string()
+    } else {
+        let mut p = scope;
+        p.push(name.to_string());
+        p.join("::")
+    }
+}
+
 fn enum_head(line: &str, cfgs: &CfgSet) -> Option<(String, EnumHead)> {
     let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
     let rest = t.strip_prefix("enum ")?;
