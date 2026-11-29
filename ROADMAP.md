@@ -1117,6 +1117,14 @@ Also changed: `scripts/test-count.sh` now prints the failing test *names*, not j
 the count -- the round-3 CI failures could not be attributed from the log, which is
 the same "a gate you cannot act on" defect the script exists to prevent.
 
+Still open, found by the round-4 tests: **a field of a struct the function builds
+itself has no tag.** `let mut c = C { op: Op::A }; c.op = Op::B; match c.op` is
+`incomplete: unmodelled switch discriminant`, because `field_tags` is seeded only
+for *arguments* and the discriminant arm's new fallback (a unit enum's value is its
+tag) does not reach this lowering. A lost proof, not a wrong one. Closing it needs
+the field's *type* at the discriminant read, or a tag written by the struct-literal
+and element paths the way `retag_field` writes it on a field assignment.
+
 Exit: one real `no_std` crate with a dependency verified end to end with
 `cargo verif`; Kani agrees on every function both tools decide.
 
