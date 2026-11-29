@@ -3492,7 +3492,11 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                 struct_attr_field = false;
                 continue;
             }
-            if line.starts_with('#') || line.contains("#[") {
+            // Only a line whose *first token* is an attribute. A trailing comment
+            // that merely mentions `#[cfg]` is not one, and treating it as one
+            // discarded the whole layout -- refusing every contract that named the
+            // struct's fields.
+            if line.trim_start().starts_with('#') {
                 struct_attr_field = true;
             }
             if let Some((fname, fty)) = struct_field(line) {
@@ -9666,6 +9670,30 @@ enum EnumHead {
 /// the post-pass in [`extract`]). The bare key is what a *bare* field type resolves
 /// through, and rustc prints a type bare exactly when it could shorten it that far
 /// -- so a bare answer is sound only while the name is unique.
+/// The enum a *field* names, resolved in the scope of the struct that declares it.
+///
+/// A field's type is stored as the source spelled it (`op: Op`), while the layout
+/// is keyed by its module-qualified path. With a crate-root `Op { Only }` and a
+/// module's `a::Op { A, B }`, a bare lookup answered `a::C.op` with the *root*
+/// enum, so the tag domain admitted only tag 0 and `a`'s real arm became
+/// unreachable -- a false proof. The struct's own path supplies the scope: `a::C`
+/// looks for `a::Op` first, then the spelling as written.
+fn enum_in_scope<'a>(
+    enums: &'a BTreeMap<String, EnumDef>,
+    struct_ty: &str,
+    field_ty: &str,
+) -> Option<&'a EnumDef> {
+    if !field_ty.contains("::") {
+        let base = struct_ty.split('<').next().unwrap_or(struct_ty);
+        if let Some((scope, _)) = base.rsplit_once("::") {
+            if let Some(def) = enums.get(&format!("{scope}::{field_ty}")) {
+                return Some(def);
+            }
+        }
+    }
+    enums.get(field_ty)
+}
+
 fn enum_key_of(name: &str, lineno: usize, scope_path: &[Vec<String>]) -> String {
     let scope = scope_path.get(lineno).cloned().unwrap_or_default();
     if scope.is_empty() {
@@ -10283,7 +10311,9 @@ pub fn field_env_named(
             // `match` on it reads. Checked before `bind`, because `bind` returns
             // `None` for a type with no width and the field would stay unseeded.
             if let Ty::Other(fname_ty) = fty {
-                let def = enums.get(fname_ty).cloned().or_else(|| std_enum_def(fname_ty));
+                let def = enum_in_scope(enums, name, fname_ty)
+                    .cloned()
+                    .or_else(|| std_enum_def(fname_ty));
                 if let Some(def) = def {
                     env.bind_enum_field(l, &arg, fname, i as u32, &def);
                 }

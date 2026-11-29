@@ -951,6 +951,15 @@ pub fn variant_index(name: &str, enums: &BTreeMap<String, EnumLayout>) -> Option
     // the variant is named `Some` or `None`: a user enum with those names is not
     // `Option`, and resolving it to `Option`'s numbering would take the wrong arm.
     if let Some(qual) = segs.len().checked_sub(2).map(|i| segs[i]) {
+        // The qualifier is a *path*, and the layout may be keyed by a longer
+        // suffix of it than its last segment: with two `Option` declarations the
+        // dump prints `b::Option::Some`, and a lookup of `Option` alone would miss
+        // the declared layout and fall through to the standard numbering -- a wrong
+        // tag, hence a wrong arm. Longest suffix first, then the bare segment.
+        let qualifier = segs[..segs.len() - 1].join("::");
+        if let Some(l) = enums.get(&qualifier) {
+            return l.index_of(short);
+        }
         if let Some(l) = enums.get(qual) {
             return l.index_of(short);
         }
@@ -994,8 +1003,18 @@ pub fn variant_index(name: &str, enums: &BTreeMap<String, EnumLayout>) -> Option
     // same variant name is a genuine ambiguity, and refusing is the only answer
     // that cannot pick the wrong arm.
     let mut found = None;
+    let mut seen: Vec<&EnumLayout> = Vec::new();
     for l in enums.values() {
         if let Some(i) = l.index_of(short) {
+            // The bare key back-inserted for a uniquely named module enum is an
+            // *alias* of one declaration, not a second one: two layouts with the
+            // same variants cannot disagree about a tag, so counting them as an
+            // ambiguity would refuse every payload read of such an enum (`as Full`
+            // is printed unqualified and matches both keys).
+            if seen.iter().any(|s| s.variants == l.variants) {
+                continue;
+            }
+            seen.push(l);
             if found.is_some() {
                 return None;
             }

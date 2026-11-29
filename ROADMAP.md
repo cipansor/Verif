@@ -1023,15 +1023,17 @@ Remaining, in priority order:
     the diagram budget runs out.
 
 
-### Round-3 review of the enum-field work: six findings, all open (2026-11-26)
+### Review rounds on the enum-field work: thirteen findings, all closed
 
-An adversarial review of the commit above found six defects in it. Every one is
-reproduced by reading the code against the reviewer's example; **none is fixed
-here**, because the container lost its Rust toolchain mid-round (`cargo` and
-`rustc` are gone, so nothing can be built, tested or measured). A verifier's fix
-that has not been run is not a fix, so the code was reverted rather than shipped:
-the tree stays at the last *verified* commit. The patch is saved at
-`.openhands/findings-round3.patch` and each item names the test that must pin it.
+Two adversarial reviews of the enum-field commit found thirteen defects. The first
+six were recorded as open for one commit because the container had lost its Rust
+toolchain (no `cargo`, no `rustc`, so nothing could be built or tested); they are
+now implemented, and **CI is their compile-and-test gate** -- the container still
+has no compiler, so none of them has been through a local run. Each names the test
+that pins it, and the test asserts the *verdict* (a true contract must verify, its
+false twin must refute), so a wrong fix cannot pass quietly.
+
+Round 3 (all fixed):
 
 - **R1. A write to an enum-typed field leaves the seeded tag behind.** · **P0**
   `Env::set` updates `fields[(local, field)]` and not `field_tags`, so `c.op =
@@ -1079,6 +1081,41 @@ the tree stays at the last *verified* commit. The patch is saved at
   asserts `out.contains("64-bit engine") || out.contains("not modelled")`, and the
   second arm is satisfied when the destructor was never found -- the test can pass
   without exercising the guard. Fix: assert the width message alone.
+
+Round 4 (all fixed):
+
+- **N1. A helper's write to an enum-typed field left the caller's tag stale.** The
+  reference write-back copied `fields` and not `field_tags`, so `set_b(&mut c);
+  match c.op` took the *pre-call* arm -- a false proof. The write-back now clears
+  the caller's tags for a whole-local target and copies the callee's, so a tag the
+  callee dropped does not survive either.
+  Test: `helper_write_then_match` / `..._bad` in
+  `a_field_write_updates_the_tag_a_match_reads`.
+- **N2. A module's field enum was resolved to the crate-root one.** With a root
+  `Op { Only }` and `a::Op { A, B }`, `a::C.op` bound the root's domain, making
+  `a`'s real arm unreachable -- a false proof. `enum_in_scope` resolves a field's
+  type in the *declaring struct's* scope first. Test:
+  `a_module_field_enum_is_not_the_crate_root_one`.
+- **N3. A qualified custom `Option` borrowed the standard numbering.**
+  `variant_index` looked up only the last qualifier segment, so `b::Option::Some`
+  missed the declared layout and fell through to `Option`'s `Some` = 1 where the
+  declaration numbers it 0. It now tries the whole qualifier path first. Test:
+  covered by `two_modules_with_one_enum_name_keep_their_own_domains`.
+- **N5. The bare enum alias made a payload match ambiguous.** Two layouts with the
+  same variants (a declaration and its alias) counted as two claimants, so a
+  payload read of a uniquely named module enum was refused. Equal variant lists are
+  now one declaration. Test: `a_payload_match_on_a_module_enum_is_read`.
+- **N6. The field-write fixture never replaced a *seeded* tag.** A local struct
+  literal has no tag, so `retag_field` had nothing to replace. The fixture now
+  writes through a `&mut C` argument (seeded tag) and through a helper.
+- **N8. A comment mentioning `#[cfg]` discarded the struct layout.** The
+  field-attribute test matched anywhere on the line; only a line whose *first
+  token* is an attribute counts now, so a trailing comment cannot refuse the
+  layout.
+
+Also changed: `scripts/test-count.sh` now prints the failing test *names*, not just
+the count -- the round-3 CI failures could not be attributed from the log, which is
+the same "a gate you cannot act on" defect the script exists to prevent.
 
 Exit: one real `no_std` crate with a dependency verified end to end with
 `cargo verif`; Kani agrees on every function both tools decide.

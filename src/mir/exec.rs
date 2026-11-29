@@ -9414,6 +9414,26 @@ where
                                 None => dropped = true,
                             }
                         }
+                        // A helper's write to an enum-typed field must carry its
+                        // *tag* back as well as the value. Copying only the value
+                        // left the caller's seeded tag in place, so the caller's
+                        // next `match c.op` took the arm the field held before the
+                        // call -- a false proof of the pre-call arm. A tag the
+                        // callee *dropped* (its write left the value unknown) must
+                        // not survive in the caller either, which is why the
+                        // caller's own entries for this local are cleared first.
+                        if st.env.whole_writes.contains(cal) {
+                            if let Some(rc) = rest_chain.as_ref() {
+                                if rc.is_empty() {
+                                    env.field_tags.retain(|(l, _), _| l != &cl);
+                                    for ((l, f), t) in st.env.field_tags.iter() {
+                                        if *l == *cal {
+                                            env.field_tags.insert((cl, *f), *t);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         for ((l, chain), v) in st.env.nested.iter() {
                             if *l != *cal {
                                 continue;

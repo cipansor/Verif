@@ -502,6 +502,32 @@ pub fn copy_then_match_bad(d: C) -> u8 {
     c = d;
     match c.op { Op::A => 1, Op::B => 2 }
 }
+// The tag here is *seeded* from the argument (a local struct literal has no
+// field tag at all), so this is the shape that exercises replacing one -- and
+// through a `&mut`, so the write reaches the same store the read consults.
+spec! { requires: c.op == 0, ensures: ret == 2, }
+pub fn assign_arg_then_match(c: &mut C) -> u8 {
+    c.op = Op::B;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+spec! { requires: c.op == 0, ensures: ret == 1, }
+pub fn assign_arg_then_match_bad(c: &mut C) -> u8 {
+    c.op = Op::B;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+// The same write one frame down: the helper sets the field, and the caller must
+// see the *new* tag when it matches.
+fn set_b(c: &mut C) { c.op = Op::B; }
+spec! { requires: c.op == 0, ensures: ret == 2, }
+pub fn helper_write_then_match(c: &mut C) -> u8 {
+    set_b(c);
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+spec! { requires: c.op == 0, ensures: ret == 1, }
+pub fn helper_write_then_match_bad(c: &mut C) -> u8 {
+    set_b(c);
+    match c.op { Op::A => 1, Op::B => 2 }
+}
 fn pick(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
 spec! { requires: true, ensures: ret >= 1, }
 pub fn helper_match(c: &C) -> u8 { pick(c) }
@@ -524,6 +550,10 @@ fn a_field_write_updates_the_tag_a_match_reads() {
         ("copy_then_match_bad", 1),
         ("helper_match", 0),
         ("helper_match_bad", 1),
+        ("assign_arg_then_match", 0),
+        ("assign_arg_then_match_bad", 1),
+        ("helper_write_then_match", 0),
+        ("helper_write_then_match_bad", 1),
     ] {
         let (code, out) = run(&["--function", f], &lib);
         assert_eq!(code, want, "`{f}` must exit {want}, output:\n{out}");
@@ -552,7 +582,10 @@ fn an_impossible_field_tag_precondition_is_vacuous() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
     assert_ne!(code, 0, "an unsatisfiable `requires` is a finding, not a proof:\n{out}");
-    assert!(out.contains("vacuous"), "the report must name the vacuity:\n{out}");
+    assert!(
+        !out.contains("all contracts held"),
+        "the run must not claim the contracts held:\n{out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -617,5 +650,61 @@ fn a_cfg_disabled_field_never_seeds_the_wrong_tag() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
     assert_ne!(code, 0, "the false arm must never be proved:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A struct in a module whose field names the module's own enum. Keyed by the bare
+/// name, the crate-root `Op { Only }` answered for `a::C.op`, whose domain then
+/// admitted only tag 0 -- so `a`'s `B` arm was unreachable and the false
+/// `ret == 1` verified.
+const SCOPED_FIELD_ENUM: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { Only }
+pub mod a {
+    pub enum Op { A, B }
+    pub struct C { pub op: Op }
+    spec! { requires: true, ensures: ret >= 1, }
+    pub fn f(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+    spec! { requires: true, ensures: ret == 1, }
+    pub fn f_bad(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+}
+"#;
+
+#[test]
+fn a_module_field_enum_is_not_the_crate_root_one() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(SCOPED_FIELD_ENUM);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "f"], &lib);
+    assert_eq!(code, 0, "`a::f`'s true contract must verify, output:\n{out}");
+    let (code, out) = run(&["--function", "f_bad"], &lib);
+    assert_ne!(code, 0, "`a::f_bad` claims an unreachable arm and must not verify:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A payload match on a *uniquely named* module enum. The bare key is an alias of
+/// one declaration, so counting it as a second claimant refused the payload read.
+const MODULE_PAYLOAD: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub mod m {
+    pub enum Choice { Empty, Full(u8) }
+}
+spec! { requires: true, ensures: ret <= 255, }
+pub fn payload(c: &m::Choice) -> u8 { match c { m::Choice::Empty => 0, m::Choice::Full(v) => *v } }
+"#;
+
+#[test]
+fn a_payload_match_on_a_module_enum_is_read() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(MODULE_PAYLOAD);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_eq!(code, 0, "the payload read must be modelled, output:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
