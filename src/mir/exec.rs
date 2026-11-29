@@ -11144,9 +11144,20 @@ fn eval_rvalue(f: &MirFn, env: &mut Env, dest: &Place, rv: &Rvalue) -> Val {
             // tag of `((_1 as A).0)` is not the inner enum's, and answering with it
             // is the wrong-arm bug the guard below documents.
             if let [Proj::Field(i)] = p.proj.as_slice() {
-                return match env.field_tags.get(&(p.local, *i)) {
-                    Some(&(tag, w)) => Val::Sym(smt::truncate(tag, w), Sign::Unsigned),
-                    None => Val::Unknown,
+                if let Some(&(tag, w)) = env.field_tags.get(&(p.local, *i)) {
+                    return Val::Sym(smt::truncate(tag, w), Sign::Unsigned);
+                }
+                // No *seeded* tag: the field was built in this frame (`let c = C {
+                // op: Op::A }; c.op = Op::B`), and a unit-only enum's value *is* its
+                // tag, so the field's own value answers. This is not a guess about a
+                // `u8` field: rustc emits `Discriminant` only for an enum-typed
+                // place, and a variant with a payload is refused below rather than
+                // read as a word.
+                return match env.fields.get(&(p.local, *i)) {
+                    Some(Val::Sym(v, _)) => {
+                        Val::Sym(smt::truncate(*v, smt::bits(*v)), Sign::Unsigned)
+                    }
+                    _ => Val::Unknown,
                 };
             }
             if !p.proj.is_empty() {
