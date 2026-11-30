@@ -819,29 +819,97 @@ fn split_field_name(field: &str) -> Option<(&str, &str)> {
 
 /// Split `s` on `sep`, ignoring separators nested in `()`, `[]`, `{}`, `<…>` or
 /// string literals.
+/// The index just past a literal or comment that starts at `k`, or `None` if none
+/// does. One definition of Rust's literal syntax for both readers that need it: the
+/// field splitter here and the struct-head lexer in `spec`.
+///
+/// A brace, comma or semicolon inside a literal is *data*, and a comment's
+/// punctuation is not code. Counting either as a delimiter gives a struct the wrong
+/// field list -- which hides a panicking field destructor from the drop check -- or
+/// leaves a one-line body looking unclosed, so the struct cursor swallows the
+/// contracts that follow it.
+pub(crate) fn skip_literal_or_comment(bytes: &[char], k: usize) -> Option<usize> {
+    match bytes.get(k)? {
+        '"' => {
+            let mut i = k + 1;
+            while i < bytes.len() {
+                match bytes[i] {
+                    '\\' => i += 2,
+                    '"' => return Some(i + 1),
+                    _ => i += 1,
+                }
+            }
+            Some(bytes.len())
+        }
+        // A char or byte literal -- but not a lifetime, which has no closing quote.
+        // The escape is consumed as a unit, so `'\''` does not end at its inner
+        // apostrophe and leave the real closing quote to open a fake literal.
+        '\'' => {
+            let mut i = k + 1;
+            let mut steps = 0;
+            while i < bytes.len() && steps < 12 {
+                match bytes[i] {
+                    '\\' => i += 2,
+                    '\'' => return Some(i + 1),
+                    c if c.is_whitespace()
+                        || matches!(c, ',' | ';' | '>' | ')' | ']' | '=') =>
+                    {
+                        return None;
+                    }
+                    _ => i += 1,
+                }
+                steps += 1;
+            }
+            None
+        }
+        '/' => match bytes.get(k + 1) {
+            Some('/') => Some(bytes.len()),
+            // Rust block comments nest.
+            Some('*') => {
+                let mut depth = 1i32;
+                let mut i = k + 2;
+                while i < bytes.len() {
+                    if bytes[i] == '/' && bytes.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == '*' && bytes.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                Some(bytes.len())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub fn split_top_level(s: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut cur = String::new();
-    let mut in_str = false;
-    let mut escaped = false;
     // A `->` is a token, not a `>`: counting the arrow as a closing bracket drove
     // the depth negative, so a field returning a tuple (`fn() -> (u8, u8)`) had its
     // return type's commas read as field separators -- a field list with the wrong
-    // types at the wrong indices.
+    // types at the wrong indices. A literal's or comment's punctuation is not a
+    // separator either, for the same reason.
+    let chars: Vec<char> = s.chars().collect();
     let mut prev_dash = false;
-    for ch in s.chars() {
-        if in_str {
-            cur.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_str = false;
-            }
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some(next) = skip_literal_or_comment(&chars, i) {
+            cur.extend(&chars[i..next.min(chars.len())]);
+            i = next;
             continue;
         }
+        let ch = chars[i];
+        i += 1;
         if prev_dash && ch == '>' {
             prev_dash = false;
             cur.push(ch);
@@ -849,10 +917,6 @@ pub fn split_top_level(s: &str, sep: char) -> Vec<String> {
         }
         prev_dash = ch == '-';
         match ch {
-            '"' => {
-                in_str = true;
-                cur.push(ch);
-            }
             '(' | '[' | '{' | '<' => {
                 depth += 1;
                 cur.push(ch);

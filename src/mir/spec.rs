@@ -62,7 +62,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mir::parse::{split_top_level, Const, Ty, USIZE_WIDTH};
+use crate::mir::parse::{skip_literal_or_comment, split_top_level, Const, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var};
 
 /// How long an array may be before a symbolic subscript is refused.
@@ -9689,84 +9689,6 @@ fn struct_type_params(line: &str) -> Option<Vec<String>> {
 /// has one in the clause. Reading either as a tuple body gave the struct the wrong
 /// field list, and a field *type* at an index decides that field's width and sign,
 /// so a wrong list is a wrong value rather than a missing one.
-/// The index just past a string literal that starts at `k`, if one does.
-fn skip_str_literal(bytes: &[char], k: usize) -> Option<usize> {
-    match bytes.get(k) {
-        Some('"') => {
-            let mut i = k + 1;
-            while i < bytes.len() {
-                match bytes[i] {
-                    '\\' => i += 2,
-                    '"' => return Some(i + 1),
-                    _ => i += 1,
-                }
-            }
-            Some(bytes.len())
-        }
-        // A **char or byte literal** is data too: `b'{'` in a length expression
-        // (`[u8; b'{' as usize + 1]`) unbalanced the brace count, so the body looked
-        // unclosed, the struct cursor then swallowed every following line -- contracts
-        // included -- and those functions silently left the check set.
-        //
-        // A lifetime (`'a`) is not a literal and has no closing quote, so it is left
-        // alone; the rule is "a quote that closes within one char, or after a
-        // backslash escape".
-        Some('\'') => {
-            let next = *bytes.get(k + 1)?;
-            if next == '\\' {
-                let mut i = k + 2;
-                while i < bytes.len() {
-                    match bytes[i] {
-                        '\'' => return Some(i + 1),
-                        c if c.is_whitespace() || c == ';' || c == '{' || c == '}' => return None,
-                        _ => i += 1,
-                    }
-                }
-                None
-            } else if bytes.get(k + 2) == Some(&'\'') {
-                Some(k + 3)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The index just past a comment that starts at `k`, or `None` if none does.
-///
-/// Rust block comments **nest**, so a flat "find the first `*/`" exposed the rest of
-/// an outer comment to the scanner -- and a `;` there made a struct look like a unit
-/// with no fields, which hides a panicking field destructor from the drop check.
-fn skip_comment(bytes: &[char], k: usize) -> Option<usize> {
-    if bytes.get(k) != Some(&'/') {
-        return None;
-    }
-    match bytes.get(k + 1) {
-        Some('/') => Some(bytes.len()),
-        Some('*') => {
-            let mut depth = 1i32;
-            let mut i = k + 2;
-            while i < bytes.len() {
-                if bytes[i] == '/' && bytes.get(i + 1) == Some(&'*') {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i] == '*' && bytes.get(i + 1) == Some(&'/') {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        return Some(i);
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            Some(bytes.len())
-        }
-        _ => None,
-    }
-}
-
 /// Where a `struct` head's body begins, and which form it is.
 ///
 /// A little lexer rather than a `find`: the body must be located *after* the name's
@@ -9788,11 +9710,7 @@ fn struct_body_at(rest: &str, name_end: usize) -> Option<(char, usize)> {
             continue;
         }
         // A string literal is data, and its contents may spell a comment opener.
-        if let Some(next) = skip_str_literal(&b, i) {
-            i = next;
-            continue;
-        }
-        if let Some(next) = skip_comment(&b, i) {
+        if let Some(next) = skip_literal_or_comment(&b, i) {
             i = next;
             continue;
         }
@@ -9829,11 +9747,7 @@ fn body_extent(bytes: &[char], open: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut i = open;
     while i < bytes.len() {
-        if let Some(next) = skip_str_literal(bytes, i) {
-            i = next;
-            continue;
-        }
-        if let Some(next) = skip_comment(bytes, i) {
+        if let Some(next) = skip_literal_or_comment(bytes, i) {
             i = next;
             continue;
         }
@@ -14396,14 +14310,21 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
             other => panic!("expected a named struct, got {other:?}"),
         }
-        // A `//` inside a string literal is data, not a comment -- and a `{` inside a
-        // byte literal is data too, or the body looks unclosed and the struct cursor
-        // swallows the next lines.
-        match struct_head("pub struct B(#[doc = \"a // b\"] u8)") {
+        // A `//` inside a string in the *generic list* is data, not a comment: read
+        // as one, it ended the line and the head had no body at all.
+        match struct_head("pub struct B<const S: &'static str = \"//\">(u8)") {
             Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
             other => panic!("expected a tuple struct, got {other:?}"),
         }
+        // A `{` inside a byte literal is data too, or the body looks unclosed and the
+        // struct cursor swallows the contracts that follow it.
         match struct_head("pub struct T { c: [u8; b'{' as usize + 1] }") {
+            Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
+            other => panic!("expected a closed named struct, got {other:?}"),
+        }
+        // An *escaped* apostrophe must consume its whole escape, or the real closing
+        // quote opens a fake literal and the `{` after it counts as code.
+        match struct_head("pub struct E { c: [u8; ('\\''<'{') as usize] }") {
             Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
             other => panic!("expected a closed named struct, got {other:?}"),
         }
