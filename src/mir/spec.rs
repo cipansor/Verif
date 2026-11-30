@@ -3495,16 +3495,26 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                 // A body with a field-level attribute is not a layout this reader
                 // can trust: see `struct_attr_field`.
                 if !struct_attr_field {
+                    // The key, not the bare name: `enum_in_scope` resolves a field's
+                    // enum through the *declaring* module, and an empty key skipped
+                    // that lookup for every multi-line struct.
+                    def.key = name.clone();
                     specs.structs.insert(name, def);
                 }
                 struct_attr_field = false;
                 continue;
             }
-            // Only a line whose *first token* is an attribute. A trailing comment
-            // that merely mentions `#[cfg]` is not one, and treating it as one
-            // discarded the whole layout -- refusing every contract that named the
-            // struct's fields.
-            if line.trim_start().starts_with('#') {
+            // An attribute applies to the field below it, and it may share a line
+            // with the *previous* field's trailing comma (`prefix: u8, #[cfg(any())]`
+            // then `optional: u8,`). So the test is "does this body line carry an
+            // attribute", not "does it start with one" -- and it runs on the line
+            // with its comment removed, because a comment that merely *mentions*
+            // `#[cfg]` is not an attribute and treating it as one discarded the whole
+            // layout. A layout with a field attribute is dropped rather than
+            // trusted: rustc removes a disabled field *before* numbering the MIR
+            // fields, so keeping it binds every later field to the wrong index.
+            let code_only = line.split("//").next().unwrap_or("");
+            if code_only.contains("#[") {
                 struct_attr_field = true;
             }
             if let Some((fname, fty)) = struct_field(line) {

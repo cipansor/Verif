@@ -548,7 +548,10 @@ fn a_field_write_updates_the_tag_a_match_reads() {
         "assign_arg_then_match_bad",
     ] {
         let (code, out) = run(&["--function", f], &lib);
-        assert_ne!(code, 0, "`{f}` claims the pre-write arm and must never verify:\n{out}");
+        // `1`, not merely "non-zero": exit 2 is "the tool could not run" (a missing
+        // target, an unreadable file), which would make a *broken* run look like a
+        // refused claim.
+        assert_eq!(code, 1, "`{f}` claims the pre-write arm and must be refused or refuted:\n{out}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -573,7 +576,9 @@ fn an_impossible_field_tag_precondition_is_vacuous() {
     let dir = scratch_crate(IMPOSSIBLE_TAG);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    assert_ne!(code, 0, "an unsatisfiable `requires` is a finding, not a proof:\n{out}");
+    // `1` = a verdict was reached and it is a finding. `2` would mean the tool could
+    // not run, which proves nothing.
+    assert_eq!(code, 1, "an unsatisfiable `requires` is a finding, not a proof:\n{out}");
     assert!(
         !out.contains("all contracts held"),
         "the run must not claim the contracts held:\n{out}"
@@ -641,7 +646,7 @@ fn a_cfg_disabled_field_never_seeds_the_wrong_tag() {
     let dir = scratch_crate(CFG_FIELD);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    assert_ne!(code, 0, "the false arm must never be proved:\n{out}");
+    assert_eq!(code, 1, "the false arm must be refused or refuted, not proved:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
