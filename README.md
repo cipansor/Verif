@@ -202,11 +202,14 @@ settings are applied to the compiler — `-C debug-assertions=off -C overflow-ch
 because both change what the code *means*. Those two are read from Cargo's effective profile, in Cargo's own
 precedence: the profile's defaults, then the **workspace root's** `[profile.<name>]`
 table (a member's own table is ignored), then a per-package override
-`[profile.<name>.package.<pkg>]` with the package's own entry ahead of the `"*"`
-wildcard. A crate the workspace `exclude`s is *not* a member — it is built standalone,
-so its own manifest's table is the one used, and taking the ancestor's would verify it
-under settings its build never uses. Overrides matter because they decide whether
-`a + b` panics at all.
+`[profile.<name>.package.<pkg>]` — spelled with the *verified* package's name and
+version, never the root package's, and never the `"*"` wildcard, which Cargo applies to
+**dependencies** rather than to a workspace member. Membership is read from the
+`[workspace]` table only: a crate listed in `members` is a member even if `exclude`
+also names it, `exclude` entries are literal paths (no globs), and `[package] exclude`
+is about published files, not membership. A crate the workspace really `exclude`s is
+built standalone, so its own manifest's table is the one used. All of this matters
+because the two settings decide whether `a + b` panics at all.
 A probe that cannot load the preferred profile's set is repaired *per dependency*: the
 working mappings are kept, only the unloadable one is substituted from the other
 profile, and the repaired set is probed as a whole.

@@ -2260,6 +2260,19 @@ build script's output, which no single-file frontend can read).
   (`(n & 7) == 0 => ret == x` and `(n & 7) == 3 => ret == x << 3`) pin the barrel
   shifter's mask; checked by reverting only the symbolic mask, which turns the test
   red.
+- **Fixed (ninth review, reproduced): six ways the profile resolution differed from
+  Cargo's.** (1) the package override was selected by the *root* package's name, so a
+  root override leaked into every member — it is the verified package's name now;
+  (2) the `"*"` wildcard was applied to the member being verified, where Cargo applies
+  it to *dependencies* only — dropped; (3) `[package] exclude` (published files) was
+  read as workspace membership — only the `[workspace]` table is read; (4) `exclude`
+  entries were glob-expanded, where Cargo matches them literally; (5) an `exclude`
+  entry beat an explicit `members` entry, where Cargo's member wins; (6) only the first
+  string of a one-line array was read, and a version-qualified selector
+  (`package."worker:1.2.3"`) never matched because table paths were split on every dot.
+  Pinned by `profile_settings_follow_cargo_defaults_and_overrides` and
+  `an_excluded_crate_uses_its_own_profile`, each rule a separate assertion; every one
+  was checked by reverting that rule alone.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same

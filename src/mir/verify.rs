@@ -1461,8 +1461,14 @@ fn workspace_root(manifest: &Path, text: &str) -> Option<PathBuf> {
 /// 2. the workspace-wide `[profile.<name>]` table, read from the *workspace root*
 ///    (Cargo ignores a member's own profile table);
 /// 3. a per-package override, `[profile.<name>.package.<pkg>]`, which Cargo applies
-///    ahead of the workspace-wide value for that package, with the package's own
-///    entry ahead of the `"*"` wildcard.
+///    ahead of the workspace-wide value for *that* package. The package is the one
+///    being verified -- its own manifest's name -- never the root's, or a root
+///    package's override would be applied to every member.
+///
+/// `[profile.<name>.package."*"]` is deliberately *not* consulted: Cargo applies the
+/// wildcard to **dependencies**, not to the workspace's own members, and the crate
+/// being verified is always its own workspace's member. Applying it would verify a
+/// member with wrapping arithmetic where Cargo panics.
 ///
 /// An unreadable value falls back to the step below it, never to a guess, and the two
 /// keys are independent.
@@ -1473,19 +1479,25 @@ fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, boo
         Profile::Release => ("profile.release", (false, false)),
     };
     let (_root, root_text) = profile_source(manifest, text);
-    let pkg = manifest_value(&root_text, "package", "name")
-        .or_else(|| manifest_value(text, "package", "name"))
-        .map(|n| n.trim().to_string());
+    // The verified package's own identity: `[profile.*.package.<name>]` and its
+    // version-qualified spelling (`foo:1.2.3`) are selected by it.
+    let pkg = manifest_value(text, "package", "name").map(|n| n.trim().to_string());
+    let version = manifest_value(text, "package", "version").map(|v| v.trim().to_string());
     let bool_of = |v: Option<String>| match v?.as_str() {
         "true" => Some(true),
         "false" => Some(false),
         _ => None,
     };
     let read = |key: &str| -> Option<bool> {
-        // A package override wins over the workspace-wide value, and the package's
-        // own entry wins over the `"*"` wildcard.
         if let Some(pkg) = &pkg {
-            for owner in [pkg.as_str(), "*"] {
+            let mut owners = Vec::new();
+            if let Some(v) = &version {
+                if !v.is_empty() {
+                    owners.push(format!("{pkg}:{v}"));
+                }
+            }
+            owners.push(pkg.clone());
+            for owner in owners {
                 let t = format!("{table}.package.{owner}");
                 if let Some(v) = bool_of(manifest_value(&root_text, &t, key)) {
                     return Some(v);
@@ -1513,14 +1525,13 @@ fn profile_source(manifest: &Path, text: &str) -> (PathBuf, String) {
     let is_root = text.lines().any(|l| l.trim().starts_with("[workspace"));
     if !is_root {
         if let Some(root) = workspace_root(manifest, text) {
-            let root_text = std::fs::read_to_string(&root).ok();
-            let excluded = match (&root_text, manifest.parent(), root.parent()) {
-                (Some(rt), Some(dir), Some(root_dir)) => workspace_excludes(rt, root_dir, dir),
-                _ => false,
-            };
-            if let Some(rt) = root_text {
-                if !excluded {
-                    return (root, rt);
+            if let Ok(root_text) = std::fs::read_to_string(&root) {
+                let member = match (manifest.parent(), root.parent()) {
+                    (Some(dir), Some(root_dir)) => workspace_has_member(&root_text, root_dir, dir),
+                    _ => true,
+                };
+                if member {
+                    return (root, root_text);
                 }
             }
         }
@@ -1528,71 +1539,117 @@ fn profile_source(manifest: &Path, text: &str) -> (PathBuf, String) {
     (manifest.to_path_buf(), text.to_string())
 }
 
-/// Whether the workspace in `root_text` lists `crate_dir` under `exclude`.
+/// Cargo's membership answer for the crate at `crate_dir`, from the workspace root's
+/// `[workspace]` table.
 ///
-/// The list may span lines (`exclude = [\n "a",\n "b",\n]`) and an entry may be a
-/// `dir/*` glob. An unreadable list is "not excluded": a false positive would verify
-/// a member under its own (ignored) profile table, which is the wrong direction.
+/// The rules are Cargo's and each one is a defect if taken from the wrong list:
+///
+/// * only the **`[workspace]`** table participates -- `[package] exclude` chooses
+///   *published files*, so reading it would drop the root's profile for a member that
+///   merely excludes a directory from its `.crate`;
+/// * an explicit literal **`members`** entry wins over an `exclude` entry;
+/// * `exclude` entries are **literal paths**, not globs (unlike `members`), so
+///   `exclude = ["tools/*"]` excludes nothing;
+/// * an array may hold several entries on one line and may span lines.
 #[cfg(feature = "std")]
-fn workspace_excludes(root_text: &str, root_dir: &Path, crate_dir: &Path) -> bool {
+fn workspace_has_member(root_text: &str, root_dir: &Path, crate_dir: &Path) -> bool {
     let Ok(rel) = crate_dir.strip_prefix(root_dir) else {
-        return false;
+        return true;
     };
     let rel: String = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy().to_string())
         .collect::<Vec<_>>()
         .join("/");
-    let mut in_exclude = false;
+    let (members, excludes) = workspace_lists(root_text);
+    if members.contains(&rel) {
+        return true;
+    }
+    !excludes.contains(&rel)
+}
+
+/// The `[workspace]` table's `members` and `exclude` lists.
+#[cfg(feature = "std")]
+fn workspace_lists(root_text: &str) -> (Vec<String>, Vec<String>) {
+    let mut members = Vec::new();
+    let mut excludes = Vec::new();
+    let mut table = String::new();
+    let mut array: Option<bool> = None; // Some(true) = members, Some(false) = exclude
     for raw in root_text.lines() {
         let line = strip_toml_comment(raw).trim();
-        if !in_exclude {
-            let Some(rest) = line.strip_prefix("exclude") else {
-                continue;
-            };
-            let Some(rest) = rest.trim_start().strip_prefix('=') else {
-                continue;
-            };
-            in_exclude = true;
-            if let Some(entry) = exclude_entry(rest) {
-                if exclude_matches(&entry, &rel) {
-                    return true;
-                }
-            }
-            if rest.contains(']') {
-                in_exclude = false;
-            }
+        if line.is_empty() {
             continue;
         }
-        if let Some(entry) = exclude_entry(line) {
-            if exclude_matches(&entry, &rel) {
-                return true;
+        if let Some(inner) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            // A new table ends any unterminated array.
+            array = None;
+            table = normalise_table_path(inner);
+            continue;
+        }
+        match array {
+            Some(is_members) => {
+                let out = if is_members { &mut members } else { &mut excludes };
+                quoted_strings(line, out);
+                if line.contains(']') {
+                    array = None;
+                }
+            }
+            None => {
+                if table != "workspace" {
+                    continue;
+                }
+                for (key, is_members) in [("members", true), ("exclude", false)] {
+                    let Some(rest) = line.strip_prefix(key) else { continue };
+                    let Some(rest) = rest.trim_start().strip_prefix('=') else { continue };
+                    let out = if is_members { &mut members } else { &mut excludes };
+                    quoted_strings(rest, out);
+                    if !rest.contains(']') {
+                        array = Some(is_members);
+                    }
+                    break;
+                }
             }
         }
-        if line.contains(']') {
-            in_exclude = false;
+    }
+    (members, excludes)
+}
+
+/// A table header with its quoted segments unquoted, so `profile.dev.package."*"`
+/// and `profile.dev.package."worker:1.2.3"` compare as `profile.dev.package.*` and
+/// `profile.dev.package.worker:1.2.3`.
+///
+/// The split is on dots *outside* quotes: a version selector contains dots
+/// (`worker:1.2.3`), so a plain `split('.')` would tear it into three segments and the
+/// override would never match.
+fn normalise_table_path(inner: &str) -> String {
+    let mut segs = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in inner.trim().chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '.' if !quoted => segs.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
         }
     }
-    false
+    segs.push(cur);
+    segs.iter()
+        .map(|seg| unquote_toml_key(seg.trim()).to_string())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
-/// The first quoted string on an `exclude` line, if any.
+/// Every `"…"` on the line, in order. A line holds one entry in the usual formatting
+/// and several in `exclude = ["a", "b"]`, which reading only the first missed.
 #[cfg(feature = "std")]
-fn exclude_entry(line: &str) -> Option<String> {
-    let start = line.find('"')? + 1;
-    let end = start + line[start..].find('"')?;
-    Some(line[start..end].to_string())
-}
-
-/// `entry` is an `exclude` list item; `rel` is the crate's directory relative to the
-/// workspace root, `/`-separated.
-#[cfg(feature = "std")]
-fn exclude_matches(entry: &str, rel: &str) -> bool {
-    let entry = entry.trim_end_matches('/');
-    if let Some(prefix) = entry.strip_suffix("/*") {
-        return rel.starts_with(prefix) && rel[prefix.len()..].starts_with('/');
+fn quoted_strings(line: &str, out: &mut Vec<String>) {
+    let mut rest = line;
+    while let Some(start) = rest.find('"') {
+        let after = &rest[start + 1..];
+        let Some(len) = after.find('"') else { return };
+        out.push(after[..len].to_string());
+        rest = &after[len + 1..];
     }
-    entry == rel
 }
 
 /// The value of a scalar key in a table of a TOML-ish manifest.
@@ -1613,12 +1670,7 @@ fn manifest_value(text: &str, table: &str, key: &str) -> Option<String> {
             // A header segment may be quoted (`[profile.dev.package."*"]`), and the
             // wildcard override is spelled that way in every real manifest -- reading
             // the quotes as part of the name made the table unmatchable.
-            current = inner
-                .trim()
-                .split('.')
-                .map(|seg| unquote_toml_key(seg.trim()).to_string())
-                .collect::<Vec<_>>()
-                .join(".");
+            current = normalise_table_path(inner);
             continue;
         }
         if current != table {
@@ -3973,8 +4025,9 @@ mod render_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Cargo's defaults are on/on for `dev` and off/off for `release`, and a manifest
-    /// may override either one independently -- including from the workspace root.
+    /// Cargo's defaults are on/on for `dev` and off/off for `release`; a manifest may
+    /// override either one, from the workspace root, per package, or per package
+    /// *version* -- and the package named is the one being verified, never the root's.
     #[test]
     fn profile_settings_follow_cargo_defaults_and_overrides() {
         let root = std::env::temp_dir().join(format!("verif-profiles-{}", std::process::id()));
@@ -3982,11 +4035,6 @@ mod render_tests {
         std::fs::create_dir_all(root.join("ws")).expect("create ws");
         std::fs::create_dir_all(root.join("crate")).expect("create crate");
         let ws = root.join("ws").join("Cargo.toml");
-        std::fs::write(
-            &ws,
-            "[workspace]\nmembers = []\n\n[profile.release]\ndebug-assertions = true\n",
-        )
-        .expect("write workspace manifest");
         let plain = root.join("crate").join("Cargo.toml");
         std::fs::write(&plain, "[package]\nname = \"c\"\n").expect("write manifest");
         let text = std::fs::read_to_string(&plain).expect("read manifest");
@@ -4007,6 +4055,11 @@ mod render_tests {
         );
         // A workspace member's profile table is the *root's*: Cargo ignores the
         // member's own, so verification must too.
+        std::fs::write(
+            &ws,
+            "[workspace]\nmembers = []\n\n[profile.release]\ndebug-assertions = true\n",
+        )
+        .expect("write workspace manifest");
         let inherited =
             "[package]\nname = \"c\"\nworkspace = \"../ws\"\n\n[profile.release]\noverflow-checks.workspace = true\n";
         std::fs::write(&plain, inherited).expect("write manifest");
@@ -4015,66 +4068,138 @@ mod render_tests {
             (false, true),
             "the root's `debug-assertions` applies, the crate's inherited overflow default does not"
         );
-        // A *package* override is applied ahead of the workspace-wide value, and
-        // `"*"` before the package's own entry.
+        // A *package* override is applied ahead of the workspace-wide value, and it is
+        // selected by the *verified* package's name -- a root package's override must
+        // not be applied to every member.
         std::fs::write(
             &ws,
-            "[workspace]\nmembers = []\n\n[profile.dev]\noverflow-checks = false\n\n\
-             [profile.dev.package.\"*\"]\ndebug-assertions = false\n\n\
+            "[package]\nname = \"app\"\n\n[workspace]\nmembers = [\"worker\"]\n\n\
+             [profile.dev]\noverflow-checks = false\n\n\
+             [profile.dev.package.app]\ndebug-assertions = false\n\n\
              [profile.dev.package.worker]\noverflow-checks = true\ndebug-assertions = true\n",
         )
         .expect("write workspace manifest");
         let member = root.join("crate").join("Cargo.toml");
-        let worker = "[package]\nname = \"worker\"\nworkspace = \"../ws\"\n";
+        let worker = "[package]\nname = \"worker\"\nversion = \"1.2.3\"\nworkspace = \"../ws\"\n";
         std::fs::write(&member, worker).expect("write member manifest");
         assert_eq!(
             super::profile_settings(worker, &member, super::Profile::Debug),
             (true, true),
-            "the package override wins over the workspace-wide value"
+            "the member's own override wins, not the root package's"
         );
-        // A package the workspace does not name gets `"*"`'s values and the
-        // workspace-wide ones.
-        let other = "[package]\nname = \"other\"\nworkspace = \"../ws\"\n";
-        std::fs::write(&member, other).expect("write member manifest");
+        // The version-qualified spelling selects too.
+        std::fs::write(
+            &ws,
+            "[workspace]\nmembers = []\n\n[profile.dev]\noverflow-checks = false\n\n\
+             [profile.dev.package.\"worker:1.2.3\"]\noverflow-checks = true\n",
+        )
+        .expect("write workspace manifest");
         assert_eq!(
-            super::profile_settings(other, &member, super::Profile::Debug),
-            (false, false)
+            super::profile_settings(worker, &member, super::Profile::Debug),
+            (true, true),
+            "a version-qualified override applies to the matching version"
+        );
+        // ...and the `"*"` wildcard configures *dependencies*, so it must not reach
+        // the member being verified.
+        std::fs::write(
+            &ws,
+            "[workspace]\nmembers = []\n\n[profile.dev]\noverflow-checks = false\n\n\
+             [profile.dev.package.\"*\"]\ndebug-assertions = false\n",
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(worker, &member, super::Profile::Debug),
+            (false, true),
+            "the dependency wildcard does not apply to a workspace member"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A crate the workspace *excludes* is built standalone, so its own profile table
-    /// is the one Cargo uses -- an ancestor's table must not decide its flags.
+    /// is the one Cargo uses -- an ancestor's table must not decide its flags. And
+    /// membership is read from the `[workspace]` table only: `[package] exclude` is
+    /// about published files, an explicit `members` entry beats `exclude`, and an
+    /// `exclude` entry is a literal path.
     #[test]
     fn an_excluded_crate_uses_its_own_profile() {
         let root = std::env::temp_dir().join(format!("verif-exclude-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("tools").join("oracle")).expect("create crate");
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers = []\nexclude = [\n    \"tools/oracle\",\n]\n\n\
-             [profile.dev]\noverflow-checks = false\n",
-        )
-        .expect("write workspace manifest");
+        std::fs::create_dir_all(root.join("tools").join("b")).expect("create crate b");
         let manifest = root.join("tools").join("oracle").join("Cargo.toml");
         let text = "[package]\nname = \"oracle\"\n";
         std::fs::write(&manifest, text).expect("write crate manifest");
+        let root_manifest = root.join("Cargo.toml");
+        let profile = "\n\n[profile.dev]\noverflow-checks = false\n";
+        let dev = super::Profile::Debug;
+        // Excluded by the workspace table: standalone.
+        std::fs::write(
+            &root_manifest,
+            format!("[workspace]\nmembers = []\nexclude = [\n    \"tools/oracle\",\n]{profile}"),
+        )
+        .expect("write workspace manifest");
         assert_eq!(
-            super::profile_settings(text, &manifest, super::Profile::Debug),
+            super::profile_settings(text, &manifest, dev),
             (true, true),
             "an excluded crate keeps Cargo's dev defaults"
         );
         // A *member* still reads the workspace's table.
         std::fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers = []\nexclude = [\"tools/other\"]\n\n\
-             [profile.dev]\noverflow-checks = false\n",
+            &root_manifest,
+            format!("[workspace]\nmembers = []\nexclude = [\"tools/other\"]{profile}"),
         )
         .expect("write workspace manifest");
         assert_eq!(
-            super::profile_settings(text, &manifest, super::Profile::Debug),
+            super::profile_settings(text, &manifest, dev),
             (false, true),
             "a member reads the workspace table"
+        );
+        // `[package] exclude` is about publishing, not membership.
+        std::fs::write(
+            &root_manifest,
+            format!("[package]\nname = \"app\"\nexclude = [\"tools/oracle\"]\n\n[workspace]\nmembers = []{profile}"),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, dev),
+            (false, true),
+            "a publishing exclusion does not make a member standalone"
+        );
+        // An `exclude` entry is a literal path: `tools/*` excludes nothing.
+        std::fs::write(
+            &root_manifest,
+            format!("[workspace]\nmembers = []\nexclude = [\"tools/*\"]{profile}"),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, dev),
+            (false, true),
+            "exclude entries are literal, so a glob matches nothing"
+        );
+        // An explicit `members` entry wins over `exclude`.
+        std::fs::write(
+            &root_manifest,
+            format!("[workspace]\nmembers = [\"tools/oracle\"]\nexclude = [\"tools/oracle\"]{profile}"),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, dev),
+            (false, true),
+            "an explicit member entry wins over an exclude entry"
+        );
+        // Several entries on one line are all read.
+        let b = root.join("tools").join("b").join("Cargo.toml");
+        let b_text = "[package]\nname = \"b\"\n";
+        std::fs::write(&b, b_text).expect("write crate b manifest");
+        std::fs::write(
+            &root_manifest,
+            format!("[workspace]\nmembers = []\nexclude = [\"tools/oracle\", \"tools/b\"]{profile}"),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(b_text, &b, dev),
+            (true, true),
+            "the second entry of a one-line exclude array is read"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
