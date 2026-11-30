@@ -911,3 +911,48 @@ fn a_tuple_struct_field_keeps_its_enum_tag() {
     assert_eq!(code, 1, "the `B` arm is reachable and must not be ruled out:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The shape N1 recorded as a *false proof*: a helper writes an enum-typed field
+/// through `&mut`, then the caller matches on that field. Whatever the verdict is
+/// now, it must never be `verified` -- the claim below is false of the program (the
+/// match takes the `B` arm and returns 2). This fixture exists to *measure* the
+/// shape: before the source-derived tag seed was withdrawn it was reported
+/// `verified`; with the seed off it is expected to be undecided. Either way, a proof
+/// here is a bug.
+const HELPER_FIELD_WRITE: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+#[derive(Clone, Copy)]
+pub enum Op { A, B }
+pub struct C { pub op: Op }
+fn set_b(c: &mut C) { c.op = Op::B; }
+spec! { requires: true, ensures: ret == 1, }
+pub fn helper_write_then_match_bad(c: &mut C) -> u8 {
+    set_b(c);
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+"#;
+
+#[test]
+fn a_helper_write_to_an_enum_field_is_never_proved() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(HELPER_FIELD_WRITE);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_eq!(
+        code, 1,
+        "the `B` arm is reachable through the helper's write, so no proof:\n{out}"
+    );
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("helper_write_then_match_bad:"))
+        .unwrap_or("");
+    let verdict = line.to_lowercase();
+    assert!(
+        verdict.contains("incomplete") || verdict.contains("failed"),
+        "the verdict must be a reached, non-proof answer, output:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
