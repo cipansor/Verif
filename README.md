@@ -182,7 +182,12 @@ dependencies first** (`cargo build`) or an import they provide is `E0432`. A
 dependency in a custom or workspace target directory, or a renamed one, is what
 `--extern name=path` and `--search-path <dir>` are for (both repeatable, and
 `--extern=name=path` works too); a call into a dependency has no body in the dump, so
-a function that makes one is `incomplete` — never proved.
+a function that makes one is `incomplete` — never proved. The two are deliberately
+different: `--extern` *replaces* the artifact for one dependency (the explicit override,
+and the only way to override), while `--search-path` only adds `-L` directories so a
+dependency's own transitive crates resolve — a newer build of a *direct* dependency
+found there does not displace the one Cargo selected, because verifying a build the
+crate does not use would be a verdict about different code.
 
 Measured against four real crates (the experiment this escape hatch came from):
 `itoa`, `ryu` and `semver` parse clean, and `serde_json`'s root does not — it

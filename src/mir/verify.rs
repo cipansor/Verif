@@ -291,12 +291,16 @@ pub fn crate_options(file: &Path) -> MirOptions {
 /// same reason the probe did.
 #[cfg(feature = "std")]
 pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]) -> MirOptions {
+    let with_extra = |base: MirOptions| MirOptions {
+        search_paths: extra_search_paths.to_vec(),
+        ..base
+    };
     let Some(manifest) = nearest_manifest(file) else {
-        return MirOptions::default();
+        return with_extra(MirOptions::default());
     };
     let crate_root = manifest.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let Ok(text) = std::fs::read_to_string(&manifest) else {
-        return MirOptions::default();
+        return with_extra(MirOptions::default());
     };
     let deps = dependency_packages(&text);
     // The crate's own compilation environment, which Cargo supplies and a bare
@@ -319,7 +323,7 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
         ..MirOptions::default()
     };
     if deps.is_empty() {
-        return base;
+        return with_extra(base);
     }
     // Where a dependency's rlib can land: `<profile>/deps` (a normal build) and every
     // `<profile>/build/<pkg>/<hash>/out` (a build-script output, which some toolchains
@@ -327,7 +331,15 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
     // same set `build_script_roots` walks for a build script.
     // The real target directory: a custom `[build] target-dir`, `CARGO_TARGET_DIR`,
     // or a workspace's shared `target/`, none of which is `<crate_root>/target`.
-    let mut dirs: Vec<PathBuf> = extra_search_paths.to_vec();
+    // Direct-artifact *discovery* is scoped to the crate's own Cargo target
+    // directories. A caller-supplied `--search-path` is for finding a dependency's
+    // *transitive* crates, and letting it into this scan would let a newer build of
+    // the same package from another directory displace the artifact Cargo actually
+    // selected -- verifying code the crate does not build (measured: a newer
+    // `libdep-zzz.rlib` in the supplied directory switched the macro expansion and
+    // turned a `verified` into a `panic`). Overriding a direct artifact is what
+    // `--extern` is for, explicitly.
+    let mut dirs: Vec<PathBuf> = Vec::new();
     for profile in ["debug", "release"] {
         let prof_dir = target_dir.join(profile);
         let dep_dir = prof_dir.join("deps");
@@ -348,7 +360,7 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
         }
     }
     if dirs.is_empty() {
-        return base;
+        return with_extra(base);
     }
     let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
     let mut externs: Vec<(String, PathBuf)> = Vec::new();
@@ -384,9 +396,13 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
     if externs.is_empty() {
         return base;
     }
+    // The probe and the final invocation both need the caller's directories on
+    // `-L`, or a dependency's own transitive crate cannot be loaded.
+    let mut search = dirs.clone();
+    search.extend(extra_search_paths.iter().cloned());
     let opts = MirOptions {
         externs,
-        search_paths: dirs,
+        search_paths: search,
         probed_with: Some(canonical_compiler(&rustc)),
         ..base.clone()
     };
@@ -398,7 +414,7 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
         // unresolved import. The *cfgs* are still correct -- they come from the
         // manifest, not from the artifacts -- so they are kept: a crate with no
         // dependencies at all still needs its feature flags to compile.
-        base
+        with_extra(base)
     }
 }
 
@@ -3498,6 +3514,18 @@ mod render_tests {
             !names.iter().any(|n| n.contains('.') || n.contains('"')),
             "no dots or quotes may survive, got {names:?}"
         );
+    }
+
+        /// A caller-supplied search directory must survive every path out of
+    /// `crate_options_with`, including the ones that find no manifest and probe no
+    /// externs: the CLI adds the directories to the final invocation itself, so a
+    /// library caller that trusted the returned options would silently lose them.
+    #[test]
+    fn crate_options_with_keeps_supplied_search_paths_without_a_manifest() {
+        let loose = std::path::Path::new("/nonexistent/verif-no-manifest/lib.rs");
+        let dir = std::path::PathBuf::from("/tmp/verif-supplied-deps");
+        let opts = super::crate_options_with(loose, std::slice::from_ref(&dir));
+        assert_eq!(opts.search_paths, vec![dir]);
     }
 
     /// A renamed dependency's rlib is named after the *package*, not the manifest key:

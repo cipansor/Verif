@@ -2146,6 +2146,23 @@ build script's output, which no single-file frontend can read).
   *kind*: a `+ 1` twin is refuted as a `postcondition` (`value = 0`), and a weakened
   `requires` as `panic: assertion failed: value < 10_000` (`value = 65536`). Pinned by
   `an_itoa_divmod_identity_is_proved`.
+- **Fixed (third review, reproduced): `--search-path` could replace a direct dependency.**
+  The supplied directories joined the *discovery* scan, which picks the newest matching
+  artifact -- so a newer `libdep-*.rlib` in a directory meant for transitive resolution
+  displaced the crate's own build. Measured with a macro whose expansion differs per
+  build: `verified` became a `panic`, i.e. the verdict was about code the crate does not
+  use. Discovery is scoped to Cargo's target directories again; the extras are only
+  `-L`. Pinned by `a_search_path_does_not_replace_a_direct_dependency`.
+- **Fixed (third review): the extras were dropped from the returned options** on the
+  no-manifest / no-extern paths, so a library caller lost them even though the CLI
+  re-added them. Pinned by
+  `crate_options_with_keeps_supplied_search_paths_without_a_manifest`.
+- **Fixed (third review): two tests could not fail for the reason they claimed.** The
+  override test used interchangeable artifacts (so "kept only the probed one" also
+  compiled); both it and the new test now discriminate through a `quad!` macro with a
+  different expansion per build, so the *loaded* artifact is visible in the verdict. The
+  tests also clear `CARGO_TARGET_DIR`, which `crate_options` honours -- an ambient value
+  sent the probe outside the fixture's own `target/`.
 - **Open, each with its own exit criterion:** `MaybeUninit::uninit` -- `Buffer::new()` verifies
   (an unknown value is the honest model, so this buys coverage only);
   `<[MaybeUninit<u8>]>::as_mut_ptr` -- `Buffer::format` decides for a bounded input, which

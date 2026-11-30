@@ -44,6 +44,11 @@ fn run(args: &[&str], file: &Path) -> (i32, String) {
     if let Ok(rustc) = std::env::var("VERIF_RUSTC") {
         cmd.env("VERIF_RUSTC", rustc);
     }
+    // `crate_options` honours `CARGO_TARGET_DIR`, so an ambient value would send the
+    // probe looking outside the fixture's own `target/` -- and the test would fail
+    // (or, worse, pass against another build) for a reason that has nothing to do
+    // with what it checks.
+    cmd.env_remove("CARGO_TARGET_DIR");
     cmd.arg("--file").arg(file);
     for a in args {
         cmd.arg(a);
@@ -1054,6 +1059,11 @@ pub fn uses_dep(x: u8) -> u8 { dep::quad(x) }
 /// **replace** it. Two candidates for one alias is `E0464` -- the run does not
 /// start at all -- so the user's explicit artifact would be unusable exactly when
 /// they need it (a crate with a normal `[dependencies]` entry).
+///
+/// The two artifacts are *not* interchangeable: each exports a `quad!` macro with a
+/// different expansion, so which one rustc loaded is decided by the verdict, not
+/// merely by the run starting. Keeping only the probed artifact would leave the
+/// crate compiling -- and this test passing -- without exercising a replacement.
 #[test]
 fn a_manual_extern_replaces_the_probed_one() {
     if !have_rustc() {
@@ -1070,19 +1080,84 @@ fn a_manual_extern_replaces_the_probed_one() {
     )
     .expect("write manifest with a dependency");
     let probed = dir.join("target").join("debug").join("deps").join("libdep-probed.rlib");
-    build_rlib(&rustc, "dep", "pub fn quad(x: u8) -> u8 { x * 4 }\n", &probed, None, None);
+    build_rlib(&rustc, "dep", MACRO_FOUR, &probed, None, None);
     let manual = dir.join("alt").join("libdep.rlib");
-    build_rlib(&rustc, "dep", "pub fn quad(x: u8) -> u8 { x * 4 }\n", &manual, None, None);
+    build_rlib(&rustc, "dep", MACRO_FIVE, &manual, None, None);
     let lib = dir.join("src").join("lib.rs");
+    std::fs::write(&lib, MACRO_PROBE).expect("write the probed crate");
     let extern_arg = format!("--extern=dep={}", manual.display());
-    let (code, out) = run(&[&extern_arg, "--function", "pure"], &lib);
+    // The manual artifact's expansion is the one that must be checked.
+    let (code, out) = run(&[&extern_arg, "--function", "wants_five"], &lib);
     assert_eq!(
         code, 0,
-        "an explicit artifact must replace the probed one, not join it (E0464):\n{out}"
+        "the explicit artifact must be the one used (and not join the probed one, E0464):\n{out}"
     );
-    assert!(
-        !out.contains("E0464") && !out.contains("multiple candidates"),
-        "rustc must not be handed two candidates for one alias:\n{out}"
+    // ... and the probed artifact's expansion must *not* be, which a verdict of
+    // "verified" for the other claim would contradict.
+    let (code, out) = run(&[&extern_arg, "--function", "wants_four"], &lib);
+    assert_eq!(
+        code, 1,
+        "the probed artifact must be replaced, not merely tolerated:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each dependency build exports the same macro with a different expansion, so the
+/// *loaded* artifact is observable through a verdict: no dependency function has to be
+/// modelled for the discriminator to work (a macro expands before MIR).
+const MACRO_FOUR: &str = "#[macro_export]\nmacro_rules! quad { ($x:expr) => { $x * 4 } }\n";
+const MACRO_FIVE: &str = "#[macro_export]\nmacro_rules! quad { ($x:expr) => { $x * 5 } }\n";
+
+const MACRO_PROBE: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x <= 50, ensures: ret == x * 4, }
+pub fn wants_four(x: u8) -> u8 { dep::quad!(x) }
+spec! { requires: x <= 50, ensures: ret == x * 5, }
+pub fn wants_five(x: u8) -> u8 { dep::quad!(x) }
+"#;
+
+/// A caller-supplied `--search-path` is for a dependency's *transitive* crates; it
+/// must not displace the artifact Cargo selected for a direct dependency. Measured
+/// before the fix: a newer `libdep-zzz.rlib` in the supplied directory switched the
+/// macro expansion and turned a `verified` into a `panic` -- the tool was checking a
+/// build the crate does not use.
+#[test]
+fn a_search_path_does_not_replace_a_direct_dependency() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(MACRO_PROBE);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    let own = dir.join("target").join("debug").join("deps").join("libdep-own.rlib");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &own, None, None);
+    // A *newer* artifact of the same package, in the directory supplied for
+    // transitive resolution only.
+    let foreign_dir = dir.join("altdeps");
+    let foreign = foreign_dir.join("libdep-zzz.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &foreign, None, None);
+    // Make sure mtime ordering would prefer the foreign one if it were scanned.
+    let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    if let Ok(f) = std::fs::File::options().write(true).open(&foreign) {
+        let _ = f.set_modified(now);
+    }
+    let lib = dir.join("src").join("lib.rs");
+    let path_arg = format!("--search-path={}", foreign_dir.display());
+    let (code, out) = run(&[&path_arg, "--function", "wants_four"], &lib);
+    assert_eq!(
+        code, 0,
+        "the crate's own artifact must still be the one verified:\n{out}"
+    );
+    let (code, out) = run(&[&path_arg, "--function", "wants_five"], &lib);
+    assert_eq!(
+        code, 1,
+        "a supplied search path must not switch a direct dependency's build:\n{out}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
