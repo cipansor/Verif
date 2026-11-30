@@ -518,8 +518,10 @@ pub fn assign_arg_then_match_bad(c: &mut C) -> u8 {
 // A helper that writes the field is **not** in this fixture: `set_b(&mut c);
 // match c.op` with `ensures: ret == 1` is reported `verified` (measured in CI),
 // which is a false proof -- the caller's tag and field both keep the pre-call
-// value. Recorded as the top open item in `SOUNDNESS.md`; a fixture asserting the
-// opposite would fail, and one asserting this would pin a bug as correct.
+// value. Recorded as the top open item (`N1`) in `ROADMAP.md` -- not in
+// `SOUNDNESS.md`, whose every row must name a fixture that fails when the fix is
+// reverted, and no fixture can hold an open bug. A fixture asserting the opposite
+// would fail; one asserting this would pin a bug as correct.
 fn pick(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
 spec! { requires: true, ensures: ret >= 1, }
 pub fn helper_match(c: &C) -> u8 { pick(c) }
@@ -703,5 +705,38 @@ fn a_payload_match_on_a_module_enum_is_read() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
     assert_eq!(code, 0, "the payload read must be modelled, output:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A field typed by the struct's own *type parameter* names whatever the caller
+/// instantiated. Resolving it to a same-named module enum assumed that enum's
+/// discriminants as the tag domain, and the concrete argument here is the *other*
+/// `Op` -- so the model admitted only tag 0 and could certify an arm Rust never
+/// takes.
+const GENERIC_FIELD_ENUM: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B }
+pub mod a {
+    pub enum Op { Only }
+    pub struct C<Op> { pub op: Op }
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn generic_field_bad(c: &a::C<crate::Op>) -> u8 {
+    match c.op { crate::Op::A => 1, crate::Op::B => 2 }
+}
+"#;
+
+#[test]
+fn a_type_parameter_field_does_not_borrow_a_module_enum() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(GENERIC_FIELD_ENUM);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    // `1` = a verdict was reached and it is not a proof. Exit 2 would mean the tool
+    // could not run, which proves nothing.
+    assert_eq!(code, 1, "the `B` arm is reachable and must not be ruled out:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }

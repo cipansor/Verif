@@ -476,6 +476,14 @@ pub struct StructDef {
     /// index, because a struct without `repr(transparent)`/reordering has its
     /// fields in declaration order and rustc prints `.0` for the first one.
     pub fields: Vec<(String, Ty)>,
+    /// The struct's declared type parameters (`C<Op>` -> `["Op"]`).
+    ///
+    /// A field typed by a parameter (`op: Op`) names *whatever the caller
+    /// instantiated*, not the module item that shares the spelling. Seeding it from
+    /// a same-named enum would assume that enum's discriminants as the tag domain,
+    /// which can exclude a real match arm -- a false proof. The parameter is
+    /// recorded so the seed can be refused instead.
+    pub params: Vec<String>,
     /// The module-qualified path this layout was filed under (`a::C`).
     ///
     /// A field's type is stored as the *source* spelled it (`op: Op`), and rustc
@@ -3551,6 +3559,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
             match head {
                 // A tuple struct carries its fields in the head, numbered by
                 // position, so there is no body to cursor over.
+                let params = struct_type_params(line);
                 StructHead::Tuple { name, fields } => {
                     let mut def = StructDef::default();
                     for (fname, fty) in fields {
@@ -3574,7 +3583,10 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     if key != name {
                         struct_paths.insert(name, key.clone());
                     }
-                    specs.structs.insert(key.clone(), StructDef { key, ..Default::default() });
+                    specs.structs.insert(
+                        key.clone(),
+                        StructDef { key, params: params.clone(), ..Default::default() },
+                    );
                 }
                 StructHead::Named { name, closed_inline } => {
                     // A one-line body is complete already; opening a cursor would run
@@ -3601,14 +3613,18 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                             struct_paths.insert(name, key.clone());
                         }
                         def.key = key.clone();
-                    specs.structs.insert(key, def);
+                        def.params = params.clone();
+                        specs.structs.insert(key, def);
                     } else {
                         let key = key_of(&name);
                         *struct_name_counts.entry(name.clone()).or_insert(0) += 1;
                         if key != name {
                             struct_paths.insert(name, key.clone());
                         }
-                        cur_struct = Some((key, StructDef::default()));
+                        cur_struct = Some((
+                            key,
+                            StructDef { params: params.clone(), ..Default::default() },
+                        ));
                     }
                 }
             }
@@ -9575,6 +9591,25 @@ pub(crate) fn struct_lookup<'a>(
     structs.get(no_generics)
 }
 
+/// The type parameters a `struct` head declares: `struct C<Op, T>` -> `["Op", "T"]`.
+///
+/// Only names are kept, and only a balanced `<...>` immediately after the struct's
+/// own name counts, so a lifetime or a bound (`T: Ord`) does not leak into the list.
+fn struct_type_params(line: &str) -> Vec<String> {
+    let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
+    let Some(rest) = t.strip_prefix("struct ") else { return Vec::new() };
+    let Some(open) = rest.find('<') else { return Vec::new() };
+    let Some(close) = rest[open..].find('>') else { return Vec::new() };
+    rest[open + 1..open + close]
+        .split(',')
+        .filter_map(|p| {
+            let head = p.split(':').next()?.trim();
+            let name = head.split_whitespace().last()?;
+            (!name.is_empty() && !name.starts_with('\'')).then(|| name.to_string())
+        })
+        .collect()
+}
+
 fn struct_head(line: &str) -> Option<StructHead> {
     let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
     let rest = t.strip_prefix("struct ")?;
@@ -10330,6 +10365,16 @@ pub fn field_env_named(
             // `match` on it reads. Checked before `bind`, because `bind` returns
             // `None` for a type with no width and the field would stay unseeded.
             if let Ty::Other(fname_ty) = fty {
+                // A field typed by the struct's own *type parameter* (`C<Op> { op:
+                // Op }`) names whatever the caller instantiated. Resolving it to a
+                // same-named enum would assume that enum's discriminants as the tag
+                // domain -- and the concrete argument may be a different enum, whose
+                // other variants the model would then rule out: a false proof. The
+                // seed is refused, which leaves the match undecided.
+                if def.params.iter().any(|p| p == fname_ty) {
+                    env.declare_arg(&arg);
+                    continue;
+                }
                 let def = enum_in_scope(enums, &def.key, fname_ty)
                     .cloned()
                     .or_else(|| std_enum_def(fname_ty));

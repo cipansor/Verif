@@ -1121,6 +1121,12 @@ Also changed: `scripts/test-count.sh` now prints the failing test *names*, not j
 the count -- the round-3 CI failures could not be attributed from the log, which is
 the same "a gate you cannot act on" defect the script exists to prevent.
 
+**A1's pause clock is running.** A1 pauses feature work on a layer that has
+produced a false proof in the last two weeks, and the clock starts when the
+*defect* is found -- not when a fix lands, and not when a ledger row exists. N1 is
+a dated false proof in the MIR frontend (2026-11-26), so that layer is in pause
+until 2026-12-10: the next work on it is closing N1, and only then new coverage.
+
 Still open, found by the round-4 tests: **a `match` on an enum-typed field after a
 write to it is undecided**, for a struct built in the frame *and* for a `&mut C`
 argument with a seeded tag -- both report `incomplete: unmodelled switch
