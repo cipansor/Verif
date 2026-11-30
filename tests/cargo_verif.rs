@@ -1333,3 +1333,113 @@ fn an_unloadable_preferred_artifact_falls_back_to_the_other_profile() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const MACRO_TRIPLE: &str = "#[macro_export]\nmacro_rules! trip { ($x:expr) => { $x * 3 } }\n";
+
+/// Two dependencies, so a failed probe of one can be repaired without losing the
+/// other. `dep` expands to `x * 4` in debug; `fmtx` expands to `x * 3` in release.
+const TWO_DEPS_PROBE: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x <= 50, ensures: ret == x * 4, }
+pub fn wants_four(x: u8) -> u8 { dep::quad!(x) }
+spec! { requires: x <= 50, ensures: ret == x * 3, }
+pub fn wants_three(x: u8) -> u8 { fmtx::trip!(x) }
+spec! { requires: x <= 50, ensures: ret == x * 5, }
+pub fn wants_five(x: u8) -> u8 { dep::quad!(x) }
+"#;
+
+fn two_dep_manifest(dir: &Path) {
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\nfmtx = \"1\"\n",
+    )
+    .expect("write manifest with two dependencies");
+}
+
+/// The retry after a failed probe must keep the preferred profile's *working*
+/// mappings and only substitute the one that cannot be loaded. Measured before the
+/// fix: the retry rebuilt from the other profile alone, so `dep` -- which exists only
+/// in debug -- vanished and the crate did not compile at all.
+#[test]
+fn a_failed_probe_keeps_a_preferred_only_dependency() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(TWO_DEPS_PROBE);
+    two_dep_manifest(&dir);
+    let dbg = dir.join("target").join("debug").join("deps");
+    let rel = dir.join("target").join("release").join("deps");
+    // `dep` is built only in debug; `fmtx`'s debug artifact is corrupt, so the
+    // preferred set cannot load and the release `fmtx` must be substituted.
+    build_rlib(&rustc, "dep", MACRO_FOUR, &dbg.join("libdep-dbg.rlib"), None, None);
+    std::fs::create_dir_all(&dbg).expect("create debug/deps");
+    std::fs::write(dbg.join("libfmtx-bad.rlib"), b"not an rlib").expect("write corrupt artifact");
+    build_rlib(&rustc, "fmtx", MACRO_TRIPLE, &rel.join("libfmtx-rel.rlib"), None, None);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_four"], &lib);
+    assert_eq!(code, 0, "the preferred profile's working mapping must survive:\n{out}");
+    let (code, out) = run(&["--function", "wants_three"], &lib);
+    assert_eq!(code, 0, "the substituted release artifact must be used:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ...and the substitution must not go further than necessary: with both artifacts
+/// loadable after the substitution, the preferred profile's macro must still be the
+/// one that expands. Measured before the fix: the retry took the whole other profile,
+/// so a *newer release* `dep` decided a debug run's verdict.
+#[test]
+fn a_failed_probe_does_not_replace_a_working_preferred_macro() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(TWO_DEPS_PROBE);
+    two_dep_manifest(&dir);
+    let dbg = dir.join("target").join("debug").join("deps");
+    let rel = dir.join("target").join("release").join("deps");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &dbg.join("libdep-dbg.rlib"), None, None);
+    std::fs::create_dir_all(&dbg).expect("create debug/deps");
+    std::fs::write(dbg.join("libfmtx-bad.rlib"), b"not an rlib").expect("write corrupt artifact");
+    build_rlib(&rustc, "fmtx", MACRO_TRIPLE, &rel.join("libfmtx-rel.rlib"), None, None);
+    // A release `dep` that expands differently: it must *not* be preferred.
+    build_rlib(&rustc, "dep", MACRO_FIVE, &rel.join("libdep-rel.rlib"), None, None);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_four"], &lib);
+    assert_eq!(code, 0, "the debug macro must still be the one expanded:\n{out}");
+    let (code, out) = run(&["--function", "wants_five"], &lib);
+    assert_eq!(code, 1, "a release artifact must not replace a working debug one:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cargo's release profile changes what the code *means*: `cfg!(debug_assertions)`
+/// picks a branch. Verifying a release crate with the debug defaults checks a program
+/// Cargo does not build.
+#[test]
+fn the_release_profile_turns_debug_assertions_off() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let src = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: true, ensures: ret == 1, }
+pub fn wants_one() -> u8 { if cfg!(debug_assertions) { 1 } else { 2 } }
+spec! { requires: true, ensures: ret == 2, }
+pub fn wants_two() -> u8 { if cfg!(debug_assertions) { 1 } else { 2 } }
+"#;
+    let dir = scratch_crate(src);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_one"], &lib);
+    assert_eq!(code, 0, "debug is the default, so the debug branch holds:\n{out}");
+    let (code, out) = run(&["--function", "wants_two"], &lib);
+    assert_eq!(code, 1, "and the release branch must not:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "wants_two"], &lib);
+    assert_eq!(code, 0, "--profile release must compile the release configuration:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "wants_one"], &lib);
+    assert_eq!(code, 1, "and the debug branch must no longer hold:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

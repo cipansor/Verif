@@ -2191,6 +2191,25 @@ build script's output, which no single-file frontend can read).
 - **Fixed (fifth review): two unit tests read the ambient `CARGO_TARGET_DIR`.** They now
   pass the target directory explicitly through `crate_options_at`, so an ambient value
   cannot make a fixture check nothing.
+- **Fixed (sixth review, reproduced): the retry threw the preferred profile away.**
+  A failed probe means "at least one artifact cannot be loaded", but the retry rebuilt
+  the whole set from the other profile: a dependency built only in the preferred
+  profile vanished (the crate then did not compile at all), and one built in both was
+  replaced by the other profile's build. The retry is now per dependency — keep the
+  working mappings, substitute the failing one, probe the repaired set as a whole.
+  Pinned by `a_failed_probe_keeps_a_preferred_only_dependency` and
+  `a_failed_probe_does_not_replace_a_working_preferred_macro`.
+- **Fixed (sixth review): the build-script `cfg` record ignored the profile.** A
+  release run could read a newer *debug* record and compile a configuration Cargo
+  never built; and a flag-free record was indistinguishable from a missing one, so it
+  fell through to the other profile's flags. `profile_record` is per profile now, a
+  present record wins even when it emits nothing, and only a missing one falls back.
+  Pinned by `build_script_cfgs_reads_the_preferred_profile`.
+- **Fixed (sixth review): the release profile's compiler settings were not applied.**
+  `cfg!(debug_assertions)` picked the debug branch and `overflow-checks` decided
+  whether arithmetic panics, so `--profile release` verified a program Cargo does not
+  build. Both flags are now passed for `Release`; pinned by
+  `the_release_profile_turns_debug_assertions_off`.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same

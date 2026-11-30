@@ -191,9 +191,15 @@ crate does not use would be a verdict about different code. Among the crate's ow
 builds the *directory* order decides — the selected profile's `deps/`, then that
 profile's build-script `out/` directories, then the other profile — and only within one
 directory does the newest artifact win, so neither profile can shadow the other by
-timestamp. `--profile debug|release` (default `debug`) picks which profile is preferred,
-and an artifact the probe cannot load falls back to the other profile rather than
-dropping the dependency. That is still a filename scan, not Cargo's own answer: asking
+timestamp. `--profile debug|release` (default `debug`) picks which profile is preferred, and
+the profile decides three things, not one: which artifacts are selected, which
+build-script `cfg` record is read (a flag-free record is not a missing one, so a
+release run never inherits a debug build script's flags), and whether Cargo's release
+settings are applied to the compiler — `-C debug-assertions=off -C overflow-checks=off`,
+because both change what the code *means*. A probe that cannot load the preferred
+profile's set is repaired *per dependency*: the working mappings are kept, only the
+unloadable one is substituted from the other profile, and the repaired set is probed
+as a whole. That is still a filename scan, not Cargo's own answer: asking
 `cargo build --message-format=json` for the selected artifact is the authoritative form
 and is tracked in `ROADMAP.md`.
 

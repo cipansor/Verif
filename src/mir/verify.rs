@@ -354,7 +354,15 @@ fn crate_options_at(
         None => target_dir_for(&crate_root),
     };
     let crate_name = lib_crate_name(&text);
-    let mut rustc_args = cfg_args(&text, &target_dir);
+    let mut rustc_args = cfg_args(&text, &target_dir, profile);
+    // Cargo's release profile turns these two off, and both change what the code
+    // *means*: `debug_assertions` picks a `cfg!` branch, and `overflow-checks` decides
+    // whether `a + b` panics or wraps. Reading a release crate with the debug defaults
+    // would verify a program Cargo does not build.
+    if profile == Profile::Release {
+        rustc_args.push("-Cdebug-assertions=off".to_string());
+        rustc_args.push("-Coverflow-checks=off".to_string());
+    }
     if let Some(name) = &crate_name {
         rustc_args.push("--crate-name".to_string());
         rustc_args.push(name.clone());
@@ -415,12 +423,16 @@ fn crate_options_at(
         return with_extra(base);
     }
     // The probe and the final invocation both need the caller's directories on
-    // `-L`, or a dependency's own transitive crate cannot be loaded.
+    // `-L`, or a dependency's own transitive crate cannot be loaded. Both profiles'
+    // directories go on it: `-L` is only a search path, and a dependency's own
+    // transitive crate may live in either.
+    let other: Vec<PathBuf> = other_profile_dirs(&target_dir, profile);
     let mut search = dirs.clone();
+    search.extend(other.iter().cloned());
     search.extend(extra_search_paths.iter().cloned());
     let opts = MirOptions {
         externs: externs.clone(),
-        search_paths: search,
+        search_paths: search.clone(),
         probed_with: Some(canonical_compiler(&rustc)),
         ..base.clone()
     };
@@ -429,30 +441,52 @@ fn crate_options_at(
     }
     // The preferred profile's artifacts may be unusable (built by another compiler,
     // or a partial write), and a dependency whose rlib is in *both* profiles should
-    // still resolve. Try the other profile before giving up: dropping every mapping
-    // on the first failure turns a usable build into "the tool could not run".
-    let other: Vec<PathBuf> = other_profile_dirs(&target_dir, profile);
+    // still resolve. Try the other profile's artifacts before giving up: dropping every
+    // mapping on the first failure turns a usable build into "the tool could not run".
     let retry = select(&other);
-    if !retry.is_empty() {
-        let mut search2 = other.clone();
-        search2.extend(extra_search_paths.iter().cloned());
-        let opts2 = MirOptions {
-            externs: retry,
-            search_paths: search2,
+    // A failed probe says only that *at least one* artifact in the set cannot be
+    // loaded, so the retry must not throw the whole preferred profile away: a
+    // dependency that exists only in the preferred profile would vanish, and one that
+    // exists in both would be replaced by the other profile's (possibly older) build.
+    // The candidates are the preferred set, that set plus whatever only the other
+    // profile has, then one substitution at a time -- and every candidate is probed as
+    // a whole before it is accepted.
+    let mut candidates: Vec<Vec<(String, PathBuf)>> = vec![externs.clone()];
+    let mut merged = externs.clone();
+    for (k, p) in &retry {
+        if !merged.iter().any(|(n, _)| n == k) {
+            merged.push((k.clone(), p.clone()));
+        }
+    }
+    if merged != externs {
+        candidates.push(merged);
+    }
+    for (k, p) in &retry {
+        let mut one = externs.clone();
+        match one.iter_mut().find(|(n, _)| n == k) {
+            Some(slot) => slot.1 = p.clone(),
+            None => one.push((k.clone(), p.clone())),
+        }
+        if !candidates.contains(&one) {
+            candidates.push(one);
+        }
+    }
+    for cand in candidates {
+        let opts = MirOptions {
+            externs: cand,
+            search_paths: search.clone(),
             probed_with: Some(canonical_compiler(&rustc)),
             ..base.clone()
         };
-        if extern_compiles(&rustc, &opts2) {
-            return opts2;
+        if extern_compiles(&rustc, &opts) {
+            return opts;
         }
     }
-    {
-        // Both profiles failed, so the externs are dropped and the caller gets a
-        // compiler error naming the unresolved import. The *cfgs* are still correct --
-        // they come from the manifest, not from the artifacts -- so they are kept: a
-        // crate with no dependencies at all still needs its feature flags to compile.
-        with_extra(base)
-    }
+    // Nothing loads, so the externs are dropped and the caller gets a compiler error
+    // naming the unresolved import. The *cfgs* are still correct -- they come from the
+    // manifest, not from the artifacts -- so they are kept: a crate with no
+    // dependencies at all still needs its feature flags to compile.
+    with_extra(base)
 }
 
 /// The `deps/` and build-script `out/` directories of the profile *not* preferred.
@@ -549,13 +583,13 @@ fn newest_artifact(
 /// `#[cfg(fast_arithmetic = "64")]`, which only the build script emits. Without
 /// them `cargo verif --file` fails on every published crate before reading a
 /// function -- a tool that could not run on the code it is for.
-fn cfg_args(text: &str, target_dir: &Path) -> Vec<String> {
+fn cfg_args(text: &str, target_dir: &Path, profile: Profile) -> Vec<String> {
     let mut out = Vec::new();
     for f in enabled_features(text) {
         out.push("--cfg".to_string());
         out.push(format!("feature=\"{f}\""));
     }
-    for c in build_script_cfgs(text, target_dir) {
+    for c in build_script_cfgs(text, target_dir, profile) {
         out.push("--cfg".to_string());
         out.push(c);
     }
@@ -779,16 +813,36 @@ fn optional_dependencies(text: &str) -> Vec<String> {
 /// the cfgs the real compilation gets. Only the *newest* record is used, because a
 /// host and a target build can each have one and their cfgs can contradict
 /// (`fast_arithmetic="32"` and `"64` would both become true).
-fn build_script_cfgs(text: &str, target_dir: &Path) -> Vec<String> {
+fn build_script_cfgs(text: &str, target_dir: &Path, profile: Profile) -> Vec<String> {
     let Some(pkg) = manifest_value(text, "package", "name") else {
         return Vec::new();
     };
     let pkg = pkg.trim();
+    // The *preferred* profile's record decides, and a record that emits no
+    // `cargo:rustc-cfg` is still a record: falling through to the other profile there
+    // would give a release run a debug build script's flags, and a profile-gated
+    // import could then resolve in a configuration Cargo never built.
+    let other = match profile {
+        Profile::Debug => Profile::Release,
+        Profile::Release => Profile::Debug,
+    };
+    profile_record(pkg, target_dir, profile)
+        .or_else(|| profile_record(pkg, target_dir, other))
+        .unwrap_or_default()
+}
+
+/// One profile's newest build-script record for `pkg`: its `cargo:rustc-cfg` flags,
+/// or `None` when that profile has no record at all (which is what lets a crate built
+/// only in debug still resolve, while a flag-free release record stays flag-free).
+#[cfg(feature = "std")]
+fn profile_record(pkg: &str, target_dir: &Path, profile: Profile) -> Option<Vec<String>> {
+    let dir_name = match profile {
+        Profile::Debug => "debug",
+        Profile::Release => "release",
+    };
     let mut best: Option<(SystemTime, Vec<String>)> = None;
-    for profile in ["debug", "release"] {
-        let Ok(entries) = std::fs::read_dir(target_dir.join(profile).join("build")) else {
-            continue;
-        };
+    {
+        let entries = std::fs::read_dir(target_dir.join(dir_name).join("build")).ok()?;
         for pkg_dir in entries.flatten() {
             let name = pkg_dir.path();
             let Some(dir_name) = name.file_name().and_then(|s| s.to_str()) else {
@@ -807,9 +861,6 @@ fn build_script_cfgs(text: &str, target_dir: &Path) -> Vec<String> {
                         .map(|c| c.trim().to_string())
                         .filter(|c| !c.is_empty())
                         .collect();
-                    if cfgs.is_empty() {
-                        continue;
-                    }
                     let mt = std::fs::metadata(&f)
                         .and_then(|m| m.modified())
                         .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -820,7 +871,7 @@ fn build_script_cfgs(text: &str, target_dir: &Path) -> Vec<String> {
             }
         }
     }
-    best.map(|(_, c)| c).unwrap_or_default()
+    best.map(|(_, c)| c)
 }
 
 /// The crate names in a manifest's `[dependencies]` table. Handles `name = "1"`,
@@ -3727,6 +3778,58 @@ mod render_tests {
         assert_eq!(got.as_deref(), Some(new.as_path()));
         assert!(super::newest_artifact(&dir, "libother-").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A build script's `cfg`s are per profile, so the *preferred* profile's record
+    /// decides. A record that emits no `cargo:rustc-cfg` is still a record -- inheriting
+    /// the other profile's flags there would compile a configuration Cargo never built --
+    /// and only a *missing* record falls back.
+    #[test]
+    fn build_script_cfgs_reads_the_preferred_profile() {
+        let root = std::env::temp_dir().join(format!("verif-cfgs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Cargo's layout is `build/<pkg>-<hash>/<hash>/output`: the package directory
+        // holds one directory per build, and the record lives inside it.
+        let rec = |profile: &str, hash: &str, body: &str| {
+            let d = root
+                .join(profile)
+                .join("build")
+                .join(format!("pkg-{hash}"))
+                .join("run");
+            std::fs::create_dir_all(&d).expect("create build record dir");
+            std::fs::write(d.join("output"), body).expect("write build record");
+            d.join("output")
+        };
+        let text = "[package]\nname = \"pkg\"\nversion = \"0.0.0\"\n";
+        let dbg = rec("debug", "h1", "cargo:rustc-cfg=debug_only\n");
+        let rel = rec("release", "h2", "cargo:rustc-cfg=release_only\n");
+        // The debug record is the newer one, so a profile-blind "newest wins" reads it.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Ok(f) = std::fs::File::options().write(true).open(&dbg) {
+            let _ = f.set_modified(later);
+        }
+        assert_eq!(
+            super::build_script_cfgs(text, &root, super::Profile::Release),
+            vec!["release_only".to_string()]
+        );
+        assert_eq!(
+            super::build_script_cfgs(text, &root, super::Profile::Debug),
+            vec!["debug_only".to_string()]
+        );
+        // A *flag-free* release record must not inherit the debug flags.
+        let _ = std::fs::remove_file(&rel);
+        rec("release", "h3", "cargo:warning=no cfgs here\n");
+        assert!(
+            super::build_script_cfgs(text, &root, super::Profile::Release).is_empty(),
+            "a flag-free record is not a missing record"
+        );
+        // ...and only a missing one falls back.
+        let _ = std::fs::remove_dir_all(root.join("release"));
+        assert_eq!(
+            super::build_script_cfgs(text, &root, super::Profile::Release),
+            vec!["debug_only".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `foo = { package = "bar" }` links `libbar-*.rlib` as `--extern foo=...`. Reading
