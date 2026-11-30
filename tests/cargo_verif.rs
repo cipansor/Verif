@@ -436,8 +436,12 @@ fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
         .lines()
         .find(|l| l.trim_start().starts_with("pick:"))
         .unwrap_or("");
+    // The report spells a refutation `FAILED:` and an undecided run `incomplete`, so
+    // the comparison is case-folded -- a lowercase-only search rejected exactly the
+    // verdict it wanted, the same trap as `MISSING` one round earlier.
+    let verdict = line.to_lowercase();
     assert!(
-        line.contains("incomplete") || line.contains("failed"),
+        verdict.contains("incomplete") || verdict.contains("failed"),
         "the verdict must be a reached, non-proof answer about `pick` itself, output:\n{out}"
     );
     let _ = std::fs::remove_dir_all(&dir);
