@@ -1489,6 +1489,13 @@ spec! { requires: n == 8, ensures: ret == x, }
 pub fn masked_is_identity(x: u8, n: u32) -> u8 { x << n }
 spec! { requires: n == 8, ensures: ret == 0, }
 pub fn masked_is_zero(x: u8, n: u32) -> u8 { x << n }
+// A *symbolic* count: `requires: n == 8` pins the argument to a literal, which takes
+// the constant path. These two leave `n` symbolic and still separate the masked model
+// from the saturating one (which returns 0 for `n == 8` and `n == 11`).
+spec! { requires: (n & 7) == 0, ensures: ret == x, }
+pub fn symbolic_low_bits_zero(x: u8, n: u32) -> u8 { x << n }
+spec! { requires: (n & 7) == 3, ensures: ret == x << 3, }
+pub fn symbolic_low_bits_three(x: u8, n: u32) -> u8 { x << n }
 "#;
     let dir = scratch_crate(src);
     let lib = dir.join("src").join("lib.rs");
@@ -1497,6 +1504,10 @@ pub fn masked_is_zero(x: u8, n: u32) -> u8 { x << n }
     assert_eq!(code, 0, "a masked count leaves the value unchanged:\n{out}");
     let (code, out) = run(&["--profile", "release", "--function", "masked_is_zero"], &lib);
     assert_eq!(code, 1, "the zero-fill model must not be used in release:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "symbolic_low_bits_zero"], &lib);
+    assert_eq!(code, 0, "a symbolic amount is masked too:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "symbolic_low_bits_three"], &lib);
+    assert_eq!(code, 0, "the masked amount is the low bits of the count:\n{out}");
     // In debug the same shift is a checked overflow: a panic, not a value.
     let (code, out) = run(&["--function", "masked_is_identity"], &lib);
     assert_eq!(code, 1, "debug keeps the shift-overflow check:\n{out}");
@@ -1522,7 +1533,10 @@ pub fn boom(x: u8) -> u8 { x + 1 }
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "boom", "--emit-test", "boom"], &lib);
     assert_eq!(code, 0, "emitting a reproduction is a success:\n{out}");
-    assert!(out.contains("cargo test"), "the debug reproduction replays under `cargo test`:\n{out}");
+    assert!(
+        out.contains("cargo test --profile dev"),
+        "the reproduction must name the dev profile, not `cargo test`'s test profile:\n{out}"
+    );
     let (code, out) = run(
         &["--profile", "release", "--function", "boom", "--emit-test", "boom"],
         &lib,

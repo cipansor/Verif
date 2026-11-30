@@ -165,7 +165,9 @@ $ cargo verif --file src/foo.rs       # a specific file
 $ cargo verif --function add          # one function by name
 $ cargo verif --format json           # one machine-readable object for CI
 $ cargo verif --emit-test add         # a `#[test]` that reproduces a panic counterexample
-                                      # (the emitted test names the profile to replay it under)
+                                      # (the emitted test names the profile to replay it under:
+                                      # `cargo test --profile dev`, not bare `cargo test`,
+                                      # whose *test* profile a crate may configure apart)
 $ cargo verif --cache .verif-cache    # reuse decided verdicts across runs (unchanged MIR+contracts)
 $ cargo verif --extern dep=target/debug/deps/libdep-1a2b.rlib \
               --search-path target/debug/deps   # a dependency the manifest probe misses
@@ -197,10 +199,14 @@ the profile decides three things, not one: which artifacts are selected, which
 build-script `cfg` record is read (a flag-free record is not a missing one, so a
 release run never inherits a debug build script's flags), and whether Cargo's release
 settings are applied to the compiler — `-C debug-assertions=off -C overflow-checks=off`,
-because both change what the code *means*. Those two are read from the manifest's
-effective profile — Cargo keeps profiles in the *workspace root*, so a member's own
-`[profile.*]` table is ignored and so is a `[profile.release] overflow-checks = true`
-override, which a run must honour because it decides whether `a + b` panics at all.
+because both change what the code *means*. Those two are read from Cargo's effective profile, in Cargo's own
+precedence: the profile's defaults, then the **workspace root's** `[profile.<name>]`
+table (a member's own table is ignored), then a per-package override
+`[profile.<name>.package.<pkg>]` with the package's own entry ahead of the `"*"`
+wildcard. A crate the workspace `exclude`s is *not* a member — it is built standalone,
+so its own manifest's table is the one used, and taking the ancestor's would verify it
+under settings its build never uses. Overrides matter because they decide whether
+`a + b` panics at all.
 A probe that cannot load the preferred profile's set is repaired *per dependency*: the
 working mappings are kept, only the unloadable one is substituted from the other
 profile, and the repaired set is probed as a whole.

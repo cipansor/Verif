@@ -2236,6 +2236,30 @@ build script's output, which no single-file frontend can read).
   The `Profile` doc, the CLI help and the emitted reproduction now say the profile
   also decides build-script cfgs, compiler settings, and which command replays a
   refutation; pinned by `an_emitted_reproduction_names_its_profile`.
+- **Fixed (eighth review, reproduced): per-package profile overrides were ignored.**
+  `[profile.dev.package.worker] overflow-checks = true` wins over the workspace-wide
+  value for that package, so a crate that keeps its checks was verified as a wrapping
+  build. `profile_settings` now applies Cargo's precedence: defaults, workspace-wide
+  table, then `[profile.<name>.package."*"]` and the package's own entry (the specific
+  entry first). Table headers are read with their quoted segments unquoted, which is
+  what makes the `"*"` spelling matchable at all. Pinned by
+  `profile_settings_follow_cargo_defaults_and_overrides`.
+- **Fixed (eighth review): an *excluded* crate inherited its parent workspace's
+  profile.** `workspace_root` answers ancestry; Cargo's answer is membership. A crate
+  listed in the root's `exclude` is built standalone, so its own table applies.
+  `profile_source` consults the `exclude` list (multi-line arrays and `dir/*` globs).
+  Pinned by `an_excluded_crate_uses_its_own_profile`.
+- **Fixed (eighth review, docs): the debug replay named the wrong profile.**
+  `cargo test` runs the *test* profile, which a crate may configure apart from `dev`
+  (`[profile.test] overflow-checks = false` makes a reproduction pass with the bug
+  present). The emitted command is `cargo test --profile dev`; pinned by
+  `an_emitted_reproduction_names_its_profile`.
+- **Fixed (eighth review, test gap): the shift regression only exercised a pinned
+  count.** `requires: n == 8` seeds the argument with a literal, so the *constant*
+  path decided it and the symbolic mask could regress unnoticed. Two symbolic cases
+  (`(n & 7) == 0 => ret == x` and `(n & 7) == 3 => ret == x << 3`) pin the barrel
+  shifter's mask; checked by reverting only the symbolic mask, which turns the test
+  red.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same

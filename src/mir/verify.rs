@@ -1454,27 +1454,45 @@ fn workspace_root(manifest: &Path, text: &str) -> Option<PathBuf> {
 
 /// Cargo's effective `(overflow-checks, debug-assertions)` for a profile.
 ///
-/// Defaults are Cargo's own -- on/on for `dev`, off/off for `release` -- and a
-/// manifest may override either, in the crate's `[profile.<name>]` or in the
-/// workspace root's (via `overflow-checks.workspace = true`). An unreadable value is
-/// the *profile's default*, never a guess: the two are independent, so a crate that
-/// sets only one still gets the other's default.
+/// The precedence is Cargo's own, and every step is a way to verify a program that
+/// does not exist if it is skipped:
+///
+/// 1. the profile's defaults -- on/on for `dev`, off/off for `release`;
+/// 2. the workspace-wide `[profile.<name>]` table, read from the *workspace root*
+///    (Cargo ignores a member's own profile table);
+/// 3. a per-package override, `[profile.<name>.package.<pkg>]`, which Cargo applies
+///    ahead of the workspace-wide value for that package, with the package's own
+///    entry ahead of the `"*"` wildcard.
+///
+/// An unreadable value falls back to the step below it, never to a guess, and the two
+/// keys are independent.
 #[cfg(feature = "std")]
 fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, bool) {
     let (table, defaults) = match profile {
         Profile::Debug => ("profile.dev", (true, true)),
         Profile::Release => ("profile.release", (false, false)),
     };
-    // Cargo keeps profiles in the *workspace root*: a member's own `[profile.*]`
-    // table is ignored (with a warning), so reading the member's would verify under
-    // settings the build does not use. A standalone crate is its own root.
     let (_root, root_text) = profile_source(manifest, text);
+    let pkg = manifest_value(&root_text, "package", "name")
+        .or_else(|| manifest_value(text, "package", "name"))
+        .map(|n| n.trim().to_string());
+    let bool_of = |v: Option<String>| match v?.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    };
     let read = |key: &str| -> Option<bool> {
-        match manifest_value(&root_text, table, key)?.as_str() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
+        // A package override wins over the workspace-wide value, and the package's
+        // own entry wins over the `"*"` wildcard.
+        if let Some(pkg) = &pkg {
+            for owner in [pkg.as_str(), "*"] {
+                let t = format!("{table}.package.{owner}");
+                if let Some(v) = bool_of(manifest_value(&root_text, &t, key)) {
+                    return Some(v);
+                }
+            }
         }
+        bool_of(manifest_value(&root_text, table, key))
     };
     (
         read("overflow-checks").unwrap_or(defaults.0),
@@ -1483,18 +1501,98 @@ fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, boo
 }
 
 /// The manifest whose `[profile.*]` tables Cargo uses for `manifest`: the workspace
-/// root when there is one, else the crate's own.
+/// root when the crate is a *member* of one, else the crate's own.
+///
+/// Membership matters, not ancestry. A crate inside a workspace directory that the
+/// workspace `exclude`s is built standalone by Cargo, with its own profile -- so
+/// taking the ancestor's table would verify it under settings its build never uses
+/// (measured: a parent's `overflow-checks = false` hid a panic the excluded crate
+/// keeps).
 #[cfg(feature = "std")]
 fn profile_source(manifest: &Path, text: &str) -> (PathBuf, String) {
     let is_root = text.lines().any(|l| l.trim().starts_with("[workspace"));
     if !is_root {
         if let Some(root) = workspace_root(manifest, text) {
-            if let Ok(t) = std::fs::read_to_string(&root) {
-                return (root, t);
+            let root_text = std::fs::read_to_string(&root).ok();
+            let excluded = match (&root_text, manifest.parent(), root.parent()) {
+                (Some(rt), Some(dir), Some(root_dir)) => workspace_excludes(rt, root_dir, dir),
+                _ => false,
+            };
+            if let Some(rt) = root_text {
+                if !excluded {
+                    return (root, rt);
+                }
             }
         }
     }
     (manifest.to_path_buf(), text.to_string())
+}
+
+/// Whether the workspace in `root_text` lists `crate_dir` under `exclude`.
+///
+/// The list may span lines (`exclude = [\n "a",\n "b",\n]`) and an entry may be a
+/// `dir/*` glob. An unreadable list is "not excluded": a false positive would verify
+/// a member under its own (ignored) profile table, which is the wrong direction.
+#[cfg(feature = "std")]
+fn workspace_excludes(root_text: &str, root_dir: &Path, crate_dir: &Path) -> bool {
+    let Ok(rel) = crate_dir.strip_prefix(root_dir) else {
+        return false;
+    };
+    let rel: String = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut in_exclude = false;
+    for raw in root_text.lines() {
+        let line = strip_toml_comment(raw).trim();
+        if !in_exclude {
+            let Some(rest) = line.strip_prefix("exclude") else {
+                continue;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            in_exclude = true;
+            if let Some(entry) = exclude_entry(rest) {
+                if exclude_matches(&entry, &rel) {
+                    return true;
+                }
+            }
+            if rest.contains(']') {
+                in_exclude = false;
+            }
+            continue;
+        }
+        if let Some(entry) = exclude_entry(line) {
+            if exclude_matches(&entry, &rel) {
+                return true;
+            }
+        }
+        if line.contains(']') {
+            in_exclude = false;
+        }
+    }
+    false
+}
+
+/// The first quoted string on an `exclude` line, if any.
+#[cfg(feature = "std")]
+fn exclude_entry(line: &str) -> Option<String> {
+    let start = line.find('"')? + 1;
+    let end = start + line[start..].find('"')?;
+    Some(line[start..end].to_string())
+}
+
+/// `entry` is an `exclude` list item; `rel` is the crate's directory relative to the
+/// workspace root, `/`-separated.
+#[cfg(feature = "std")]
+fn exclude_matches(entry: &str, rel: &str) -> bool {
+    let entry = entry.trim_end_matches('/');
+    if let Some(prefix) = entry.strip_suffix("/*") {
+        return rel.starts_with(prefix) && rel[prefix.len()..].starts_with('/');
+    }
+    entry == rel
 }
 
 /// The value of a scalar key in a table of a TOML-ish manifest.
@@ -1512,7 +1610,15 @@ fn manifest_value(text: &str, table: &str, key: &str) -> Option<String> {
             continue;
         }
         if let Some(inner) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            current = inner.trim().to_string();
+            // A header segment may be quoted (`[profile.dev.package."*"]`), and the
+            // wildcard override is spelled that way in every real manifest -- reading
+            // the quotes as part of the name made the table unmatchable.
+            current = inner
+                .trim()
+                .split('.')
+                .map(|seg| unquote_toml_key(seg.trim()).to_string())
+                .collect::<Vec<_>>()
+                .join(".");
             continue;
         }
         if current != table {
@@ -3053,7 +3159,10 @@ pub fn emit_test_source(
     // then pass while the bug is present, which is the one outcome a reproduction
     // must not have.
     let (label, cmd) = match profile {
-        Profile::Debug => ("debug", "cargo test"),
+        // `cargo test` runs the *test* profile, which a crate may configure apart from
+        // `dev` (`[profile.test] overflow-checks = false` would make the reproduction
+        // pass with the bug present), so the command names the profile explicitly.
+        Profile::Debug => ("dev", "cargo test --profile dev"),
         Profile::Release => ("release", "cargo test --release"),
     };
     Ok(format!(
@@ -3905,6 +4014,67 @@ mod render_tests {
             super::profile_settings(inherited, &plain, super::Profile::Release),
             (false, true),
             "the root's `debug-assertions` applies, the crate's inherited overflow default does not"
+        );
+        // A *package* override is applied ahead of the workspace-wide value, and
+        // `"*"` before the package's own entry.
+        std::fs::write(
+            &ws,
+            "[workspace]\nmembers = []\n\n[profile.dev]\noverflow-checks = false\n\n\
+             [profile.dev.package.\"*\"]\ndebug-assertions = false\n\n\
+             [profile.dev.package.worker]\noverflow-checks = true\ndebug-assertions = true\n",
+        )
+        .expect("write workspace manifest");
+        let member = root.join("crate").join("Cargo.toml");
+        let worker = "[package]\nname = \"worker\"\nworkspace = \"../ws\"\n";
+        std::fs::write(&member, worker).expect("write member manifest");
+        assert_eq!(
+            super::profile_settings(worker, &member, super::Profile::Debug),
+            (true, true),
+            "the package override wins over the workspace-wide value"
+        );
+        // A package the workspace does not name gets `"*"`'s values and the
+        // workspace-wide ones.
+        let other = "[package]\nname = \"other\"\nworkspace = \"../ws\"\n";
+        std::fs::write(&member, other).expect("write member manifest");
+        assert_eq!(
+            super::profile_settings(other, &member, super::Profile::Debug),
+            (false, false)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A crate the workspace *excludes* is built standalone, so its own profile table
+    /// is the one Cargo uses -- an ancestor's table must not decide its flags.
+    #[test]
+    fn an_excluded_crate_uses_its_own_profile() {
+        let root = std::env::temp_dir().join(format!("verif-exclude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("tools").join("oracle")).expect("create crate");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = []\nexclude = [\n    \"tools/oracle\",\n]\n\n\
+             [profile.dev]\noverflow-checks = false\n",
+        )
+        .expect("write workspace manifest");
+        let manifest = root.join("tools").join("oracle").join("Cargo.toml");
+        let text = "[package]\nname = \"oracle\"\n";
+        std::fs::write(&manifest, text).expect("write crate manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, super::Profile::Debug),
+            (true, true),
+            "an excluded crate keeps Cargo's dev defaults"
+        );
+        // A *member* still reads the workspace's table.
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = []\nexclude = [\"tools/other\"]\n\n\
+             [profile.dev]\noverflow-checks = false\n",
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, super::Profile::Debug),
+            (false, true),
+            "a member reads the workspace table"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
