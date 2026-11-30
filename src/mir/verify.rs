@@ -80,13 +80,15 @@ impl std::fmt::Display for Edition {
 }
 
 impl Default for MirOptions {
-    /// Every field is empty except the exploration budget, which defaults to the
-    /// guard ([`exec::DEFAULT_TIME_BUDGET`], or `VERIF_TIME_BUDGET_MS`). A derived
-    /// `Default` would leave it `None` -- no guard at all -- which is the one
-    /// default that lets a run hang.
+    /// Every field is empty, **including the exploration budget**: a wall-clock
+    /// bound makes a *verdict* depend on the machine, so the library is
+    /// deterministic by default and the whole-crate tools (`cargo verif`,
+    /// `mir_coverage`) opt in with [`tool_time_budget`]. A caller who
+    /// wants the guard asks for it; a caller who wants a reproducible number gets
+    /// one without asking.
     fn default() -> Self {
         Self {
-            time_budget: exec::time_budget_from_env(),
+            time_budget: None,
             edition: None,
             externs: Vec::new(),
             search_paths: Vec::new(),
@@ -104,9 +106,11 @@ pub struct MirOptions {
     /// How long one function may be explored before the run reports
     /// `Incomplete` rather than waiting it out.
     ///
-    /// `None` disables the budget. [`MirOptions::default`] takes it from
-    /// `VERIF_TIME_BUDGET_MS` (`0` = none), falling back to
-    /// [`exec::DEFAULT_TIME_BUDGET`]. It only ever *loses* a proof.
+    /// `None` (the default) means no budget: a *wall-clock* bound makes a verdict
+    /// depend on the machine, so the library does not impose one. The whole-crate
+    /// tools enable it with [`tool_time_budget`], which reads
+    /// `VERIF_TIME_BUDGET_MS` (`0` = none) and falls back to
+    /// [`DEFAULT_TIME_BUDGET`]. It only ever *loses* a proof.
     pub time_budget: Option<std::time::Duration>,
     /// The Rust edition to compile under.
     ///
@@ -2042,13 +2046,15 @@ impl std::fmt::Display for FnOutcome {
 
 /// Verify one function from a parsed program plus its source contracts.
 pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome {
-    verify_function_budgeted(prog, f, specs, exec::time_budget_from_env())
+    // No wall-clock budget: a verdict must not depend on how fast the machine is.
+    // The whole-crate tools pass one through `MirOptions::time_budget`.
+    verify_function_budgeted(prog, f, specs, None)
 }
 
 /// [`verify_function`] with an explicit exploration budget (`None` = none).
 ///
 /// The budget only ever turns a would-be verdict into `Incomplete`; it cannot
-/// produce one. See [`exec::DEFAULT_TIME_BUDGET`].
+/// produce one. See [`DEFAULT_TIME_BUDGET`].
 pub fn verify_function_budgeted(
     prog: &MirProgram,
     f: &MirFn,
@@ -3186,6 +3192,33 @@ pub fn verify_mir_text(
     specs: &Specs,
     only: &[String],
 ) -> Result<FileReport, String> {
+    // No wall-clock budget: a verdict must not depend on the machine. The
+    // whole-crate tools call [`verify_mir_text_budgeted`] with one.
+    verify_mir_text_budgeted(mir, specs, only, None)
+}
+
+/// The per-function exploration budget the whole-crate tools use, read from
+/// `VERIF_TIME_BUDGET_MS` (`0` = none) with [`DEFAULT_TIME_BUDGET`] as the
+/// fallback. Re-exported here because `exec` is a private module and the tools
+/// (`mir_coverage`, `cargo verif`) live outside it.
+pub fn tool_time_budget() -> Option<std::time::Duration> {
+    exec::time_budget_from_env()
+}
+
+/// The default the whole-crate tools fall back to when `VERIF_TIME_BUDGET_MS` is
+/// unset; see [`tool_time_budget`].
+pub use exec::DEFAULT_TIME_BUDGET;
+
+/// [`verify_mir_text`] with an explicit exploration budget (`None` = none).
+///
+/// `mir_coverage` uses this with [`tool_time_budget`] so a whole-crate
+/// run terminates; the library default stays deterministic.
+pub fn verify_mir_text_budgeted(
+    mir: &str,
+    specs: &Specs,
+    only: &[String],
+    time_budget: Option<std::time::Duration>,
+) -> Result<FileReport, String> {
     let mut prog =
         parse::parse_program_scoped(mir, &enum_layouts(specs), &specs.crate_consts, &specs.const_generics, &specs.impl_owners, &specs.impl_traits, &specs.impl_trait_args, &specs.declared_traits);
     // `impl_owners`/`impl_traits` are keyed by the *snapshot* line (the crate's
@@ -3211,7 +3244,8 @@ pub fn verify_mir_text(
             continue;
         }
         seen.push(ptr);
-        let outcome = smt::with_fresh(|| verify_function(&prog, f, specs));
+        let outcome =
+            smt::with_fresh(|| verify_function_budgeted(&prog, f, specs, time_budget));
         report.outcomes.push((key, outcome));
     }
     Ok(report)

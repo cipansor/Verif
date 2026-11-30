@@ -1018,9 +1018,13 @@ Remaining, in priority order:
   - Fix: `exec::DEFAULT_TIME_BUDGET` (10 s) is checked once per explored path in
     `verify_fn`; tripping it pushes an `unknown_paths` entry, which renders as
     `Incomplete` with the budget, the path count and `VERIF_TIME_BUDGET_MS` in the
-    message. `MirOptions::time_budget` overrides it (`None` = no budget), and the
-    default comes from `time_budget_from_env()` so the CLI, the examples and the
-    tests agree. Sound by construction: the guard only *adds* a refusal.
+    message. It is **opt-in per tool**: `cargo verif` and `mir_coverage` call
+    `verify::tool_time_budget()`, while `MirOptions::default()` leaves the budget off
+    -- a wall-clock bound makes a *verdict* machine-dependent, and the first CI run
+    with it on by default proved that (`actuator.rs` 18 -> 17 on a slower runner, and
+    the MIR demo's counts moved). `scripts/scoreboard.py` therefore passes
+    `VERIF_TIME_BUDGET_MS=0`: the coverage number is a measurement and has to
+    reproduce. Sound by construction: the guard only *adds* a refusal.
   - Measured (`mir_coverage`, this container, cargo 1.100.1): `semver 1.0.23`
     **245 s -> 16 s** with the *same* five of 93 decided; `ryu 1.0.18` **never
     finished (>500 s) -> 3 of 42 in 2m02s**; `itoa 1.0.11` unchanged (fast).

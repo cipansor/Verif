@@ -97,7 +97,12 @@ fn main() {
         // -- the attribution path for a slow shape.
         Some(want) => {
             let started = Instant::now();
-            match verify::verify_mir_text(&mir, &specs, std::slice::from_ref(want)) {
+            match verify::verify_mir_text_budgeted(
+                    &mir,
+                    &specs,
+                    std::slice::from_ref(want),
+                    verify::tool_time_budget(),
+                ) {
                 Ok(report) => {
                     let elapsed = started.elapsed();
                     total = report.outcomes.len() + report.missing.len();
@@ -121,7 +126,12 @@ fn main() {
         // so an inherited-only corpus cannot print `decided N of 0`.
         None => {
             let started = Instant::now();
-            match verify::verify_mir_text(&mir, &specs, &[]) {
+            match verify::verify_mir_text_budgeted(
+                    &mir,
+                    &specs,
+                    &[],
+                    verify::tool_time_budget(),
+                ) {
                 Ok(report) => {
                     // Read the clock before printing so `elapsed` is engine-only, not the
                     // cost of formatting every row.

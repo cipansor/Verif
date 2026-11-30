@@ -42,9 +42,13 @@ def run(corpus: str) -> tuple[int, int]:
         except (OSError, subprocess.CalledProcessError):
             pass
     out = subprocess.run(
+        # `VERIF_TIME_BUDGET_MS=0`: the coverage number is a *measurement*, so it
+        # must not depend on how fast the runner is. `mir_coverage` defaults to the
+        # guard (10 s per function) so a whole-crate run terminates; the corpora are
+        # fast, and the floor has to be reproducible across machines.
         ["cargo", "run", "-q", "--features", "std", "--example", "mir_coverage", "--", corpus],
         cwd=ROOT,
-        env=env,
+        env={**env, "VERIF_TIME_BUDGET_MS": "0"},
         capture_output=True,
         text=True,
     )

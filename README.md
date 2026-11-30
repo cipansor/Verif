@@ -478,8 +478,16 @@ the *path* budget (`DEFAULT_PATH_BUDGET`) does not bound a run: each path's diag
 larger than the last, so 64 paths can still cost minutes. `exec::DEFAULT_TIME_BUDGET`
 (10 s per function) is checked once per explored path; tripping it is reported as
 `Incomplete`, naming the budget, the paths explored and `VERIF_TIME_BUDGET_MS` -- the
-variable that raises it, with `0` meaning no budget at all. `MirOptions::time_budget`
-overrides it programmatically. The guard only ever *loses* a proof.
+variable that raises it, with `0` meaning no budget at all.
+
+The guard lives in the *tools*, not the library: `cargo verif` and `mir_coverage` opt in
+with `verify::tool_time_budget()`, while `MirOptions::default()` leaves it off, because a
+wall-clock bound would make a *verdict* depend on how fast the machine is. That
+distinction is not cosmetic -- CI caught it. With the budget on by default, the coverage
+floor and the MIR demo both changed their counts on a slower runner (`actuator.rs` 18 ->
+17), which is exactly the nondeterminism the repository refuses elsewhere. The scoreboard
+therefore runs `mir_coverage` with `VERIF_TIME_BUDGET_MS=0`: the number it prints is a
+measurement, and a measurement has to reproduce. The guard only ever *loses* a proof.
 
 Measured on published crates from crates.io with `mir_coverage` (this repository's
 container, cargo 1.100.1), with `/// ensures: true` on every function so the number
