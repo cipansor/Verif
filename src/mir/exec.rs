@@ -68,6 +68,45 @@ pub const DEFAULT_INLINE_DEPTH: u32 = 4;
 /// no invariant to prove them with.
 pub const DEFAULT_PATH_BUDGET: usize = 64;
 
+/// How long one function may be *explored* before the run gives up and reports
+/// `Incomplete`.
+///
+/// The path budget bounds the number of paths, but not the *cost* of a path: a
+/// path that builds a wide term is bounded by the engine's own budgets (each of
+/// which returns `Unknown` rather than hanging), so the total is bounded only by
+/// paths x per-path cost. Measured on published crates, that product is not
+/// small enough: `semver 1.0.23` took 245 s for 93 functions and `ryu 1.0.18`
+/// had not finished after 500 s, and a run that never returns reports *nothing*
+/// -- the worst outcome a verifier has, worse than any verdict.
+///
+/// The budget only ever *loses* proofs: tripping it pushes an `unknown_paths`
+/// entry, which the report renders as `Incomplete`. It cannot turn a refutation
+/// into a proof or the reverse. `VERIF_TIME_BUDGET_MS` overrides it, and `0`
+/// means "no budget".
+/// Ten seconds, not thirty: measured on `ryu 1.0.18`, 42 functions finish in
+/// 3m36s at 30 s each and produce the *same* three verdicts at 10 s each -- the
+/// extra twenty seconds bought no proof, only latency. `semver 1.0.23` likewise
+/// decides the same five of 93 at either bound, in 31 s instead of 245 s.
+pub const DEFAULT_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The per-function exploration budget from the environment, if one applies.
+///
+/// `VERIF_TIME_BUDGET_MS` is read here rather than at the call site so the CLI,
+/// the examples and the tests all honour one rule: unset means
+/// [`DEFAULT_TIME_BUDGET`], `0` means no budget, and any other value is
+/// milliseconds.
+pub fn time_budget_from_env() -> Option<std::time::Duration> {
+    match std::env::var("VERIF_TIME_BUDGET_MS") {
+        Ok(v) => match v.trim().parse::<u64>() {
+            Ok(0) => None,
+            Ok(ms) => Some(std::time::Duration::from_millis(ms)),
+            // A malformed value must not silently disable the guard.
+            Err(_) => Some(DEFAULT_TIME_BUDGET),
+        },
+        Err(_) => Some(DEFAULT_TIME_BUDGET),
+    }
+}
+
 /// The largest path budget a declared `unwind:` may buy.
 ///
 /// The budget grows with the declared bound (see [`path_budget`]) because a
@@ -3103,6 +3142,7 @@ pub fn verify_fn<F>(
     callees: &CalleeEnv<'_>,
     seeds: &Seeds,
     rec: Option<Recursion>,
+    time_budget: Option<std::time::Duration>,
 ) -> MirReport
 where
     F: Fn(Option<Var>, &[(u32, Var)], &[(u64, Var)], &[(u32, Var)], &[u32]) -> Result<Pred, String>,
@@ -3430,7 +3470,21 @@ where
     // The path budget grows with a *declared* bound: a caller who asks for more
     // iterations is asking for more paths. See [`path_budget`].
     let budget = path_budget(loops.unwind);
+    // The *time* budget, checked per path: each `run_state` is itself bounded by
+    // the engine's step budgets, so the total is bounded by the budget plus one
+    // path. See [`DEFAULT_TIME_BUDGET`].
+    let deadline = time_budget.map(|b| std::time::Instant::now() + b);
     while let Some(st) = work.pop() {
+        if let Some(d) = deadline {
+            if std::time::Instant::now() >= d {
+                let ms = time_budget.map(|b| b.as_millis()).unwrap_or(0);
+                report.unknown_paths.push(format!(
+                    "time budget of {ms} ms exhausted after {explored} paths; \
+                     the remainder was not explored (raise VERIF_TIME_BUDGET_MS, or 0 for none)"
+                ));
+                break;
+            }
+        }
         // Bound the *number of paths*, not just each loop. A branch inside an
         // unwound loop multiplies paths without any single loop exceeding
         // `DEFAULT_UNWIND`, so this is the guard that makes the search

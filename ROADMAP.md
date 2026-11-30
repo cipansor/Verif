@@ -970,7 +970,7 @@ is a different one.
 |---|---|---|---|---|---|---|
 | `itoa` 1.0.11 | **0 of 11** | 4 (`MaybeUninit::<u8>::uninit` ×3, `<I as Sealed>::write`) | 0 | 0 | 5 (trait declarations, one ambiguous `Sealed::write`) | 2 |
 | `semver` 1.0.23 | **5 of 93** (248 s) | 54 | 10 | 8 | 10 (trait declarations, `strip_prefix`) | 0 |
-| `ryu` 1.0.18 | not measurable | -- | -- | -- | -- | -- |
+| `ryu` 1.0.18 | **3 of 42** (2m02s, with the D2 budget) | 30 | 5 | 3 | 0 | 0 |
 | `serde_json` 1.0.128 | not measurable standalone | -- | -- | -- | -- | -- |
 
 `itoa` and `semver` are `no_std`-friendly and have no dependency of their own, so a
@@ -1010,17 +1010,31 @@ Remaining, in priority order:
   - Exit: `itoa`'s `new`/`clone`/`default` decide; `semver` gains the `as_bytes`
     family; a tripwire per modelled method.
 
-- **D2. A whole-crate run has no per-function time budget.** · P1 · **open**
+- **D2. A whole-crate run has no per-function time budget.** · P1 · **done**
   - Gap: the engine bounds *size* (`CAP`, `MAX_APPLY_STEPS`, `MAX_WALK_DEPTH`) and
     not time, which is deliberate -- a bound on one resource is not a bound on the
     others -- but a scoreboard over a real crate needs a per-function wall-clock
-    cap that reports `Incomplete` rather than stalling the whole run. This is the
-    same budget C7's latency half asks for (a `u32` guard that answers after ~4 s
-    instead of being capped by the diagram), so the two are one item: implement it
-    once, in the frontend's per-function loop.
-  - Exit: `mir_coverage` over `ryu` finishes, naming the functions it capped; a
-    `u32` multiply-overflow guard reports `incomplete` promptly rather than after
-    the diagram budget runs out.
+    cap that reports `Incomplete` rather than stalling the whole run.
+  - Fix: `exec::DEFAULT_TIME_BUDGET` (10 s) is checked once per explored path in
+    `verify_fn`; tripping it pushes an `unknown_paths` entry, which renders as
+    `Incomplete` with the budget, the path count and `VERIF_TIME_BUDGET_MS` in the
+    message. `MirOptions::time_budget` overrides it (`None` = no budget), and the
+    default comes from `time_budget_from_env()` so the CLI, the examples and the
+    tests agree. Sound by construction: the guard only *adds* a refusal.
+  - Measured (`mir_coverage`, this container, cargo 1.100.1): `semver 1.0.23`
+    **245 s -> 16 s** with the *same* five of 93 decided; `ryu 1.0.18` **never
+    finished (>500 s) -> 3 of 42 in 2m02s**; `itoa 1.0.11` unchanged (fast).
+    Thirty seconds produced the identical verdicts on both crates, so the extra
+    twenty seconds bought only latency, which is why the default is ten.
+  - Pinned by `tests/mir.rs::a_slow_function_reports_the_time_budget_instead_of_running_on`,
+    which asserts *both* directions: a 1 ms budget refuses (naming the budget and
+    the variable), and the same function with no budget still verifies. Teeth
+    checked by making `verify_fn` ignore the budget: the test then reports
+    `Verified` and fails.
+  - What it does *not* do: it cannot interrupt a single expensive path (one
+    `run_state` is bounded by the engine's own step budgets, so the worst case is
+    the budget plus one path). The latency half of C7 -- a `u32` guard that answers
+    after ~4 s -- is unchanged.
 
 
 ### Review rounds on the enum-field work: thirteen findings, all closed

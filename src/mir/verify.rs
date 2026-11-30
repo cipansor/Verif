@@ -79,9 +79,35 @@ impl std::fmt::Display for Edition {
     }
 }
 
+impl Default for MirOptions {
+    /// Every field is empty except the exploration budget, which defaults to the
+    /// guard ([`exec::DEFAULT_TIME_BUDGET`], or `VERIF_TIME_BUDGET_MS`). A derived
+    /// `Default` would leave it `None` -- no guard at all -- which is the one
+    /// default that lets a run hang.
+    fn default() -> Self {
+        Self {
+            time_budget: exec::time_budget_from_env(),
+            edition: None,
+            externs: Vec::new(),
+            search_paths: Vec::new(),
+            probed_with: None,
+            rustc_args: Vec::new(),
+            rustc_env: Vec::new(),
+            cache: None,
+        }
+    }
+}
+
 /// Options that shape a frontend run.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MirOptions {
+    /// How long one function may be explored before the run reports
+    /// `Incomplete` rather than waiting it out.
+    ///
+    /// `None` disables the budget. [`MirOptions::default`] takes it from
+    /// `VERIF_TIME_BUDGET_MS` (`0` = none), falling back to
+    /// [`exec::DEFAULT_TIME_BUDGET`]. It only ever *loses* a proof.
+    pub time_budget: Option<std::time::Duration>,
     /// The Rust edition to compile under.
     ///
     /// `None` resolves it: from the nearest `Cargo.toml`'s `package.edition`
@@ -2016,6 +2042,19 @@ impl std::fmt::Display for FnOutcome {
 
 /// Verify one function from a parsed program plus its source contracts.
 pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome {
+    verify_function_budgeted(prog, f, specs, exec::time_budget_from_env())
+}
+
+/// [`verify_function`] with an explicit exploration budget (`None` = none).
+///
+/// The budget only ever turns a would-be verdict into `Incomplete`; it cannot
+/// produce one. See [`exec::DEFAULT_TIME_BUDGET`].
+pub fn verify_function_budgeted(
+    prog: &MirProgram,
+    f: &MirFn,
+    specs: &Specs,
+    time_budget: Option<std::time::Duration>,
+) -> FnOutcome {
     // A 128-bit type is wider than the engine, whose every width-taking
     // constructor asserts `1..=64`. Refusing here, before any of them runs, is
     // what keeps the refusal whole: the argument seeding, the loop havoc and the
@@ -2569,6 +2608,7 @@ pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome
             pins,
         },
         rec,
+        time_budget,
     );
 
     // A definite failure outranks incompleteness: a counterexample is a result.
@@ -2754,7 +2794,8 @@ pub fn verify_file_with_opts(
         let outcome = match cached.get(&f.name) {
             Some(c) => c.to_outcome(),
             None => {
-                let fresh_outcome = smt::with_fresh(|| verify_function(&prog, f, &specs));
+                let fresh_outcome =
+                    smt::with_fresh(|| verify_function_budgeted(&prog, f, &specs, opts.time_budget));
                 // Only a *cacheable* verdict this run computed is worth writing back:
                 // a hit is already in the file, and a `Skipped`/`Incomplete` is never
                 // stored, so counting it would create an empty entry on a cold run

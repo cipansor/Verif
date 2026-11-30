@@ -471,6 +471,31 @@ coverage does deliberately. The three functions still `incomplete` in `everyday.
 wall, an unbounded-length sum, and a nonlinear inductive invariant -- and are tracked in
 [`ROADMAP.md`](ROADMAP.md) as C7, C11 and C12.
 
+## A whole-crate run finishes: the per-function time budget
+
+A verifier that never returns reports *nothing*, which is worse than any verdict, and
+the *path* budget (`DEFAULT_PATH_BUDGET`) does not bound a run: each path's diagram is
+larger than the last, so 64 paths can still cost minutes. `exec::DEFAULT_TIME_BUDGET`
+(10 s per function) is checked once per explored path; tripping it is reported as
+`Incomplete`, naming the budget, the paths explored and `VERIF_TIME_BUDGET_MS` -- the
+variable that raises it, with `0` meaning no budget at all. `MirOptions::time_budget`
+overrides it programmatically. The guard only ever *loses* a proof.
+
+Measured on published crates from crates.io with `mir_coverage` (this repository's
+container, cargo 1.100.1), with `/// ensures: true` on every function so the number
+measures *modelling*, not contract-writing:
+
+| crate | functions | before the budget | after (10 s) |
+|---|---|---|---|
+| `semver 1.0.23` | 93 | 5 verified, 245 s | **5 verified, 16 s** |
+| `ryu 1.0.18` | 42 | never finished (>500 s) | **3 verified, 2m02s** |
+| `itoa 1.0.11` | 11 | 0 verified, 0.04 s | unchanged |
+
+Thirty seconds produced the *identical* verdicts on both crates, so the extra twenty
+seconds bought latency and no proof -- which is why the default is ten. What the budget
+cannot do is interrupt a single expensive path: one `run_state` is bounded by the
+engine's own step budgets, so the worst case is the budget plus one path.
+
 ## Documentation
 
 - The crate's own docs are on [docs.rs/verif](https://docs.rs/verif). They are

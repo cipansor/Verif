@@ -7541,6 +7541,56 @@ fn probe_opts() -> verify::MirOptions {
     verify::MirOptions { edition: Some(verify::Edition::Rust2024), ..Default::default() }
 }
 
+/// A slow function must produce a *verdict*, not silence: the exploration budget
+/// turns a run that would outlast any caller into `Incomplete`, and the same
+/// function with no budget still verifies. Both directions matter -- a budget
+/// that reported `Incomplete` for everything would pass the first half alone.
+///
+/// The fixture is a loop with a division in it, which is the shape that made
+/// `ryu 1.0.18` run past 500 s: the *path* budget does not bound it, because
+/// each path's diagram is larger than the last.
+#[test]
+fn a_slow_function_reports_the_time_budget_instead_of_running_on() {
+    let src = r#"
+/// requires: n <= 20
+/// unwind: 20
+/// ensures: ret <= 20
+pub fn counted(n: u8) -> u8 {
+    let mut i = 0u8;
+    let mut c = 0u8;
+    while i < n {
+        let d = (i as u32) / 7;
+        if d == 0 { c += 1; }
+        i += 1;
+    }
+    c
+}
+"#;
+    let tight = verify::MirOptions {
+        edition: Some(verify::Edition::Rust2024),
+        time_budget: Some(std::time::Duration::from_millis(1)),
+        ..Default::default()
+    };
+    let Some(o) = verify_src_with("counted", src, &tight) else { return };
+    match &o {
+        FnOutcome::Incomplete { reasons, .. } => assert!(
+            reasons.iter().any(|r| r.contains("time budget") && r.contains("VERIF_TIME_BUDGET_MS")),
+            "the refusal must name the budget and how to raise it: {reasons:?}"
+        ),
+        other => panic!("a 1 ms budget must refuse, not decide: {other:?}"),
+    }
+    let unlimited = verify::MirOptions {
+        edition: Some(verify::Edition::Rust2024),
+        time_budget: None,
+        ..Default::default()
+    };
+    let Some(o) = verify_src_with("counted", src, &unlimited) else { return };
+    assert!(
+        matches!(o, FnOutcome::Verified { .. }),
+        "with no budget the same function must verify, got {o:?}"
+    );
+}
+
 /// [`probe_opts`] with a `--cfg` set, so a `#[cfg]`-gated item is read the way the
 /// compiler read it.
 fn probe_opts_with_cfgs(cfgs: &[&str]) -> verify::MirOptions {
