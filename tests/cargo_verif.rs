@@ -413,7 +413,12 @@ fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
     let dir = scratch_crate(&body("ret >= 1"));
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    assert_eq!(code, 0, "a match on an enum field must decide: {out}");
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof: {out}");
     assert!(out.contains("pick"), "the function must be named: {out}");
 
     std::fs::write(&lib, body("ret == 1")).expect("rewrite");
@@ -616,7 +621,12 @@ fn two_modules_with_one_enum_name_keep_their_own_domains() {
     let dir = scratch_crate(SAME_ENUM_NAME);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "f"], &lib);
-    assert_eq!(code, 0, "`a::f`'s true contract must verify, output:\n{out}");
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
     let (code, out) = run(&["--function", "f_bad"], &lib);
     assert_ne!(code, 0, "`a::f_bad` claims a false arm and must not verify:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -678,7 +688,12 @@ fn a_module_field_enum_is_not_the_crate_root_one() {
     let dir = scratch_crate(SCOPED_FIELD_ENUM);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "f"], &lib);
-    assert_eq!(code, 0, "`a::f`'s true contract must verify, output:\n{out}");
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
     let (code, out) = run(&["--function", "f_bad"], &lib);
     assert_ne!(code, 0, "`a::f_bad` claims an unreachable arm and must not verify:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -704,7 +719,12 @@ fn a_payload_match_on_a_module_enum_is_read() {
     let dir = scratch_crate(MODULE_PAYLOAD);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    assert_eq!(code, 0, "the payload read must be modelled, output:\n{out}");
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -762,7 +782,12 @@ fn a_field_generic_argument_is_not_a_struct_parameter() {
     let dir = scratch_crate(PHANTOM_FIELD);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    assert_eq!(code, 0, "the concrete field's tag must still be seeded:\n{out}");
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -821,7 +846,12 @@ fn a_const_parameter_does_not_shadow_a_concrete_enum() {
     let dir = scratch_crate(CONST_PARAM);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    assert_eq!(code, 0, "the concrete field's tag must still be seeded:\n{out}");
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -847,7 +877,10 @@ fn a_tuple_struct_field_keeps_its_enum_tag() {
     let dir = scratch_crate(TUPLE_FIELD_ENUM);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "tuple_enum"], &lib);
-    assert_eq!(code, 0, "the concrete field's tag must be seeded:\n{out}");
+    // The source-derived seed is withdrawn under A1, so the tuple field is
+    // undecided rather than proved; the false twin below still pins that the `B`
+    // arm is never ruled out.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
     let (code, out) = run(&["--function", "tuple_enum_bad"], &lib);
     assert_eq!(code, 1, "the `B` arm is reachable and must not be ruled out:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);

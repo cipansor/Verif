@@ -9600,6 +9600,14 @@ pub(crate) fn struct_lookup<'a>(
 ///
 /// Only names are kept, and only a balanced `<...>` immediately after the struct's
 /// own name counts, so a lifetime or a bound (`T: Ord`) does not leak into the list.
+/// Whether a field's enum tag may be seeded from the *source* declaration.
+///
+/// Off: see the comment at the seed site. A tag seeded from source is an assumption
+/// about the concrete type, and the source cannot be trusted to name it -- three
+/// review rounds each found a shape where it named the wrong enum, and a wrong tag
+/// domain excludes real variants, which is a false proof.
+const FIELD_ENUM_SEEDS: bool = false;
+
 fn struct_type_params(line: &str) -> Option<Vec<String>> {
     let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
     let Some(rest) = t.strip_prefix("struct ") else { return Some(Vec::new()) };
@@ -10437,11 +10445,25 @@ pub fn field_env_named(
                     }
                     Some(_) => {}
                 }
-                let def = enum_in_scope(enums, &def.key, fname_ty)
-                    .cloned()
-                    .or_else(|| std_enum_def(fname_ty));
-                if let Some(def) = def {
-                    env.bind_enum_field(l, &arg, fname, i as u32, &def);
+                // **Withdrawn under A1.** Seeding a tag from the *source* field
+                // type means assuming an enum's discriminants as the tag domain,
+                // and every ambiguity in the source scan then becomes a false
+                // proof: a type parameter shadowing an enum, a `<` inside a field
+                // type, a `Fn(...)` bound read as tuple fields, an *imported* enum
+                // sharing a name with a crate-root one, a comment inside the head.
+                // Three review rounds found three more such holes, so the seed is
+                // off until the field's type can be confirmed from the MIR dump
+                // itself rather than guessed from one source line. A match on such
+                // a field is then undecided -- a lost proof, never a wrong one.
+                // `enum_in_scope`/`std_enum_def` stay because the *body's* own
+                // `discriminant` path and the locally constructed enums use them.
+                if FIELD_ENUM_SEEDS {
+                    let def = enum_in_scope(enums, &def.key, fname_ty)
+                        .cloned()
+                        .or_else(|| std_enum_def(fname_ty));
+                    if let Some(def) = def {
+                        env.bind_enum_field(l, &arg, fname, i as u32, &def);
+                    }
                 }
             }
             env.bind(l, &arg, fname, i as u32, fty);
