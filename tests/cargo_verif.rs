@@ -428,12 +428,17 @@ fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
     // for a claim that holds on one variant only.
     assert_eq!(code, 1, "a claim that holds for one variant must not be proved: {out}");
     // Exit 1 covers a skip and a missing body as well, so the verdict must be about
-    // `pick`'s *own* line -- the tally prints "0 skipped, 0 missing" even when both
-    // counts are zero, so a whole-output search for those words would always fail.
-    let line = out.lines().find(|l| l.contains("pick")).unwrap_or("");
+    // `pick`'s *own* line. Two ways a naive search goes wrong: the tally prints
+    // "0 skipped, 0 missing" whatever happened, and a missing body prints `MISSING`
+    // in upper case -- so the line is selected by its `name:line` prefix and the
+    // verdict word is required, not merely the absence of the others.
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("pick:"))
+        .unwrap_or("");
     assert!(
-        !line.contains("skipped") && !line.contains("missing"),
-        "the verdict must be about `pick` itself, output:\n{out}"
+        line.contains("incomplete") || line.contains("failed"),
+        "the verdict must be a reached, non-proof answer about `pick` itself, output:\n{out}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -731,9 +736,13 @@ fn a_payload_match_on_a_module_enum_is_read() {
     // still decided -- and the contract is true, so it must verify.
     assert_eq!(code, 0, "the payload read must be modelled, output:\n{out}");
     // Exit 0 alone is not evidence: an empty run (no function reached) also exits 0,
-    // and the tally contains the word "verified" whatever happened. The function's
-    // *own* line must say it verified.
-    let line = out.lines().find(|l| l.contains("payload")).unwrap_or("");
+    // and the tally contains the word "verified" whatever happened. The line is
+    // selected by its `name:line` prefix -- a bare `contains("payload")` matched the
+    // `verifying <path>` header whenever the temp directory was named `payload`.
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("payload:"))
+        .unwrap_or("");
     assert!(
         line.contains("verified"),
         "the report must show `payload` verified, output:\n{out}"
