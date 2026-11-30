@@ -206,8 +206,10 @@ table (a member's own table is ignored), then a per-package override
 version, never the root package's, and never the `"*"` wildcard, which Cargo applies to
 **dependencies** rather than to a workspace member. Membership is read from the
 `[workspace]` table only: a crate listed in `members` is a member even if `exclude`
-also names it, `exclude` entries are literal paths (no globs) compared by path
-component — so a trailing slash or a `./` prefix names the same directory — and
+also names it, `exclude` entries are literal paths (no globs), joined to the
+workspace root and compared by path component — so a trailing slash, a `./` prefix or a
+`..` step names the same directory, while an *absolute* entry names the directory it
+spells (it replaces the root, so `/tools/oracle` is not `tools/oracle`) — and
 `[package] exclude` is about published files, not membership. A versioned override is
 matched by the package's resolved version (including one inherited from
 `[workspace.package]`) in both Cargo spellings, `name:1.2.3` and `name@1.2.3`. A crate the workspace really `exclude`s is

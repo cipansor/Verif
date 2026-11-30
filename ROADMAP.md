@@ -2286,6 +2286,22 @@ build script's output, which no single-file frontend can read).
   the standalone crate outside any workspace. Pinned by the trailing-slash case in
   `an_excluded_crate_uses_its_own_profile` and the selector cases in
   `profile_settings_follow_cargo_defaults_and_overrides`.
+- **Fixed (eleventh review, reproduced): an absolute exclusion was read as relative.**
+  `same_path` dropped empty components, so `exclude = ["/tools/oracle"]` compared equal
+  to `tools/oracle` — an absolute entry naming a directory *outside* the workspace
+  knocked a globbed member out of it, and verification used standalone settings for a
+  crate Cargo builds as a member. Entries are joined to the workspace root now (an
+  absolute entry replaces it) and the joined path is resolved (`.`, `..`, and a
+  canonicalisation when the filesystem can answer) before the comparison. Pinned by
+  the absolute, `./`, `..` and trailing-slash cases in
+  `an_excluded_crate_uses_its_own_profile`.
+- **Fixed (eleventh review, tests): the fixtures' validity is now measured.** The
+  profile tests asserted agreement with Cargo on layouts nothing checked against
+  Cargo; `assert_cargo_accepts` runs `cargo metadata --no-deps --offline` on each
+  fixture and requires the member set, which immediately showed that
+  `overflow-checks.workspace = true` (a profile key, which is not inheritable) and a
+  manifest with no target are rejected by Cargo — both fixed, so the assertions now
+  describe a build Cargo accepts.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same

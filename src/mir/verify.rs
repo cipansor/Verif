@@ -1564,19 +1564,14 @@ fn profile_source(manifest: &Path, text: &str) -> (PathBuf, String) {
 /// * an array may hold several entries on one line and may span lines.
 #[cfg(feature = "std")]
 fn workspace_has_member(root_text: &str, root_dir: &Path, crate_dir: &Path) -> bool {
-    let Ok(rel) = crate_dir.strip_prefix(root_dir) else {
-        return true;
-    };
-    let rel: String = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_string())
-        .collect::<Vec<_>>()
-        .join("/");
-    let (members, excludes) = workspace_lists(root_text);
-    if members.iter().any(|m| same_path(m, &rel)) {
+    if crate_dir.strip_prefix(root_dir).is_err() {
         return true;
     }
-    !excludes.iter().any(|e| same_path(e, &rel))
+    let (members, excludes) = workspace_lists(root_text);
+    if members.iter().any(|m| entry_names(root_dir, m, crate_dir)) {
+        return true;
+    }
+    !excludes.iter().any(|e| entry_names(root_dir, e, crate_dir))
 }
 
 /// The `[workspace]` table's `members` and `exclude` lists.
@@ -1625,19 +1620,48 @@ fn workspace_lists(root_text: &str) -> (Vec<String>, Vec<String>) {
     (members, excludes)
 }
 
-/// Two workspace-relative paths naming the same directory.
+/// Whether a `members`/`exclude` entry names `crate_dir`.
 ///
-/// Cargo compares `members`/`exclude` entries as *path components*, so a trailing
-/// slash (`"tools/oracle/"`) or a leading `./` names the same directory -- a plain
-/// string comparison treated the excluded crate as a member, and verification then
-/// used the workspace profile for a crate Cargo builds standalone.
-fn same_path(entry: &str, rel: &str) -> bool {
-    fn norm(s: &str) -> Vec<&str> {
-        s.split('/')
-            .filter(|c| !c.is_empty() && *c != ".")
-            .collect::<Vec<_>>()
+/// Cargo joins a *relative* entry to the workspace root and lets an *absolute* one
+/// replace it, then compares paths. Comparing the raw strings (or their components
+/// with the root dropped) made `/tools/oracle` equal `tools/oracle` -- an absolute
+/// entry pointing outside the workspace then knocked a globbed member out of it, and
+/// verification used standalone settings for a crate Cargo builds as a member.
+/// Component comparison still makes a trailing slash or a `./` prefix name the same
+/// directory, which a raw string comparison did not.
+fn entry_names(root_dir: &Path, entry: &str, crate_dir: &Path) -> bool {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return false;
     }
-    !norm(entry).is_empty() && norm(entry) == norm(rel)
+    let p = Path::new(entry);
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root_dir.join(p)
+    };
+    resolve(&joined) == resolve(crate_dir)
+}
+
+/// A path with `.` dropped and `..` applied lexically, canonicalised when the
+/// filesystem can answer (a symlinked `/tmp` would otherwise make two spellings of one
+/// directory compare unequal).
+#[cfg(feature = "std")]
+fn resolve(p: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(p) {
+        return c;
+    }
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// A table header with its quoted segments unquoted, so `profile.dev.package."*"`
@@ -4059,6 +4083,35 @@ mod render_tests {
     /// members`, because Cargo rejects a crate that sits inside a workspace directory
     /// without being one, and a layout Cargo rejects cannot show that verification
     /// agrees with a Cargo build.
+    /// Cargo must accept the fixture, or the assertions below say nothing about a real
+    /// build. `cargo metadata --no-deps` reads the workspace and reports the member
+    /// set, so a layout Cargo rejects (a crate inside a workspace directory that no
+    /// `members` entry lists) fails here instead of passing quietly.
+    #[cfg(feature = "std")]
+    fn assert_cargo_accepts(manifest: &Path, expect: &[&str]) {
+        let Ok(out) = std::process::Command::new("cargo")
+            .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
+            .arg("--manifest-path")
+            .arg(manifest)
+            .output()
+        else {
+            eprintln!("verif: no `cargo` on PATH; the fixture's validity is unchecked");
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "Cargo rejects the fixture layout:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json = String::from_utf8_lossy(&out.stdout);
+        for name in expect {
+            assert!(
+                json.contains(&format!("\"name\":\"{name}\"")),
+                "Cargo's metadata does not list `{name}`"
+            );
+        }
+    }
+
     #[test]
     fn profile_settings_follow_cargo_defaults_and_overrides() {
         let root = std::env::temp_dir().join(format!("verif-profiles-{}", std::process::id()));
@@ -4066,7 +4119,8 @@ mod render_tests {
         // A standalone crate: no workspace above it at all.
         let solo = std::env::temp_dir().join(format!("verif-solo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&solo);
-        std::fs::create_dir_all(&solo).expect("create solo");
+        std::fs::create_dir_all(solo.join("src")).expect("create solo");
+        std::fs::write(solo.join("src").join("lib.rs"), "").expect("write lib");
         let solo_manifest = solo.join("Cargo.toml");
         std::fs::write(&solo_manifest, "[package]\nname = \"c\"\n").expect("write manifest");
         let text = "[package]\nname = \"c\"\n";
@@ -4087,7 +4141,8 @@ mod render_tests {
         );
         let _ = std::fs::remove_dir_all(&solo);
         // A workspace with one member, which is a real Cargo layout.
-        std::fs::create_dir_all(root.join("crate")).expect("create member");
+        std::fs::create_dir_all(root.join("crate").join("src")).expect("create member");
+        std::fs::write(root.join("crate").join("src").join("lib.rs"), "").expect("write lib");
         let ws = root.join("Cargo.toml");
         let member = root.join("crate").join("Cargo.toml");
         std::fs::write(&ws, "[workspace]\nmembers = [\"crate\"]\n").expect("write workspace");
@@ -4100,10 +4155,11 @@ mod render_tests {
             "[workspace]\nmembers = [\"crate\"]\n\n[profile.release]\ndebug-assertions = true\n",
         )
         .expect("write workspace");
-        let own_table = format!(
-            "{worker}\n[profile.release]\noverflow-checks.workspace = true\n"
-        );
+        // Cargo *warns* that a member's own profile table is ignored -- it does not
+        // reject the file, which is why this is the spelling that can show the rule.
+        let own_table = format!("{worker}\n[profile.release]\noverflow-checks = true\n");
         std::fs::write(&member, &own_table).expect("write member manifest");
+        assert_cargo_accepts(&member, &["worker"]);
         assert_eq!(
             super::profile_settings(&own_table, &member, super::Profile::Release),
             (false, true),
@@ -4183,8 +4239,11 @@ mod render_tests {
     fn an_excluded_crate_uses_its_own_profile() {
         let root = std::env::temp_dir().join(format!("verif-exclude-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("tools").join("oracle")).expect("create crate");
-        std::fs::create_dir_all(root.join("tools").join("b")).expect("create crate b");
+        for dir in ["oracle", "b"] {
+            std::fs::create_dir_all(root.join("tools").join(dir).join("src")).expect("create crate");
+            std::fs::write(root.join("tools").join(dir).join("src").join("lib.rs"), "")
+                .expect("write lib");
+        }
         let manifest = root.join("tools").join("oracle").join("Cargo.toml");
         let text = "[package]\nname = \"oracle\"\n";
         std::fs::write(&manifest, text).expect("write crate manifest");
@@ -4197,6 +4256,7 @@ mod render_tests {
             format!("[workspace]\nmembers = []\nexclude = [\n    \"tools/oracle\",\n]{profile}"),
         )
         .expect("write workspace manifest");
+        assert_cargo_accepts(&manifest, &["oracle"]);
         assert_eq!(
             super::profile_settings(text, &manifest, dev),
             (true, true),
@@ -4245,6 +4305,55 @@ mod render_tests {
             super::profile_settings(text, &manifest, dev),
             (false, true),
             "an explicit member entry wins over an exclude entry"
+        );
+        // An *absolute* entry replaces the workspace root, so `/tools/oracle` names a
+        // directory outside this workspace and must not exclude the globbed member.
+        std::fs::write(
+            &root_manifest,
+            format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"/tools/oracle\"]{profile}"),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, dev),
+            (false, true),
+            "an absolute entry naming another directory does not exclude a member"
+        );
+        // ...and an absolute entry that *does* name it, does.
+        let abs = manifest.parent().expect("crate dir");
+        std::fs::write(
+            &root_manifest,
+            format!(
+                "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"{}\"]{profile}",
+                abs.display()
+            ),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, dev),
+            (true, true),
+            "an absolute entry naming this directory excludes it"
+        );
+        // `./` and `..` are components too, and a path with them names the same
+        // directory -- resolving them lexically is what keeps the comparison honest.
+        std::fs::write(
+            &root_manifest,
+            format!("[workspace]\nmembers = []\nexclude = [\"./tools/oracle\"]{profile}"),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, dev),
+            (true, true),
+            "a `./` prefix does not defeat an exclusion"
+        );
+        std::fs::write(
+            &root_manifest,
+            format!("[workspace]\nmembers = []\nexclude = [\"tools/b/../oracle\"]{profile}"),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, dev),
+            (true, true),
+            "a `..` component is resolved before the comparison"
         );
         // A trailing slash names the same directory: Cargo compares path components,
         // so `"tools/oracle/"` excludes `tools/oracle` too.
