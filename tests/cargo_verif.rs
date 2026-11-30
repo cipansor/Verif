@@ -427,6 +427,12 @@ fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
     // assertion is the direction that survives either verdict: no proof comes out
     // for a claim that holds on one variant only.
     assert_eq!(code, 1, "a claim that holds for one variant must not be proved: {out}");
+    // Exit 1 covers a skip and a missing body as well, so the report must show that
+    // `pick` itself was reached and answered.
+    assert!(
+        out.contains("pick") && !out.contains("skipped") && !out.contains("missing"),
+        "the verdict must be about `pick` itself, output:\n{out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -722,6 +728,12 @@ fn a_payload_match_on_a_module_enum_is_read() {
     // withdrawn under A1): it binds the variant's field directly, so this shape is
     // still decided -- and the contract is true, so it must verify.
     assert_eq!(code, 0, "the payload read must be modelled, output:\n{out}");
+    // Exit 0 alone is not evidence: an empty run (no function reached) also exits 0.
+    // The report must name the function *and* say it verified.
+    assert!(
+        out.contains("payload") && out.contains("verified"),
+        "the report must show `payload` verified, output:\n{out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

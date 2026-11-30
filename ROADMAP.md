@@ -1094,7 +1094,9 @@ Round 4 (all fixed):
   summary above describes what the *carriers* (`field_tags`, `set_payload`,
   `copy_parts`, the reference write-back) would do once a tag can be confirmed from
   the MIR dump rather than guessed from one source line. Closing this is the
-  prerequisite for N1 as well.
+  prerequisite for N1 as well. Note that the payload fixture
+  (`a_payload_match_on_a_module_enum_is_read`) matches an enum **argument**, not a
+  struct field, so it is not evidence for the field seed either way.
 - **N1. A helper's write to an enum-typed field is still a FALSE PROOF -- NOT
   FIXED.** `set_b(&mut c); match c.op` with `ensures: ret == 1` is reported
   `verified` (measured in CI on `369a55e`), while Rust returns 2: the callee's
