@@ -370,23 +370,18 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
         // "bar" }`) links `libbar-*.rlib` as `--extern foo=...`.
         let us = extern_name(key);
         let prefix = format!("lib{}-", extern_name(pkg));
+        // The *first* directory that has an artifact decides, and only within it does
+        // the newest win. A newest-across-directories race would let a stale release
+        // build (or an older source revision) shadow the debug build the crate's own
+        // `cargo build` just produced -- and a dependency's macros and `#[inline]`
+        // bodies are part of the verified code, so the artifact has to be the one the
+        // crate's build made, as closely as a filename scan can tell. `dirs` is
+        // ordered debug-then-release, so the default profile wins a tie.
         let mut best: Option<(PathBuf, std::time::SystemTime)> = None;
         for d in &dirs {
-            let Ok(entries) = std::fs::read_dir(d) else {
-                continue;
-            };
-            for e in entries.flatten() {
-                let p = e.path();
-                let Some(f) = p.file_name().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                if f.starts_with(&prefix) && (f.ends_with(".rlib") || f.ends_with(".rmeta")) {
-                    if let Ok(mt) = std::fs::metadata(&p).and_then(|m| m.modified()) {
-                        if best.as_ref().map(|(_, b)| mt > *b).unwrap_or(true) {
-                            best = Some((p, mt));
-                        }
-                    }
-                }
+            best = newest_artifact(d, &prefix);
+            if best.is_some() {
+                break;
             }
         }
         if let Some((rlib, _)) = best {
@@ -394,7 +389,7 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
         }
     }
     if externs.is_empty() {
-        return base;
+        return with_extra(base);
     }
     // The probe and the final invocation both need the caller's directories on
     // `-L`, or a dependency's own transitive crate cannot be loaded.
@@ -416,6 +411,32 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
         // dependencies at all still needs its feature flags to compile.
         with_extra(base)
     }
+}
+
+/// The newest `lib<package>-*.rlib`/`.rmeta` in one directory, if any.
+///
+/// Used per directory rather than across all of them: see the call site for why the
+/// directory order, not a global timestamp, decides which build is used.
+#[cfg(feature = "std")]
+fn newest_artifact(
+    dir: &std::path::Path,
+    prefix: &str,
+) -> Option<(std::path::PathBuf, std::time::SystemTime)> {
+    let mut best: Option<(std::path::PathBuf, std::time::SystemTime)> = None;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let Some(f) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if f.starts_with(prefix) && (f.ends_with(".rlib") || f.ends_with(".rmeta")) {
+            if let Ok(mt) = std::fs::metadata(&p).and_then(|m| m.modified()) {
+                if best.as_ref().map(|(_, b)| mt > *b).unwrap_or(true) {
+                    best = Some((p, mt));
+                }
+            }
+        }
+    }
+    best
 }
 
 /// The `--cfg` flags a crate's own source needs to compile the way Cargo compiles
@@ -3529,6 +3550,50 @@ mod render_tests {
     }
 
     /// A renamed dependency's rlib is named after the *package*, not the manifest key:
+    /// The same must hold on the branch where the manifest *has* dependencies and the
+    /// target directory exists, but no artifact matches -- the case a CLI test cannot
+    /// see, because the CLI re-adds the directories itself.
+    #[test]
+    fn crate_options_with_keeps_supplied_search_paths_without_artifacts() {
+        let root = std::env::temp_dir().join(format!("verif-noartifact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).expect("create src");
+        std::fs::create_dir_all(root.join("target").join("debug").join("deps"))
+            .expect("create target/debug/deps");
+        std::fs::write(root.join("src").join("lib.rs"), "").expect("write lib.rs");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"noartifact\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\ndep = \"1\"\n",
+        )
+        .expect("write manifest");
+        let dir = root.join("supplied");
+        let opts = super::crate_options_with(&root.join("src").join("lib.rs"), std::slice::from_ref(&dir));
+        assert_eq!(opts.search_paths, vec![dir], "no artifact is not 'no directories'");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Within one directory the newest artifact wins; the *directory* order is the
+    /// caller's, so a profile cannot shadow another by timestamp.
+    #[test]
+    fn newest_artifact_picks_the_newest_in_one_directory() {
+        let dir = std::env::temp_dir().join(format!("verif-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let old = dir.join("libdep-aaa.rlib");
+        let new = dir.join("libdep-bbb.rlib");
+        std::fs::write(&old, b"").expect("write old");
+        std::fs::write(&new, b"").expect("write new");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Ok(f) = std::fs::File::options().write(true).open(&new) {
+            let _ = f.set_modified(later);
+        }
+        let got = super::newest_artifact(&dir, "libdep-").map(|(p, _)| p);
+        assert_eq!(got.as_deref(), Some(new.as_path()));
+        assert!(super::newest_artifact(&dir, "libother-").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `foo = { package = "bar" }` links `libbar-*.rlib` as `--extern foo=...`. Reading
     /// only the key searched for `libfoo-*.rlib` and dropped the extern.
     #[test]

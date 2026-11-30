@@ -1235,3 +1235,40 @@ fn an_option_like_separate_value_is_refused() {
     assert!(out.trim_start().starts_with('{'), "and --format=json must still be honoured:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The profile a direct dependency is read from must be decided by *directory*
+/// order, not by which artifact happens to be newest: a stale release build must not
+/// shadow the debug build the crate's own `cargo build` produced. The two builds
+/// export a `quad!` with different expansions, so the loaded one is visible in the
+/// verdict.
+#[test]
+fn a_stale_release_build_does_not_shadow_the_debug_one() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(MACRO_PROBE);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    let debug = dir.join("target").join("debug").join("deps").join("libdep-dbg.rlib");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &debug, None, None);
+    let release = dir.join("target").join("release").join("deps").join("libdep-rel.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &release, None, None);
+    // The release artifact is *newer*, which is exactly the race: a global
+    // newest-wins scan picks it and the debug build is silently replaced.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    if let Ok(f) = std::fs::File::options().write(true).open(&release) {
+        let _ = f.set_modified(later);
+    }
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_four"], &lib);
+    assert_eq!(code, 0, "the debug build must be the one verified:\n{out}");
+    let (code, out) = run(&["--function", "wants_five"], &lib);
+    assert_eq!(code, 1, "a newer release artifact must not replace it:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

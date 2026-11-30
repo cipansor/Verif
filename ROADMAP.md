@@ -2163,6 +2163,23 @@ build script's output, which no single-file frontend can read).
   different expansion per build, so the *loaded* artifact is visible in the verdict. The
   tests also clear `CARGO_TARGET_DIR`, which `crate_options` honours -- an ambient value
   sent the probe outside the fixture's own `target/`.
+- **Fixed (fourth review, reproduced): the no-artifact branch dropped the extras,**
+  the same class as the previous round's no-manifest branch — a library caller lost the
+  directories while the CLI re-added them, so no CLI test could see it. Every return
+  now carries them; pinned by
+  `crate_options_with_keeps_supplied_search_paths_without_artifacts`.
+- **Fixed (fourth review): the profile race.** Selection took the newest artifact
+  across `debug/`, `release/` and every `build/*/out/`, so a stale release build
+  shadowed the debug build the crate's own `cargo build` made — and a dependency's
+  macros are part of the verified code, so that is a verdict about another build.
+  The first directory that has a match now decides and only within it does the newest
+  win (debug first). Pinned by `a_stale_release_build_does_not_shadow_the_debug_one`
+  (a `quad!` whose expansion differs per build) and
+  `newest_artifact_picks_the_newest_in_one_directory`.
+- **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
+  the authoritative selection is the `compiler-artifact` list from
+  `cargo build --message-format=json`. Exit criterion: a stale artifact in the same
+  directory is not chosen, pinned by a test that plants one.
 - **Open, each with its own exit criterion:** `MaybeUninit::uninit` -- `Buffer::new()` verifies
   (an unknown value is the honest model, so this buys coverage only);
   `<[MaybeUninit<u8>]>::as_mut_ptr` -- `Buffer::format` decides for a bounded input, which

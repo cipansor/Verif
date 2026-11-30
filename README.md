@@ -187,7 +187,12 @@ different: `--extern` *replaces* the artifact for one dependency (the explicit o
 and the only way to override), while `--search-path` only adds `-L` directories so a
 dependency's own transitive crates resolve — a newer build of a *direct* dependency
 found there does not displace the one Cargo selected, because verifying a build the
-crate does not use would be a verdict about different code.
+crate does not use would be a verdict about different code. Among the crate's own
+builds the *directory* order decides (debug before release, then a build script's
+`out/`), and only within one directory does the newest artifact win — so a stale
+release build cannot shadow the debug one. That is a filename scan, not Cargo's own
+answer: asking `cargo build --message-format=json` for the selected artifact is the
+authoritative form and is tracked in `ROADMAP.md`.
 
 Measured against four real crates (the experiment this escape hatch came from):
 `itoa`, `ryu` and `semver` parse clean, and `serde_json`'s root does not — it
