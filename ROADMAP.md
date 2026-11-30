@@ -2319,6 +2319,20 @@ build script's output, which no single-file frontend can read).
   the ten cross-checked cases in `an_excluded_crate_uses_its_own_profile`, and each
   mutant (collapse `..`, raw string compare, drop the root join, a wrong Cargo
   expectation) fails.
+- **Fixed (thirteenth review, reproduced): the membership path was canonicalised.**
+  `nearest_manifest` ran `std::fs::canonicalize`, which resolves symlinks and (on
+  Windows) adds the extended-length `\\?\` prefix, so an ordinary absolute exclusion
+  never matched the crate and verification took the workspace profile for a crate
+  Cargo builds standalone. The manifest path is lexical now (`absolute`, no
+  canonicalisation, `..` untouched), and `profile_source` absolutises the same way so
+  both sides of the comparison are in one spelling. Pinned by
+  `a_symlinked_manifest_path_still_matches_an_absolute_exclusion`, which goes through
+  `nearest_manifest` from a source file and cross-checks Cargo's own answer for the
+  symlinked path (measured: Cargo honours it).
+- **Fixed (thirteenth review): the Cargo cross-check compared a JSON-escaped path.**
+  `workspace_root` is a JSON string, so on Windows its separators arrive as `\\` and a
+  valid workspace "failed" the check. The value is unescaped first; pinned by
+  `a_json_escaped_path_is_unescaped_before_it_is_compared`.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same

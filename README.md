@@ -204,7 +204,10 @@ precedence: the profile's defaults, then the **workspace root's** `[profile.<nam
 table (a member's own table is ignored), then a per-package override
 `[profile.<name>.package.<pkg>]` — spelled with the *verified* package's name and
 version, never the root package's, and never the `"*"` wildcard, which Cargo applies to
-**dependencies** rather than to a workspace member. Membership is read from the
+**dependencies** rather than to a workspace member. The manifest path used for that comparison is
+*lexical* — the spelling the caller gave, never a canonical one, because Cargo compares
+the path it was handed and a canonical path resolves symlinks (and on Windows gains a
+`\\?\` prefix) so an absolute exclusion would stop matching. Membership is read from the
 `[workspace]` table only: a crate listed in `members` is a member even if `exclude`
 also names it, `exclude` entries are literal paths (no globs), joined to the
 workspace root and compared as paths — so a trailing slash or a `./` prefix names the

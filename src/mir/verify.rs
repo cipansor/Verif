@@ -1410,7 +1410,12 @@ fn declares_package(text: &str) -> bool {
 
 /// The nearest `Cargo.toml` at or above `file`, if any.
 fn nearest_manifest(file: &Path) -> Option<PathBuf> {
-    let abs = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    // The *lexical* absolute path, never the canonical one: `canonicalize` resolves
+    // symlinks and, on Windows, adds the extended-length `\\?\` prefix, so the path
+    // handed to the profile logic would no longer match a `members`/`exclude` entry
+    // the way Cargo matches it (measured: Cargo honours an exclusion that spells the
+    // path the caller used, symlink and all).
+    let abs = absolute(file);
     let mut dir: Option<&Path> = abs.parent();
     while let Some(d) = dir {
         let candidate = d.join("Cargo.toml");
@@ -1535,9 +1540,13 @@ fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, boo
 fn profile_source(manifest: &Path, text: &str) -> (PathBuf, String) {
     let is_root = text.lines().any(|l| l.trim().starts_with("[workspace"));
     if !is_root {
-        if let Some(root) = workspace_root(manifest, text) {
+        // Membership is a *lexical* question: Cargo compares the path it was given
+        // against the entry, so both sides must be in one spelling (see
+        // `nearest_manifest`).
+        let lexical = absolute(manifest);
+        if let Some(root) = workspace_root(&lexical, text) {
             if let Ok(root_text) = std::fs::read_to_string(&root) {
-                let member = match (manifest.parent(), root.parent()) {
+                let member = match (lexical.parent(), root.parent()) {
                     (Some(dir), Some(root_dir)) => workspace_has_member(&root_text, root_dir, dir),
                     _ => true,
                 };
@@ -1683,6 +1692,18 @@ fn quoted_strings(line: &str, out: &mut Vec<String>) {
         let Some(len) = after.find('"') else { return };
         out.push(after[..len].to_string());
         rest = &after[len + 1..];
+    }
+}
+
+/// `p` as an absolute path in the spelling the caller used -- no symlink resolution,
+/// no Windows verbatim prefix, `..` left alone.
+fn absolute(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(p))
+            .unwrap_or_else(|_| p.to_path_buf())
     }
 }
 
@@ -4094,7 +4115,11 @@ mod render_tests {
         let field = "\"workspace_root\":\"";
         let at = json.find(field).expect("metadata carries `workspace_root`");
         let rest = &json[at + field.len()..];
-        let reported = Path::new(&rest[..rest.find('"').expect("a closing quote")]);
+        // The value is JSON-escaped: on Windows a separator arrives as `\\`, so the
+        // raw slice never equals a `Path` and a valid workspace would "fail".
+        let raw = &rest[..rest.find('"').expect("a closing quote")];
+        let unescaped = json_unescape(raw);
+        let reported = Path::new(&unescaped);
         let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         assert_eq!(
             canon(reported),
@@ -4107,6 +4132,98 @@ mod render_tests {
                 "Cargo's metadata does not list `{name}`"
             );
         }
+    }
+
+    /// A JSON string's escapes, undone: `\\` -> `\`, `\"` -> `"`, `\/` -> `/`, and
+    /// `\uXXXX`. A path is all a `workspace_root` value can be, so the other escapes
+    /// only need to survive.
+    #[cfg(feature = "std")]
+    fn json_unescape(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match it.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('u') => {
+                    let hex: String = it.by_ref().take(4).collect();
+                    if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                        out.push(ch);
+                    }
+                }
+                Some(other) => out.push(other),
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// A JSON-escaped Windows path must come back as the path it spells.
+    #[test]
+    fn a_json_escaped_path_is_unescaped_before_it_is_compared() {
+        assert_eq!(
+            json_unescape("C:\\\\repo\\\\tools\\\\oracle"),
+            r"C:\repo\tools\oracle"
+        );
+        assert_eq!(json_unescape("/tmp/plain"), "/tmp/plain");
+    }
+
+    /// Cargo honours an exclusion that spells the path the caller used, *through a
+    /// symlink* -- so the manifest path must stay lexical. Canonicalising it resolved
+    /// the link, the entry stopped matching, and the crate was verified as a member
+    /// under the workspace profile instead of standalone.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_manifest_path_still_matches_an_absolute_exclusion() {
+        let root = std::env::temp_dir().join(format!("verif-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real").join("tools").join("oracle").join("src"))
+            .expect("create crate");
+        std::fs::write(
+            root.join("real").join("tools").join("oracle").join("src").join("lib.rs"),
+            "",
+        )
+        .expect("write lib");
+        let real = root.join("real");
+        let manifest = real.join("tools").join("oracle").join("Cargo.toml");
+        let text = "[package]\nname = \"oracle\"\n";
+        std::fs::write(&manifest, text).expect("write crate manifest");
+        std::os::unix::fs::symlink(&real, root.join("link")).expect("create symlink");
+        let linked = root.join("link").join("tools").join("oracle").join("Cargo.toml");
+        std::fs::write(
+            real.join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"{}\"]\n\n\
+                 [profile.dev]\noverflow-checks = false\n",
+                root.join("link").join("tools").join("oracle").display()
+            ),
+        )
+        .expect("write workspace manifest");
+        // Cargo's own answer for the symlinked manifest path.
+        assert_cargo_workspace(
+            &linked,
+            root.join("link").join("tools").join("oracle").as_path(),
+            &["oracle"],
+        );
+        // Through the front door: the CLI finds the manifest from the *source file*,
+        // so this is where a canonicalising `nearest_manifest` broke the comparison.
+        let source = root.join("link").join("tools").join("oracle").join("src").join("lib.rs");
+        let found = super::nearest_manifest(&source).expect("a manifest above the source");
+        assert_eq!(
+            found, linked,
+            "the manifest keeps the spelling the caller used, not a canonical one"
+        );
+        assert_eq!(
+            super::profile_settings(text, &found, super::Profile::Debug),
+            (true, true),
+            "an exclusion spelled the way the caller spelled the path still excludes"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
