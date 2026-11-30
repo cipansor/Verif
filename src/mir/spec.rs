@@ -3491,7 +3491,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                 // Inside a struct body: read fields until the closing brace.
         if cur_struct.is_some() {
             if line.starts_with('}') {
-                let (name, def) = cur_struct.take().unwrap();
+                let (name, mut def) = cur_struct.take().unwrap();
                 // A body with a field-level attribute is not a layout this reader
                 // can trust: see `struct_attr_field`.
                 if !struct_attr_field {
