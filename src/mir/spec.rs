@@ -9551,6 +9551,7 @@ impl<'a> Parser<'a> {
 /// field-glue check finds no fields rather than refusing the type as an unknown
 /// container), while a contract naming `.0` on it is still an "unknown field"
 /// refusal, because the layout has no field 0.
+#[derive(Debug)]
 enum StructHead {
     Named { name: String, closed_inline: bool },
     Tuple { name: String, fields: Vec<(String, String)> },
@@ -9671,25 +9672,104 @@ fn struct_type_params(line: &str) -> Option<Vec<String>> {
     )
 }
 
+/// Where a `struct` head's body begins, and which form it is.
+///
+/// The body is searched for *after* the name's generic list and past any `where`
+/// clause, because a paren in either belongs to a bound -- `struct W<T: Fn(u8,
+/// u8)>(T, u8)` has a paren inside `<...>`, and `struct S<T> where T: Fn(u8) { .. }`
+/// has one in the clause. Reading either as a tuple body gave the struct the wrong
+/// field list, and a field *type* at an index decides that field's width and sign,
+/// so a wrong list is a wrong value rather than a missing one.
+fn struct_body_at(rest: &str, name_end: usize) -> Option<(char, usize)> {
+    let mut i = name_end;
+    let bytes: Vec<char> = rest.chars().collect();
+    // Skip the generic list, depth-matched so a nested `Fn(A, B)` cannot end it.
+    let mut j = i;
+    while j < bytes.len() && bytes[j].is_whitespace() {
+        j += 1;
+    }
+    if j < bytes.len() && bytes[j] == '<' {
+        let mut depth = 1i32;
+        j += 1;
+        while j < bytes.len() {
+            match bytes[j] {
+                '<' => depth += 1,
+                '>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+        i = j + 1;
+    }
+    // Walk to the body, tracking brackets so a paren inside a bound or a where
+    // clause is not mistaken for a tuple body.
+    let mut depth = 0i32;
+    let mut in_where = false;
+    let mut k = i;
+    while k < bytes.len() {
+        let c = bytes[k];
+        // The tuple arm must come *before* the depth arm, or `(` raises the depth
+        // and the body is never recognised.
+        if c == '(' && depth == 0 && !in_where {
+            return Some((c, k));
+        }
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ']' | ')' => depth -= 1,
+            '{' | ';' if depth <= 0 => return Some((c, k)),
+            _ => {}
+        }
+        // A `where` clause may contain parens, so the body search must know it has
+        // passed one. Compared over chars, never byte-sliced: the index is a char
+        // index and a non-ASCII character earlier in the line would split it.
+        if depth == 0 && bytes[k..].starts_with(&['w', 'h', 'e', 'r', 'e']) {
+            in_where = true;
+        }
+        k += 1;
+    }
+    None
+}
+
+/// The index of the bracket that closes the one at `open`, depth-matched.
+fn matching_close(bytes: &[char], open: usize, from: char, to: char) -> Option<usize> {
+    let mut depth = 0i32;
+    for (k, c) in bytes.iter().enumerate().skip(open) {
+        if *c == from {
+            depth += 1;
+        } else if *c == to {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
 fn struct_head(line: &str) -> Option<StructHead> {
     let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
     let rest = t.strip_prefix("struct ")?;
-    let name = rest.split(|c: char| c == '{' || c == '(' || c == '<' || c == ';' || c.is_whitespace()).next()?;
+    let name_end = rest
+        .find(|c: char| c == '{' || c == '(' || c == '<' || c == ';' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    let name = &rest[..name_end];
     if name.is_empty() {
         return None;
     }
-    // A tuple struct: the parenthesised list is the field list, and its
-    // position in the list *is* the MIR field index, exactly as a named
-    // struct's declaration order is. `pub u8` and a bare `u8` are the same
-    // field, so the `pub` is stripped the way a named field's is.
-    if let Some(open) = rest.find('(') {
-        // The brace form wins if a `{` precedes the `(`: `struct S { f: fn(u8) }`
-        // has a paren inside a field type, not a tuple body.
-        let brace = rest.find('{');
-        if brace.is_none() || open < brace.unwrap() {
-            let close = rest[open + 1..].find(')')? + open + 1;
-            let inner = &rest[open + 1..close];
-            let fields = split_top_level(inner, ',')
+    let bytes: Vec<char> = rest.chars().collect();
+    match struct_body_at(rest, name_end)? {
+        ('(', open) => {
+            let close = matching_close(&bytes, open, '(', ')')?;
+            let inner: String = bytes[open + 1..close].iter().collect();
+            let fields = split_top_level(&inner, ',')
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, f)| {
@@ -9697,37 +9777,25 @@ fn struct_head(line: &str) -> Option<StructHead> {
                     if f.is_empty() {
                         return None;
                     }
-                    let f = f.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
-                    // A tuple field cannot be empty and has no name of its own,
-                    // so its name is its index. A field type with a trailing
-                    // attribute is left as-is: `Ty::parse` reads the front of it,
-                    // and an unreadable one widens to `Other`, which refuses a
-                    // contract on it rather than fabricating a width.
+                    let f = f
+                        .trim_start_matches("pub(crate) ")
+                        .trim_start_matches("pub ")
+                        .trim();
                     Some((i.to_string(), f.to_string()))
                 })
                 .collect();
-            return Some(StructHead::Tuple { name: name.to_string(), fields });
+            Some(StructHead::Tuple { name: name.to_string(), fields })
         }
-    }
-    // Only a brace body on this line is a named-field struct.
-    let Some(open) = rest.find('{') else {
-        // A `;`-terminated head with no `(` and no `{` is a unit struct
-        // (`struct Guard;`) or a generic unit struct (`struct Marker<T>;`). Both
-        // are a zero-field layout, which is what the drop-glue check needs.
-        //
-        // The `;` is required: a head whose brace is on a *later* line (a
-        // `where`-clause, say) must not be read as unit here, or its real fields
+        ('{', open) => {
+            let closed_inline = bytes[open + 1..].contains(&'}');
+            Some(StructHead::Named { name: name.to_string(), closed_inline })
+        }
+        // A `;`-terminated head with no body. The `;` is required: a head whose
+        // brace is on a later line must not be read as unit, or its real fields
         // would be lost and a field with its own destructor would look glue-free.
-        // That shape stays `None` — an unrecorded layout, which refuses rather
-        // than guesses.
-        if rest.trim_end().ends_with(';') {
-            return Some(StructHead::Unit { name: name.to_string() });
-        }
-        return None;
-    };
-    // Closed on the head line iff a `}` follows the `{`.
-    let closed_inline = rest[open + 1..].contains('}');
-    Some(StructHead::Named { name: name.to_string(), closed_inline })
+        (';', _) => Some(StructHead::Unit { name: name.to_string() }),
+        _ => None,
+    }
 }
 
 /// Pull `(field, type)` out of one line of a struct body.
@@ -14128,6 +14196,40 @@ pub fn inc(n: u8) -> u8 { n + 1 }
     /// `requires: x == 0` above a struct makes `ensures: ret == 0` for a body
     /// returning `x` *verify*, because the check is only made for `x == 0`. The
     /// same contract with no struct above it is correctly refuted.
+    #[test]
+    fn a_struct_head_reads_its_body_past_the_generics_and_the_where_clause() {
+        // A paren in the generic list belongs to a *bound*, not to a tuple body.
+        // Reading it as one gave the struct the bound's argument list as its fields,
+        // and a field's type decides its width and sign -- a wrong value, not a
+        // missing one.
+        match struct_head("pub struct W<T: Fn(u8, u8)>(T, u8)") {
+            Some(StructHead::Tuple { name, fields }) => {
+                assert_eq!(name, "W");
+                assert_eq!(
+                    fields,
+                    vec![("0".to_string(), "T".to_string()), ("1".to_string(), "u8".to_string())]
+                );
+            }
+            other => panic!("expected a tuple struct, got {other:?}"),
+        }
+        // A `where` clause may hold a paren too, and the body still follows it.
+        match struct_head("pub struct S<T> where T: Fn(u8) { f: T }") {
+            Some(StructHead::Named { name, closed_inline }) => {
+                assert_eq!(name, "S");
+                assert!(closed_inline);
+            }
+            other => panic!("expected a named struct, got {other:?}"),
+        }
+        // The plain shapes are unchanged.
+        match struct_head("pub struct W(Box<dyn Fn(u8) -> u8>)") {
+            Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
+            other => panic!("expected one tuple field, got {other:?}"),
+        }
+        assert!(matches!(struct_head("pub struct Guard;"), Some(StructHead::Unit { .. })));
+        assert!(matches!(struct_head("pub struct Marker<T>;"), Some(StructHead::Unit { .. })));
+        assert!(matches!(struct_head("pub struct S { f: fn(u8) }"), Some(StructHead::Named { .. })));
+    }
+
     #[test]
     fn a_head_that_cannot_be_read_refuses_the_params() {
         // A `//` comment between the name and the list cannot be stepped over on
