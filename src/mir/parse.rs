@@ -841,6 +841,41 @@ pub(crate) fn skip_literal_or_comment(bytes: &[char], k: usize) -> Option<usize>
             }
             Some(bytes.len())
         }
+        // A raw string (`r"…"`, `r#"…"#`, `br#"…"#`) or a byte string (`b"…"`). The
+        // closing quote of a raw string must be followed by the same number of `#`s,
+        // so a `"` inside it does not end it -- read as an ordinary string, the rest
+        // of the raw text became code, and a `#[cfg]`-looking line in a doc string
+        // hid the enum variants behind it.
+        'r' | 'b' => {
+            let mut i = k + 1;
+            if bytes.get(i) == Some(&'r') {
+                i += 1;
+            }
+            let mut hashes = 0;
+            while bytes.get(i) == Some(&'#') {
+                hashes += 1;
+                i += 1;
+            }
+            if bytes.get(i) != Some(&'"') {
+                return None;
+            }
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == '"' {
+                    let mut j = i + 1;
+                    let mut seen = 0;
+                    while seen < hashes && bytes.get(j) == Some(&'#') {
+                        seen += 1;
+                        j += 1;
+                    }
+                    if seen == hashes {
+                        return Some(j);
+                    }
+                }
+                i += 1;
+            }
+            Some(bytes.len())
+        }
         // A char or byte literal -- but not a lifetime, which has no closing quote.
         // The escape is consumed as a unit, so `'\''` does not end at its inner
         // apostrophe and leave the real closing quote to open a fake literal.
