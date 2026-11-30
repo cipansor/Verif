@@ -1272,3 +1272,64 @@ fn a_stale_release_build_does_not_shadow_the_debug_one() {
     assert_eq!(code, 1, "a newer release artifact must not replace it:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A release rebuild must not be judged against a stale debug artifact: the profile
+/// preference is the caller's, and `--profile release` must resolve inside release
+/// even though a loadable debug build exists.
+#[test]
+fn a_release_profile_does_not_use_a_stale_debug_artifact() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(MACRO_PROBE);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    let debug = dir.join("target").join("debug").join("deps").join("libdep-dbg.rlib");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &debug, None, None);
+    let release = dir.join("target").join("release").join("deps").join("libdep-rel.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &release, None, None);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--profile", "release", "--function", "wants_five"], &lib);
+    assert_eq!(code, 0, "the release build must be the one verified:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "wants_four"], &lib);
+    assert_eq!(code, 1, "a stale debug artifact must not decide the verdict:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// If the preferred profile's artifact cannot be loaded (a partial write, or another
+/// compiler's), the other profile must be tried rather than dropping every mapping --
+/// which would turn a usable build into "the tool could not run".
+#[test]
+fn an_unloadable_preferred_artifact_falls_back_to_the_other_profile() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(MACRO_PROBE);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    // A loadable release build, and garbage where the debug one should be.
+    let release = dir.join("target").join("release").join("deps").join("libdep-rel.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &release, None, None);
+    let debug = dir.join("target").join("debug").join("deps").join("libdep-dbg.rlib");
+    std::fs::create_dir_all(debug.parent().unwrap()).expect("create debug/deps");
+    std::fs::write(&debug, b"not an rlib").expect("write a corrupt artifact");
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_five"], &lib);
+    assert_eq!(
+        code, 0,
+        "an unloadable preferred artifact must fall back, not drop the dependency:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

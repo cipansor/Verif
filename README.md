@@ -188,11 +188,14 @@ and the only way to override), while `--search-path` only adds `-L` directories 
 dependency's own transitive crates resolve — a newer build of a *direct* dependency
 found there does not displace the one Cargo selected, because verifying a build the
 crate does not use would be a verdict about different code. Among the crate's own
-builds the *directory* order decides (debug before release, then a build script's
-`out/`), and only within one directory does the newest artifact win — so a stale
-release build cannot shadow the debug one. That is a filename scan, not Cargo's own
-answer: asking `cargo build --message-format=json` for the selected artifact is the
-authoritative form and is tracked in `ROADMAP.md`.
+builds the *directory* order decides — the selected profile's `deps/`, then that
+profile's build-script `out/` directories, then the other profile — and only within one
+directory does the newest artifact win, so neither profile can shadow the other by
+timestamp. `--profile debug|release` (default `debug`) picks which profile is preferred,
+and an artifact the probe cannot load falls back to the other profile rather than
+dropping the dependency. That is still a filename scan, not Cargo's own answer: asking
+`cargo build --message-format=json` for the selected artifact is the authoritative form
+and is tracked in `ROADMAP.md`.
 
 Measured against four real crates (the experiment this escape hatch came from):
 `itoa`, `ryu` and `semver` parse clean, and `serde_json`'s root does not — it

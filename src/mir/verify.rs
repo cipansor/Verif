@@ -278,7 +278,33 @@ pub fn extern_options_with(rustc: &str, name: &str) -> Option<MirOptions> {
 /// error about a program that is fine.
 #[cfg(feature = "std")]
 pub fn crate_options(file: &Path) -> MirOptions {
-    crate_options_with(file, &[])
+    crate_options_for(file, &[], Profile::Debug)
+}
+
+/// Which Cargo profile's artifacts to prefer when a dependency has builds in both.
+///
+/// It is a *preference*, not a filter: a dependency built only in the other profile
+/// still resolves. Without it the scan had to pick one order for every run, and any
+/// fixed choice is wrong half the time -- a stale debug artifact shadowed a fresh
+/// release build (measured: the artifact's macro expansion decided the verdict), and
+/// the reverse was true for the previous order.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// `target/debug` -- Cargo's default, and the default here.
+    Debug,
+    /// `target/release`.
+    Release,
+}
+
+/// [`crate_options`] with an explicit profile preference.
+#[cfg(feature = "std")]
+pub fn crate_options_for(
+    file: &Path,
+    extra_search_paths: &[std::path::PathBuf],
+    profile: Profile,
+) -> MirOptions {
+    crate_options_at(file, extra_search_paths, profile, None)
 }
 
 /// [`crate_options`] with extra `-L dependency=` directories the caller supplies.
@@ -291,6 +317,19 @@ pub fn crate_options(file: &Path) -> MirOptions {
 /// same reason the probe did.
 #[cfg(feature = "std")]
 pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]) -> MirOptions {
+    crate_options_for(file, extra_search_paths, Profile::Debug)
+}
+
+/// The body of [`crate_options_for`], with the target directory injectable so a test
+/// can pin it: `target_dir_for` prefers `CARGO_TARGET_DIR`, and an ambient value
+/// pointing somewhere empty would make a fixture silently check nothing.
+#[cfg(feature = "std")]
+fn crate_options_at(
+    file: &Path,
+    extra_search_paths: &[std::path::PathBuf],
+    profile: Profile,
+    target_dir_override: Option<&Path>,
+) -> MirOptions {
     let with_extra = |base: MirOptions| MirOptions {
         search_paths: extra_search_paths.to_vec(),
         ..base
@@ -310,7 +349,10 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
     // `compile_error!`/`E0425` before a function is read -- `serde_json` is the
     // measured example (`requires that either std or alloc feature is enabled`,
     // then `cannot find type Chunk`, which is `#[cfg(fast_arithmetic = "64")]`).
-    let target_dir = target_dir_for(&crate_root);
+    let target_dir = match target_dir_override {
+        Some(d) => d.to_path_buf(),
+        None => target_dir_for(&crate_root),
+    };
     let crate_name = lib_crate_name(&text);
     let mut rustc_args = cfg_args(&text, &target_dir);
     if let Some(name) = &crate_name {
@@ -340,8 +382,12 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
     // turned a `verified` into a `panic`). Overriding a direct artifact is what
     // `--extern` is for, explicitly.
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for profile in ["debug", "release"] {
-        let prof_dir = target_dir.join(profile);
+    let profiles = match profile {
+        Profile::Debug => ["debug", "release"],
+        Profile::Release => ["release", "debug"],
+    };
+    for prof in profiles {
+        let prof_dir = target_dir.join(prof);
         let dep_dir = prof_dir.join("deps");
         if dep_dir.is_dir() {
             dirs.push(dep_dir);
@@ -363,8 +409,85 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
         return with_extra(base);
     }
     let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let select = |dirs: &[PathBuf]| select_artifacts(dirs, &deps);
+    let externs = select(&dirs);
+    if externs.is_empty() {
+        return with_extra(base);
+    }
+    // The probe and the final invocation both need the caller's directories on
+    // `-L`, or a dependency's own transitive crate cannot be loaded.
+    let mut search = dirs.clone();
+    search.extend(extra_search_paths.iter().cloned());
+    let opts = MirOptions {
+        externs: externs.clone(),
+        search_paths: search,
+        probed_with: Some(canonical_compiler(&rustc)),
+        ..base.clone()
+    };
+    if extern_compiles(&rustc, &opts) {
+        return opts;
+    }
+    // The preferred profile's artifacts may be unusable (built by another compiler,
+    // or a partial write), and a dependency whose rlib is in *both* profiles should
+    // still resolve. Try the other profile before giving up: dropping every mapping
+    // on the first failure turns a usable build into "the tool could not run".
+    let other: Vec<PathBuf> = other_profile_dirs(&target_dir, profile);
+    let retry = select(&other);
+    if !retry.is_empty() {
+        let mut search2 = other.clone();
+        search2.extend(extra_search_paths.iter().cloned());
+        let opts2 = MirOptions {
+            externs: retry,
+            search_paths: search2,
+            probed_with: Some(canonical_compiler(&rustc)),
+            ..base.clone()
+        };
+        if extern_compiles(&rustc, &opts2) {
+            return opts2;
+        }
+    }
+    {
+        // Both profiles failed, so the externs are dropped and the caller gets a
+        // compiler error naming the unresolved import. The *cfgs* are still correct --
+        // they come from the manifest, not from the artifacts -- so they are kept: a
+        // crate with no dependencies at all still needs its feature flags to compile.
+        with_extra(base)
+    }
+}
+
+/// The `deps/` and build-script `out/` directories of the profile *not* preferred.
+#[cfg(feature = "std")]
+fn other_profile_dirs(target_dir: &Path, profile: Profile) -> Vec<PathBuf> {
+    let prof = match profile {
+        Profile::Debug => "release",
+        Profile::Release => "debug",
+    };
+    let mut dirs = Vec::new();
+    let prof_dir = target_dir.join(prof);
+    if prof_dir.join("deps").is_dir() {
+        dirs.push(prof_dir.join("deps"));
+    }
+    if let Ok(pkgs) = std::fs::read_dir(prof_dir.join("build")) {
+        for pkg in pkgs.flatten() {
+            if let Ok(hashes) = std::fs::read_dir(pkg.path()) {
+                for h in hashes.flatten() {
+                    let out = h.path().join("out");
+                    if out.is_dir() {
+                        dirs.push(out);
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// One artifact per manifest dependency: the first directory that has a match
+/// decides, and only within it does the newest win.
+#[cfg(feature = "std")]
+fn select_artifacts(dirs: &[PathBuf], deps: &[(String, String)]) -> Vec<(String, PathBuf)> {
     let mut externs: Vec<(String, PathBuf)> = Vec::new();
-    for (key, pkg) in &deps {
+    for (key, pkg) in deps {
         // The extern name is the `[dependencies]` key (what the source `use`s); the
         // rlib is named after the *package* -- a renamed dep (`foo = { package =
         // "bar" }`) links `libbar-*.rlib` as `--extern foo=...`.
@@ -378,7 +501,7 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
         // crate's build made, as closely as a filename scan can tell. `dirs` is
         // ordered debug-then-release, so the default profile wins a tie.
         let mut best: Option<(PathBuf, std::time::SystemTime)> = None;
-        for d in &dirs {
+        for d in dirs {
             best = newest_artifact(d, &prefix);
             if best.is_some() {
                 break;
@@ -388,29 +511,7 @@ pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]
             externs.push((us.clone(), rlib));
         }
     }
-    if externs.is_empty() {
-        return with_extra(base);
-    }
-    // The probe and the final invocation both need the caller's directories on
-    // `-L`, or a dependency's own transitive crate cannot be loaded.
-    let mut search = dirs.clone();
-    search.extend(extra_search_paths.iter().cloned());
-    let opts = MirOptions {
-        externs,
-        search_paths: search,
-        probed_with: Some(canonical_compiler(&rustc)),
-        ..base.clone()
-    };
-    if extern_compiles(&rustc, &opts) {
-        opts
-    } else {
-        // The probe failed (no rlib yet, or one from another toolchain), so the
-        // externs are dropped and the caller gets a compiler error naming the
-        // unresolved import. The *cfgs* are still correct -- they come from the
-        // manifest, not from the artifacts -- so they are kept: a crate with no
-        // dependencies at all still needs its feature flags to compile.
-        with_extra(base)
-    }
+    externs
 }
 
 /// The newest `lib<package>-*.rlib`/`.rmeta` in one directory, if any.
@@ -3568,8 +3669,42 @@ mod render_tests {
         )
         .expect("write manifest");
         let dir = root.join("supplied");
-        let opts = super::crate_options_with(&root.join("src").join("lib.rs"), std::slice::from_ref(&dir));
+        let opts = super::crate_options_at(
+            &root.join("src").join("lib.rs"),
+            std::slice::from_ref(&dir),
+            super::Profile::Debug,
+            Some(&root.join("target")),
+        );
         assert_eq!(opts.search_paths, vec![dir], "no artifact is not 'no directories'");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The preferred profile's directory decides, and the other profile is the
+    /// fallback -- so a fresh release build is not masked by a stale debug artifact
+    /// (nor the reverse, which is the defect the previous order had).
+    #[test]
+    fn select_artifacts_prefers_the_first_directory_with_a_match() {
+        let root = std::env::temp_dir().join(format!("verif-select-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dbg = root.join("debug").join("deps");
+        let rel = root.join("release").join("deps");
+        std::fs::create_dir_all(&dbg).expect("create debug/deps");
+        std::fs::create_dir_all(&rel).expect("create release/deps");
+        let d = dbg.join("libdep-dbg.rlib");
+        let r = rel.join("libdep-rel.rlib");
+        std::fs::write(&d, b"").expect("write debug");
+        std::fs::write(&r, b"").expect("write release");
+        // Make the debug artifact the *newer* one, so a timestamp rule and the
+        // directory rule disagree and the assertion pins the directory rule.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Ok(f) = std::fs::File::options().write(true).open(&d) {
+            let _ = f.set_modified(later);
+        }
+        let deps = vec![("dep".to_string(), "dep".to_string())];
+        let got = super::select_artifacts(&[dbg.clone(), rel.clone()], &deps);
+        assert_eq!(got, vec![("dep".to_string(), d.clone())]);
+        let got = super::select_artifacts(&[rel.clone(), dbg.clone()], &deps);
+        assert_eq!(got, vec![("dep".to_string(), r.clone())]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

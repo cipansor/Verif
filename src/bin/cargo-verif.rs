@@ -37,6 +37,7 @@ fn main() {
     let mut cache_dir: Option<PathBuf> = None;
     let mut externs: Vec<(String, PathBuf)> = Vec::new();
     let mut search_paths: Vec<PathBuf> = Vec::new();
+    let mut profile = verify::Profile::Debug;
     // `cargo verif` invokes this binary as `cargo-verif verif [args]`; drop the
     // subcommand name so a bare `cargo verif --file x` parses. Only the *first*
     // token is stripped, so a value that happens to be `verif` (a cache directory,
@@ -101,6 +102,17 @@ fn main() {
                 }
             },
             "--search-path" | "-L" => search_paths.push(PathBuf::from(value("--search-path", &mut args).unwrap())),
+            "--profile" => match value("--profile", &mut args).as_deref() {
+                Some("debug") => profile = verify::Profile::Debug,
+                Some("release") => profile = verify::Profile::Release,
+                other => {
+                    eprintln!(
+                        "cargo-verif: --profile takes `debug` or `release`, got {:?}",
+                        other.unwrap_or("")
+                    );
+                    std::process::exit(2);
+                }
+            },
             "--help" | "-h" => {
                 println!(
                     "cargo verif [--file <path>] [--function <name>]\n\
@@ -117,6 +129,9 @@ fn main() {
                      dependency's own deps: `cargo build` first, then point at\n\
                      target/debug/deps. A call into a dependency is unmodelled, so a\n\
                      function that makes one is `incomplete`, never proved.\n\
+                     --profile debug|release (default debug) picks which Cargo\n\
+                     profile's dependency artifacts are preferred, so a stale build\n\
+                     of the other profile cannot decide the verdict.\n\
                      Set VERIF_RUSTC to choose the compiler the frontend runs."
                 );
                 return;
@@ -156,7 +171,7 @@ fn main() {
     // dependency whose own transitive crate lives in one of them fails the probe
     // without it, and the probe then drops the mapping -- so adding the directory
     // afterwards would arrive too late to recover the dependency.
-    let mut opts = verify::crate_options_with(&file, &search_paths);
+    let mut opts = verify::crate_options_for(&file, &search_paths, profile);
     opts.cache = cache_dir;
     // A manual `--extern` for an alias the manifest probe already found must
     // *replace* it, not join it: rustc refuses two candidates for one alias

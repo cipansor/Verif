@@ -2176,6 +2176,21 @@ build script's output, which no single-file frontend can read).
   win (debug first). Pinned by `a_stale_release_build_does_not_shadow_the_debug_one`
   (a `quad!` whose expansion differs per build) and
   `newest_artifact_picks_the_newest_in_one_directory`.
+- **Fixed (fifth review, reproduced): a stale debug artifact decided a release
+  rebuild.** The fixed debug-first order was wrong the other way once a crate was
+  rebuilt in release: the leftover debug rlib still won, and its macro expansion set the
+  verdict. `crate_options_for(file, extra, Profile)` now takes the preference,
+  `cargo verif --profile release` selects it, and the profile order is the only order.
+  Pinned by `a_release_profile_does_not_use_a_stale_debug_artifact` and by
+  `select_artifacts_prefers_the_first_directory_with_a_match` (which needs no compiler).
+- **Fixed (fifth review): a loadable-but-unusable artifact dropped every mapping.** The
+  probe's failure discarded all inferred externs, so a partial write or another
+  compiler's rlib turned a usable build into "the tool could not run". The other profile
+  is now tried before giving up; pinned by
+  `an_unloadable_preferred_artifact_falls_back_to_the_other_profile`.
+- **Fixed (fifth review): two unit tests read the ambient `CARGO_TARGET_DIR`.** They now
+  pass the target directory explicitly through `crate_options_at`, so an ambient value
+  cannot make a fixture check nothing.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same
