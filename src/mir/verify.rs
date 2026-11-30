@@ -4230,6 +4230,37 @@ mod render_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The reported shape, exactly: a globbed member and an absolute `exclude` whose
+    /// *relative* spelling is the member's directory. Cargo includes the crate (the
+    /// absolute entry names `/crates/tools`, not the workspace's `crates/tools`), so
+    /// verification must read the workspace's release profile -- `overflow-checks`
+    /// on -- and not the standalone default.
+    #[test]
+    fn an_absolute_exclusion_does_not_remove_a_globbed_member() {
+        let root = std::env::temp_dir().join(format!("verif-abs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates").join("tools").join("src"))
+            .expect("create crate");
+        std::fs::write(root.join("crates").join("tools").join("src").join("lib.rs"), "")
+            .expect("write lib");
+        let manifest = root.join("crates").join("tools").join("Cargo.toml");
+        let text = "[package]\nname = \"tools\"\n";
+        std::fs::write(&manifest, text).expect("write crate manifest");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"/crates/tools\"]\n\n\
+             [profile.release]\noverflow-checks = true\n",
+        )
+        .expect("write workspace manifest");
+        assert_cargo_accepts(&manifest, &["tools"]);
+        assert_eq!(
+            super::profile_settings(text, &manifest, super::Profile::Release),
+            (true, false),
+            "an absolute exclusion naming another directory leaves the member in the workspace"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A crate the workspace *excludes* is built standalone, so its own profile table
     /// is the one Cargo uses -- an ancestor's table must not decide its flags. And
     /// membership is read from the `[workspace]` table only: `[package] exclude` is

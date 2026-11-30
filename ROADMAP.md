@@ -2294,7 +2294,10 @@ build script's output, which no single-file frontend can read).
   absolute entry replaces it) and the joined path is resolved (`.`, `..`, and a
   canonicalisation when the filesystem can answer) before the comparison. Pinned by
   the absolute, `./`, `..` and trailing-slash cases in
-  `an_excluded_crate_uses_its_own_profile`.
+  `an_excluded_crate_uses_its_own_profile`, and by the review's own shape --
+  `members = ["crates/*"]` with `exclude = ["/crates/tools"]` -- in
+  `an_absolute_exclusion_does_not_remove_a_globbed_member`, which fails if the
+  relative comparison is reintroduced.
 - **Fixed (eleventh review, tests): the fixtures' validity is now measured.** The
   profile tests asserted agreement with Cargo on layouts nothing checked against
   Cargo; `assert_cargo_accepts` runs `cargo metadata --no-deps --offline` on each
