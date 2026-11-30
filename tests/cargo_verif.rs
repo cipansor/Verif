@@ -1017,3 +1017,146 @@ fn a_dependency_is_resolvable_and_a_call_into_it_is_not_proved() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Build a dependency rlib with the same compiler the frontend runs.
+fn build_rlib(rustc: &str, name: &str, src: &str, out: &Path, search: Option<&Path>, leaf: Option<(&str, &Path)>) {
+    let dir = out.parent().expect("an output directory");
+    std::fs::create_dir_all(dir).expect("create the output directory");
+    let src_path = dir.join(format!("{name}.rs"));
+    std::fs::write(&src_path, src).expect("write the dependency source");
+    let mut cmd = Command::new(rustc);
+    cmd.args(["--edition=2024", "--crate-type=lib", "--crate-name", name, "-o"])
+        .arg(out)
+        .arg(&src_path);
+    if let Some(d) = search {
+        cmd.arg("-L").arg(d);
+    }
+    if let Some((n, p)) = leaf {
+        cmd.arg("--extern").arg(format!("{n}={}", p.display()));
+    }
+    let built = cmd.output().expect("build the dependency rlib");
+    assert!(
+        built.status.success(),
+        "`{name}` must build: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+}
+
+const WITH_TRANSITIVE_DEP: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x <= 10, ensures: ret == x + 1, }
+pub fn pure(x: u8) -> u8 { x + 1 }
+spec! { requires: true, ensures: ret == 3, }
+pub fn uses_dep(x: u8) -> u8 { dep::quad(x) }
+"#;
+
+/// A manual `--extern` for an alias the manifest probe already resolved must
+/// **replace** it. Two candidates for one alias is `E0464` -- the run does not
+/// start at all -- so the user's explicit artifact would be unusable exactly when
+/// they need it (a crate with a normal `[dependencies]` entry).
+#[test]
+fn a_manual_extern_replaces_the_probed_one() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(WITH_TRANSITIVE_DEP);
+    // The manifest names `dep`, and a built artifact exists where the probe looks.
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    let probed = dir.join("target").join("debug").join("deps").join("libdep-probed.rlib");
+    build_rlib(&rustc, "dep", "pub fn quad(x: u8) -> u8 { x * 4 }\n", &probed, None, None);
+    let manual = dir.join("alt").join("libdep.rlib");
+    build_rlib(&rustc, "dep", "pub fn quad(x: u8) -> u8 { x * 4 }\n", &manual, None, None);
+    let lib = dir.join("src").join("lib.rs");
+    let extern_arg = format!("--extern=dep={}", manual.display());
+    let (code, out) = run(&[&extern_arg, "--function", "pure"], &lib);
+    assert_eq!(
+        code, 0,
+        "an explicit artifact must replace the probed one, not join it (E0464):\n{out}"
+    );
+    assert!(
+        !out.contains("E0464") && !out.contains("multiple candidates"),
+        "rustc must not be handed two candidates for one alias:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--search-path` must reach the *probe*, not only the final compiler. A
+/// dependency whose own transitive crate lives only in that directory fails the
+/// probe without it, and the probe then drops the mapping -- so adding the
+/// directory afterwards recovers nothing, and the run dies on `E0433`.
+#[test]
+fn a_search_path_reaches_the_probe() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(WITH_TRANSITIVE_DEP);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    // `leaf` exists only in `altdeps`; `dep` needs it.
+    let altdeps = dir.join("altdeps");
+    let leaf = altdeps.join("libleaf.rlib");
+    build_rlib(&rustc, "leaf", "pub fn twice(x: u8) -> u8 { x * 2 }\n", &leaf, None, None);
+    let dep = dir.join("target").join("debug").join("deps").join("libdep-probed.rlib");
+    build_rlib(
+        &rustc,
+        "dep",
+        "pub fn quad(x: u8) -> u8 { leaf::twice(leaf::twice(x)) }\n",
+        &dep,
+        Some(&altdeps),
+        Some(("leaf", &leaf)),
+    );
+    let lib = dir.join("src").join("lib.rs");
+    let path_arg = format!("--search-path={}", altdeps.display());
+    let (code, out) = run(&[&path_arg, "--function", "pure"], &lib);
+    assert_eq!(
+        code, 0,
+        "the probe must see the supplied search directory, or the dependency is dropped:\n{out}"
+    );
+    // The negative half: without the directory the run cannot start at all, which is
+    // what makes the assertion above evidence rather than a happy path.
+    let (code, out) = run(&["--function", "pure"], &lib);
+    assert_eq!(
+        code, 2,
+        "without the directory the dependency's own crate is unresolvable:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A value given as a separate argv must not be mistaken for the next flag:
+/// `--search-path $UNSET --format=json` used to swallow `--format=json`, and rustc
+/// accepts a nonexistent `-L` silently -- so the run went green with the wrong
+/// output format. An attached value is unambiguous and stays allowed.
+#[test]
+fn an_option_like_separate_value_is_refused() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(TWO_FNS);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--search-path", "--format=json"], &lib);
+    assert_eq!(code, 2, "a missing path must be refused, not taken as the next flag:\n{out}");
+    assert!(
+        out.contains("looks like an option"),
+        "the refusal must say what happened:\n{out}"
+    );
+    // The attached form is unambiguous: `--my-dir` really is the value, and the run
+    // proceeds (rustc tolerates a `-L` directory that does not exist).
+    let (code, out) = run(&["--search-path=--my-dir", "--format=json"], &lib);
+    assert_eq!(code, 1, "an attached value must be accepted (TWO_FNS has a false contract):\n{out}");
+    assert!(out.trim_start().starts_with('{'), "and --format=json must still be honoured:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2116,5 +2116,41 @@ returns `(extern_key, package)` pairs (`dependency_packages`) and links the rlib
 name as `--extern key=…`, and resolves the target directory via `CARGO_TARGET_DIR` then
 `cargo metadata`'s `target_directory` (falling back to `<crate_root>/target`). Pinned by
 `dependency_packages_reads_a_rename` and `target_directory_from_metadata_reads_the_field`.
+**Round 27 — the real-crate experiment: four crates, three CLI defects, one proof (FIXED).**
+Ran `cargo verif` over every source file of `itoa` (494 lines), `ryu` (2 270), `semver`
+(2 117) and `serde_json` (10 337), then again with contracts. No panic and no hang across 45
+files; `itoa`, `ryu` and `semver` parse clean, `serde_json`'s root does not (it `include!`s its
+build script's output, which no single-file frontend can read).
+- **Fixed: no way to name a dependency.** `serde_json/src/lib.rs` exited 2 with `E0463` -- a
+  tool failure, not a verdict. `--extern name=path` and `--search-path <dir>` now forward to
+  `MirOptions`; pinned by `a_dependency_is_resolvable_and_a_call_into_it_is_not_proved` (a
+  pure function verifies, a call into the dependency is `incomplete`, never proved).
+- **Fixed (review, reproduced): a manual `--extern` was *appended* to the probed one.** Two
+  candidates for one alias is `E0464`, so the explicit artifact was unusable exactly when the
+  manifest also named the dependency. It now replaces. Pinned by
+  `a_manual_extern_replaces_the_probed_one`.
+- **Fixed (review, reproduced): `--search-path` reached only the final compiler.** A
+  dependency whose transitive crate lives only in that directory failed the probe, which then
+  *dropped* the mapping -- the directory arrived too late to recover anything. The paths now
+  go to `crate_options_with`, so the probe sees them; pinned by
+  `a_search_path_reaches_the_probe`, whose negative half asserts the run cannot start without
+  the directory (exit 2, `E0433`).
+- **Fixed (review, reproduced): an option-like separate value was swallowed.**
+  `--search-path $UNSET --format=json` took `--format=json` as a path, and rustc accepts a
+  nonexistent `-L` silently, so the run went green with the wrong output. A separate value
+  that starts with `-` is refused; an attached `--search-path=--dir` stays legal. Pinned by
+  `an_option_like_separate_value_is_refused`.
+- **Proved, on real code:** `itoa`'s `divmod100` (its documented `{value / 100, value % 100}`
+  for `value < 10 000`, computed as `(value * SIG) >> 19`) is `verified` (5 obligations, 4
+  panics ruled out) against `ret.0 * 100 + ret.1 == value && ret.1 < 100`. Teeth assert the
+  *kind*: a `+ 1` twin is refuted as a `postcondition` (`value = 0`), and a weakened
+  `requires` as `panic: assertion failed: value < 10_000` (`value = 65536`). Pinned by
+  `an_itoa_divmod_identity_is_proved`.
+- **Open, each with its own exit criterion:** `MaybeUninit::uninit` -- `Buffer::new()` verifies
+  (an unknown value is the honest model, so this buys coverage only);
+  `<[MaybeUninit<u8>]>::as_mut_ptr` -- `Buffer::format` decides for a bounded input, which
+  needs the pointer writes modelled *or* a loud refusal instead of `incomplete`;
+  `<Range<usize> as Iterator>::rev` -- `enc_16lsd` decides; the `u64` non-power-of-two divider
+  -- `ryu::div5` verifies, which is C7's speed half rather than a coverage gap.
 - Docs/tooling: SARIF module paths (open); iterator differential harness (`iterator_chain_differential_agrees_with_rustc`, added round 24); `checked_ilog` base
   (audited — `checked_ilog(base)` is refused, not mis-modelled).

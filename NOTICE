@@ -23,6 +23,12 @@ endorsement is implied in either direction.
 * Z3 -- Microsoft Research. Used as a differential *oracle* in the test suite
   (`tests/oracle.rs`, `examples/z3diff.rs`), invoked as a subprocess. Not a
   dependency of the crate.
+* itoa -- dtolnay. The algorithm of `divmod100` (a multiply by a scaled
+  reciprocal, then a shift) is transcribed as a fixture in `tests/mir.rs`, with
+  its own documented contract, to show a real crate's arithmetic being proved.
+  The transcription is attributed here because it is another project's code, not
+  this crate's invention; nothing of itoa is bundled or linked.
+
 * Kani -- Kani Rust Verifier project. Differential oracle, invoked as a
   subprocess. Not a dependency.
 * Verus -- Verus project. Differential oracle, invoked as a subprocess. Not a

@@ -278,6 +278,19 @@ pub fn extern_options_with(rustc: &str, name: &str) -> Option<MirOptions> {
 /// error about a program that is fine.
 #[cfg(feature = "std")]
 pub fn crate_options(file: &Path) -> MirOptions {
+    crate_options_with(file, &[])
+}
+
+/// [`crate_options`] with extra `-L dependency=` directories the caller supplies.
+///
+/// They are added **before** the probe, not after: a dependency whose own transitive
+/// crate lives only in a caller-supplied directory fails `extern_compiles` without
+/// them, and the probe then drops the mapping entirely -- so passing the directories
+/// only to the final `rustc` would arrive too late to recover anything. They stay in
+/// the returned `search_paths` too, because the final invocation needs them for the
+/// same reason the probe did.
+#[cfg(feature = "std")]
+pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]) -> MirOptions {
     let Some(manifest) = nearest_manifest(file) else {
         return MirOptions::default();
     };
@@ -314,7 +327,7 @@ pub fn crate_options(file: &Path) -> MirOptions {
     // same set `build_script_roots` walks for a build script.
     // The real target directory: a custom `[build] target-dir`, `CARGO_TARGET_DIR`,
     // or a workspace's shared `target/`, none of which is `<crate_root>/target`.
-    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut dirs: Vec<PathBuf> = extra_search_paths.to_vec();
     for profile in ["debug", "release"] {
         let prof_dir = target_dir.join(profile);
         let dep_dir = prof_dir.join("deps");

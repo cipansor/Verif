@@ -16021,17 +16021,27 @@ pub fn divmod100_weak_precondition(value: u32) -> (u32, u32) {
         matches!(ok, FnOutcome::Verified { .. }),
         "the documented divmod identity must be proved, got {ok:?}"
     );
-    for (name, why) in [
-        ("divmod100_tripwire", "a false postcondition must be refuted"),
+    // The kind is asserted, not just "failed": any unrelated refusal would satisfy a
+    // bare `Failed`, and these two are here to pin *which* obligation fires.
+    for (name, want, why) in [
+        (
+            "divmod100_tripwire",
+            "postcondition",
+            "the false postcondition is the obligation that must be refuted",
+        ),
         (
             "divmod100_weak_precondition",
-            "a precondition that admits an overflow must expose the debug_assert",
+            "panic: assertion failed: value < 10_000",
+            "a precondition that admits an overflow must expose the debug_assert itself",
         ),
     ] {
         let Some(out) = verify_src(name, src) else { return };
-        assert!(
-            matches!(out, FnOutcome::Failed { .. }),
-            "{why}, got {out:?}"
-        );
+        match out {
+            FnOutcome::Failed { kind, detail } => assert!(
+                kind == want,
+                "{why}: expected kind `{want}`, got `{kind}` ({detail})"
+            ),
+            other => panic!("{why}, got {other:?}"),
+        }
     }
 }

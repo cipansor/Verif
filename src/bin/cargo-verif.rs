@@ -53,21 +53,37 @@ fn main() {
             Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
             _ => (a, None),
         };
-        if let Some(v) = inline {
-            args.push_front(v);
-        }
+        // A value given as a *separate* argv must not look like the next flag:
+        // `--search-path $UNSET --format=json` used to swallow `--format=json` as a
+        // path, and rustc accepts a nonexistent `-L` silently -- so the run went
+        // green with the wrong output format and no complaint. An attached value
+        // (`--search-path=--weird-dir`) is unambiguous and stays allowed.
+        let inline_value = inline.clone();
+        let take = |args: &mut std::collections::VecDeque<String>| match inline_value.clone() {
+            Some(v) => Some((v, true)),
+            None => args.pop_front().map(|v| (v, false)),
+        };
+        let value = |flag: &str, args: &mut std::collections::VecDeque<String>| match take(args) {
+            Some((v, true)) => Some(v),
+            Some((v, false)) if v.starts_with('-') => {
+                eprintln!(
+                    "cargo-verif: {flag} needs a value, but `{v}` looks like an option \
+                     (write {flag}=<value> if it really is one)"
+                );
+                std::process::exit(2);
+            }
+            Some((v, false)) => Some(v),
+            None => {
+                eprintln!("cargo-verif: {flag} needs a value");
+                std::process::exit(2);
+            }
+        };
         match a.as_str() {
-            "--file" | "-f" => file = args.pop_front().map(PathBuf::from),
-            "--function" | "--fn" => function = args.pop_front(),
-            "--format" => format = args.pop_front().unwrap_or_default(),
-            "--emit-test" => match args.pop_front() {
-                Some(n) => emit_test = Some(n),
-                None => {
-                    eprintln!("cargo-verif: --emit-test requires a function name");
-                    std::process::exit(2);
-                }
-            },
-            "--cache" => cache_dir = args.pop_front().map(PathBuf::from),
+            "--file" | "-f" => file = value("--file", &mut args).map(PathBuf::from),
+            "--function" | "--fn" => function = value("--function", &mut args),
+            "--format" => format = value("--format", &mut args).unwrap_or_default(),
+            "--emit-test" => emit_test = value("--emit-test", &mut args),
+            "--cache" => cache_dir = value("--cache", &mut args).map(PathBuf::from),
             // A real crate names its dependencies, and the frontend compiles one
             // *file* with no Cargo graph behind it -- so every `use serde::...` is
             // `E0432: unresolved import` unless the caller says where the rlib is.
@@ -75,23 +91,16 @@ fn main() {
             // dependency at all (measured: `serde_json/src/lib.rs` exits 2 with
             // `E0463`, and the report says the *tool* could not run, not that the
             // code is wrong).
-            "--extern" => match args.pop_front().and_then(|v| {
-                v.split_once('=')
-                    .map(|(n, p)| (n.to_string(), PathBuf::from(p)))
-            }) {
+            "--extern" => match value("--extern", &mut args)
+                .and_then(|v| v.split_once('=').map(|(n, p)| (n.to_string(), PathBuf::from(p))))
+            {
                 Some(pair) => externs.push(pair),
                 None => {
                     eprintln!("cargo-verif: --extern takes `name=path/to/librlib.rlib`");
                     std::process::exit(2);
                 }
             },
-            "--search-path" | "-L" => match args.pop_front() {
-                Some(d) => search_paths.push(PathBuf::from(d)),
-                None => {
-                    eprintln!("cargo-verif: --search-path takes a directory");
-                    std::process::exit(2);
-                }
-            },
+            "--search-path" | "-L" => search_paths.push(PathBuf::from(value("--search-path", &mut args).unwrap())),
             "--help" | "-h" => {
                 println!(
                     "cargo verif [--file <path>] [--function <name>]\n\
@@ -143,9 +152,20 @@ fn main() {
     // Make the crate's own dependencies resolvable, so a file that `use`s another
     // crate compiles (C8). `crate_options` returns the default when the crate has no
     // deps or they are not built, so this changes nothing for a single-file file.
-    let mut opts = verify::crate_options(&file);
+    // The search directories go to the *probe*, not only to the final compiler: a
+    // dependency whose own transitive crate lives in one of them fails the probe
+    // without it, and the probe then drops the mapping -- so adding the directory
+    // afterwards would arrive too late to recover the dependency.
+    let mut opts = verify::crate_options_with(&file, &search_paths);
     opts.cache = cache_dir;
-    opts.externs.extend(externs);
+    // A manual `--extern` for an alias the manifest probe already found must
+    // *replace* it, not join it: rustc refuses two candidates for one alias
+    // (`E0464`), so the run would fail to start -- measured with a crate whose
+    // `[dependencies]` names `dep` and `--extern dep=alt/libdep.rlib`.
+    for (name, path) in externs {
+        opts.externs.retain(|(n, _)| n != &name);
+        opts.externs.push((name, path));
+    }
     opts.search_paths.extend(search_paths);
     let report = match verify::verify_file_with_opts(&rustc, &file, &only, &opts) {
         Ok(r) => r,
