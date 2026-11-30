@@ -2273,6 +2273,19 @@ build script's output, which no single-file frontend can read).
   Pinned by `profile_settings_follow_cargo_defaults_and_overrides` and
   `an_excluded_crate_uses_its_own_profile`, each rule a separate assertion; every one
   was checked by reverting that rule alone.
+- **Fixed (tenth review, reproduced): three more divergences, and a fixture that
+  could not have caught them.** (1) an `exclude` entry with a trailing slash
+  (`"tools/oracle/"`) did not match, because entries were compared as raw strings —
+  Cargo compares path components; (2) a versioned override was looked up only as
+  `name:version` and with `version.workspace = true` read back as the literal
+  `workspace`, so the selector never matched — the version is resolved through
+  `[workspace.package]` and both spellings (`name:1.2.3`, `name@1.2.3`) are tried;
+  (3) the profile test's fixture was a layout Cargo rejects (a crate inside a
+  workspace directory that no `members` entry lists), so its assertions could not
+  show agreement with a real build — the fixtures are now valid Cargo layouts, with
+  the standalone crate outside any workspace. Pinned by the trailing-slash case in
+  `an_excluded_crate_uses_its_own_profile` and the selector cases in
+  `profile_settings_follow_cargo_defaults_and_overrides`.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same

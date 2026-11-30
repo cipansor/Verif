@@ -1482,7 +1482,14 @@ fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, boo
     // The verified package's own identity: `[profile.*.package.<name>]` and its
     // version-qualified spelling (`foo:1.2.3`) are selected by it.
     let pkg = manifest_value(text, "package", "name").map(|n| n.trim().to_string());
-    let version = manifest_value(text, "package", "version").map(|v| v.trim().to_string());
+    // `version.workspace = true` reads back as the *inheritance* sentinel, not a
+    // version -- resolving the selector with the literal `workspace` as the version
+    // matched nothing, so an override keyed on the real version was dropped.
+    let version = match manifest_value(text, "package", "version").map(|v| v.trim().to_string()) {
+        Some(v) if v == "workspace" => manifest_value(&root_text, "workspace.package", "version")
+            .map(|v| v.trim().to_string()),
+        other => other,
+    };
     let bool_of = |v: Option<String>| match v?.as_str() {
         "true" => Some(true),
         "false" => Some(false),
@@ -1493,7 +1500,11 @@ fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, boo
             let mut owners = Vec::new();
             if let Some(v) = &version {
                 if !v.is_empty() {
+                    // Cargo's profile table spells a versioned selector `name:1.2.3`,
+                    // and a *package ID* spells it `name@1.2.3`; both name the same
+                    // package, so both are looked up before the unversioned entry.
                     owners.push(format!("{pkg}:{v}"));
+                    owners.push(format!("{pkg}@{v}"));
                 }
             }
             owners.push(pkg.clone());
@@ -1562,10 +1573,10 @@ fn workspace_has_member(root_text: &str, root_dir: &Path, crate_dir: &Path) -> b
         .collect::<Vec<_>>()
         .join("/");
     let (members, excludes) = workspace_lists(root_text);
-    if members.contains(&rel) {
+    if members.iter().any(|m| same_path(m, &rel)) {
         return true;
     }
-    !excludes.contains(&rel)
+    !excludes.iter().any(|e| same_path(e, &rel))
 }
 
 /// The `[workspace]` table's `members` and `exclude` lists.
@@ -1612,6 +1623,21 @@ fn workspace_lists(root_text: &str) -> (Vec<String>, Vec<String>) {
         }
     }
     (members, excludes)
+}
+
+/// Two workspace-relative paths naming the same directory.
+///
+/// Cargo compares `members`/`exclude` entries as *path components*, so a trailing
+/// slash (`"tools/oracle/"`) or a leading `./` names the same directory -- a plain
+/// string comparison treated the excluded crate as a member, and verification then
+/// used the workspace profile for a crate Cargo builds standalone.
+fn same_path(entry: &str, rel: &str) -> bool {
+    fn norm(s: &str) -> Vec<&str> {
+        s.split('/')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .collect::<Vec<_>>()
+    }
+    !norm(entry).is_empty() && norm(entry) == norm(rel)
 }
 
 /// A table header with its quoted segments unquoted, so `profile.dev.package."*"`
@@ -4028,85 +4054,118 @@ mod render_tests {
     /// Cargo's defaults are on/on for `dev` and off/off for `release`; a manifest may
     /// override either one, from the workspace root, per package, or per package
     /// *version* -- and the package named is the one being verified, never the root's.
+    ///
+    /// The fixtures are real Cargo layouts: a member is *listed* in `[workspace]
+    /// members`, because Cargo rejects a crate that sits inside a workspace directory
+    /// without being one, and a layout Cargo rejects cannot show that verification
+    /// agrees with a Cargo build.
     #[test]
     fn profile_settings_follow_cargo_defaults_and_overrides() {
         let root = std::env::temp_dir().join(format!("verif-profiles-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("ws")).expect("create ws");
-        std::fs::create_dir_all(root.join("crate")).expect("create crate");
-        let ws = root.join("ws").join("Cargo.toml");
-        let plain = root.join("crate").join("Cargo.toml");
-        std::fs::write(&plain, "[package]\nname = \"c\"\n").expect("write manifest");
-        let text = std::fs::read_to_string(&plain).expect("read manifest");
+        // A standalone crate: no workspace above it at all.
+        let solo = std::env::temp_dir().join(format!("verif-solo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&solo);
+        std::fs::create_dir_all(&solo).expect("create solo");
+        let solo_manifest = solo.join("Cargo.toml");
+        std::fs::write(&solo_manifest, "[package]\nname = \"c\"\n").expect("write manifest");
+        let text = "[package]\nname = \"c\"\n";
         assert_eq!(
-            super::profile_settings(&text, &plain, super::Profile::Debug),
+            super::profile_settings(text, &solo_manifest, super::Profile::Debug),
             (true, true)
         );
         assert_eq!(
-            super::profile_settings(&text, &plain, super::Profile::Release),
+            super::profile_settings(text, &solo_manifest, super::Profile::Release),
             (false, false)
         );
         // One override, in the crate's own manifest, leaves the other at its default.
         let own = "[package]\nname = \"c\"\n\n[profile.release]\noverflow-checks = true\n";
-        std::fs::write(&plain, own).expect("write manifest");
+        std::fs::write(&solo_manifest, own).expect("write manifest");
         assert_eq!(
-            super::profile_settings(own, &plain, super::Profile::Release),
+            super::profile_settings(own, &solo_manifest, super::Profile::Release),
             (true, false)
         );
+        let _ = std::fs::remove_dir_all(&solo);
+        // A workspace with one member, which is a real Cargo layout.
+        std::fs::create_dir_all(root.join("crate")).expect("create member");
+        let ws = root.join("Cargo.toml");
+        let member = root.join("crate").join("Cargo.toml");
+        std::fs::write(&ws, "[workspace]\nmembers = [\"crate\"]\n").expect("write workspace");
+        let worker = "[package]\nname = \"worker\"\nversion = \"1.2.3\"\n";
+        std::fs::write(&member, worker).expect("write member manifest");
         // A workspace member's profile table is the *root's*: Cargo ignores the
         // member's own, so verification must too.
         std::fs::write(
             &ws,
-            "[workspace]\nmembers = []\n\n[profile.release]\ndebug-assertions = true\n",
+            "[workspace]\nmembers = [\"crate\"]\n\n[profile.release]\ndebug-assertions = true\n",
         )
-        .expect("write workspace manifest");
-        let inherited =
-            "[package]\nname = \"c\"\nworkspace = \"../ws\"\n\n[profile.release]\noverflow-checks.workspace = true\n";
-        std::fs::write(&plain, inherited).expect("write manifest");
+        .expect("write workspace");
+        let own_table = format!(
+            "{worker}\n[profile.release]\noverflow-checks.workspace = true\n"
+        );
+        std::fs::write(&member, &own_table).expect("write member manifest");
         assert_eq!(
-            super::profile_settings(inherited, &plain, super::Profile::Release),
+            super::profile_settings(&own_table, &member, super::Profile::Release),
             (false, true),
-            "the root's `debug-assertions` applies, the crate's inherited overflow default does not"
+            "the root's `debug-assertions` applies; the member's own table is ignored"
         );
         // A *package* override is applied ahead of the workspace-wide value, and it is
         // selected by the *verified* package's name -- a root package's override must
         // not be applied to every member.
         std::fs::write(
             &ws,
-            "[package]\nname = \"app\"\n\n[workspace]\nmembers = [\"worker\"]\n\n\
+            "[package]\nname = \"app\"\n\n[workspace]\nmembers = [\"crate\"]\n\n\
              [profile.dev]\noverflow-checks = false\n\n\
              [profile.dev.package.app]\ndebug-assertions = false\n\n\
              [profile.dev.package.worker]\noverflow-checks = true\ndebug-assertions = true\n",
         )
-        .expect("write workspace manifest");
-        let member = root.join("crate").join("Cargo.toml");
-        let worker = "[package]\nname = \"worker\"\nversion = \"1.2.3\"\nworkspace = \"../ws\"\n";
-        std::fs::write(&member, worker).expect("write member manifest");
+        .expect("write workspace");
         assert_eq!(
             super::profile_settings(worker, &member, super::Profile::Debug),
             (true, true),
             "the member's own override wins, not the root package's"
         );
-        // The version-qualified spelling selects too.
+        // The version-qualified spellings select too: `name:1.2.3` in the profile
+        // table, `name@1.2.3` as a package ID.
+        for selector in ["worker:1.2.3", "worker@1.2.3"] {
+            std::fs::write(
+                &ws,
+                format!(
+                    "[workspace]\nmembers = [\"crate\"]\n\n[profile.dev]\noverflow-checks = false\n\n\
+                     [profile.dev.package.\"{selector}\"]\noverflow-checks = true\n"
+                ),
+            )
+            .expect("write workspace");
+            assert_eq!(
+                super::profile_settings(worker, &member, super::Profile::Debug),
+                (true, true),
+                "the selector `{selector}` must apply"
+            );
+        }
+        // ...including when the member *inherits* its version from the workspace.
+        let inherited_version = "[package]\nname = \"worker\"\nversion.workspace = true\n";
+        std::fs::write(&member, inherited_version).expect("write member manifest");
         std::fs::write(
             &ws,
-            "[workspace]\nmembers = []\n\n[profile.dev]\noverflow-checks = false\n\n\
+            "[workspace]\nmembers = [\"crate\"]\n\n[workspace.package]\nversion = \"1.2.3\"\n\n\
+             [profile.dev]\noverflow-checks = false\n\n\
              [profile.dev.package.\"worker:1.2.3\"]\noverflow-checks = true\n",
         )
-        .expect("write workspace manifest");
+        .expect("write workspace");
         assert_eq!(
-            super::profile_settings(worker, &member, super::Profile::Debug),
+            super::profile_settings(inherited_version, &member, super::Profile::Debug),
             (true, true),
-            "a version-qualified override applies to the matching version"
+            "an inherited version resolves the selector"
         );
         // ...and the `"*"` wildcard configures *dependencies*, so it must not reach
         // the member being verified.
         std::fs::write(
             &ws,
-            "[workspace]\nmembers = []\n\n[profile.dev]\noverflow-checks = false\n\n\
+            "[workspace]\nmembers = [\"crate\"]\n\n[profile.dev]\noverflow-checks = false\n\n\
              [profile.dev.package.\"*\"]\ndebug-assertions = false\n",
         )
-        .expect("write workspace manifest");
+        .expect("write workspace");
+        std::fs::write(&member, worker).expect("write member manifest");
         assert_eq!(
             super::profile_settings(worker, &member, super::Profile::Debug),
             (false, true),
@@ -4186,6 +4245,18 @@ mod render_tests {
             super::profile_settings(text, &manifest, dev),
             (false, true),
             "an explicit member entry wins over an exclude entry"
+        );
+        // A trailing slash names the same directory: Cargo compares path components,
+        // so `"tools/oracle/"` excludes `tools/oracle` too.
+        std::fs::write(
+            &root_manifest,
+            format!("[workspace]\nmembers = []\nexclude = [\"tools/oracle/\"]{profile}"),
+        )
+        .expect("write workspace manifest");
+        assert_eq!(
+            super::profile_settings(text, &manifest, dev),
+            (true, true),
+            "a trailing slash does not defeat an exclusion"
         );
         // Several entries on one line are all read.
         let b = root.join("tools").join("b").join("Cargo.toml");
