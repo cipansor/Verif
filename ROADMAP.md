@@ -1084,13 +1084,15 @@ Round 3 (all fixed):
 
 Round 4 (all fixed):
 
-- **N1. A helper's write to an enum-typed field left the caller's tag stale.** The
-  reference write-back copied `fields` and not `field_tags`, so `set_b(&mut c);
-  match c.op` took the *pre-call* arm -- a false proof. The write-back now clears
-  the caller's tags for a whole-local target and copies the callee's, so a tag the
-  callee dropped does not survive either.
-  Test: `helper_write_then_match` / `..._bad` in
-  `a_field_write_updates_the_tag_a_match_reads`.
+- **N1. A helper's write to an enum-typed field is still a FALSE PROOF -- NOT
+  FIXED.** `set_b(&mut c); match c.op` with `ensures: ret == 1` is reported
+  `verified` (measured in CI on `369a55e`), while Rust returns 2: the callee's
+  write reaches neither the caller's field nor its tag. The write-back change in
+  this round (clear the caller's tags for a whole-local target, copy the callee's)
+  is **not sufficient** -- the field itself does not arrive either, so the write is
+  being dropped earlier. This is the top open item; `SOUNDNESS.md` records it, and
+  the corpus test deliberately does *not* assert this shape so that a bug cannot be
+  pinned as correct.
 - **N2. A module's field enum was resolved to the crate-root one.** With a root
   `Op { Only }` and `a::Op { A, B }`, `a::C.op` bound the root's domain, making
   `a`'s real arm unreachable -- a false proof. `enum_in_scope` resolves a field's

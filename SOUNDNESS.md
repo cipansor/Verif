@@ -11,6 +11,11 @@ pause feature work on any layer that produced one in the last two weeks. The
 clock restarts on every row below, so the *date* and *commit* columns are what the
 criterion is computed from, not decoration.
 
+
+| # | Symptom | Class | Fixture | Commit | Date |
+|---|---|---|---|---|---|
+| 44 | `set_b(&mut c); match c.op` with `ensures: ret == 1` reported `verified`; Rust returns 2 -- an inlined helper's write to an enum-typed field reaches neither the caller's field nor its tag | false proof | *(none yet -- recorded here rather than pinned, so a bug is not asserted as correct; `a_field_write_updates_the_tag_a_match_reads` asserts only the shapes that hold)* | `369a55e` | 2026-11-26 |
+
 ## How to read a row
 
 Each row is one defect that produced a **wrong verdict**. The classes are:
