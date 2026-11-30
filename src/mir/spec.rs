@@ -3593,7 +3593,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                         StructDef { key, params: params.clone(), ..Default::default() },
                     );
                 }
-                StructHead::Named { name, closed_inline } => {
+                StructHead::Named { name, closed_inline, open } => {
                     // A one-line body is complete already; opening a cursor would run
                     // past the closing brace and consume every following line -- contracts
                     // and functions included -- as fields, so the functions would silently
@@ -3602,13 +3602,15 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     if closed_inline {
                         let t =
                             line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
+                        let tc: Vec<char> = t.chars().collect();
                         let mut def = StructDef::default();
-                        if let Some(open) = t.find('{') {
-                            if let Some(close) = t[open + 1..].rfind('}') {
-                                for f in split_top_level(&t[open + 1..open + 1 + close], ',') {
-                                    if let Some((fname, fty)) = struct_field(&f) {
-                                        def.fields.push((fname, Ty::parse(&fty)));
-                                    }
+                        // The body's own brace, not the first one on the line: a
+                        // comment before the body may contain `{`.
+                        if let Some(close) = body_extent(&tc, open) {
+                            let inner: String = tc[open + 1..close].iter().collect();
+                            for f in split_top_level(&inner, ',') {
+                                if let Some((fname, fty)) = struct_field(&f) {
+                                    def.fields.push((fname, Ty::parse(&fty)));
                                 }
                             }
                         }
@@ -9553,7 +9555,14 @@ impl<'a> Parser<'a> {
 /// refusal, because the layout has no field 0.
 #[derive(Debug)]
 enum StructHead {
-    Named { name: String, closed_inline: bool },
+    Named {
+        name: String,
+        closed_inline: bool,
+        /// Char index of the body's `{` in the trimmed head line (`t`), so the caller
+        /// reads the fields from the *real* body rather than from the first `{` it
+        /// finds -- which a comment could supply.
+        open: usize,
+    },
     Tuple { name: String, fields: Vec<(String, String)> },
     /// A unit struct: `struct Guard;` — a layout with no fields.
     Unit { name: String },
@@ -9680,106 +9689,137 @@ fn struct_type_params(line: &str) -> Option<Vec<String>> {
 /// has one in the clause. Reading either as a tuple body gave the struct the wrong
 /// field list, and a field *type* at an index decides that field's width and sign,
 /// so a wrong list is a wrong value rather than a missing one.
-fn struct_body_at(rest: &str, name_end: usize) -> Option<(char, usize)> {
-    let mut i = name_end;
-    let bytes: Vec<char> = rest.chars().collect();
-    // Skip the generic list, depth-matched so a nested `Fn(A, B)` cannot end it.
-    let mut j = i;
-    while j < bytes.len() && bytes[j].is_whitespace() {
-        j += 1;
+/// The index just past a string literal that starts at `k`, if one does.
+fn skip_str_literal(bytes: &[char], k: usize) -> Option<usize> {
+    if bytes.get(k) != Some(&'"') {
+        return None;
     }
-    if j < bytes.len() && bytes[j] == '<' {
-        let mut depth = 1i32;
-        j += 1;
-        while j < bytes.len() {
-            if let Some(next) = skip_comment(&bytes, j) {
-                j = next;
-                continue;
-            }
-            // `->` is a token: counting its `>` as a closing bracket ended the list
-            // early, so the body scan then saw the *real* `>` and went below zero --
-            // and a struct bounded by `Fn(Inner) -> u8` was read as a unit.
-            if bytes[j] == '-' && bytes.get(j + 1) == Some(&'>') {
-                j += 2;
-                continue;
-            }
-            match bytes[j] {
-                '<' => depth += 1,
-                '>' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            j += 1;
+    let mut i = k + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            '\\' => i += 2,
+            '"' => return Some(i + 1),
+            _ => i += 1,
         }
-        if depth != 0 {
-            return None;
-        }
-        i = j + 1;
     }
-    // Walk to the body, tracking brackets so a paren inside a bound or a where
-    // clause is not mistaken for a tuple body.
-    let mut depth = 0i32;
-    let mut in_where = false;
-    let mut k = i;
-    while k < bytes.len() {
-        // A `;` inside a comment is not a terminator: `struct Outer /* note; see
-        // Inner */ { inner: Inner }` was read as a unit struct, which hides the
-        // field's destructor from the drop check.
-        if let Some(next) = skip_comment(&bytes, k) {
-            k = next;
-            continue;
-        }
-        if bytes[k] == '-' && bytes.get(k + 1) == Some(&'>') {
-            k += 2;
-            continue;
-        }
-        let c = bytes[k];
-        // The tuple arm must come *before* the depth arm, or `(` raises the depth
-        // and the body is never recognised.
-        if c == '(' && depth == 0 && !in_where {
-            return Some((c, k));
-        }
-        match c {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ']' | ')' => depth -= 1,
-            '{' | ';' if depth <= 0 => return Some((c, k)),
-            _ => {}
-        }
-        // A `where` clause may contain parens, so the body search must know it has
-        // passed one. Compared over chars, never byte-sliced: the index is a char
-        // index and a non-ASCII character earlier in the line would split it.
-        if depth == 0 && bytes[k..].starts_with(&['w', 'h', 'e', 'r', 'e']) {
-            in_where = true;
-        }
-        k += 1;
-    }
-    None
+    Some(bytes.len())
 }
 
 /// The index just past a comment that starts at `k`, or `None` if none does.
 ///
-/// The struct scanners run over raw source, so a comment's punctuation is not code:
-/// a `;` or a `(` inside one must not be read as the body's delimiter.
+/// Rust block comments **nest**, so a flat "find the first `*/`" exposed the rest of
+/// an outer comment to the scanner -- and a `;` there made a struct look like a unit
+/// with no fields, which hides a panicking field destructor from the drop check.
 fn skip_comment(bytes: &[char], k: usize) -> Option<usize> {
-    if bytes.get(k) == Some(&'/') {
-        match bytes.get(k + 1) {
-            Some('/') => return Some(bytes.len()),
-            Some('*') => {
-                let mut j = k + 2;
-                while j + 1 < bytes.len() {
-                    if bytes[j] == '*' && bytes[j + 1] == '/' {
-                        return Some(j + 2);
+    if bytes.get(k) != Some(&'/') {
+        return None;
+    }
+    match bytes.get(k + 1) {
+        Some('/') => Some(bytes.len()),
+        Some('*') => {
+            let mut depth = 1i32;
+            let mut i = k + 2;
+            while i < bytes.len() {
+                if bytes[i] == '/' && bytes.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == '*' && bytes.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        return Some(i);
                     }
-                    j += 1;
+                } else {
+                    i += 1;
                 }
-                return Some(bytes.len());
+            }
+            Some(bytes.len())
+        }
+        _ => None,
+    }
+}
+
+/// Where a `struct` head's body begins, and which form it is.
+///
+/// A little lexer rather than a `find`: the body must be located *after* the name's
+/// generic list and past any `where` clause, and none of the following is code --
+/// a comment (which nests), a string literal (`b"//"` is data, not a comment), or
+/// the `>` of a `->` (a token, not a bracket). Each of those, read as code, gave the
+/// struct the wrong body: a comment's `;` made a unit struct, an arrow's `>` ended
+/// the generic list early, and a comment's `{` started a bogus inline body. A wrong
+/// field list hides a panicking field destructor, so the function that panics on
+/// drop verifies.
+fn struct_body_at(rest: &str, name_end: usize) -> Option<(char, usize)> {
+    let b: Vec<char> = rest.chars().collect();
+    let mut i = name_end;
+    let mut depth = 0i32;
+    let mut in_where = false;
+    while i < b.len() {
+        if b[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        // A string literal is data, and its contents may spell a comment opener.
+        if let Some(next) = skip_str_literal(&b, i) {
+            i = next;
+            continue;
+        }
+        if let Some(next) = skip_comment(&b, i) {
+            i = next;
+            continue;
+        }
+        // `->` is one token: its `>` must not change the angle-bracket depth.
+        if b[i] == '-' && b.get(i + 1) == Some(&'>') {
+            i += 2;
+            continue;
+        }
+        let c = b[i];
+        // The tuple arm comes *before* the depth arm, or `(` raises the depth and
+        // the body is never recognised.
+        if c == '(' && depth == 0 && !in_where {
+            return Some((c, i));
+        }
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ']' | ')' => depth -= 1,
+            '{' | ';' if depth <= 0 => return Some((c, i)),
+            _ => {}
+        }
+        if depth == 0 && b[i..].starts_with(&['w', 'h', 'e', 'r', 'e']) {
+            in_where = true;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The index of the `}` that closes the `{` at `open`, skipping comments and string
+/// literals so a brace inside either cannot close the body early -- or, worse, open
+/// one: a comment's `{` used to start a bogus inline body, whose fragment hid a real
+/// field with a panicking destructor.
+fn body_extent(bytes: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut i = open;
+    while i < bytes.len() {
+        if let Some(next) = skip_str_literal(bytes, i) {
+            i = next;
+            continue;
+        }
+        if let Some(next) = skip_comment(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
             }
             _ => {}
         }
+        i += 1;
     }
     None
 }
@@ -9838,8 +9878,14 @@ fn struct_head(line: &str) -> Option<StructHead> {
             Some(StructHead::Tuple { name: name.to_string(), fields })
         }
         ('{', open) => {
-            let closed_inline = bytes[open + 1..].contains(&'}');
-            Some(StructHead::Named { name: name.to_string(), closed_inline })
+            let closed_inline = body_extent(&bytes, open).is_some();
+            // `open` is an index into `rest`; the caller indexes the trimmed line,
+            // which carries the `struct ` prefix (one ASCII word, so seven chars).
+            Some(StructHead::Named {
+                name: name.to_string(),
+                closed_inline,
+                open: open + "struct ".chars().count(),
+            })
         }
         // A `;`-terminated head with no body. The `;` is required: a head whose
         // brace is on a later line must not be read as unit, or its real fields
@@ -14265,7 +14311,7 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         }
         // A `where` clause may hold a paren too, and the body still follows it.
         match struct_head("pub struct S<T> where T: Fn(u8) { f: T }") {
-            Some(StructHead::Named { name, closed_inline }) => {
+            Some(StructHead::Named { name, closed_inline, .. }) => {
                 assert_eq!(name, "S");
                 assert!(closed_inline);
             }
@@ -14295,7 +14341,7 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         }
         // A `;` inside a comment is not a terminator.
         match struct_head("pub struct Outer /* note; see Inner */ { inner: Inner }") {
-            Some(StructHead::Named { name, closed_inline }) => {
+            Some(StructHead::Named { name, closed_inline, .. }) => {
                 assert_eq!(name, "Outer");
                 assert!(closed_inline);
             }
@@ -14315,6 +14361,17 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         match struct_head("pub struct W(fn() -> (u8, u8))") {
             Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
             other => panic!("expected one tuple field, got {other:?}"),
+        }
+        // Rust block comments *nest*: the `;` after the inner close is still comment
+        // text, not a terminator.
+        match struct_head("pub struct N /* a /* b */ ; */ { f: u8 }") {
+            Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
+            other => panic!("expected a named struct, got {other:?}"),
+        }
+        // A `//` inside a string literal is data, not a comment.
+        match struct_head("pub struct B<const S: &'static str> { f: u8 }") {
+            Some(StructHead::Named { .. }) => {}
+            other => panic!("expected a named struct, got {other:?}"),
         }
     }
 
