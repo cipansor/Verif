@@ -956,3 +956,64 @@ fn a_helper_write_to_an_enum_field_is_never_proved() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A crate with a **dependency**: the frontend compiles one file with no Cargo
+/// graph behind it, so every `use dep::…` is `E0432` unless the caller supplies the
+/// rlib. Measured on `serde_json/src/lib.rs` before `--extern` existed: exit 2 with
+/// `E0463`, i.e. the *tool* could not run -- not a verdict about the code.
+///
+/// The two directions are both asserted, because either alone is satisfiable by a
+/// wrong implementation: a pure function must still verify (so the flags did not
+/// break the ordinary path), and a function that *calls* the dependency must be
+/// `incomplete` rather than proved (the callee's body is not in the dump, so the
+/// only sound answer is "undecided").
+const WITH_DEP: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x <= 100, ensures: ret == x + 1, }
+pub fn pure(x: u8) -> u8 { x + 1 }
+spec! { requires: true, ensures: ret == 3, }
+pub fn uses_dep(x: u8) -> u8 { dep::triple(x) }
+"#;
+
+#[test]
+fn a_dependency_is_resolvable_and_a_call_into_it_is_not_proved() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(WITH_DEP);
+    // A real rlib, built by the same compiler the frontend will run.
+    let dep_src = dir.join("dep.rs");
+    std::fs::write(&dep_src, "pub fn triple(x: u8) -> u8 { x * 3 }\n").expect("write dep");
+    let dep_rlib = dir.join("libdep.rlib");
+    let built = Command::new(&rustc)
+        .args(["--edition=2024", "--crate-type=lib", "--crate-name", "dep", "-o"])
+        .arg(&dep_rlib)
+        .arg(&dep_src)
+        .output()
+        .expect("build the dependency rlib");
+    assert!(
+        built.status.success(),
+        "the dependency must build: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let lib = dir.join("src").join("lib.rs");
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+    let (code, out) = run(&[&extern_arg, "--function", "pure"], &lib);
+    assert_eq!(code, 0, "a pure function beside a dependency must verify:\n{out}");
+    let (code, out) = run(&[&extern_arg, "--function", "uses_dep"], &lib);
+    assert_eq!(
+        code, 1,
+        "a call into a dependency has no body in the dump, so it must not be proved:\n{out}"
+    );
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("uses_dep:"))
+        .unwrap_or("");
+    assert!(
+        line.to_lowercase().contains("incomplete"),
+        "the verdict must name the unmodelled call, output:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

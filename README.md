@@ -166,6 +166,8 @@ $ cargo verif --function add          # one function by name
 $ cargo verif --format json           # one machine-readable object for CI
 $ cargo verif --emit-test add         # a `#[test]` that reproduces a panic counterexample
 $ cargo verif --cache .verif-cache    # reuse decided verdicts across runs (unchanged MIR+contracts)
+$ cargo verif --extern dep=target/debug/deps/libdep-1a2b.rlib \
+              --search-path target/debug/deps   # a dependency the manifest probe misses
 ```
 
 The exit code is the verdict, and the codes are distinct so a script can tell a
@@ -177,8 +179,22 @@ wrapper over `mir::verify::verify_file_with`, so it decides exactly what the
 library decides — but it first resolves the file's dependencies (`crate_options`
 reads the manifest's `[dependencies]` and probes the built rlibs), so **build the
 dependencies first** (`cargo build`) or an import they provide is `E0432`. A
-dependency in a custom or workspace target directory, or a renamed one, is not
-found yet (tracked in `ROADMAP.md`). `--format json` is hand-written (the crate is zero-dependency)
+dependency in a custom or workspace target directory, or a renamed one, is what
+`--extern name=path` and `--search-path <dir>` are for (both repeatable, and
+`--extern=name=path` works too); a call into a dependency has no body in the dump, so
+a function that makes one is `incomplete` — never proved.
+
+Measured against four real crates (the experiment this escape hatch came from):
+`itoa`, `ryu` and `semver` parse clean, and `serde_json`'s root does not — it
+`include!`s its build script's output, which no single-file frontend can see. A
+contract on `itoa`'s own `divmod100` — the documented `{value / 100, value % 100}`
+for a value under 10 000, computed as a multiply and a shift — is **proved**
+(`ret.0 * 100 + ret.1 == value && ret.1 < 100`, 5 obligations, 4 panics ruled out),
+and a `+ 1` twin is refuted with `value = 0`, so the proof is not vacuous. What
+still blocks the crates' *public* APIs is measured, not guessed: `MaybeUninit::uninit`,
+`<[MaybeUninit<u8>]>::as_mut_ptr`, `<Range<usize> as Iterator>::rev`, and a
+non-power-of-two division at `u64` (the documented diagram budget). `ROADMAP.md`
+carries each with its exit criterion. `--format json` is hand-written (the crate is zero-dependency)
 and emits `file`, `outcomes`, `missing` and a `summary`; `--format sarif` emits a
 SARIF 2.1.0 document (one `result` per non-verified outcome, `error` for a failure
 and `warning` for an incomplete or skipped one, an empty `results` array on a

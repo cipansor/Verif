@@ -35,27 +35,63 @@ fn main() {
     let mut format = String::from("human");
     let mut emit_test: Option<String> = None;
     let mut cache_dir: Option<PathBuf> = None;
+    let mut externs: Vec<(String, PathBuf)> = Vec::new();
+    let mut search_paths: Vec<PathBuf> = Vec::new();
     // `cargo verif` invokes this binary as `cargo-verif verif [args]`; drop the
     // subcommand name so a bare `cargo verif --file x` parses. Only the *first*
     // token is stripped, so a value that happens to be `verif` (a cache directory,
     // a function name) survives.
-    let mut it = std::env::args().skip(1).peekable();
-    if it.peek().is_some_and(|a| a == "verif") {
-        it.next();
+    let mut args: std::collections::VecDeque<String> = std::env::args().skip(1).collect();
+    if args.front().is_some_and(|a| a == "verif") {
+        args.pop_front();
     }
-    while let Some(a) = it.next() {
+    while let Some(a) = args.pop_front() {
+        // `--flag=value` is one argv, which is how `cargo`-style flags are usually
+        // written; the value is pushed back so every arm keeps reading it the same
+        // way. Without this, `--extern=dep=path` was "unknown flag".
+        let (a, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
+            _ => (a, None),
+        };
+        if let Some(v) = inline {
+            args.push_front(v);
+        }
         match a.as_str() {
-            "--file" | "-f" => file = it.next().map(PathBuf::from),
-            "--function" | "--fn" => function = it.next(),
-            "--format" => format = it.next().unwrap_or_default(),
-            "--emit-test" => match it.next() {
+            "--file" | "-f" => file = args.pop_front().map(PathBuf::from),
+            "--function" | "--fn" => function = args.pop_front(),
+            "--format" => format = args.pop_front().unwrap_or_default(),
+            "--emit-test" => match args.pop_front() {
                 Some(n) => emit_test = Some(n),
                 None => {
                     eprintln!("cargo-verif: --emit-test requires a function name");
                     std::process::exit(2);
                 }
             },
-            "--cache" => cache_dir = it.next().map(PathBuf::from),
+            "--cache" => cache_dir = args.pop_front().map(PathBuf::from),
+            // A real crate names its dependencies, and the frontend compiles one
+            // *file* with no Cargo graph behind it -- so every `use serde::...` is
+            // `E0432: unresolved import` unless the caller says where the rlib is.
+            // Without these flags `cargo verif` could not run on any crate with a
+            // dependency at all (measured: `serde_json/src/lib.rs` exits 2 with
+            // `E0463`, and the report says the *tool* could not run, not that the
+            // code is wrong).
+            "--extern" => match args.pop_front().and_then(|v| {
+                v.split_once('=')
+                    .map(|(n, p)| (n.to_string(), PathBuf::from(p)))
+            }) {
+                Some(pair) => externs.push(pair),
+                None => {
+                    eprintln!("cargo-verif: --extern takes `name=path/to/librlib.rlib`");
+                    std::process::exit(2);
+                }
+            },
+            "--search-path" | "-L" => match args.pop_front() {
+                Some(d) => search_paths.push(PathBuf::from(d)),
+                None => {
+                    eprintln!("cargo-verif: --search-path takes a directory");
+                    std::process::exit(2);
+                }
+            },
             "--help" | "-h" => {
                 println!(
                     "cargo verif [--file <path>] [--function <name>]\n\
@@ -67,6 +103,11 @@ fn main() {
                      counterexample (it fails while the bug exists, passes once fixed).\n\
                      --cache <dir> reuses decided verdicts across runs when the MIR,\n\
                      the contracts, the edition and the engine are unchanged.\n\
+                     --extern name=path (repeatable) makes a dependency resolvable,\n\
+                     and --search-path <dir> (repeatable) is where rustc finds that\n\
+                     dependency's own deps: `cargo build` first, then point at\n\
+                     target/debug/deps. A call into a dependency is unmodelled, so a\n\
+                     function that makes one is `incomplete`, never proved.\n\
                      Set VERIF_RUSTC to choose the compiler the frontend runs."
                 );
                 return;
@@ -104,6 +145,8 @@ fn main() {
     // deps or they are not built, so this changes nothing for a single-file file.
     let mut opts = verify::crate_options(&file);
     opts.cache = cache_dir;
+    opts.externs.extend(externs);
+    opts.search_paths.extend(search_paths);
     let report = match verify::verify_file_with_opts(&rustc, &file, &only, &opts) {
         Ok(r) => r,
         Err(e) => {
