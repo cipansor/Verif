@@ -9691,18 +9691,46 @@ fn struct_type_params(line: &str) -> Option<Vec<String>> {
 /// so a wrong list is a wrong value rather than a missing one.
 /// The index just past a string literal that starts at `k`, if one does.
 fn skip_str_literal(bytes: &[char], k: usize) -> Option<usize> {
-    if bytes.get(k) != Some(&'"') {
-        return None;
-    }
-    let mut i = k + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            '\\' => i += 2,
-            '"' => return Some(i + 1),
-            _ => i += 1,
+    match bytes.get(k) {
+        Some('"') => {
+            let mut i = k + 1;
+            while i < bytes.len() {
+                match bytes[i] {
+                    '\\' => i += 2,
+                    '"' => return Some(i + 1),
+                    _ => i += 1,
+                }
+            }
+            Some(bytes.len())
         }
+        // A **char or byte literal** is data too: `b'{'` in a length expression
+        // (`[u8; b'{' as usize + 1]`) unbalanced the brace count, so the body looked
+        // unclosed, the struct cursor then swallowed every following line -- contracts
+        // included -- and those functions silently left the check set.
+        //
+        // A lifetime (`'a`) is not a literal and has no closing quote, so it is left
+        // alone; the rule is "a quote that closes within one char, or after a
+        // backslash escape".
+        Some('\'') => {
+            let next = *bytes.get(k + 1)?;
+            if next == '\\' {
+                let mut i = k + 2;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        '\'' => return Some(i + 1),
+                        c if c.is_whitespace() || c == ';' || c == '{' || c == '}' => return None,
+                        _ => i += 1,
+                    }
+                }
+                None
+            } else if bytes.get(k + 2) == Some(&'\'') {
+                Some(k + 3)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
-    Some(bytes.len())
 }
 
 /// The index just past a comment that starts at `k`, or `None` if none does.
@@ -14368,10 +14396,16 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
             other => panic!("expected a named struct, got {other:?}"),
         }
-        // A `//` inside a string literal is data, not a comment.
-        match struct_head("pub struct B<const S: &'static str> { f: u8 }") {
-            Some(StructHead::Named { .. }) => {}
-            other => panic!("expected a named struct, got {other:?}"),
+        // A `//` inside a string literal is data, not a comment -- and a `{` inside a
+        // byte literal is data too, or the body looks unclosed and the struct cursor
+        // swallows the next lines.
+        match struct_head("pub struct B(#[doc = \"a // b\"] u8)") {
+            Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
+            other => panic!("expected a tuple struct, got {other:?}"),
+        }
+        match struct_head("pub struct T { c: [u8; b'{' as usize + 1] }") {
+            Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
+            other => panic!("expected a closed named struct, got {other:?}"),
         }
     }
 
