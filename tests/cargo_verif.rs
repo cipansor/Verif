@@ -766,10 +766,12 @@ fn a_field_generic_argument_is_not_a_struct_parameter() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A comment between the struct's name and its generic list. The head is then
-/// unreadable, so the safe answer is to refuse the tag seed rather than assume the
-/// field's type is a concrete enum -- a parameter-typed field would otherwise
-/// borrow a same-named module enum's smaller domain and rule out a real arm.
+/// A comment between the struct's name and its generic list. The list is still
+/// read (`Op` *is* a parameter), so the field must not borrow a same-named module
+/// enum's smaller domain -- the fixture pins that no proof comes out. The
+/// *unreadable*-head fallback (a `//` comment, which cannot be stepped over on one
+/// line) is pinned by `mir::spec::tests::a_head_that_cannot_be_read_refuses_the_params`,
+/// which needs no compiler.
 const COMMENTED_GENERICS: &str = r#"
 macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
 pub enum Op { A, B }
@@ -820,5 +822,33 @@ fn a_const_parameter_does_not_shadow_a_concrete_enum() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
     assert_eq!(code, 0, "the concrete field's tag must still be seeded:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tuple struct's parameter list must be recorded like a named struct's. Left
+/// unset it read as "unreadable head", so a concrete `Wrapper(Mode)` lost its tag
+/// and the match on `w.0` went undecided.
+const TUPLE_FIELD_ENUM: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Mode { A, B }
+pub struct Wrapper(Mode);
+spec! { requires: true, ensures: ret >= 1, }
+pub fn tuple_enum(w: &Wrapper) -> u8 { match w.0 { Mode::A => 1, Mode::B => 2 } }
+spec! { requires: true, ensures: ret == 1, }
+pub fn tuple_enum_bad(w: &Wrapper) -> u8 { match w.0 { Mode::A => 1, Mode::B => 2 } }
+"#;
+
+#[test]
+fn a_tuple_struct_field_keeps_its_enum_tag() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(TUPLE_FIELD_ENUM);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "tuple_enum"], &lib);
+    assert_eq!(code, 0, "the concrete field's tag must be seeded:\n{out}");
+    let (code, out) = run(&["--function", "tuple_enum_bad"], &lib);
+    assert_eq!(code, 1, "the `B` arm is reachable and must not be ruled out:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -3575,6 +3575,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                         struct_paths.insert(name, key.clone());
                     }
                     def.key = key.clone();
+                    def.params = params.clone();
                     specs.structs.insert(key, def);
                 }
                 // A unit struct (`struct Guard;`) is a zero-field layout: the
@@ -9616,10 +9617,8 @@ fn struct_type_params(line: &str) -> Option<Vec<String>> {
     // same-named enum's tag domain -- the false proof this reader exists to avoid.
     // So the answer is "unknown", which refuses the seed.
     while after.starts_with("/*") || after.starts_with("//") {
-        match after.find("*/") {
-            Some(end) => after = after[end + 2..].trim_start(),
-            None => return None,
-        }
+        let end = after.find("*/")?;
+        after = after[end + 2..].trim_start();
     }
     let Some(list) = after.strip_prefix('<') else { return Some(Vec::new()) };
     // The matching `>`, with depth, so a nested bound cannot end the list early.
@@ -9636,7 +9635,7 @@ fn struct_type_params(line: &str) -> Option<Vec<String>> {
             _ => {}
         }
     }
-    let Some(end) = end else { return None };
+    let end = end?;
     // Split at *top-level* commas, so `T: Into<A, B>` stays one parameter.
     let mut out = Vec::new();
     let mut depth = 0i32;
@@ -14107,6 +14106,34 @@ pub fn inc(n: u8) -> u8 { n + 1 }
     /// `requires: x == 0` above a struct makes `ensures: ret == 0` for a body
     /// returning `x` *verify*, because the check is only made for `x == 0`. The
     /// same contract with no struct above it is correctly refuted.
+    #[test]
+    fn a_head_that_cannot_be_read_refuses_the_params() {
+        // A `//` comment between the name and the list cannot be stepped over on
+        // one line, so whether the struct declares parameters is unknown. `None`
+        // makes the binder refuse every enum tag seed for it, which is the safe
+        // answer: guessing "no parameters" would let a parameter-typed field borrow
+        // a same-named enum's tag domain.
+        assert_eq!(struct_type_params("pub struct C // note"), None);
+        // A block comment *is* steppable, so the list is still read.
+        assert_eq!(
+            struct_type_params("pub struct C /* p */ <Op, T> { x: u8 }"),
+            Some(vec!["Op".to_string(), "T".to_string()])
+        );
+        // A plain struct has no parameters -- and that is a *known* empty list, not
+        // an unknown head.
+        assert_eq!(struct_type_params("pub struct C { x: u8 }"), Some(Vec::new()));
+        // A `<` that belongs to a field type is not a parameter list.
+        assert_eq!(
+            struct_type_params("pub struct C { op: Op, m: PhantomData<Op> }"),
+            Some(Vec::new())
+        );
+        // A const generic lives in the value namespace and shadows no type.
+        assert_eq!(
+            struct_type_params("pub struct C<T: Copy, const Mode: usize> { m: Mode }"),
+            Some(vec!["T".to_string()])
+        );
+    }
+
     #[test]
     fn a_contract_above_a_struct_does_not_attach_to_the_next_function() {
         let src = "/// requires: x == 0\n\
