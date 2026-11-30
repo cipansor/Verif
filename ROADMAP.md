@@ -2116,5 +2116,232 @@ returns `(extern_key, package)` pairs (`dependency_packages`) and links the rlib
 name as `--extern key=…`, and resolves the target directory via `CARGO_TARGET_DIR` then
 `cargo metadata`'s `target_directory` (falling back to `<crate_root>/target`). Pinned by
 `dependency_packages_reads_a_rename` and `target_directory_from_metadata_reads_the_field`.
+**Round 27 — the real-crate experiment: four crates, three CLI defects, one proof (FIXED).**
+Ran `cargo verif` over every source file of `itoa` (494 lines), `ryu` (2 270), `semver`
+(2 117) and `serde_json` (10 337), then again with contracts. No panic and no hang across 45
+files; `itoa`, `ryu` and `semver` parse clean, `serde_json`'s root does not (it `include!`s its
+build script's output, which no single-file frontend can read).
+- **Fixed: no way to name a dependency.** `serde_json/src/lib.rs` exited 2 with `E0463` -- a
+  tool failure, not a verdict. `--extern name=path` and `--search-path <dir>` now forward to
+  `MirOptions`; pinned by `a_dependency_is_resolvable_and_a_call_into_it_is_not_proved` (a
+  pure function verifies, a call into the dependency is `incomplete`, never proved).
+- **Fixed (review, reproduced): a manual `--extern` was *appended* to the probed one.** Two
+  candidates for one alias is `E0464`, so the explicit artifact was unusable exactly when the
+  manifest also named the dependency. It now replaces. Pinned by
+  `a_manual_extern_replaces_the_probed_one`.
+- **Fixed (review, reproduced): `--search-path` reached only the final compiler.** A
+  dependency whose transitive crate lives only in that directory failed the probe, which then
+  *dropped* the mapping -- the directory arrived too late to recover anything. The paths now
+  go to `crate_options_with`, so the probe sees them; pinned by
+  `a_search_path_reaches_the_probe`, whose negative half asserts the run cannot start without
+  the directory (exit 2, `E0433`).
+- **Fixed (review, reproduced): an option-like separate value was swallowed.**
+  `--search-path $UNSET --format=json` took `--format=json` as a path, and rustc accepts a
+  nonexistent `-L` silently, so the run went green with the wrong output. A separate value
+  that starts with `-` is refused; an attached `--search-path=--dir` stays legal. Pinned by
+  `an_option_like_separate_value_is_refused`.
+- **Proved, on real code:** `itoa`'s `divmod100` (its documented `{value / 100, value % 100}`
+  for `value < 10 000`, computed as `(value * SIG) >> 19`) is `verified` (5 obligations, 4
+  panics ruled out) against `ret.0 * 100 + ret.1 == value && ret.1 < 100`. Teeth assert the
+  *kind*: a `+ 1` twin is refuted as a `postcondition` (`value = 0`), and a weakened
+  `requires` as `panic: assertion failed: value < 10_000` (`value = 65536`). Pinned by
+  `an_itoa_divmod_identity_is_proved`.
+- **Fixed (third review, reproduced): `--search-path` could replace a direct dependency.**
+  The supplied directories joined the *discovery* scan, which picks the newest matching
+  artifact -- so a newer `libdep-*.rlib` in a directory meant for transitive resolution
+  displaced the crate's own build. Measured with a macro whose expansion differs per
+  build: `verified` became a `panic`, i.e. the verdict was about code the crate does not
+  use. Discovery is scoped to Cargo's target directories again; the extras are only
+  `-L`. Pinned by `a_search_path_does_not_replace_a_direct_dependency`.
+- **Fixed (third review): the extras were dropped from the returned options** on the
+  no-manifest / no-extern paths, so a library caller lost them even though the CLI
+  re-added them. Pinned by
+  `crate_options_with_keeps_supplied_search_paths_without_a_manifest`.
+- **Fixed (third review): two tests could not fail for the reason they claimed.** The
+  override test used interchangeable artifacts (so "kept only the probed one" also
+  compiled); both it and the new test now discriminate through a `quad!` macro with a
+  different expansion per build, so the *loaded* artifact is visible in the verdict. The
+  tests also clear `CARGO_TARGET_DIR`, which `crate_options` honours -- an ambient value
+  sent the probe outside the fixture's own `target/`.
+- **Fixed (fourth review, reproduced): the no-artifact branch dropped the extras,**
+  the same class as the previous round's no-manifest branch — a library caller lost the
+  directories while the CLI re-added them, so no CLI test could see it. Every return
+  now carries them; pinned by
+  `crate_options_with_keeps_supplied_search_paths_without_artifacts`.
+- **Fixed (fourth review): the profile race.** Selection took the newest artifact
+  across `debug/`, `release/` and every `build/*/out/`, so a stale release build
+  shadowed the debug build the crate's own `cargo build` made — and a dependency's
+  macros are part of the verified code, so that is a verdict about another build.
+  The first directory that has a match now decides and only within it does the newest
+  win (debug first). Pinned by `a_stale_release_build_does_not_shadow_the_debug_one`
+  (a `quad!` whose expansion differs per build) and
+  `newest_artifact_picks_the_newest_in_one_directory`.
+- **Fixed (fifth review, reproduced): a stale debug artifact decided a release
+  rebuild.** The fixed debug-first order was wrong the other way once a crate was
+  rebuilt in release: the leftover debug rlib still won, and its macro expansion set the
+  verdict. `crate_options_for(file, extra, Profile)` now takes the preference,
+  `cargo verif --profile release` selects it, and the profile order is the only order.
+  Pinned by `a_release_profile_does_not_use_a_stale_debug_artifact` and by
+  `select_artifacts_prefers_the_first_directory_with_a_match` (which needs no compiler).
+- **Fixed (fifth review): a loadable-but-unusable artifact dropped every mapping.** The
+  probe's failure discarded all inferred externs, so a partial write or another
+  compiler's rlib turned a usable build into "the tool could not run". The other profile
+  is now tried before giving up; pinned by
+  `an_unloadable_preferred_artifact_falls_back_to_the_other_profile`.
+- **Fixed (fifth review): two unit tests read the ambient `CARGO_TARGET_DIR`.** They now
+  pass the target directory explicitly through `crate_options_at`, so an ambient value
+  cannot make a fixture check nothing.
+- **Fixed (sixth review, reproduced): the retry threw the preferred profile away.**
+  A failed probe means "at least one artifact cannot be loaded", but the retry rebuilt
+  the whole set from the other profile: a dependency built only in the preferred
+  profile vanished (the crate then did not compile at all), and one built in both was
+  replaced by the other profile's build. The retry is now per dependency — keep the
+  working mappings, substitute the failing one, probe the repaired set as a whole.
+  Pinned by `a_failed_probe_keeps_a_preferred_only_dependency` and
+  `a_failed_probe_does_not_replace_a_working_preferred_macro`.
+- **Fixed (sixth review): the build-script `cfg` record ignored the profile.** A
+  release run could read a newer *debug* record and compile a configuration Cargo
+  never built; and a flag-free record was indistinguishable from a missing one, so it
+  fell through to the other profile's flags. `profile_record` is per profile now, a
+  present record wins even when it emits nothing, and only a missing one falls back.
+  Pinned by `build_script_cfgs_reads_the_preferred_profile`.
+- **Fixed (sixth review): the release profile's compiler settings were not applied.**
+  `cfg!(debug_assertions)` picked the debug branch and `overflow-checks` decided
+  whether arithmetic panics, so `--profile release` verified a program Cargo does not
+  build. Both flags are now passed for `Release`; pinned by
+  `the_release_profile_turns_debug_assertions_off`.
+- **Fixed (seventh review, reproduced): a release shift was modelled with the wrong
+  rule.** Without the overflow check, Rust masks a shift amount (`x << n` is
+  `x << (n & (w - 1))`, so `1u8 << 8` is `1`); the executor sent a symbolic amount to
+  `shift_var`, which saturates to zero, and refused a constant past the width. So
+  `ensures: ret == x` on `x << n` with `n == 8` was *refuted* in release, where the
+  compiled function returns `x` -- and the mirror claim `ret == 0` was provable. Both
+  paths mask now; masking is a no-op where the check is emitted, so debug keeps its
+  panic. Pinned by `a_release_shift_masks_its_amount_like_rust` (release verifies the
+  identity and refutes the zero-fill, debug refutes the panic).
+- **Fixed (seventh review): the profile's compiler settings were assumed, not read.**
+  `[profile.release] overflow-checks = true` (and `debug-assertions`) were overridden
+  by the defaults, so a crate that keeps its checks in release was verified as a
+  wrapping build and a real panic went unreported. `profile_settings` reads Cargo's
+  effective values -- defaults per profile, the workspace root's table (a member's own
+  is ignored, as Cargo does) -- and both are passed explicitly for both profiles.
+  Pinned by `profile_settings_follow_cargo_defaults_and_overrides` and
+  `a_release_overflow_checks_override_is_honoured`.
+- **Fixed (seventh review): a neighbouring package's build record answered for its
+  namesake prefix.** The directory filter accepted `foo-sys`'s record as `foo`'s, so a
+  newer flag-free `foo-sys` build erased `foo`'s flags. The suffix must be Cargo's
+  hash (hexadecimal only). Pinned by the neighbour case in
+  `build_script_cfgs_reads_the_preferred_profile`.
+- **Fixed (seventh review, docs): the profile's non-artifact effects are documented.**
+  The `Profile` doc, the CLI help and the emitted reproduction now say the profile
+  also decides build-script cfgs, compiler settings, and which command replays a
+  refutation; pinned by `an_emitted_reproduction_names_its_profile`.
+- **Fixed (eighth review, reproduced): per-package profile overrides were ignored.**
+  `[profile.dev.package.worker] overflow-checks = true` wins over the workspace-wide
+  value for that package, so a crate that keeps its checks was verified as a wrapping
+  build. `profile_settings` now applies Cargo's precedence: defaults, workspace-wide
+  table, then `[profile.<name>.package."*"]` and the package's own entry (the specific
+  entry first). Table headers are read with their quoted segments unquoted, which is
+  what makes the `"*"` spelling matchable at all. Pinned by
+  `profile_settings_follow_cargo_defaults_and_overrides`.
+- **Fixed (eighth review): an *excluded* crate inherited its parent workspace's
+  profile.** `workspace_root` answers ancestry; Cargo's answer is membership. A crate
+  listed in the root's `exclude` is built standalone, so its own table applies.
+  `profile_source` consults the `exclude` list (multi-line arrays and `dir/*` globs).
+  Pinned by `an_excluded_crate_uses_its_own_profile`.
+- **Fixed (eighth review, docs): the debug replay named the wrong profile.**
+  `cargo test` runs the *test* profile, which a crate may configure apart from `dev`
+  (`[profile.test] overflow-checks = false` makes a reproduction pass with the bug
+  present). The emitted command is `cargo test --profile dev`; pinned by
+  `an_emitted_reproduction_names_its_profile`.
+- **Fixed (eighth review, test gap): the shift regression only exercised a pinned
+  count.** `requires: n == 8` seeds the argument with a literal, so the *constant*
+  path decided it and the symbolic mask could regress unnoticed. Two symbolic cases
+  (`(n & 7) == 0 => ret == x` and `(n & 7) == 3 => ret == x << 3`) pin the barrel
+  shifter's mask; checked by reverting only the symbolic mask, which turns the test
+  red.
+- **Fixed (ninth review, reproduced): six ways the profile resolution differed from
+  Cargo's.** (1) the package override was selected by the *root* package's name, so a
+  root override leaked into every member — it is the verified package's name now;
+  (2) the `"*"` wildcard was applied to the member being verified, where Cargo applies
+  it to *dependencies* only — dropped; (3) `[package] exclude` (published files) was
+  read as workspace membership — only the `[workspace]` table is read; (4) `exclude`
+  entries were glob-expanded, where Cargo matches them literally; (5) an `exclude`
+  entry beat an explicit `members` entry, where Cargo's member wins; (6) only the first
+  string of a one-line array was read, and a version-qualified selector
+  (`package."worker:1.2.3"`) never matched because table paths were split on every dot.
+  Pinned by `profile_settings_follow_cargo_defaults_and_overrides` and
+  `an_excluded_crate_uses_its_own_profile`, each rule a separate assertion; every one
+  was checked by reverting that rule alone.
+- **Fixed (tenth review, reproduced): three more divergences, and a fixture that
+  could not have caught them.** (1) an `exclude` entry with a trailing slash
+  (`"tools/oracle/"`) did not match, because entries were compared as raw strings —
+  Cargo compares path components; (2) a versioned override was looked up only as
+  `name:version` and with `version.workspace = true` read back as the literal
+  `workspace`, so the selector never matched — the version is resolved through
+  `[workspace.package]` and both spellings (`name:1.2.3`, `name@1.2.3`) are tried;
+  (3) the profile test's fixture was a layout Cargo rejects (a crate inside a
+  workspace directory that no `members` entry lists), so its assertions could not
+  show agreement with a real build — the fixtures are now valid Cargo layouts, with
+  the standalone crate outside any workspace. Pinned by the trailing-slash case in
+  `an_excluded_crate_uses_its_own_profile` and the selector cases in
+  `profile_settings_follow_cargo_defaults_and_overrides`.
+- **Fixed (eleventh review, reproduced): an absolute exclusion was read as relative.**
+  `same_path` dropped empty components, so `exclude = ["/tools/oracle"]` compared equal
+  to `tools/oracle` — an absolute entry naming a directory *outside* the workspace
+  knocked a globbed member out of it, and verification used standalone settings for a
+  crate Cargo builds as a member. Entries are joined to the workspace root now (an
+  absolute entry replaces it) and the joined path is resolved (`.`, `..`, and a
+  canonicalisation when the filesystem can answer) before the comparison. Pinned by
+  the absolute, `./`, `..` and trailing-slash cases in
+  `an_excluded_crate_uses_its_own_profile`, and by the review's own shape --
+  `members = ["crates/*"]` with `exclude = ["/crates/tools"]` -- in
+  `an_absolute_exclusion_does_not_remove_a_globbed_member`, which fails if the
+  relative comparison is reintroduced.
+- **Fixed (eleventh review, tests): the fixtures' validity is now measured.** The
+  profile tests asserted agreement with Cargo on layouts nothing checked against
+  Cargo; `assert_cargo_accepts` runs `cargo metadata --no-deps --offline` on each
+  fixture and requires the member set, which immediately showed that
+  `overflow-checks.workspace = true` (a profile key, which is not inheritable) and a
+  manifest with no target are rejected by Cargo — both fixed, so the assertions now
+  describe a build Cargo accepts.
+- **Fixed (twelfth review, reproduced): the Cargo cross-check could not tell a member
+  from a standalone crate.** `assert_cargo_accepts` only required that
+  `cargo metadata` succeeded and listed the package — which a *standalone* crate also
+  does, so it passed for both outcomes. The helper asserts `workspace_root` now, and
+  every exclusion case is a layout Cargo accepts and is cross-checked against Cargo's
+  own answer. That immediately corrected two things: `..` is **not** collapsed by
+  Cargo (so `tools/b/../oracle` excludes nothing, where verification used to say it
+  did — the wrong profile, again), and several fixtures were layouts Cargo rejects
+  (a globbed `members` whose directories have no manifest, `members = []` with a crate
+  inside the directory). The comparison is now plain `Path` equality on the joined
+  path, which is exactly Cargo's rule; the lexical `..` resolution is gone. Pinned by
+  the ten cross-checked cases in `an_excluded_crate_uses_its_own_profile`, and each
+  mutant (collapse `..`, raw string compare, drop the root join, a wrong Cargo
+  expectation) fails.
+- **Fixed (thirteenth review, reproduced): the membership path was canonicalised.**
+  `nearest_manifest` ran `std::fs::canonicalize`, which resolves symlinks and (on
+  Windows) adds the extended-length `\\?\` prefix, so an ordinary absolute exclusion
+  never matched the crate and verification took the workspace profile for a crate
+  Cargo builds standalone. The manifest path is lexical now (`absolute`, no
+  canonicalisation, `..` untouched), and `profile_source` absolutises the same way so
+  both sides of the comparison are in one spelling. Pinned by
+  `a_symlinked_manifest_path_still_matches_an_absolute_exclusion`, which goes through
+  `nearest_manifest` from a source file and cross-checks Cargo's own answer for the
+  symlinked path (measured: Cargo honours it).
+- **Fixed (thirteenth review): the Cargo cross-check compared a JSON-escaped path.**
+  `workspace_root` is a JSON string, so on Windows its separators arrive as `\\` and a
+  valid workspace "failed" the check. The value is unescaped first; pinned by
+  `a_json_escaped_path_is_unescaped_before_it_is_compared`.
+- **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
+  the authoritative selection is the `compiler-artifact` list from
+  `cargo build --message-format=json`. Exit criterion: a stale artifact in the same
+  directory is not chosen, pinned by a test that plants one.
+- **Open, each with its own exit criterion:** `MaybeUninit::uninit` -- `Buffer::new()` verifies
+  (an unknown value is the honest model, so this buys coverage only);
+  `<[MaybeUninit<u8>]>::as_mut_ptr` -- `Buffer::format` decides for a bounded input, which
+  needs the pointer writes modelled *or* a loud refusal instead of `incomplete`;
+  `<Range<usize> as Iterator>::rev` -- `enc_16lsd` decides; the `u64` non-power-of-two divider
+  -- `ryu::div5` verifies, which is C7's speed half rather than a coverage gap.
 - Docs/tooling: SARIF module paths (open); iterator differential harness (`iterator_chain_differential_agrees_with_rustc`, added round 24); `checked_ilog` base
   (audited — `checked_ilog(base)` is refused, not mis-modelled).

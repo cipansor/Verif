@@ -44,6 +44,11 @@ fn run(args: &[&str], file: &Path) -> (i32, String) {
     if let Ok(rustc) = std::env::var("VERIF_RUSTC") {
         cmd.env("VERIF_RUSTC", rustc);
     }
+    // `crate_options` honours `CARGO_TARGET_DIR`, so an ambient value would send the
+    // probe looking outside the fixture's own `target/` -- and the test would fail
+    // (or, worse, pass against another build) for a reason that has nothing to do
+    // with what it checks.
+    cmd.env_remove("CARGO_TARGET_DIR");
     cmd.arg("--file").arg(file);
     for a in args {
         cmd.arg(a);
@@ -953,6 +958,593 @@ fn a_helper_write_to_an_enum_field_is_never_proved() {
     assert!(
         verdict.contains("incomplete") || verdict.contains("failed"),
         "the verdict must be a reached, non-proof answer, output:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A crate with a **dependency**: the frontend compiles one file with no Cargo
+/// graph behind it, so every `use dep::…` is `E0432` unless the caller supplies the
+/// rlib. Measured on `serde_json/src/lib.rs` before `--extern` existed: exit 2 with
+/// `E0463`, i.e. the *tool* could not run -- not a verdict about the code.
+///
+/// The two directions are both asserted, because either alone is satisfiable by a
+/// wrong implementation: a pure function must still verify (so the flags did not
+/// break the ordinary path), and a function that *calls* the dependency must be
+/// `incomplete` rather than proved (the callee's body is not in the dump, so the
+/// only sound answer is "undecided").
+const WITH_DEP: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x <= 100, ensures: ret == x + 1, }
+pub fn pure(x: u8) -> u8 { x + 1 }
+spec! { requires: true, ensures: ret == 3, }
+pub fn uses_dep(x: u8) -> u8 { dep::triple(x) }
+"#;
+
+#[test]
+fn a_dependency_is_resolvable_and_a_call_into_it_is_not_proved() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(WITH_DEP);
+    // A real rlib, built by the same compiler the frontend will run.
+    let dep_src = dir.join("dep.rs");
+    std::fs::write(&dep_src, "pub fn triple(x: u8) -> u8 { x * 3 }\n").expect("write dep");
+    let dep_rlib = dir.join("libdep.rlib");
+    let built = Command::new(&rustc)
+        .args(["--edition=2024", "--crate-type=lib", "--crate-name", "dep", "-o"])
+        .arg(&dep_rlib)
+        .arg(&dep_src)
+        .output()
+        .expect("build the dependency rlib");
+    assert!(
+        built.status.success(),
+        "the dependency must build: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let lib = dir.join("src").join("lib.rs");
+    let extern_arg = format!("--extern=dep={}", dep_rlib.display());
+    let (code, out) = run(&[&extern_arg, "--function", "pure"], &lib);
+    assert_eq!(code, 0, "a pure function beside a dependency must verify:\n{out}");
+    let (code, out) = run(&[&extern_arg, "--function", "uses_dep"], &lib);
+    assert_eq!(
+        code, 1,
+        "a call into a dependency has no body in the dump, so it must not be proved:\n{out}"
+    );
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("uses_dep:"))
+        .unwrap_or("");
+    assert!(
+        line.to_lowercase().contains("incomplete"),
+        "the verdict must name the unmodelled call, output:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Build a dependency rlib with the same compiler the frontend runs.
+fn build_rlib(rustc: &str, name: &str, src: &str, out: &Path, search: Option<&Path>, leaf: Option<(&str, &Path)>) {
+    let dir = out.parent().expect("an output directory");
+    std::fs::create_dir_all(dir).expect("create the output directory");
+    let src_path = dir.join(format!("{name}.rs"));
+    std::fs::write(&src_path, src).expect("write the dependency source");
+    let mut cmd = Command::new(rustc);
+    cmd.args(["--edition=2024", "--crate-type=lib", "--crate-name", name, "-o"])
+        .arg(out)
+        .arg(&src_path);
+    if let Some(d) = search {
+        cmd.arg("-L").arg(d);
+    }
+    if let Some((n, p)) = leaf {
+        cmd.arg("--extern").arg(format!("{n}={}", p.display()));
+    }
+    let built = cmd.output().expect("build the dependency rlib");
+    assert!(
+        built.status.success(),
+        "`{name}` must build: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+}
+
+const WITH_TRANSITIVE_DEP: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x <= 10, ensures: ret == x + 1, }
+pub fn pure(x: u8) -> u8 { x + 1 }
+spec! { requires: true, ensures: ret == 3, }
+pub fn uses_dep(x: u8) -> u8 { dep::quad(x) }
+"#;
+
+/// A manual `--extern` for an alias the manifest probe already resolved must
+/// **replace** it. Two candidates for one alias is `E0464` -- the run does not
+/// start at all -- so the user's explicit artifact would be unusable exactly when
+/// they need it (a crate with a normal `[dependencies]` entry).
+///
+/// The two artifacts are *not* interchangeable: each exports a `quad!` macro with a
+/// different expansion, so which one rustc loaded is decided by the verdict, not
+/// merely by the run starting. Keeping only the probed artifact would leave the
+/// crate compiling -- and this test passing -- without exercising a replacement.
+#[test]
+fn a_manual_extern_replaces_the_probed_one() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(WITH_TRANSITIVE_DEP);
+    // The manifest names `dep`, and a built artifact exists where the probe looks.
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    let probed = dir.join("target").join("debug").join("deps").join("libdep-probed.rlib");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &probed, None, None);
+    let manual = dir.join("alt").join("libdep.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &manual, None, None);
+    let lib = dir.join("src").join("lib.rs");
+    std::fs::write(&lib, MACRO_PROBE).expect("write the probed crate");
+    let extern_arg = format!("--extern=dep={}", manual.display());
+    // The manual artifact's expansion is the one that must be checked.
+    let (code, out) = run(&[&extern_arg, "--function", "wants_five"], &lib);
+    assert_eq!(
+        code, 0,
+        "the explicit artifact must be the one used (and not join the probed one, E0464):\n{out}"
+    );
+    // ... and the probed artifact's expansion must *not* be, which a verdict of
+    // "verified" for the other claim would contradict.
+    let (code, out) = run(&[&extern_arg, "--function", "wants_four"], &lib);
+    assert_eq!(
+        code, 1,
+        "the probed artifact must be replaced, not merely tolerated:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each dependency build exports the same macro with a different expansion, so the
+/// *loaded* artifact is observable through a verdict: no dependency function has to be
+/// modelled for the discriminator to work (a macro expands before MIR).
+const MACRO_FOUR: &str = "#[macro_export]\nmacro_rules! quad { ($x:expr) => { $x * 4 } }\n";
+const MACRO_FIVE: &str = "#[macro_export]\nmacro_rules! quad { ($x:expr) => { $x * 5 } }\n";
+
+const MACRO_PROBE: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x <= 50, ensures: ret == x * 4, }
+pub fn wants_four(x: u8) -> u8 { dep::quad!(x) }
+spec! { requires: x <= 50, ensures: ret == x * 5, }
+pub fn wants_five(x: u8) -> u8 { dep::quad!(x) }
+"#;
+
+/// A caller-supplied `--search-path` is for a dependency's *transitive* crates; it
+/// must not displace the artifact Cargo selected for a direct dependency. Measured
+/// before the fix: a newer `libdep-zzz.rlib` in the supplied directory switched the
+/// macro expansion and turned a `verified` into a `panic` -- the tool was checking a
+/// build the crate does not use.
+#[test]
+fn a_search_path_does_not_replace_a_direct_dependency() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(MACRO_PROBE);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    let own = dir.join("target").join("debug").join("deps").join("libdep-own.rlib");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &own, None, None);
+    // A *newer* artifact of the same package, in the directory supplied for
+    // transitive resolution only.
+    let foreign_dir = dir.join("altdeps");
+    let foreign = foreign_dir.join("libdep-zzz.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &foreign, None, None);
+    // Make sure mtime ordering would prefer the foreign one if it were scanned.
+    let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    if let Ok(f) = std::fs::File::options().write(true).open(&foreign) {
+        let _ = f.set_modified(now);
+    }
+    let lib = dir.join("src").join("lib.rs");
+    let path_arg = format!("--search-path={}", foreign_dir.display());
+    let (code, out) = run(&[&path_arg, "--function", "wants_four"], &lib);
+    assert_eq!(
+        code, 0,
+        "the crate's own artifact must still be the one verified:\n{out}"
+    );
+    let (code, out) = run(&[&path_arg, "--function", "wants_five"], &lib);
+    assert_eq!(
+        code, 1,
+        "a supplied search path must not switch a direct dependency's build:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--search-path` must reach the *probe*, not only the final compiler. A
+/// dependency whose own transitive crate lives only in that directory fails the
+/// probe without it, and the probe then drops the mapping -- so adding the
+/// directory afterwards recovers nothing, and the run dies on `E0433`.
+#[test]
+fn a_search_path_reaches_the_probe() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(WITH_TRANSITIVE_DEP);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    // `leaf` exists only in `altdeps`; `dep` needs it.
+    let altdeps = dir.join("altdeps");
+    let leaf = altdeps.join("libleaf.rlib");
+    build_rlib(&rustc, "leaf", "pub fn twice(x: u8) -> u8 { x * 2 }\n", &leaf, None, None);
+    let dep = dir.join("target").join("debug").join("deps").join("libdep-probed.rlib");
+    build_rlib(
+        &rustc,
+        "dep",
+        "pub fn quad(x: u8) -> u8 { leaf::twice(leaf::twice(x)) }\n",
+        &dep,
+        Some(&altdeps),
+        Some(("leaf", &leaf)),
+    );
+    let lib = dir.join("src").join("lib.rs");
+    let path_arg = format!("--search-path={}", altdeps.display());
+    let (code, out) = run(&[&path_arg, "--function", "pure"], &lib);
+    assert_eq!(
+        code, 0,
+        "the probe must see the supplied search directory, or the dependency is dropped:\n{out}"
+    );
+    // The negative half: without the directory the run cannot start at all, which is
+    // what makes the assertion above evidence rather than a happy path.
+    let (code, out) = run(&["--function", "pure"], &lib);
+    assert_eq!(
+        code, 2,
+        "without the directory the dependency's own crate is unresolvable:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A value given as a separate argv must not be mistaken for the next flag:
+/// `--search-path $UNSET --format=json` used to swallow `--format=json`, and rustc
+/// accepts a nonexistent `-L` silently -- so the run went green with the wrong
+/// output format. An attached value is unambiguous and stays allowed.
+#[test]
+fn an_option_like_separate_value_is_refused() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(TWO_FNS);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--search-path", "--format=json"], &lib);
+    assert_eq!(code, 2, "a missing path must be refused, not taken as the next flag:\n{out}");
+    assert!(
+        out.contains("looks like an option"),
+        "the refusal must say what happened:\n{out}"
+    );
+    // The attached form is unambiguous: `--my-dir` really is the value, and the run
+    // proceeds (rustc tolerates a `-L` directory that does not exist).
+    let (code, out) = run(&["--search-path=--my-dir", "--format=json"], &lib);
+    assert_eq!(code, 1, "an attached value must be accepted (TWO_FNS has a false contract):\n{out}");
+    assert!(out.trim_start().starts_with('{'), "and --format=json must still be honoured:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The profile a direct dependency is read from must be decided by *directory*
+/// order, not by which artifact happens to be newest: a stale release build must not
+/// shadow the debug build the crate's own `cargo build` produced. The two builds
+/// export a `quad!` with different expansions, so the loaded one is visible in the
+/// verdict.
+#[test]
+fn a_stale_release_build_does_not_shadow_the_debug_one() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(MACRO_PROBE);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    let debug = dir.join("target").join("debug").join("deps").join("libdep-dbg.rlib");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &debug, None, None);
+    let release = dir.join("target").join("release").join("deps").join("libdep-rel.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &release, None, None);
+    // The release artifact is *newer*, which is exactly the race: a global
+    // newest-wins scan picks it and the debug build is silently replaced.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    if let Ok(f) = std::fs::File::options().write(true).open(&release) {
+        let _ = f.set_modified(later);
+    }
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_four"], &lib);
+    assert_eq!(code, 0, "the debug build must be the one verified:\n{out}");
+    let (code, out) = run(&["--function", "wants_five"], &lib);
+    assert_eq!(code, 1, "a newer release artifact must not replace it:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A release rebuild must not be judged against a stale debug artifact: the profile
+/// preference is the caller's, and `--profile release` must resolve inside release
+/// even though a loadable debug build exists.
+#[test]
+fn a_release_profile_does_not_use_a_stale_debug_artifact() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(MACRO_PROBE);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    let debug = dir.join("target").join("debug").join("deps").join("libdep-dbg.rlib");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &debug, None, None);
+    let release = dir.join("target").join("release").join("deps").join("libdep-rel.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &release, None, None);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--profile", "release", "--function", "wants_five"], &lib);
+    assert_eq!(code, 0, "the release build must be the one verified:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "wants_four"], &lib);
+    assert_eq!(code, 1, "a stale debug artifact must not decide the verdict:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// If the preferred profile's artifact cannot be loaded (a partial write, or another
+/// compiler's), the other profile must be tried rather than dropping every mapping --
+/// which would turn a usable build into "the tool could not run".
+#[test]
+fn an_unloadable_preferred_artifact_falls_back_to_the_other_profile() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(MACRO_PROBE);
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\n",
+    )
+    .expect("write manifest with a dependency");
+    // A loadable release build, and garbage where the debug one should be.
+    let release = dir.join("target").join("release").join("deps").join("libdep-rel.rlib");
+    build_rlib(&rustc, "dep", MACRO_FIVE, &release, None, None);
+    let debug = dir.join("target").join("debug").join("deps").join("libdep-dbg.rlib");
+    std::fs::create_dir_all(debug.parent().unwrap()).expect("create debug/deps");
+    std::fs::write(&debug, b"not an rlib").expect("write a corrupt artifact");
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_five"], &lib);
+    assert_eq!(
+        code, 0,
+        "an unloadable preferred artifact must fall back, not drop the dependency:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const MACRO_TRIPLE: &str = "#[macro_export]\nmacro_rules! trip { ($x:expr) => { $x * 3 } }\n";
+
+/// Two dependencies, so a failed probe of one can be repaired without losing the
+/// other. `dep` expands to `x * 4` in debug; `fmtx` expands to `x * 3` in release.
+const TWO_DEPS_PROBE: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x <= 50, ensures: ret == x * 4, }
+pub fn wants_four(x: u8) -> u8 { dep::quad!(x) }
+spec! { requires: x <= 50, ensures: ret == x * 3, }
+pub fn wants_three(x: u8) -> u8 { fmtx::trip!(x) }
+spec! { requires: x <= 50, ensures: ret == x * 5, }
+pub fn wants_five(x: u8) -> u8 { dep::quad!(x) }
+"#;
+
+fn two_dep_manifest(dir: &Path) {
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [dependencies]\ndep = \"1\"\nfmtx = \"1\"\n",
+    )
+    .expect("write manifest with two dependencies");
+}
+
+/// The retry after a failed probe must keep the preferred profile's *working*
+/// mappings and only substitute the one that cannot be loaded. Measured before the
+/// fix: the retry rebuilt from the other profile alone, so `dep` -- which exists only
+/// in debug -- vanished and the crate did not compile at all.
+#[test]
+fn a_failed_probe_keeps_a_preferred_only_dependency() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(TWO_DEPS_PROBE);
+    two_dep_manifest(&dir);
+    let dbg = dir.join("target").join("debug").join("deps");
+    let rel = dir.join("target").join("release").join("deps");
+    // `dep` is built only in debug; `fmtx`'s debug artifact is corrupt, so the
+    // preferred set cannot load and the release `fmtx` must be substituted.
+    build_rlib(&rustc, "dep", MACRO_FOUR, &dbg.join("libdep-dbg.rlib"), None, None);
+    std::fs::create_dir_all(&dbg).expect("create debug/deps");
+    std::fs::write(dbg.join("libfmtx-bad.rlib"), b"not an rlib").expect("write corrupt artifact");
+    build_rlib(&rustc, "fmtx", MACRO_TRIPLE, &rel.join("libfmtx-rel.rlib"), None, None);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_four"], &lib);
+    assert_eq!(code, 0, "the preferred profile's working mapping must survive:\n{out}");
+    let (code, out) = run(&["--function", "wants_three"], &lib);
+    assert_eq!(code, 0, "the substituted release artifact must be used:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ...and the substitution must not go further than necessary: with both artifacts
+/// loadable after the substitution, the preferred profile's macro must still be the
+/// one that expands. Measured before the fix: the retry took the whole other profile,
+/// so a *newer release* `dep` decided a debug run's verdict.
+#[test]
+fn a_failed_probe_does_not_replace_a_working_preferred_macro() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let dir = scratch_crate(TWO_DEPS_PROBE);
+    two_dep_manifest(&dir);
+    let dbg = dir.join("target").join("debug").join("deps");
+    let rel = dir.join("target").join("release").join("deps");
+    build_rlib(&rustc, "dep", MACRO_FOUR, &dbg.join("libdep-dbg.rlib"), None, None);
+    std::fs::create_dir_all(&dbg).expect("create debug/deps");
+    std::fs::write(dbg.join("libfmtx-bad.rlib"), b"not an rlib").expect("write corrupt artifact");
+    build_rlib(&rustc, "fmtx", MACRO_TRIPLE, &rel.join("libfmtx-rel.rlib"), None, None);
+    // A release `dep` that expands differently: it must *not* be preferred.
+    build_rlib(&rustc, "dep", MACRO_FIVE, &rel.join("libdep-rel.rlib"), None, None);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_four"], &lib);
+    assert_eq!(code, 0, "the debug macro must still be the one expanded:\n{out}");
+    let (code, out) = run(&["--function", "wants_five"], &lib);
+    assert_eq!(code, 1, "a release artifact must not replace a working debug one:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cargo's release profile changes what the code *means*: `cfg!(debug_assertions)`
+/// picks a branch. Verifying a release crate with the debug defaults checks a program
+/// Cargo does not build.
+#[test]
+fn the_release_profile_turns_debug_assertions_off() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let src = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: true, ensures: ret == 1, }
+pub fn wants_one() -> u8 { if cfg!(debug_assertions) { 1 } else { 2 } }
+spec! { requires: true, ensures: ret == 2, }
+pub fn wants_two() -> u8 { if cfg!(debug_assertions) { 1 } else { 2 } }
+"#;
+    let dir = scratch_crate(src);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "wants_one"], &lib);
+    assert_eq!(code, 0, "debug is the default, so the debug branch holds:\n{out}");
+    let (code, out) = run(&["--function", "wants_two"], &lib);
+    assert_eq!(code, 1, "and the release branch must not:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "wants_two"], &lib);
+    assert_eq!(code, 0, "--profile release must compile the release configuration:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "wants_one"], &lib);
+    assert_eq!(code, 1, "and the debug branch must no longer hold:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cargo's release profile may *enable* overflow checks, and the verifier must read
+/// the crate's effective settings rather than assuming the defaults: otherwise a
+/// panic the shipped build really has is reported as a wrap.
+#[test]
+fn a_release_overflow_checks_override_is_honoured() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let src = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: true, ensures: ret == x + 1, }
+pub fn inc(x: u8) -> u8 { x + 1 }
+"#;
+    let dir = scratch_crate(src);
+    let lib = dir.join("src").join("lib.rs");
+    // The default release profile does not check overflow, so `x + 1` wraps.
+    let (code, out) = run(&["--profile", "release", "--function", "inc"], &lib);
+    assert_eq!(code, 0, "wrapping release build: the identity holds:\n{out}");
+    // With the crate's override the same source panics at x == 255.
+    let mut manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("read manifest");
+    manifest.push_str("\n[profile.release]\noverflow-checks = true\n");
+    std::fs::write(dir.join("Cargo.toml"), manifest).expect("write manifest");
+    let (code, out) = run(&["--profile", "release", "--function", "inc"], &lib);
+    assert_eq!(code, 1, "the crate's overflow-checks override must be honoured:\n{out}");
+    assert!(out.contains("overflow"), "the failure must name the overflow:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Rust masks a shift amount to the operand's width when the shift is compiled
+/// without the overflow check. The engine's `shift_var` zero-fills past the width,
+/// so a release run modelled `1u8 << 8` as `0` where the compiled function returns
+/// `1` -- a refuted true contract, and the mirror claim provable.
+#[test]
+fn a_release_shift_masks_its_amount_like_rust() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let src = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: n == 8, ensures: ret == x, }
+pub fn masked_is_identity(x: u8, n: u32) -> u8 { x << n }
+spec! { requires: n == 8, ensures: ret == 0, }
+pub fn masked_is_zero(x: u8, n: u32) -> u8 { x << n }
+// A *symbolic* count: `requires: n == 8` pins the argument to a literal, which takes
+// the constant path. These two leave `n` symbolic and still separate the masked model
+// from the saturating one (which returns 0 for `n == 8` and `n == 11`).
+spec! { requires: (n & 7) == 0, ensures: ret == x, }
+pub fn symbolic_low_bits_zero(x: u8, n: u32) -> u8 { x << n }
+spec! { requires: (n & 7) == 3, ensures: ret == x << 3, }
+pub fn symbolic_low_bits_three(x: u8, n: u32) -> u8 { x << n }
+"#;
+    let dir = scratch_crate(src);
+    let lib = dir.join("src").join("lib.rs");
+    // In release the count is masked, so `x << 8` is `x << 0`, i.e. `x`.
+    let (code, out) = run(&["--profile", "release", "--function", "masked_is_identity"], &lib);
+    assert_eq!(code, 0, "a masked count leaves the value unchanged:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "masked_is_zero"], &lib);
+    assert_eq!(code, 1, "the zero-fill model must not be used in release:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "symbolic_low_bits_zero"], &lib);
+    assert_eq!(code, 0, "a symbolic amount is masked too:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "symbolic_low_bits_three"], &lib);
+    assert_eq!(code, 0, "the masked amount is the low bits of the count:\n{out}");
+    // In debug the same shift is a checked overflow: a panic, not a value.
+    let (code, out) = run(&["--function", "masked_is_identity"], &lib);
+    assert_eq!(code, 1, "debug keeps the shift-overflow check:\n{out}");
+    assert!(out.contains("shift"), "the failure must name the shift:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An emitted reproduction must say which profile it was found under: a panic that
+/// exists only with overflow checks on passes silently under `cargo test --release`,
+/// so the test has to name the command that reproduces it.
+#[test]
+fn an_emitted_reproduction_names_its_profile() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let src = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x == 255, ensures: ret == x, }
+pub fn boom(x: u8) -> u8 { x + 1 }
+"#;
+    let dir = scratch_crate(src);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "boom", "--emit-test", "boom"], &lib);
+    assert_eq!(code, 0, "emitting a reproduction is a success:\n{out}");
+    assert!(
+        out.contains("cargo test --profile dev"),
+        "the reproduction must name the dev profile, not `cargo test`'s test profile:\n{out}"
+    );
+    let (code, out) = run(
+        &["--profile", "release", "--function", "boom", "--emit-test", "boom"],
+        &lib,
+    );
+    assert_eq!(
+        code, 2,
+        "release without checks does not panic, so there is nothing to emit (exit 2, \
+         the tool could not run -- not 1, which would read as a refuted contract):\n{out}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

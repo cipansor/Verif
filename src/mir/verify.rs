@@ -278,12 +278,77 @@ pub fn extern_options_with(rustc: &str, name: &str) -> Option<MirOptions> {
 /// error about a program that is fine.
 #[cfg(feature = "std")]
 pub fn crate_options(file: &Path) -> MirOptions {
+    crate_options_for(file, &[], Profile::Debug)
+}
+
+/// Which Cargo profile a run models.
+///
+/// It decides three things, and the second and third are not visible from the name:
+///
+/// 1. **which dependency artifacts are preferred** -- a *preference*, not a filter, so
+///    a dependency built only in the other profile still resolves;
+/// 2. **which build-script `cfg` record is read** (`[profile.<name>]` in the workspace
+///    root, a flag-free record being a record rather than a missing one); and
+/// 3. **which compiler settings apply** -- Cargo's effective `overflow-checks` and
+///    `debug-assertions` for the profile, which decide whether `a + b` panics and
+///    which branch `cfg!(debug_assertions)` takes.
+///
+/// Without (1) the scan had to pick one order for every run, and any fixed choice is
+/// wrong half the time: a stale debug artifact shadowed a fresh release build
+/// (measured -- the artifact's macro expansion decided the verdict) and the reverse
+/// was true for the previous order.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// `target/debug` -- Cargo's default, and the default here.
+    Debug,
+    /// `target/release`.
+    Release,
+}
+
+/// [`crate_options`] with an explicit profile preference.
+#[cfg(feature = "std")]
+pub fn crate_options_for(
+    file: &Path,
+    extra_search_paths: &[std::path::PathBuf],
+    profile: Profile,
+) -> MirOptions {
+    crate_options_at(file, extra_search_paths, profile, None)
+}
+
+/// [`crate_options`] with extra `-L dependency=` directories the caller supplies.
+///
+/// They are added **before** the probe, not after: a dependency whose own transitive
+/// crate lives only in a caller-supplied directory fails `extern_compiles` without
+/// them, and the probe then drops the mapping entirely -- so passing the directories
+/// only to the final `rustc` would arrive too late to recover anything. They stay in
+/// the returned `search_paths` too, because the final invocation needs them for the
+/// same reason the probe did.
+#[cfg(feature = "std")]
+pub fn crate_options_with(file: &Path, extra_search_paths: &[std::path::PathBuf]) -> MirOptions {
+    crate_options_for(file, extra_search_paths, Profile::Debug)
+}
+
+/// The body of [`crate_options_for`], with the target directory injectable so a test
+/// can pin it: `target_dir_for` prefers `CARGO_TARGET_DIR`, and an ambient value
+/// pointing somewhere empty would make a fixture silently check nothing.
+#[cfg(feature = "std")]
+fn crate_options_at(
+    file: &Path,
+    extra_search_paths: &[std::path::PathBuf],
+    profile: Profile,
+    target_dir_override: Option<&Path>,
+) -> MirOptions {
+    let with_extra = |base: MirOptions| MirOptions {
+        search_paths: extra_search_paths.to_vec(),
+        ..base
+    };
     let Some(manifest) = nearest_manifest(file) else {
-        return MirOptions::default();
+        return with_extra(MirOptions::default());
     };
     let crate_root = manifest.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let Ok(text) = std::fs::read_to_string(&manifest) else {
-        return MirOptions::default();
+        return with_extra(MirOptions::default());
     };
     let deps = dependency_packages(&text);
     // The crate's own compilation environment, which Cargo supplies and a bare
@@ -293,9 +358,29 @@ pub fn crate_options(file: &Path) -> MirOptions {
     // `compile_error!`/`E0425` before a function is read -- `serde_json` is the
     // measured example (`requires that either std or alloc feature is enabled`,
     // then `cannot find type Chunk`, which is `#[cfg(fast_arithmetic = "64")]`).
-    let target_dir = target_dir_for(&crate_root);
+    let target_dir = match target_dir_override {
+        Some(d) => d.to_path_buf(),
+        None => target_dir_for(&crate_root),
+    };
     let crate_name = lib_crate_name(&text);
-    let mut rustc_args = cfg_args(&text, &target_dir);
+    let mut rustc_args = cfg_args(&text, &target_dir, profile);
+    // Both settings change what the code *means* -- `debug_assertions` picks a `cfg!`
+    // branch, `overflow-checks` decides whether `a + b` panics or wraps -- so they are
+    // taken from the manifest's effective profile, not assumed. Cargo's *defaults* are
+    // on/on for `dev` and off/off for `release`, but a crate may override either
+    // (`[profile.release] overflow-checks = true`), and reading a crate under settings
+    // it does not build with would verify a program that does not exist. They are
+    // passed explicitly for both profiles so the result does not depend on a bare
+    // `rustc`'s defaults either.
+    let (overflow_checks, debug_assertions) = profile_settings(&text, &manifest, profile);
+    rustc_args.push(format!(
+        "-Coverflow-checks={}",
+        if overflow_checks { "on" } else { "off" }
+    ));
+    rustc_args.push(format!(
+        "-Cdebug-assertions={}",
+        if debug_assertions { "on" } else { "off" }
+    ));
     if let Some(name) = &crate_name {
         rustc_args.push("--crate-name".to_string());
         rustc_args.push(name.clone());
@@ -306,7 +391,7 @@ pub fn crate_options(file: &Path) -> MirOptions {
         ..MirOptions::default()
     };
     if deps.is_empty() {
-        return base;
+        return with_extra(base);
     }
     // Where a dependency's rlib can land: `<profile>/deps` (a normal build) and every
     // `<profile>/build/<pkg>/<hash>/out` (a build-script output, which some toolchains
@@ -314,9 +399,21 @@ pub fn crate_options(file: &Path) -> MirOptions {
     // same set `build_script_roots` walks for a build script.
     // The real target directory: a custom `[build] target-dir`, `CARGO_TARGET_DIR`,
     // or a workspace's shared `target/`, none of which is `<crate_root>/target`.
+    // Direct-artifact *discovery* is scoped to the crate's own Cargo target
+    // directories. A caller-supplied `--search-path` is for finding a dependency's
+    // *transitive* crates, and letting it into this scan would let a newer build of
+    // the same package from another directory displace the artifact Cargo actually
+    // selected -- verifying code the crate does not build (measured: a newer
+    // `libdep-zzz.rlib` in the supplied directory switched the macro expansion and
+    // turned a `verified` into a `panic`). Overriding a direct artifact is what
+    // `--extern` is for, explicitly.
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for profile in ["debug", "release"] {
-        let prof_dir = target_dir.join(profile);
+    let profiles = match profile {
+        Profile::Debug => ["debug", "release"],
+        Profile::Release => ["release", "debug"],
+    };
+    for prof in profiles {
+        let prof_dir = target_dir.join(prof);
         let dep_dir = prof_dir.join("deps");
         if dep_dir.is_dir() {
             dirs.push(dep_dir);
@@ -335,58 +432,164 @@ pub fn crate_options(file: &Path) -> MirOptions {
         }
     }
     if dirs.is_empty() {
-        return base;
+        return with_extra(base);
     }
     let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let select = |dirs: &[PathBuf]| select_artifacts(dirs, &deps);
+    let externs = select(&dirs);
+    if externs.is_empty() {
+        return with_extra(base);
+    }
+    // The probe and the final invocation both need the caller's directories on
+    // `-L`, or a dependency's own transitive crate cannot be loaded. Both profiles'
+    // directories go on it: `-L` is only a search path, and a dependency's own
+    // transitive crate may live in either.
+    let other: Vec<PathBuf> = other_profile_dirs(&target_dir, profile);
+    let mut search = dirs.clone();
+    search.extend(other.iter().cloned());
+    search.extend(extra_search_paths.iter().cloned());
+    let opts = MirOptions {
+        externs: externs.clone(),
+        search_paths: search.clone(),
+        probed_with: Some(canonical_compiler(&rustc)),
+        ..base.clone()
+    };
+    if extern_compiles(&rustc, &opts) {
+        return opts;
+    }
+    // The preferred profile's artifacts may be unusable (built by another compiler,
+    // or a partial write), and a dependency whose rlib is in *both* profiles should
+    // still resolve. Try the other profile's artifacts before giving up: dropping every
+    // mapping on the first failure turns a usable build into "the tool could not run".
+    let retry = select(&other);
+    // A failed probe says only that *at least one* artifact in the set cannot be
+    // loaded, so the retry must not throw the whole preferred profile away: a
+    // dependency that exists only in the preferred profile would vanish, and one that
+    // exists in both would be replaced by the other profile's (possibly older) build.
+    // The candidates are the preferred set, that set plus whatever only the other
+    // profile has, then one substitution at a time -- and every candidate is probed as
+    // a whole before it is accepted.
+    let mut candidates: Vec<Vec<(String, PathBuf)>> = vec![externs.clone()];
+    let mut merged = externs.clone();
+    for (k, p) in &retry {
+        if !merged.iter().any(|(n, _)| n == k) {
+            merged.push((k.clone(), p.clone()));
+        }
+    }
+    if merged != externs {
+        candidates.push(merged);
+    }
+    for (k, p) in &retry {
+        let mut one = externs.clone();
+        match one.iter_mut().find(|(n, _)| n == k) {
+            Some(slot) => slot.1 = p.clone(),
+            None => one.push((k.clone(), p.clone())),
+        }
+        if !candidates.contains(&one) {
+            candidates.push(one);
+        }
+    }
+    for cand in candidates {
+        let opts = MirOptions {
+            externs: cand,
+            search_paths: search.clone(),
+            probed_with: Some(canonical_compiler(&rustc)),
+            ..base.clone()
+        };
+        if extern_compiles(&rustc, &opts) {
+            return opts;
+        }
+    }
+    // Nothing loads, so the externs are dropped and the caller gets a compiler error
+    // naming the unresolved import. The *cfgs* are still correct -- they come from the
+    // manifest, not from the artifacts -- so they are kept: a crate with no
+    // dependencies at all still needs its feature flags to compile.
+    with_extra(base)
+}
+
+/// The `deps/` and build-script `out/` directories of the profile *not* preferred.
+#[cfg(feature = "std")]
+fn other_profile_dirs(target_dir: &Path, profile: Profile) -> Vec<PathBuf> {
+    let prof = match profile {
+        Profile::Debug => "release",
+        Profile::Release => "debug",
+    };
+    let mut dirs = Vec::new();
+    let prof_dir = target_dir.join(prof);
+    if prof_dir.join("deps").is_dir() {
+        dirs.push(prof_dir.join("deps"));
+    }
+    if let Ok(pkgs) = std::fs::read_dir(prof_dir.join("build")) {
+        for pkg in pkgs.flatten() {
+            if let Ok(hashes) = std::fs::read_dir(pkg.path()) {
+                for h in hashes.flatten() {
+                    let out = h.path().join("out");
+                    if out.is_dir() {
+                        dirs.push(out);
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// One artifact per manifest dependency: the first directory that has a match
+/// decides, and only within it does the newest win.
+#[cfg(feature = "std")]
+fn select_artifacts(dirs: &[PathBuf], deps: &[(String, String)]) -> Vec<(String, PathBuf)> {
     let mut externs: Vec<(String, PathBuf)> = Vec::new();
-    for (key, pkg) in &deps {
+    for (key, pkg) in deps {
         // The extern name is the `[dependencies]` key (what the source `use`s); the
         // rlib is named after the *package* -- a renamed dep (`foo = { package =
         // "bar" }`) links `libbar-*.rlib` as `--extern foo=...`.
         let us = extern_name(key);
         let prefix = format!("lib{}-", extern_name(pkg));
+        // The *first* directory that has an artifact decides, and only within it does
+        // the newest win. A newest-across-directories race would let a stale release
+        // build (or an older source revision) shadow the debug build the crate's own
+        // `cargo build` just produced -- and a dependency's macros and `#[inline]`
+        // bodies are part of the verified code, so the artifact has to be the one the
+        // crate's build made, as closely as a filename scan can tell. `dirs` is
+        // ordered debug-then-release, so the default profile wins a tie.
         let mut best: Option<(PathBuf, std::time::SystemTime)> = None;
-        for d in &dirs {
-            let Ok(entries) = std::fs::read_dir(d) else {
-                continue;
-            };
-            for e in entries.flatten() {
-                let p = e.path();
-                let Some(f) = p.file_name().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                if f.starts_with(&prefix) && (f.ends_with(".rlib") || f.ends_with(".rmeta")) {
-                    if let Ok(mt) = std::fs::metadata(&p).and_then(|m| m.modified()) {
-                        if best.as_ref().map(|(_, b)| mt > *b).unwrap_or(true) {
-                            best = Some((p, mt));
-                        }
-                    }
-                }
+        for d in dirs {
+            best = newest_artifact(d, &prefix);
+            if best.is_some() {
+                break;
             }
         }
         if let Some((rlib, _)) = best {
             externs.push((us.clone(), rlib));
         }
     }
-    if externs.is_empty() {
-        return base;
+    externs
+}
+
+/// The newest `lib<package>-*.rlib`/`.rmeta` in one directory, if any.
+///
+/// Used per directory rather than across all of them: see the call site for why the
+/// directory order, not a global timestamp, decides which build is used.
+#[cfg(feature = "std")]
+fn newest_artifact(
+    dir: &std::path::Path,
+    prefix: &str,
+) -> Option<(std::path::PathBuf, std::time::SystemTime)> {
+    let mut best: Option<(std::path::PathBuf, std::time::SystemTime)> = None;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let Some(f) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if f.starts_with(prefix) && (f.ends_with(".rlib") || f.ends_with(".rmeta")) {
+            if let Ok(mt) = std::fs::metadata(&p).and_then(|m| m.modified()) {
+                if best.as_ref().map(|(_, b)| mt > *b).unwrap_or(true) {
+                    best = Some((p, mt));
+                }
+            }
+        }
     }
-    let opts = MirOptions {
-        externs,
-        search_paths: dirs,
-        probed_with: Some(canonical_compiler(&rustc)),
-        ..base.clone()
-    };
-    if extern_compiles(&rustc, &opts) {
-        opts
-    } else {
-        // The probe failed (no rlib yet, or one from another toolchain), so the
-        // externs are dropped and the caller gets a compiler error naming the
-        // unresolved import. The *cfgs* are still correct -- they come from the
-        // manifest, not from the artifacts -- so they are kept: a crate with no
-        // dependencies at all still needs its feature flags to compile.
-        base
-    }
+    best
 }
 
 /// The `--cfg` flags a crate's own source needs to compile the way Cargo compiles
@@ -398,13 +601,13 @@ pub fn crate_options(file: &Path) -> MirOptions {
 /// `#[cfg(fast_arithmetic = "64")]`, which only the build script emits. Without
 /// them `cargo verif --file` fails on every published crate before reading a
 /// function -- a tool that could not run on the code it is for.
-fn cfg_args(text: &str, target_dir: &Path) -> Vec<String> {
+fn cfg_args(text: &str, target_dir: &Path, profile: Profile) -> Vec<String> {
     let mut out = Vec::new();
     for f in enabled_features(text) {
         out.push("--cfg".to_string());
         out.push(format!("feature=\"{f}\""));
     }
-    for c in build_script_cfgs(text, target_dir) {
+    for c in build_script_cfgs(text, target_dir, profile) {
         out.push("--cfg".to_string());
         out.push(c);
     }
@@ -628,22 +831,52 @@ fn optional_dependencies(text: &str) -> Vec<String> {
 /// the cfgs the real compilation gets. Only the *newest* record is used, because a
 /// host and a target build can each have one and their cfgs can contradict
 /// (`fast_arithmetic="32"` and `"64` would both become true).
-fn build_script_cfgs(text: &str, target_dir: &Path) -> Vec<String> {
+fn build_script_cfgs(text: &str, target_dir: &Path, profile: Profile) -> Vec<String> {
     let Some(pkg) = manifest_value(text, "package", "name") else {
         return Vec::new();
     };
     let pkg = pkg.trim();
+    // The *preferred* profile's record decides, and a record that emits no
+    // `cargo:rustc-cfg` is still a record: falling through to the other profile there
+    // would give a release run a debug build script's flags, and a profile-gated
+    // import could then resolve in a configuration Cargo never built.
+    let other = match profile {
+        Profile::Debug => Profile::Release,
+        Profile::Release => Profile::Debug,
+    };
+    profile_record(pkg, target_dir, profile)
+        .or_else(|| profile_record(pkg, target_dir, other))
+        .unwrap_or_default()
+}
+
+/// One profile's newest build-script record for `pkg`: its `cargo:rustc-cfg` flags,
+/// or `None` when that profile has no record at all (which is what lets a crate built
+/// only in debug still resolve, while a flag-free release record stays flag-free).
+#[cfg(feature = "std")]
+fn profile_record(pkg: &str, target_dir: &Path, profile: Profile) -> Option<Vec<String>> {
+    let dir_name = match profile {
+        Profile::Debug => "debug",
+        Profile::Release => "release",
+    };
     let mut best: Option<(SystemTime, Vec<String>)> = None;
-    for profile in ["debug", "release"] {
-        let Ok(entries) = std::fs::read_dir(target_dir.join(profile).join("build")) else {
-            continue;
-        };
+    {
+        let entries = std::fs::read_dir(target_dir.join(dir_name).join("build")).ok()?;
         for pkg_dir in entries.flatten() {
             let name = pkg_dir.path();
             let Some(dir_name) = name.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if dir_name != pkg && !dir_name.starts_with(&format!("{pkg}-")) {
+            // Cargo's build directory is `build/<package>-<hash>`, and a *different*
+            // package can share a name prefix (`foo` and `foo-sys`). Matching on
+            // `starts_with("foo-")` therefore let `foo-sys`'s record answer for `foo`
+            // -- and since a flag-free record now participates, that could erase
+            // `foo`'s flags entirely rather than merely contradict them. The suffix
+            // must be Cargo's hash: hexadecimal only.
+            let owned = dir_name == pkg
+                || dir_name.strip_prefix(pkg).and_then(|r| r.strip_prefix('-')).is_some_and(|hash| {
+                    hash.len() >= 8 && hash.chars().all(|c| c.is_ascii_hexdigit())
+                });
+            if !owned {
                 continue;
             }
             let Ok(hashes) = std::fs::read_dir(pkg_dir.path()) else { continue };
@@ -656,9 +889,6 @@ fn build_script_cfgs(text: &str, target_dir: &Path) -> Vec<String> {
                         .map(|c| c.trim().to_string())
                         .filter(|c| !c.is_empty())
                         .collect();
-                    if cfgs.is_empty() {
-                        continue;
-                    }
                     let mt = std::fs::metadata(&f)
                         .and_then(|m| m.modified())
                         .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -669,7 +899,7 @@ fn build_script_cfgs(text: &str, target_dir: &Path) -> Vec<String> {
             }
         }
     }
-    best.map(|(_, c)| c).unwrap_or_default()
+    best.map(|(_, c)| c)
 }
 
 /// The crate names in a manifest's `[dependencies]` table. Handles `name = "1"`,
@@ -1180,7 +1410,12 @@ fn declares_package(text: &str) -> bool {
 
 /// The nearest `Cargo.toml` at or above `file`, if any.
 fn nearest_manifest(file: &Path) -> Option<PathBuf> {
-    let abs = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    // The *lexical* absolute path, never the canonical one: `canonicalize` resolves
+    // symlinks and, on Windows, adds the extended-length `\\?\` prefix, so the path
+    // handed to the profile logic would no longer match a `members`/`exclude` entry
+    // the way Cargo matches it (measured: Cargo honours an exclusion that spells the
+    // path the caller used, symlink and all).
+    let abs = absolute(file);
     let mut dir: Option<&Path> = abs.parent();
     while let Some(d) = dir {
         let candidate = d.join("Cargo.toml");
@@ -1222,6 +1457,256 @@ fn workspace_root(manifest: &Path, text: &str) -> Option<PathBuf> {
     }
 }
 
+/// Cargo's effective `(overflow-checks, debug-assertions)` for a profile.
+///
+/// The precedence is Cargo's own, and every step is a way to verify a program that
+/// does not exist if it is skipped:
+///
+/// 1. the profile's defaults -- on/on for `dev`, off/off for `release`;
+/// 2. the workspace-wide `[profile.<name>]` table, read from the *workspace root*
+///    (Cargo ignores a member's own profile table);
+/// 3. a per-package override, `[profile.<name>.package.<pkg>]`, which Cargo applies
+///    ahead of the workspace-wide value for *that* package. The package is the one
+///    being verified -- its own manifest's name -- never the root's, or a root
+///    package's override would be applied to every member.
+///
+/// `[profile.<name>.package."*"]` is deliberately *not* consulted: Cargo applies the
+/// wildcard to **dependencies**, not to the workspace's own members, and the crate
+/// being verified is always its own workspace's member. Applying it would verify a
+/// member with wrapping arithmetic where Cargo panics.
+///
+/// An unreadable value falls back to the step below it, never to a guess, and the two
+/// keys are independent.
+#[cfg(feature = "std")]
+fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, bool) {
+    let (table, defaults) = match profile {
+        Profile::Debug => ("profile.dev", (true, true)),
+        Profile::Release => ("profile.release", (false, false)),
+    };
+    let (_root, root_text) = profile_source(manifest, text);
+    // The verified package's own identity: `[profile.*.package.<name>]` and its
+    // version-qualified spelling (`foo:1.2.3`) are selected by it.
+    let pkg = manifest_value(text, "package", "name").map(|n| n.trim().to_string());
+    // `version.workspace = true` reads back as the *inheritance* sentinel, not a
+    // version -- resolving the selector with the literal `workspace` as the version
+    // matched nothing, so an override keyed on the real version was dropped.
+    let version = match manifest_value(text, "package", "version").map(|v| v.trim().to_string()) {
+        Some(v) if v == "workspace" => manifest_value(&root_text, "workspace.package", "version")
+            .map(|v| v.trim().to_string()),
+        other => other,
+    };
+    let bool_of = |v: Option<String>| match v?.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    };
+    let read = |key: &str| -> Option<bool> {
+        if let Some(pkg) = &pkg {
+            let mut owners = Vec::new();
+            if let Some(v) = &version {
+                if !v.is_empty() {
+                    // Cargo's profile table spells a versioned selector `name:1.2.3`,
+                    // and a *package ID* spells it `name@1.2.3`; both name the same
+                    // package, so both are looked up before the unversioned entry.
+                    owners.push(format!("{pkg}:{v}"));
+                    owners.push(format!("{pkg}@{v}"));
+                }
+            }
+            owners.push(pkg.clone());
+            for owner in owners {
+                let t = format!("{table}.package.{owner}");
+                if let Some(v) = bool_of(manifest_value(&root_text, &t, key)) {
+                    return Some(v);
+                }
+            }
+        }
+        bool_of(manifest_value(&root_text, table, key))
+    };
+    (
+        read("overflow-checks").unwrap_or(defaults.0),
+        read("debug-assertions").unwrap_or(defaults.1),
+    )
+}
+
+/// The manifest whose `[profile.*]` tables Cargo uses for `manifest`: the workspace
+/// root when the crate is a *member* of one, else the crate's own.
+///
+/// Membership matters, not ancestry. A crate inside a workspace directory that the
+/// workspace `exclude`s is built standalone by Cargo, with its own profile -- so
+/// taking the ancestor's table would verify it under settings its build never uses
+/// (measured: a parent's `overflow-checks = false` hid a panic the excluded crate
+/// keeps).
+#[cfg(feature = "std")]
+fn profile_source(manifest: &Path, text: &str) -> (PathBuf, String) {
+    let is_root = text.lines().any(|l| l.trim().starts_with("[workspace"));
+    if !is_root {
+        // Membership is a *lexical* question: Cargo compares the path it was given
+        // against the entry, so both sides must be in one spelling (see
+        // `nearest_manifest`).
+        let lexical = absolute(manifest);
+        if let Some(root) = workspace_root(&lexical, text) {
+            if let Ok(root_text) = std::fs::read_to_string(&root) {
+                let member = match (lexical.parent(), root.parent()) {
+                    (Some(dir), Some(root_dir)) => workspace_has_member(&root_text, root_dir, dir),
+                    _ => true,
+                };
+                if member {
+                    return (root, root_text);
+                }
+            }
+        }
+    }
+    (manifest.to_path_buf(), text.to_string())
+}
+
+/// Cargo's membership answer for the crate at `crate_dir`, from the workspace root's
+/// `[workspace]` table.
+///
+/// The rules are Cargo's and each one is a defect if taken from the wrong list:
+///
+/// * only the **`[workspace]`** table participates -- `[package] exclude` chooses
+///   *published files*, so reading it would drop the root's profile for a member that
+///   merely excludes a directory from its `.crate`;
+/// * an explicit literal **`members`** entry wins over an `exclude` entry;
+/// * `exclude` entries are **literal paths**, not globs (unlike `members`), so
+///   `exclude = ["tools/*"]` excludes nothing;
+/// * an array may hold several entries on one line and may span lines.
+#[cfg(feature = "std")]
+fn workspace_has_member(root_text: &str, root_dir: &Path, crate_dir: &Path) -> bool {
+    if crate_dir.strip_prefix(root_dir).is_err() {
+        return true;
+    }
+    let (members, excludes) = workspace_lists(root_text);
+    if members.iter().any(|m| entry_names(root_dir, m, crate_dir)) {
+        return true;
+    }
+    !excludes.iter().any(|e| entry_names(root_dir, e, crate_dir))
+}
+
+/// The `[workspace]` table's `members` and `exclude` lists.
+#[cfg(feature = "std")]
+fn workspace_lists(root_text: &str) -> (Vec<String>, Vec<String>) {
+    let mut members = Vec::new();
+    let mut excludes = Vec::new();
+    let mut table = String::new();
+    let mut array: Option<bool> = None; // Some(true) = members, Some(false) = exclude
+    for raw in root_text.lines() {
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            // A new table ends any unterminated array.
+            array = None;
+            table = normalise_table_path(inner);
+            continue;
+        }
+        match array {
+            Some(is_members) => {
+                let out = if is_members { &mut members } else { &mut excludes };
+                quoted_strings(line, out);
+                if line.contains(']') {
+                    array = None;
+                }
+            }
+            None => {
+                if table != "workspace" {
+                    continue;
+                }
+                for (key, is_members) in [("members", true), ("exclude", false)] {
+                    let Some(rest) = line.strip_prefix(key) else { continue };
+                    let Some(rest) = rest.trim_start().strip_prefix('=') else { continue };
+                    let out = if is_members { &mut members } else { &mut excludes };
+                    quoted_strings(rest, out);
+                    if !rest.contains(']') {
+                        array = Some(is_members);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    (members, excludes)
+}
+
+/// Whether a `members`/`exclude` entry names `crate_dir`.
+///
+/// Cargo joins a *relative* entry to the workspace root and lets an *absolute* one
+/// replace it, then compares paths. That is `Path` equality on the joined path, and
+/// nothing more: `components()` drops `.` and a trailing slash, so `./tools/oracle`
+/// and `tools/oracle/` both name `tools/oracle`, while `..` is a component like any
+/// other -- Cargo does **not** collapse it, so `tools/b/../oracle` names a different
+/// directory (measured: with `members = ["tools/*"]` Cargo keeps the crate as a member
+/// for that spelling and excludes it for the other two).
+///
+/// Both earlier versions were wrong in opposite directions: comparing the raw strings
+/// made a trailing slash defeat an exclusion, and comparing component lists with the
+/// root dropped made an *absolute* `/tools/oracle` equal the relative `tools/oracle`
+/// -- each of which chose the wrong profile for a crate Cargo builds the other way.
+fn entry_names(root_dir: &Path, entry: &str, crate_dir: &Path) -> bool {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return false;
+    }
+    let p = Path::new(entry);
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root_dir.join(p)
+    };
+    joined == crate_dir
+}
+
+/// A table header with its quoted segments unquoted, so `profile.dev.package."*"`
+/// and `profile.dev.package."worker:1.2.3"` compare as `profile.dev.package.*` and
+/// `profile.dev.package.worker:1.2.3`.
+///
+/// The split is on dots *outside* quotes: a version selector contains dots
+/// (`worker:1.2.3`), so a plain `split('.')` would tear it into three segments and the
+/// override would never match.
+fn normalise_table_path(inner: &str) -> String {
+    let mut segs = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in inner.trim().chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '.' if !quoted => segs.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    segs.push(cur);
+    segs.iter()
+        .map(|seg| unquote_toml_key(seg.trim()).to_string())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Every `"…"` on the line, in order. A line holds one entry in the usual formatting
+/// and several in `exclude = ["a", "b"]`, which reading only the first missed.
+#[cfg(feature = "std")]
+fn quoted_strings(line: &str, out: &mut Vec<String>) {
+    let mut rest = line;
+    while let Some(start) = rest.find('"') {
+        let after = &rest[start + 1..];
+        let Some(len) = after.find('"') else { return };
+        out.push(after[..len].to_string());
+        rest = &after[len + 1..];
+    }
+}
+
+/// `p` as an absolute path in the spelling the caller used -- no symlink resolution,
+/// no Windows verbatim prefix, `..` left alone.
+fn absolute(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    }
+}
+
 /// The value of a scalar key in a table of a TOML-ish manifest.
 ///
 /// This is a focused reader, not a TOML parser: it handles the spellings a
@@ -1237,7 +1722,10 @@ fn manifest_value(text: &str, table: &str, key: &str) -> Option<String> {
             continue;
         }
         if let Some(inner) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            current = inner.trim().to_string();
+            // A header segment may be quoted (`[profile.dev.package."*"]`), and the
+            // wildcard override is spelled that way in every real manifest -- reading
+            // the quotes as part of the name made the table unmatchable.
+            current = normalise_table_path(inner);
             continue;
         }
         if current != table {
@@ -2728,6 +3216,7 @@ pub fn emit_test_source(
     file: &std::path::Path,
     report: &FileReport,
     name: &str,
+    profile: Profile,
 ) -> Result<String, String> {
     let outcome = report.outcomes.iter().find(|(n, _)| n == name).map(|(_, o)| o);
     let Some(FnOutcome::Failed { kind, detail }) = outcome else {
@@ -2771,11 +3260,24 @@ pub fn emit_test_source(
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
         .collect();
+    // The panic may exist only under the profile it was found in -- a release build
+    // without overflow checks wraps where a debug build panics -- so the test says
+    // which profile to replay it under. A `cargo test` in the default profile would
+    // then pass while the bug is present, which is the one outcome a reproduction
+    // must not have.
+    let (label, cmd) = match profile {
+        // `cargo test` runs the *test* profile, which a crate may configure apart from
+        // `dev` (`[profile.test] overflow-checks = false` would make the reproduction
+        // pass with the bug present), so the command names the profile explicitly.
+        Profile::Debug => ("dev", "cargo test --profile dev"),
+        Profile::Release => ("release", "cargo test --release"),
+    };
     Ok(format!(
         "#[test]\nfn {sanitized}_reproduces_the_counterexample() {{\n    \
-         // `verif` refuted `{name}`: {kind} at `{detail}`.\n    \
+         // `verif` refuted `{name}` under the `{label}` profile: {kind} at `{detail}`.\n    \
          // While the bug exists this call panics, so the test fails; fix the\n    \
          // function and it passes.\n    \
+         // Replay it with `{cmd}`: the profile decides whether the panic exists.\n    \
          let _ = {name}({});\n}}\n",
         args.join(", ")
     ))
@@ -3487,7 +3989,566 @@ mod render_tests {
         );
     }
 
+        /// A caller-supplied search directory must survive every path out of
+    /// `crate_options_with`, including the ones that find no manifest and probe no
+    /// externs: the CLI adds the directories to the final invocation itself, so a
+    /// library caller that trusted the returned options would silently lose them.
+    #[test]
+    fn crate_options_with_keeps_supplied_search_paths_without_a_manifest() {
+        let loose = std::path::Path::new("/nonexistent/verif-no-manifest/lib.rs");
+        let dir = std::path::PathBuf::from("/tmp/verif-supplied-deps");
+        let opts = super::crate_options_with(loose, std::slice::from_ref(&dir));
+        assert_eq!(opts.search_paths, vec![dir]);
+    }
+
     /// A renamed dependency's rlib is named after the *package*, not the manifest key:
+    /// The same must hold on the branch where the manifest *has* dependencies and the
+    /// target directory exists, but no artifact matches -- the case a CLI test cannot
+    /// see, because the CLI re-adds the directories itself.
+    #[test]
+    fn crate_options_with_keeps_supplied_search_paths_without_artifacts() {
+        let root = std::env::temp_dir().join(format!("verif-noartifact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).expect("create src");
+        std::fs::create_dir_all(root.join("target").join("debug").join("deps"))
+            .expect("create target/debug/deps");
+        std::fs::write(root.join("src").join("lib.rs"), "").expect("write lib.rs");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"noartifact\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\ndep = \"1\"\n",
+        )
+        .expect("write manifest");
+        let dir = root.join("supplied");
+        let opts = super::crate_options_at(
+            &root.join("src").join("lib.rs"),
+            std::slice::from_ref(&dir),
+            super::Profile::Debug,
+            Some(&root.join("target")),
+        );
+        assert_eq!(opts.search_paths, vec![dir], "no artifact is not 'no directories'");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The preferred profile's directory decides, and the other profile is the
+    /// fallback -- so a fresh release build is not masked by a stale debug artifact
+    /// (nor the reverse, which is the defect the previous order had).
+    #[test]
+    fn select_artifacts_prefers_the_first_directory_with_a_match() {
+        let root = std::env::temp_dir().join(format!("verif-select-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dbg = root.join("debug").join("deps");
+        let rel = root.join("release").join("deps");
+        std::fs::create_dir_all(&dbg).expect("create debug/deps");
+        std::fs::create_dir_all(&rel).expect("create release/deps");
+        let d = dbg.join("libdep-dbg.rlib");
+        let r = rel.join("libdep-rel.rlib");
+        std::fs::write(&d, b"").expect("write debug");
+        std::fs::write(&r, b"").expect("write release");
+        // Make the debug artifact the *newer* one, so a timestamp rule and the
+        // directory rule disagree and the assertion pins the directory rule.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Ok(f) = std::fs::File::options().write(true).open(&d) {
+            let _ = f.set_modified(later);
+        }
+        let deps = vec![("dep".to_string(), "dep".to_string())];
+        let got = super::select_artifacts(&[dbg.clone(), rel.clone()], &deps);
+        assert_eq!(got, vec![("dep".to_string(), d.clone())]);
+        let got = super::select_artifacts(&[rel.clone(), dbg.clone()], &deps);
+        assert_eq!(got, vec![("dep".to_string(), r.clone())]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Within one directory the newest artifact wins; the *directory* order is the
+    /// caller's, so a profile cannot shadow another by timestamp.
+    #[test]
+    fn newest_artifact_picks_the_newest_in_one_directory() {
+        let dir = std::env::temp_dir().join(format!("verif-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let old = dir.join("libdep-aaa.rlib");
+        let new = dir.join("libdep-bbb.rlib");
+        std::fs::write(&old, b"").expect("write old");
+        std::fs::write(&new, b"").expect("write new");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Ok(f) = std::fs::File::options().write(true).open(&new) {
+            let _ = f.set_modified(later);
+        }
+        let got = super::newest_artifact(&dir, "libdep-").map(|(p, _)| p);
+        assert_eq!(got.as_deref(), Some(new.as_path()));
+        assert!(super::newest_artifact(&dir, "libother-").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cargo's defaults are on/on for `dev` and off/off for `release`; a manifest may
+    /// override either one, from the workspace root, per package, or per package
+    /// *version* -- and the package named is the one being verified, never the root's.
+    ///
+    /// The fixtures are real Cargo layouts: a member is *listed* in `[workspace]
+    /// members`, because Cargo rejects a crate that sits inside a workspace directory
+    /// without being one, and a layout Cargo rejects cannot show that verification
+    /// agrees with a Cargo build.
+    /// Cargo must accept the fixture, *and* resolve it to the workspace the assertion
+    /// is about.
+    ///
+    /// Checking only that `cargo metadata` succeeds and lists the package is not
+    /// enough: a crate Cargo treats as **standalone** also lists itself, so the same
+    /// check passes for both outcomes and cannot tell them apart. `workspace_root` is
+    /// the field that separates them, so it is asserted explicitly.
+    #[cfg(feature = "std")]
+    fn assert_cargo_workspace(manifest: &Path, expected_root: &Path, expect: &[&str]) {
+        let Ok(out) = std::process::Command::new("cargo")
+            .args(["metadata", "--no-deps", "--offline", "--format-version", "1"])
+            .arg("--manifest-path")
+            .arg(manifest)
+            .output()
+        else {
+            eprintln!("verif: no `cargo` on PATH; the fixture's validity is unchecked");
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "Cargo rejects the fixture layout:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json = String::from_utf8_lossy(&out.stdout);
+        let field = "\"workspace_root\":\"";
+        let at = json.find(field).expect("metadata carries `workspace_root`");
+        let rest = &json[at + field.len()..];
+        // The value is JSON-escaped: on Windows a separator arrives as `\\`, so the
+        // raw slice never equals a `Path` and a valid workspace would "fail".
+        let raw = &rest[..rest.find('"').expect("a closing quote")];
+        let unescaped = json_unescape(raw);
+        let reported = Path::new(&unescaped);
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        assert_eq!(
+            canon(reported),
+            canon(expected_root),
+            "Cargo resolves the fixture to a different workspace"
+        );
+        for name in expect {
+            assert!(
+                json.contains(&format!("\"name\":\"{name}\"")),
+                "Cargo's metadata does not list `{name}`"
+            );
+        }
+    }
+
+    /// A JSON string's escapes, undone: `\\` -> `\`, `\"` -> `"`, `\/` -> `/`, and
+    /// `\uXXXX`. A path is all a `workspace_root` value can be, so the other escapes
+    /// only need to survive.
+    #[cfg(feature = "std")]
+    fn json_unescape(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match it.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('u') => {
+                    let hex: String = it.by_ref().take(4).collect();
+                    if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                        out.push(ch);
+                    }
+                }
+                Some(other) => out.push(other),
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// A JSON-escaped Windows path must come back as the path it spells.
+    #[test]
+    fn a_json_escaped_path_is_unescaped_before_it_is_compared() {
+        assert_eq!(
+            json_unescape("C:\\\\repo\\\\tools\\\\oracle"),
+            r"C:\repo\tools\oracle"
+        );
+        assert_eq!(json_unescape("/tmp/plain"), "/tmp/plain");
+    }
+
+    /// Cargo honours an exclusion that spells the path the caller used, *through a
+    /// symlink* -- so the manifest path must stay lexical. Canonicalising it resolved
+    /// the link, the entry stopped matching, and the crate was verified as a member
+    /// under the workspace profile instead of standalone.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_manifest_path_still_matches_an_absolute_exclusion() {
+        let root = std::env::temp_dir().join(format!("verif-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real").join("tools").join("oracle").join("src"))
+            .expect("create crate");
+        std::fs::write(
+            root.join("real").join("tools").join("oracle").join("src").join("lib.rs"),
+            "",
+        )
+        .expect("write lib");
+        let real = root.join("real");
+        let manifest = real.join("tools").join("oracle").join("Cargo.toml");
+        let text = "[package]\nname = \"oracle\"\n";
+        std::fs::write(&manifest, text).expect("write crate manifest");
+        std::os::unix::fs::symlink(&real, root.join("link")).expect("create symlink");
+        let linked = root.join("link").join("tools").join("oracle").join("Cargo.toml");
+        std::fs::write(
+            real.join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"{}\"]\n\n\
+                 [profile.dev]\noverflow-checks = false\n",
+                root.join("link").join("tools").join("oracle").display()
+            ),
+        )
+        .expect("write workspace manifest");
+        // Cargo's own answer for the symlinked manifest path.
+        assert_cargo_workspace(
+            &linked,
+            root.join("link").join("tools").join("oracle").as_path(),
+            &["oracle"],
+        );
+        // Through the front door: the CLI finds the manifest from the *source file*,
+        // so this is where a canonicalising `nearest_manifest` broke the comparison.
+        let source = root.join("link").join("tools").join("oracle").join("src").join("lib.rs");
+        let found = super::nearest_manifest(&source).expect("a manifest above the source");
+        assert_eq!(
+            found, linked,
+            "the manifest keeps the spelling the caller used, not a canonical one"
+        );
+        assert_eq!(
+            super::profile_settings(text, &found, super::Profile::Debug),
+            (true, true),
+            "an exclusion spelled the way the caller spelled the path still excludes"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn profile_settings_follow_cargo_defaults_and_overrides() {
+        let root = std::env::temp_dir().join(format!("verif-profiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // A standalone crate: no workspace above it at all.
+        let solo = std::env::temp_dir().join(format!("verif-solo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&solo);
+        std::fs::create_dir_all(solo.join("src")).expect("create solo");
+        std::fs::write(solo.join("src").join("lib.rs"), "").expect("write lib");
+        let solo_manifest = solo.join("Cargo.toml");
+        std::fs::write(&solo_manifest, "[package]\nname = \"c\"\n").expect("write manifest");
+        let text = "[package]\nname = \"c\"\n";
+        assert_eq!(
+            super::profile_settings(text, &solo_manifest, super::Profile::Debug),
+            (true, true)
+        );
+        assert_eq!(
+            super::profile_settings(text, &solo_manifest, super::Profile::Release),
+            (false, false)
+        );
+        // One override, in the crate's own manifest, leaves the other at its default.
+        let own = "[package]\nname = \"c\"\n\n[profile.release]\noverflow-checks = true\n";
+        std::fs::write(&solo_manifest, own).expect("write manifest");
+        assert_eq!(
+            super::profile_settings(own, &solo_manifest, super::Profile::Release),
+            (true, false)
+        );
+        let _ = std::fs::remove_dir_all(&solo);
+        // A workspace with one member, which is a real Cargo layout.
+        std::fs::create_dir_all(root.join("crate").join("src")).expect("create member");
+        std::fs::write(root.join("crate").join("src").join("lib.rs"), "").expect("write lib");
+        let ws = root.join("Cargo.toml");
+        let member = root.join("crate").join("Cargo.toml");
+        std::fs::write(&ws, "[workspace]\nmembers = [\"crate\"]\n").expect("write workspace");
+        let worker = "[package]\nname = \"worker\"\nversion = \"1.2.3\"\n";
+        std::fs::write(&member, worker).expect("write member manifest");
+        // A workspace member's profile table is the *root's*: Cargo ignores the
+        // member's own, so verification must too.
+        std::fs::write(
+            &ws,
+            "[workspace]\nmembers = [\"crate\"]\n\n[profile.release]\ndebug-assertions = true\n",
+        )
+        .expect("write workspace");
+        // Cargo *warns* that a member's own profile table is ignored -- it does not
+        // reject the file, which is why this is the spelling that can show the rule.
+        let own_table = format!("{worker}\n[profile.release]\noverflow-checks = true\n");
+        std::fs::write(&member, &own_table).expect("write member manifest");
+        assert_cargo_workspace(&member, &root, &["worker"]);
+        assert_eq!(
+            super::profile_settings(&own_table, &member, super::Profile::Release),
+            (false, true),
+            "the root's `debug-assertions` applies; the member's own table is ignored"
+        );
+        // A *package* override is applied ahead of the workspace-wide value, and it is
+        // selected by the *verified* package's name -- a root package's override must
+        // not be applied to every member.
+        std::fs::write(
+            &ws,
+            "[package]\nname = \"app\"\n\n[workspace]\nmembers = [\"crate\"]\n\n\
+             [profile.dev]\noverflow-checks = false\n\n\
+             [profile.dev.package.app]\ndebug-assertions = false\n\n\
+             [profile.dev.package.worker]\noverflow-checks = true\ndebug-assertions = true\n",
+        )
+        .expect("write workspace");
+        assert_eq!(
+            super::profile_settings(worker, &member, super::Profile::Debug),
+            (true, true),
+            "the member's own override wins, not the root package's"
+        );
+        // The version-qualified spellings select too: `name:1.2.3` in the profile
+        // table, `name@1.2.3` as a package ID.
+        for selector in ["worker:1.2.3", "worker@1.2.3"] {
+            std::fs::write(
+                &ws,
+                format!(
+                    "[workspace]\nmembers = [\"crate\"]\n\n[profile.dev]\noverflow-checks = false\n\n\
+                     [profile.dev.package.\"{selector}\"]\noverflow-checks = true\n"
+                ),
+            )
+            .expect("write workspace");
+            assert_eq!(
+                super::profile_settings(worker, &member, super::Profile::Debug),
+                (true, true),
+                "the selector `{selector}` must apply"
+            );
+        }
+        // ...including when the member *inherits* its version from the workspace.
+        let inherited_version = "[package]\nname = \"worker\"\nversion.workspace = true\n";
+        std::fs::write(&member, inherited_version).expect("write member manifest");
+        std::fs::write(
+            &ws,
+            "[workspace]\nmembers = [\"crate\"]\n\n[workspace.package]\nversion = \"1.2.3\"\n\n\
+             [profile.dev]\noverflow-checks = false\n\n\
+             [profile.dev.package.\"worker:1.2.3\"]\noverflow-checks = true\n",
+        )
+        .expect("write workspace");
+        assert_eq!(
+            super::profile_settings(inherited_version, &member, super::Profile::Debug),
+            (true, true),
+            "an inherited version resolves the selector"
+        );
+        // ...and the `"*"` wildcard configures *dependencies*, so it must not reach
+        // the member being verified.
+        std::fs::write(
+            &ws,
+            "[workspace]\nmembers = [\"crate\"]\n\n[profile.dev]\noverflow-checks = false\n\n\
+             [profile.dev.package.\"*\"]\ndebug-assertions = false\n",
+        )
+        .expect("write workspace");
+        std::fs::write(&member, worker).expect("write member manifest");
+        assert_eq!(
+            super::profile_settings(worker, &member, super::Profile::Debug),
+            (false, true),
+            "the dependency wildcard does not apply to a workspace member"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The reported shape, exactly: a globbed member and an absolute `exclude` whose
+    /// *relative* spelling is the member's directory. Cargo includes the crate (the
+    /// absolute entry names `/crates/tools`, not the workspace's `crates/tools`), so
+    /// verification must read the workspace's release profile -- `overflow-checks`
+    /// on -- and not the standalone default.
+    #[test]
+    fn an_absolute_exclusion_does_not_remove_a_globbed_member() {
+        let root = std::env::temp_dir().join(format!("verif-abs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates").join("tools").join("src"))
+            .expect("create crate");
+        std::fs::write(root.join("crates").join("tools").join("src").join("lib.rs"), "")
+            .expect("write lib");
+        let manifest = root.join("crates").join("tools").join("Cargo.toml");
+        let text = "[package]\nname = \"tools\"\n";
+        std::fs::write(&manifest, text).expect("write crate manifest");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"/crates/tools\"]\n\n\
+             [profile.release]\noverflow-checks = true\n",
+        )
+        .expect("write workspace manifest");
+        assert_cargo_workspace(&manifest, &root, &["tools"]);
+        assert_eq!(
+            super::profile_settings(text, &manifest, super::Profile::Release),
+            (true, false),
+            "an absolute exclusion naming another directory leaves the member in the workspace"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A crate the workspace *excludes* is built standalone, so its own profile table
+    /// is the one Cargo uses -- and Cargo's membership rules are read from the
+    /// `[workspace]` table only, compared as paths.
+    ///
+    /// Every case is a layout Cargo *accepts*, and every case is cross-checked against
+    /// Cargo's own answer (`workspace_root` from `cargo metadata`): a case whose layout
+    /// Cargo rejects, or whose expectation Cargo contradicts, would be asserting
+    /// something about a build that does not exist. The measured answers are why the
+    /// `..` case expects a *member* -- Cargo does not collapse `..` in an entry.
+    #[test]
+    fn an_excluded_crate_uses_its_own_profile() {
+        let root = std::env::temp_dir().join(format!("verif-exclude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["oracle", "b"] {
+            std::fs::create_dir_all(root.join("tools").join(dir).join("src")).expect("create crate");
+            std::fs::write(root.join("tools").join(dir).join("src").join("lib.rs"), "")
+                .expect("write lib");
+            // `tools/*` is a glob Cargo expands, so every directory under it must be a
+            // crate or Cargo rejects the workspace.
+            std::fs::write(
+                root.join("tools").join(dir).join("Cargo.toml"),
+                format!("[package]\nname = \"{dir}\"\n"),
+            )
+            .expect("write crate manifest");
+        }
+        std::fs::create_dir_all(root.join("src")).expect("create root package");
+        std::fs::write(root.join("src").join("lib.rs"), "").expect("write root lib");
+        let manifest = root.join("tools").join("oracle").join("Cargo.toml");
+        let text = "[package]\nname = \"oracle\"\n";
+        std::fs::write(&manifest, text).expect("write crate manifest");
+        let root_manifest = root.join("Cargo.toml");
+        let profile = "\n\n[profile.dev]\noverflow-checks = false\n";
+        let dev = super::Profile::Debug;
+        let crate_dir = manifest.parent().expect("crate dir");
+        let abs = crate_dir.display();
+        // `(workspace table, standalone?)`. `standalone` is Cargo's answer, checked
+        // below and then required of `profile_settings`.
+        let cases: Vec<(String, bool)> = vec![
+            // A literal exclude names the member: standalone.
+            (
+                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/oracle\"]{profile}"),
+                true,
+            ),
+            // A *glob* in `exclude` is literal, so it excludes nothing.
+            (
+                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/*\"]{profile}"),
+                false,
+            ),
+            // `.` and a trailing slash are not path components.
+            (
+                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"./tools/oracle\"]{profile}"),
+                true,
+            ),
+            (
+                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/oracle/\"]{profile}"),
+                true,
+            ),
+            // `..` *is* a component, and Cargo does not collapse it.
+            (
+                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/b/../oracle\"]{profile}"),
+                false,
+            ),
+            // An explicit `members` entry wins over an `exclude` entry.
+            (
+                format!("[workspace]\nmembers = [\"tools/oracle\"]\nexclude = [\"tools/oracle\"]{profile}"),
+                false,
+            ),
+            // An absolute entry replaces the root, so `/tools/oracle` is not this crate.
+            (
+                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"/tools/oracle\"]{profile}"),
+                false,
+            ),
+            // ...and one that spells the real path does exclude it.
+            (
+                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"{abs}\"]{profile}"),
+                true,
+            ),
+            // Several entries on one line are all read.
+            (
+                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/b\", \"tools/oracle\"]{profile}"),
+                true,
+            ),
+            // `[package] exclude` is about published files, not membership.
+            (
+                format!(
+                    "[package]\nname = \"app\"\nexclude = [\"tools/oracle\"]\n\n\
+                     [workspace]\nmembers = [\"tools/*\"]{profile}"
+                ),
+                false,
+            ),
+        ];
+        for (table, standalone) in cases {
+            std::fs::write(&root_manifest, &table).expect("write workspace manifest");
+            let expected_root = if standalone { crate_dir } else { root.as_path() };
+            assert_cargo_workspace(&manifest, expected_root, &["oracle"]);
+            let want = if standalone { (true, true) } else { (false, true) };
+            assert_eq!(
+                super::profile_settings(text, &manifest, dev),
+                want,
+                "verification disagrees with Cargo on this workspace table:\n{table}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A build script's `cfg`s are per profile, so the *preferred* profile's record
+    /// decides. A record that emits no `cargo:rustc-cfg` is still a record -- inheriting
+    /// the other profile's flags there would compile a configuration Cargo never built --
+    /// and only a *missing* record falls back.
+    #[test]
+    fn build_script_cfgs_reads_the_preferred_profile() {
+        let root = std::env::temp_dir().join(format!("verif-cfgs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Cargo's layout is `build/<pkg>-<hash>/<hash>/output`: the package directory
+        // holds one directory per build, and the record lives inside it.
+        let rec = |profile: &str, hash: &str, body: &str| {
+            let d = root
+                .join(profile)
+                .join("build")
+                .join(format!("pkg-{hash}"))
+                .join("run");
+            std::fs::create_dir_all(&d).expect("create build record dir");
+            std::fs::write(d.join("output"), body).expect("write build record");
+            d.join("output")
+        };
+        let text = "[package]\nname = \"pkg\"\nversion = \"0.0.0\"\n";
+        let dbg = rec("debug", "0123456789abcdef", "cargo:rustc-cfg=debug_only\n");
+        let rel = rec("release", "fedcba9876543210", "cargo:rustc-cfg=release_only\n");
+        // The debug record is the newer one, so a profile-blind "newest wins" reads it.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Ok(f) = std::fs::File::options().write(true).open(&dbg) {
+            let _ = f.set_modified(later);
+        }
+        assert_eq!(
+            super::build_script_cfgs(text, &root, super::Profile::Release),
+            vec!["release_only".to_string()]
+        );
+        assert_eq!(
+            super::build_script_cfgs(text, &root, super::Profile::Debug),
+            vec!["debug_only".to_string()]
+        );
+        // A *flag-free* release record must not inherit the debug flags.
+        let _ = std::fs::remove_file(&rel);
+        rec("release", "aaaabbbbccccdddd", "cargo:warning=no cfgs here\n");
+        assert!(
+            super::build_script_cfgs(text, &root, super::Profile::Release).is_empty(),
+            "a flag-free record is not a missing record"
+        );
+        // A *neighbouring package* whose name starts with this one (`pkg-sys`) is a
+        // different crate: its record must not answer for `pkg`, or its (flag-free)
+        // build would erase this package's flags.
+        let _ = std::fs::remove_dir_all(root.join("release"));
+        rec("release", "fedcba9876543210", "cargo:rustc-cfg=release_only\n");
+        let neighbour = root.join("release").join("build").join("pkg-sys-0123456789abcdef");
+        std::fs::create_dir_all(neighbour.join("run")).expect("create neighbour dir");
+        let nrec = neighbour.join("run").join("output");
+        std::fs::write(&nrec, "cargo:rustc-link-lib=z\n").expect("write neighbour record");
+        if let Ok(f) = std::fs::File::options().write(true).open(&nrec) {
+            let _ = f.set_modified(later); // newer than this package's own record
+        }
+        assert_eq!(
+            super::build_script_cfgs(text, &root, super::Profile::Release),
+            vec!["release_only".to_string()],
+            "a neighbouring package must not answer for this one"
+        );
+        // ...and only a missing one falls back.
+        let _ = std::fs::remove_dir_all(root.join("release"));
+        assert_eq!(
+            super::build_script_cfgs(text, &root, super::Profile::Release),
+            vec!["debug_only".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// `foo = { package = "bar" }` links `libbar-*.rlib` as `--extern foo=...`. Reading
     /// only the key searched for `libfoo-*.rlib` and dropped the extern.
     #[test]

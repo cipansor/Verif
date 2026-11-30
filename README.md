@@ -165,7 +165,12 @@ $ cargo verif --file src/foo.rs       # a specific file
 $ cargo verif --function add          # one function by name
 $ cargo verif --format json           # one machine-readable object for CI
 $ cargo verif --emit-test add         # a `#[test]` that reproduces a panic counterexample
+                                      # (the emitted test names the profile to replay it under:
+                                      # `cargo test --profile dev`, not bare `cargo test`,
+                                      # whose *test* profile a crate may configure apart)
 $ cargo verif --cache .verif-cache    # reuse decided verdicts across runs (unchanged MIR+contracts)
+$ cargo verif --extern dep=target/debug/deps/libdep-1a2b.rlib \
+              --search-path target/debug/deps   # a dependency the manifest probe misses
 ```
 
 The exit code is the verdict, and the codes are distinct so a script can tell a
@@ -177,8 +182,68 @@ wrapper over `mir::verify::verify_file_with`, so it decides exactly what the
 library decides — but it first resolves the file's dependencies (`crate_options`
 reads the manifest's `[dependencies]` and probes the built rlibs), so **build the
 dependencies first** (`cargo build`) or an import they provide is `E0432`. A
-dependency in a custom or workspace target directory, or a renamed one, is not
-found yet (tracked in `ROADMAP.md`). `--format json` is hand-written (the crate is zero-dependency)
+dependency in a custom or workspace target directory, or a renamed one, is what
+`--extern name=path` and `--search-path <dir>` are for (both repeatable, and
+`--extern=name=path` works too); a call into a dependency has no body in the dump, so
+a function that makes one is `incomplete` — never proved. The two are deliberately
+different: `--extern` *replaces* the artifact for one dependency (the explicit override,
+and the only way to override), while `--search-path` only adds `-L` directories so a
+dependency's own transitive crates resolve — a newer build of a *direct* dependency
+found there does not displace the one Cargo selected, because verifying a build the
+crate does not use would be a verdict about different code. Among the crate's own
+builds the *directory* order decides — the selected profile's `deps/`, then that
+profile's build-script `out/` directories, then the other profile — and only within one
+directory does the newest artifact win, so neither profile can shadow the other by
+timestamp. `--profile debug|release` (default `debug`) picks which profile is preferred, and
+the profile decides three things, not one: which artifacts are selected, which
+build-script `cfg` record is read (a flag-free record is not a missing one, so a
+release run never inherits a debug build script's flags), and whether Cargo's release
+settings are applied to the compiler — `-C debug-assertions=off -C overflow-checks=off`,
+because both change what the code *means*. Those two are read from Cargo's effective profile, in Cargo's own
+precedence: the profile's defaults, then the **workspace root's** `[profile.<name>]`
+table (a member's own table is ignored), then a per-package override
+`[profile.<name>.package.<pkg>]` — spelled with the *verified* package's name and
+version, never the root package's, and never the `"*"` wildcard, which Cargo applies to
+**dependencies** rather than to a workspace member. The manifest path used for that comparison is
+*lexical* — the spelling the caller gave, never a canonical one, because Cargo compares
+the path it was handed and a canonical path resolves symlinks (and on Windows gains a
+`\\?\` prefix) so an absolute exclusion would stop matching. Membership is read from the
+`[workspace]` table only: a crate listed in `members` is a member even if `exclude`
+also names it, `exclude` entries are literal paths (no globs), joined to the
+workspace root and compared as paths — so a trailing slash or a `./` prefix names the
+same directory, an *absolute* entry names the directory it spells (it replaces the
+root, so `/tools/oracle` is not `tools/oracle`), and `..` is *not* collapsed, exactly
+as Cargo compares them — and
+`[package] exclude` is about published files, not membership. A versioned override is
+matched by the package's resolved version (including one inherited from
+`[workspace.package]`) in both Cargo spellings, `name:1.2.3` and `name@1.2.3`. A crate the workspace really `exclude`s is
+built standalone, so its own manifest's table is the one used. All of this matters
+because the two settings decide whether `a + b` panics at all.
+A probe that cannot load the preferred profile's set is repaired *per dependency*: the
+working mappings are kept, only the unloadable one is substituted from the other
+profile, and the repaired set is probed as a whole.
+
+One semantic consequence of compiling without overflow checks is modelled explicitly:
+Rust **masks** a shift amount to the operand's width (`x << n` is `x << (n & (w - 1))`,
+so `1u8 << 8` is `1`), where the engine's barrel shifter saturates to zero past the
+width. The MIR frontend masks the amount in both modes — where the check *is* emitted,
+`assert(n < w)` holds on every path that reaches the shift and masking is a no-op — so
+a release run and a debug run agree with the compiled function instead of with each
+other. That is still a filename scan, not Cargo's own answer: asking
+`cargo build --message-format=json` for the selected artifact is the authoritative form
+and is tracked in `ROADMAP.md`.
+
+Measured against four real crates (the experiment this escape hatch came from):
+`itoa`, `ryu` and `semver` parse clean, and `serde_json`'s root does not — it
+`include!`s its build script's output, which no single-file frontend can see. A
+contract on `itoa`'s own `divmod100` — the documented `{value / 100, value % 100}`
+for a value under 10 000, computed as a multiply and a shift — is **proved**
+(`ret.0 * 100 + ret.1 == value && ret.1 < 100`, 5 obligations, 4 panics ruled out),
+and a `+ 1` twin is refuted with `value = 0`, so the proof is not vacuous. What
+still blocks the crates' *public* APIs is measured, not guessed: `MaybeUninit::uninit`,
+`<[MaybeUninit<u8>]>::as_mut_ptr`, `<Range<usize> as Iterator>::rev`, and a
+non-power-of-two division at `u64` (the documented diagram budget). `ROADMAP.md`
+carries each with its exit criterion. `--format json` is hand-written (the crate is zero-dependency)
 and emits `file`, `outcomes`, `missing` and a `summary`; `--format sarif` emits a
 SARIF 2.1.0 document (one `result` per non-verified outcome, `error` for a failure
 and `warning` for an incomplete or skipped one, an empty `results` array on a

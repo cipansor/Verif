@@ -11565,9 +11565,11 @@ fn eval_binary(op: BinOp, a: Val, b: Val, width: Option<u8>) -> Val {
                     // rustc knows at compile time and the engine could not decide
                     // the query. A symbolic amount still takes `shift_var` below.
                     match smt::evaluate(y, |_| None) {
-                        // rustc's guard says `k < w`; a constant outside that range
-                        // is a compile error, so this is defensive only.
-                        Some(k) if k < w as u64 => {
+                        // A *constant* amount is masked the same way: `x << 8` at
+                        // `u8` is `x << 0` in a release build (an out-of-range
+                        // constant is a compile error only where the check is on).
+                        Some(k) => {
+                            let k = k & u64::from(w - 1);
                             let v = match shift_kind(op, signed) {
                                 smt::Shift::Left => smt::shl(x, k as u32),
                                 smt::Shift::LogicalRight => smt::lshr(x, k as u32),
@@ -11575,9 +11577,23 @@ fn eval_binary(op: BinOp, a: Val, b: Val, width: Option<u8>) -> Val {
                             };
                             return Val::Sym(v, sign);
                         }
-                        Some(_) => return Val::Unknown,
                         None => {
-                            return Val::Sym(smt::shift_var(shift_kind(op, signed), x, y), sign);
+                            // Rust masks a shift amount to the operand's bit width
+                            // when the shift is compiled *without* the overflow check
+                            // (`-Coverflow-checks=off`, Cargo's release profile):
+                            // `x << n` is `x << (n & (w - 1))`, so `1u8 << 8` is `1`,
+                            // not `0`. The check, when rustc does emit it, asserts
+                            // `n < w` on every path that reaches the shift, and there
+                            // `n & (w - 1) == n` -- so masking is the right model in
+                            // both modes, while `shift_var`'s saturating rule (zero,
+                            // or sign fill) would disagree with Rust exactly where the
+                            // compiler stops checking. Measured before the fix:
+                            // `ensures: n != 8 || ret == x` on `x << n` was refuted at
+                            // `n == 8` in release, where the compiled function returns
+                            // `x`.
+                            let mask = smt::word(u64::from(w - 1), smt::bits(y));
+                            let amount = smt::band(y, mask);
+                            return Val::Sym(smt::shift_var(shift_kind(op, signed), x, amount), sign);
                         }
                     }
                 }

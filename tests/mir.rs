@@ -14701,7 +14701,7 @@ fn a_counterexample_becomes_a_failing_then_fixed_test() {
     std::fs::write(&file, buggy).expect("write fixture");
     let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts())
         .expect("verify the fixture");
-    let emitted = verify::emit_test_source(&file, &report, "bad")
+    let emitted = verify::emit_test_source(&file, &report, "bad", verify::Profile::Debug)
         .expect("a panic counterexample must become a test");
     assert!(emitted.contains("#[test]"), "must be a `#[test]`:\n{emitted}");
     assert!(
@@ -14926,7 +14926,7 @@ fn a_replay_call_uses_the_real_declaration_not_a_comment() {
     )
     .expect("fixture");
     let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("verify");
-    let emitted = verify::emit_test_source(&file, &report, "bad").expect("a panic counterexample");
+    let emitted = verify::emit_test_source(&file, &report, "bad", verify::Profile::Debug).expect("a panic counterexample");
     assert!(
         emitted.contains("bad(0, 1)"),
         "the real parameter order (a, b) must be used, not the comment's; got:\n{emitted}"
@@ -15970,4 +15970,78 @@ fn the_cache_key_covers_the_cfg_set_that_shapes_an_enum() {
         "the cached verdict is reused on the mixed run"
     );
     assert_eq!(stamps(&cache), before, "an undecided function writes no entry");
+}
+
+/// A real algorithm from a real crate, with the contract its own doc comment
+/// states: `itoa`'s `divmod100` (`{value / 100, value % 100}` for a value of up to
+/// four digits), computed as `(value * SIG) >> 19` rather than by dividing.
+///
+/// This is the experiment's evidence, not a synthetic case: `verif` proves the
+/// multiply-shift identity against the *algebraic* definition of `divmod`
+/// (`ret.0 * 100 + ret.1 == value && ret.1 < 100`), which is what lets the contract
+/// avoid a divider at `u32` -- the same documented wall `div5` at `u64` still hits.
+///
+/// Both directions are asserted. The true contract must verify, and the `+ 1` twin
+/// must be *refuted* (measured: `postcondition — value = 0`), so the proof is not
+/// the query being vacuous. Run against the un-fixed frontend it would be
+/// `incomplete`, which is the coverage this pins.
+#[test]
+fn an_itoa_divmod_identity_is_proved() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+spec! { requires: value < 10_000, ensures: ret.0 * 100 + ret.1 == value && ret.1 < 100, }
+pub fn divmod100(value: u32) -> (u32, u32) {
+    debug_assert!(value < 10_000);
+    const EXP: u32 = 19;
+    const SIG: u32 = (1 << EXP) / 100 + 1;
+    let div = (value * SIG) >> EXP;
+    (div, value - div * 100)
+}
+
+spec! { requires: value < 10_000, ensures: ret.0 * 100 + ret.1 == value + 1, }
+pub fn divmod100_tripwire(value: u32) -> (u32, u32) {
+    debug_assert!(value < 10_000);
+    const EXP: u32 = 19;
+    const SIG: u32 = (1 << EXP) / 100 + 1;
+    let div = (value * SIG) >> EXP;
+    (div, value - div * 100)
+}
+
+spec! { requires: value < 100_000, ensures: ret.0 * 100 + ret.1 == value && ret.1 < 100, }
+pub fn divmod100_weak_precondition(value: u32) -> (u32, u32) {
+    debug_assert!(value < 10_000);
+    const EXP: u32 = 19;
+    const SIG: u32 = (1 << EXP) / 100 + 1;
+    let div = (value * SIG) >> EXP;
+    (div, value - div * 100)
+}
+"#;
+    let Some(ok) = verify_src("divmod100", src) else { return };
+    assert!(
+        matches!(ok, FnOutcome::Verified { .. }),
+        "the documented divmod identity must be proved, got {ok:?}"
+    );
+    // The kind is asserted, not just "failed": any unrelated refusal would satisfy a
+    // bare `Failed`, and these two are here to pin *which* obligation fires.
+    for (name, want, why) in [
+        (
+            "divmod100_tripwire",
+            "postcondition",
+            "the false postcondition is the obligation that must be refuted",
+        ),
+        (
+            "divmod100_weak_precondition",
+            "panic: assertion failed: value < 10_000",
+            "a precondition that admits an overflow must expose the debug_assert itself",
+        ),
+    ] {
+        let Some(out) = verify_src(name, src) else { return };
+        match out {
+            FnOutcome::Failed { kind, detail } => assert!(
+                kind == want,
+                "{why}: expected kind `{want}`, got `{kind}` ({detail})"
+            ),
+            other => panic!("{why}, got {other:?}"),
+        }
+    }
 }
