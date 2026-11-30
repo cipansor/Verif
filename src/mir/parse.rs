@@ -825,6 +825,11 @@ pub fn split_top_level(s: &str, sep: char) -> Vec<String> {
     let mut cur = String::new();
     let mut in_str = false;
     let mut escaped = false;
+    // A `->` is a token, not a `>`: counting the arrow as a closing bracket drove
+    // the depth negative, so a field returning a tuple (`fn() -> (u8, u8)`) had its
+    // return type's commas read as field separators -- a field list with the wrong
+    // types at the wrong indices.
+    let mut prev_dash = false;
     for ch in s.chars() {
         if in_str {
             cur.push(ch);
@@ -837,6 +842,12 @@ pub fn split_top_level(s: &str, sep: char) -> Vec<String> {
             }
             continue;
         }
+        if prev_dash && ch == '>' {
+            prev_dash = false;
+            cur.push(ch);
+            continue;
+        }
+        prev_dash = ch == '-';
         match ch {
             '"' => {
                 in_str = true;

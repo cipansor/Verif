@@ -9692,6 +9692,17 @@ fn struct_body_at(rest: &str, name_end: usize) -> Option<(char, usize)> {
         let mut depth = 1i32;
         j += 1;
         while j < bytes.len() {
+            if let Some(next) = skip_comment(&bytes, j) {
+                j = next;
+                continue;
+            }
+            // `->` is a token: counting its `>` as a closing bracket ended the list
+            // early, so the body scan then saw the *real* `>` and went below zero --
+            // and a struct bounded by `Fn(Inner) -> u8` was read as a unit.
+            if bytes[j] == '-' && bytes.get(j + 1) == Some(&'>') {
+                j += 2;
+                continue;
+            }
             match bytes[j] {
                 '<' => depth += 1,
                 '>' => {
@@ -9715,6 +9726,17 @@ fn struct_body_at(rest: &str, name_end: usize) -> Option<(char, usize)> {
     let mut in_where = false;
     let mut k = i;
     while k < bytes.len() {
+        // A `;` inside a comment is not a terminator: `struct Outer /* note; see
+        // Inner */ { inner: Inner }` was read as a unit struct, which hides the
+        // field's destructor from the drop check.
+        if let Some(next) = skip_comment(&bytes, k) {
+            k = next;
+            continue;
+        }
+        if bytes[k] == '-' && bytes.get(k + 1) == Some(&'>') {
+            k += 2;
+            continue;
+        }
         let c = bytes[k];
         // The tuple arm must come *before* the depth arm, or `(` raises the depth
         // and the body is never recognised.
@@ -9734,6 +9756,30 @@ fn struct_body_at(rest: &str, name_end: usize) -> Option<(char, usize)> {
             in_where = true;
         }
         k += 1;
+    }
+    None
+}
+
+/// The index just past a comment that starts at `k`, or `None` if none does.
+///
+/// The struct scanners run over raw source, so a comment's punctuation is not code:
+/// a `;` or a `(` inside one must not be read as the body's delimiter.
+fn skip_comment(bytes: &[char], k: usize) -> Option<usize> {
+    if bytes.get(k) == Some(&'/') {
+        match bytes.get(k + 1) {
+            Some('/') => return Some(bytes.len()),
+            Some('*') => {
+                let mut j = k + 2;
+                while j + 1 < bytes.len() {
+                    if bytes[j] == '*' && bytes[j + 1] == '/' {
+                        return Some(j + 2);
+                    }
+                    j += 1;
+                }
+                return Some(bytes.len());
+            }
+            _ => {}
+        }
     }
     None
 }
@@ -9765,7 +9811,12 @@ fn struct_head(line: &str) -> Option<StructHead> {
         return None;
     }
     let bytes: Vec<char> = rest.chars().collect();
-    match struct_body_at(rest, name_end)? {
+    // `name_end` is a *byte* offset from `str::find`, but the scanner indexes chars,
+    // so a multibyte name (`Café`) pushed the start past the tuple opener and the
+    // head was read as a unit struct -- a layout with no fields, which hides a
+    // panicking field destructor from the drop check.
+    let name_chars = rest[..name_end].chars().count();
+    match struct_body_at(rest, name_chars)? {
         ('(', open) => {
             let close = matching_close(&bytes, open, '(', ')')?;
             let inner: String = bytes[open + 1..close].iter().collect();
@@ -14228,6 +14279,43 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         assert!(matches!(struct_head("pub struct Guard;"), Some(StructHead::Unit { .. })));
         assert!(matches!(struct_head("pub struct Marker<T>;"), Some(StructHead::Unit { .. })));
         assert!(matches!(struct_head("pub struct S { f: fn(u8) }"), Some(StructHead::Named { .. })));
+    }
+
+    #[test]
+    fn a_struct_head_is_not_confused_by_a_name_comment_or_arrow() {
+        // A multibyte name: `name_end` is a byte offset, so reading it as a char
+        // index skipped the tuple opener and made the layout a *unit* struct -- no
+        // fields, which hides a panicking field destructor from the drop check.
+        match struct_head("pub struct Café(Inner)") {
+            Some(StructHead::Tuple { name, fields }) => {
+                assert_eq!(name, "Café");
+                assert_eq!(fields, vec![("0".to_string(), "Inner".to_string())]);
+            }
+            other => panic!("expected a tuple struct, got {other:?}"),
+        }
+        // A `;` inside a comment is not a terminator.
+        match struct_head("pub struct Outer /* note; see Inner */ { inner: Inner }") {
+            Some(StructHead::Named { name, closed_inline }) => {
+                assert_eq!(name, "Outer");
+                assert!(closed_inline);
+            }
+            other => panic!("expected a named struct, got {other:?}"),
+        }
+        // `->` is a token, not a `>`: a callable bound must not end the list early.
+        match struct_head("pub struct W<F: Fn(Inner) -> u8>(Inner, F)") {
+            Some(StructHead::Tuple { fields, .. }) => {
+                assert_eq!(
+                    fields,
+                    vec![("0".to_string(), "Inner".to_string()), ("1".to_string(), "F".to_string())]
+                );
+            }
+            other => panic!("expected a tuple struct, got {other:?}"),
+        }
+        // And a *field* returning a tuple is one field, not two.
+        match struct_head("pub struct W(fn() -> (u8, u8))") {
+            Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
+            other => panic!("expected one tuple field, got {other:?}"),
+        }
     }
 
     #[test]
