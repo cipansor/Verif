@@ -1090,9 +1090,11 @@ Round 4 (all fixed):
   write reaches neither the caller's field nor its tag. The write-back change in
   this round (clear the caller's tags for a whole-local target, copy the callee's)
   is **not sufficient** -- the field itself does not arrive either, so the write is
-  being dropped earlier. This is the top open item; `SOUNDNESS.md` records it, and
-  the corpus test deliberately does *not* assert this shape so that a bug cannot be
-  pinned as correct.
+  being dropped earlier. This is the top open item. It is **not** in
+  `SOUNDNESS.md` yet, and that is the ledger's own rule: every row names a fixture
+  that fails when the fix is reverted, and no fixture can pin a bug that is still
+  open. It gets a row the moment a test can hold it. The corpus test deliberately
+  does *not* assert this shape, so a bug cannot be pinned as correct.
 - **N2. A module's field enum was resolved to the crate-root one.** With a root
   `Op { Only }` and `a::Op { A, B }`, `a::C.op` bound the root's domain, making
   `a`'s real arm unreachable -- a false proof. `enum_in_scope` resolves a field's
