@@ -3556,10 +3556,10 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     p.join("::")
                 }
             };
+            let params = struct_type_params(line);
             match head {
                 // A tuple struct carries its fields in the head, numbered by
                 // position, so there is no body to cursor over.
-                let params = struct_type_params(line);
                 StructHead::Tuple { name, fields } => {
                     let mut def = StructDef::default();
                     for (fname, fty) in fields {
@@ -9598,10 +9598,47 @@ pub(crate) fn struct_lookup<'a>(
 fn struct_type_params(line: &str) -> Vec<String> {
     let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
     let Some(rest) = t.strip_prefix("struct ") else { return Vec::new() };
-    let Some(open) = rest.find('<') else { return Vec::new() };
-    let Some(close) = rest[open..].find('>') else { return Vec::new() };
-    rest[open + 1..open + close]
-        .split(',')
+    let name_end = rest
+        .find(|c: char| c == '{' || c == '(' || c == '<' || c == ';' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    // Only a `<` that *immediately* follows the struct's own name declares its
+    // parameters. Searching the whole line for the first `<` found the one inside a
+    // *field* type instead -- `struct C { op: Op, marker: PhantomData<Op> }` declared
+    // a parameter `Op`, so the concrete `op: Op` field lost its tag and the match on
+    // it went undecided.
+    let after = rest[name_end..].trim_start();
+    let Some(list) = after.strip_prefix('<') else { return Vec::new() };
+    // The matching `>`, with depth, so a nested bound cannot end the list early.
+    let mut depth = 0i32;
+    let mut end = None;
+    for (i, c) in list.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth == 0 => {
+                end = Some(i);
+                break;
+            }
+            '>' => depth -= 1,
+            _ => {}
+        }
+    }
+    let Some(end) = end else { return Vec::new() };
+    // Split at *top-level* commas, so `T: Into<A, B>` stays one parameter.
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for c in list[..end].chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.into_iter()
         .filter_map(|p| {
             let head = p.split(':').next()?.trim();
             let name = head.split_whitespace().last()?;

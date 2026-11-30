@@ -740,3 +740,28 @@ fn a_type_parameter_field_does_not_borrow_a_module_enum() {
     assert_eq!(code, 1, "the `B` arm is reachable and must not be ruled out:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A nongeneric inline struct whose *field* mentions a generic type. The generic
+/// list is only what follows the struct's own name, so `PhantomData<Op>` must not
+/// declare a parameter `Op` -- if it did, the concrete `op: Op` field would lose
+/// its tag and the match on it would go undecided.
+const PHANTOM_FIELD: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B }
+pub struct C { pub op: Op, pub marker: core::marker::PhantomData<Op> }
+spec! { requires: true, ensures: ret >= 1, }
+pub fn phantom_field(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+"#;
+
+#[test]
+fn a_field_generic_argument_is_not_a_struct_parameter() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(PHANTOM_FIELD);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_eq!(code, 0, "the concrete field's tag must still be seeded:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

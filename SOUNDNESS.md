@@ -7,8 +7,12 @@ record of every false proof this project has found and fixed, so that the rate i
 a number rather than an impression.
 
 It is the A1 item of [`ROADMAP.md`](ROADMAP.md): track the false-proof rate, and
-pause feature work on any layer that produced one in the last two weeks. The
-clock restarts on every row below, so the *date* and *commit* columns are what the
+pause feature work on any layer that produced one in the last two weeks. The clock
+starts when the *defect is found*, which includes an **open** false proof recorded
+in `ROADMAP.md` that has no row here yet -- a row needs a fixture, and a fixture
+cannot hold a bug that is still open. So read the clock from the later of the two:
+the newest row below, or the newest open defect in `ROADMAP.md`. It restarts on
+every row, so the *date* and *commit* columns are what the
 criterion is computed from, not decoration.
 
 ## How to read a row
