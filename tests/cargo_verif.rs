@@ -718,12 +718,10 @@ fn a_payload_match_on_a_module_enum_is_read() {
     let dir = scratch_crate(MODULE_PAYLOAD);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
-    // rounds each found a shape where the source named the wrong enum, and a wrong
-    // tag domain excludes real variants -- a false proof. So this shape is
-    // undecided (`1`), not proved, until the type can be confirmed from the dump.
-    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    // The *payload* read does not depend on the source-derived tag seed (which is
+    // withdrawn under A1): it binds the variant's field directly, so this shape is
+    // still decided -- and the contract is true, so it must verify.
+    assert_eq!(code, 0, "the payload read must be modelled, output:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

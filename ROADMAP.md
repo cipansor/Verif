@@ -1084,6 +1084,17 @@ Round 3 (all fixed):
 
 Round 4 (all fixed):
 
+- **N0 (withdrawal). A field's enum tag is not seeded from the source at all.**
+  `FIELD_ENUM_SEEDS = false` in `src/mir/spec.rs`. The seed was this round's
+  coverage gain, and three review rounds each found a shape where the source named
+  the wrong enum (`Fn(...)` bounds read as tuple fields, a comment recorded as a
+  parameter name, an imported enum borrowing a crate-root one) -- every one a false
+  proof, because a wrong tag domain excludes real variants. A match on an
+  input enum-typed field is therefore **`incomplete`**, not decided; the coverage
+  summary above describes what the *carriers* (`field_tags`, `set_payload`,
+  `copy_parts`, the reference write-back) would do once a tag can be confirmed from
+  the MIR dump rather than guessed from one source line. Closing this is the
+  prerequisite for N1 as well.
 - **N1. A helper's write to an enum-typed field is still a FALSE PROOF -- NOT
   FIXED.** `set_b(&mut c); match c.op` with `ensures: ret == 1` is reported
   `verified` (measured in CI on `369a55e`), while Rust returns 2: the callee's
