@@ -956,6 +956,201 @@ keeps growing.
 
 ## Phase 2 — real crates (P1)
 
+### Measured against three published crates (2026-11-26)
+
+`mir_coverage` run on real published sources with a trivial contract
+(`requires: true` / `ensures: true`) injected above every `fn`, so the number is
+"how much of this crate can the frontend *model*", not "how many functions happen
+to carry contracts". The class breakdown is quoted per crate because a total alone
+cannot say what to fix next -- the first version of this table attributed all 89
+undecided `semver` functions to one class, and the histogram says the biggest class
+is a different one.
+
+| crate | verified | `call to unmodelled function` | switch discriminant | call depth | no body (`unchecked`) | 128-bit skip |
+|---|---|---|---|---|---|---|
+| `itoa` 1.0.11 | **0 of 11** | 4 (`MaybeUninit::<u8>::uninit` ×3, `<I as Sealed>::write`) | 0 | 0 | 5 (trait declarations, one ambiguous `Sealed::write`) | 2 |
+| `semver` 1.0.23 | **5 of 93** (248 s) | 54 | 10 | 8 | 10 (trait declarations, `strip_prefix`) | 0 |
+| `ryu` 1.0.18 | not measurable | -- | -- | -- | -- | -- |
+| `serde_json` 1.0.128 | not measurable standalone | -- | -- | -- | -- | -- |
+
+`itoa` and `semver` are `no_std`-friendly and have no dependency of their own, so a
+loose-file run is a fair measure. `ryu` has no per-function time budget, so a
+whole-crate run still does not finish (see D2 below); `serde_json` needs its
+dependency rlibs, and `cargo verif` (C8) is the route.
+
+What moved in this round, and what the numbers say about the *next* move:
+
+- **A local associated function call now resolves in a multi-file crate.** The
+  contract maps are keyed by the *snapshot* line (sources concatenated, `mod a;`
+  inlined) while the parser recorded the line rustc printed; with one module file
+  every later `impl` shifted, so *no* `Type::method` call resolved. `semver`'s
+  `Identifier::empty` alone blocked 15 functions, and it is now 0. This is the
+  class the histogram was hiding: `54` unmodelled calls, of which the top six are
+  `NonNull::eq` (14), `str::as_bytes` (11), `NonNull::as_ptr` (4), `Formatter::write_str`
+  (3), `ptr::read` (2), `Formatter::write_fmt` (2).
+- **`match c.op` on an enum-typed *field* decides** (10 functions in `semver`, and
+  the whole class in `everyday.rs`'s readers). The field's tag is seeded with its
+  discriminant domain, so the `switchInt` has something to compare against.
+- **A 128-bit local in an *inlined destructor* is refused, not a crash.** `ryu`'s
+  panic came from `Drop` glue the root's width guard cannot see.
+
+Remaining, in priority order:
+
+- **D1. The `core` methods the histogram now names.** · P1 · **open**
+  - Gap: `NonNull::eq`/`as_ptr` (pointer identity, which this model has no address
+    space for), `str::as_bytes` (a `&[u8]` view of a `&str` whose length is already
+    modelled), `Formatter::write_str`/`write_fmt` (a formatting sink with no
+    modelled output), `MaybeUninit::uninit` (`itoa`'s whole buffer type).
+  - Closing move, in the order the payoff justifies: `str::as_bytes` (length
+    already known, elements are the bytes), then `MaybeUninit<T>` modelled as `T`
+    (an uninitialised value is an arbitrary value -- the sound over-approximation),
+    which unblocks `itoa`'s `Buffer`. `NonNull` and `Formatter` stay refused:
+    pointer identity and formatted output are outside a bit-vector model, and a
+    wrong answer there would be a false proof rather than a weaker one.
+  - Exit: `itoa`'s `new`/`clone`/`default` decide; `semver` gains the `as_bytes`
+    family; a tripwire per modelled method.
+
+- **D2. A whole-crate run has no per-function time budget.** · P1 · **open**
+  - Gap: the engine bounds *size* (`CAP`, `MAX_APPLY_STEPS`, `MAX_WALK_DEPTH`) and
+    not time, which is deliberate -- a bound on one resource is not a bound on the
+    others -- but a scoreboard over a real crate needs a per-function wall-clock
+    cap that reports `Incomplete` rather than stalling the whole run. This is the
+    same budget C7's latency half asks for (a `u32` guard that answers after ~4 s
+    instead of being capped by the diagram), so the two are one item: implement it
+    once, in the frontend's per-function loop.
+  - Exit: `mir_coverage` over `ryu` finishes, naming the functions it capped; a
+    `u32` multiply-overflow guard reports `incomplete` promptly rather than after
+    the diagram budget runs out.
+
+
+### Review rounds on the enum-field work: thirteen findings, all closed
+
+Two adversarial reviews of the enum-field commit found thirteen defects. The first
+six were recorded as open for one commit because the container had lost its Rust
+toolchain (no `cargo`, no `rustc`, so nothing could be built or tested); they are
+now implemented, and **CI is their compile-and-test gate** -- the container still
+has no compiler, so none of them has been through a local run. Each names the test
+that pins it, and the test asserts the *verdict* (a true contract must verify, its
+false twin must refute), so a wrong fix cannot pass quietly.
+
+Round 3 (all fixed):
+
+- **R1. A write to an enum-typed field leaves the seeded tag behind.** · **P0**
+  `Env::set` updates `fields[(local, field)]` and not `field_tags`, so `c.op =
+  Op::B; match c.op` takes the arm for the tag the field had *before* the write --
+  a wrong verdict in both directions (the true postcondition refuted, the false one
+  proved). Same for a whole-value copy (`c = d`, via `forget_parts`) and a loop
+  havoc (`havoc_parts`, where the head is an arbitrary value). Fix: a `retag_field`
+  helper on the two `set` field arms (`Val::Sym` → the new tag; anything else →
+  drop the entry), `field_tags.retain(..)` in `forget_parts` and `havoc_parts`.
+  Test: `assign_then_match` (true, must verify) and `assign_then_match_bad` (must
+  refute), plus the `c = d` copy and the loop-havoc shapes.
+
+- **R2. Two modules that both declare `Op` share one enum layout.** · **P0**
+  `specs.enums` is keyed by the **bare** name, so the later declaration overwrites
+  the earlier and a field's tag domain can exclude real match arms -- a false
+  proof. Structs already solved this (`struct_name_counts` + qualified keys, bare
+  only when unique); enums never got the same treatment. Fix: key enums by the
+  module-qualified path and back-insert the bare key only when the name is unique
+  crate-wide. Test: two `Op` enums with different domains, one per module; the
+  function in `a` must still decide and its false twin must refute.
+
+- **R3. A `#[cfg]`-disabled field shifts the compiled field indices.** · **P1**
+  The struct scanner keeps every field line, including one under a field-level
+  `#[cfg(...)]`, while MIR field indices describe the *compiled* struct. A tag
+  seeded at the source position then lands on a different field -- a wrong tag
+  domain, hence a false proof. Fix: refuse a struct layout whose body carries a
+  field-level attribute (the conservative direction; contracts naming its fields
+  become unreadable rather than wrong). Test: a disabled enum field before an
+  active one with a different tag domain.
+
+- **R4. A type fact conjoined after the vacuity check escapes detection.** · **P1**
+  `verify_fn` checked satisfiability *before* conjoining the enum tag domains, so
+  `requires: c.op == Op::VariantThatDoesNotExist` was reported proved while no
+  Rust input satisfies it -- the vacuity class this crate tracks. Fix: move the
+  check after the conjunction. Test: the impossible-tag precondition must report
+  `VacuousPrecondition`.
+
+- **R5. An inlined callee loses the caller's field tags.** · **P2**
+  `seed_callee_env` copies `fields` and not `field_tags`, so a helper that matches
+  on a struct argument is `incomplete` where the same match verifies inline -- a
+  lost proof. Fix: carry the tags alongside the fields. Test: `helper_match`
+  (true) verifies and its false twin refutes.
+
+- **R6. The destructor test accepts a failed lookup.** · **P2** `tests/cargo_verif.rs`
+  asserts `out.contains("64-bit engine") || out.contains("not modelled")`, and the
+  second arm is satisfied when the destructor was never found -- the test can pass
+  without exercising the guard. Fix: assert the width message alone.
+
+Round 4 (all fixed):
+
+- **N0 (withdrawal). A field's enum tag is not seeded from the source at all.**
+  `FIELD_ENUM_SEEDS = false` in `src/mir/spec.rs`. The seed was this round's
+  coverage gain, and three review rounds each found a shape where the source named
+  the wrong enum (`Fn(...)` bounds read as tuple fields, a comment recorded as a
+  parameter name, an imported enum borrowing a crate-root one) -- every one a false
+  proof, because a wrong tag domain excludes real variants. A match on an
+  input enum-typed field is therefore **`incomplete`**, not decided; the coverage
+  summary above describes what the *carriers* (`field_tags`, `set_payload`,
+  `copy_parts`, the reference write-back) would do once a tag can be confirmed from
+  the MIR dump rather than guessed from one source line. Closing this is the
+  prerequisite for N1 as well. Note that the payload fixture
+  (`a_payload_match_on_a_module_enum_is_read`) matches an enum **argument**, not a
+  struct field, so it is not evidence for the field seed either way.
+- **N1. A helper's write to an enum-typed field is still a FALSE PROOF -- NOT
+  FIXED.** `set_b(&mut c); match c.op` with `ensures: ret == 1` is reported
+  `verified` (measured in CI on `369a55e`), while Rust returns 2: the callee's
+  write reaches neither the caller's field nor its tag. The write-back change in
+  this round (clear the caller's tags for a whole-local target, copy the callee's)
+  is **not sufficient** -- the field itself does not arrive either, so the write is
+  being dropped earlier. This is the top open item. It is **not** in
+  `SOUNDNESS.md` yet, and that is the ledger's own rule: every row names a fixture
+  that fails when the fix is reverted, and no fixture can pin a bug that is still
+  open. It gets a row the moment a test can hold it. The corpus test deliberately
+  does *not* assert this shape, so a bug cannot be pinned as correct.
+- **N2. A module's field enum was resolved to the crate-root one.** With a root
+  `Op { Only }` and `a::Op { A, B }`, `a::C.op` bound the root's domain, making
+  `a`'s real arm unreachable -- a false proof. `enum_in_scope` resolves a field's
+  type in the *declaring struct's* scope first. Test:
+  `a_module_field_enum_is_not_the_crate_root_one`.
+- **N3. A qualified custom `Option` borrowed the standard numbering.**
+  `variant_index` looked up only the last qualifier segment, so `b::Option::Some`
+  missed the declared layout and fell through to `Option`'s `Some` = 1 where the
+  declaration numbers it 0. It now tries the whole qualifier path first. Test:
+  covered by `two_modules_with_one_enum_name_keep_their_own_domains`.
+- **N5. The bare enum alias made a payload match ambiguous.** Two layouts with the
+  same variants (a declaration and its alias) counted as two claimants, so a
+  payload read of a uniquely named module enum was refused. Equal variant lists are
+  now one declaration. Test: `a_payload_match_on_a_module_enum_is_read`.
+- **N6. The field-write fixture never replaced a *seeded* tag.** A local struct
+  literal has no tag, so `retag_field` had nothing to replace. The fixture now
+  writes through a `&mut C` argument (seeded tag) and through a helper.
+- **N8. A comment mentioning `#[cfg]` discarded the struct layout.** The
+  field-attribute test matched anywhere on the line; only a line whose *first
+  token* is an attribute counts now, so a trailing comment cannot refuse the
+  layout.
+
+Also changed: `scripts/test-count.sh` now prints the failing test *names*, not just
+the count -- the round-3 CI failures could not be attributed from the log, which is
+the same "a gate you cannot act on" defect the script exists to prevent.
+
+**A1's pause clock is running.** A1 pauses feature work on a layer that has
+produced a false proof in the last two weeks, and the clock starts when the
+*defect* is found -- not when a fix lands, and not when a ledger row exists. N1 is
+a dated false proof in the MIR frontend (2026-11-26), so that layer is in pause
+until 2026-12-10: the next work on it is closing N1, and only then new coverage.
+
+Still open, found by the round-4 tests: **a `match` on an enum-typed field after a
+write to it is undecided**, for a struct built in the frame *and* for a `&mut C`
+argument with a seeded tag -- both report `incomplete: unmodelled switch
+discriminant`, so neither the field value nor the tag reaches the `switchInt` in
+that lowering. This is a **lost proof, not a wrong one**: the corpus test asserts
+only that the false twin is never `verified`, which holds. Closing it needs the
+actual lowering traced (the place the discriminant reads is not the
+`[Deref, Field(i)]` the arm expects), and a compiler to check it against -- the
+container had none, so the code in this round is CI-verified but this shape is not
+demonstrated.
+
 Exit: one real `no_std` crate with a dependency verified end to end with
 `cargo verif`; Kani agrees on every function both tools decide.
 

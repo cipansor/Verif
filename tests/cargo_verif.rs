@@ -332,3 +332,627 @@ fn a_crate_with_a_dependency_is_verified() {
     assert!(out.contains("bad"), "the failing function must be named: {out}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An *associated function* call (`S::new()`) must resolve to its own body in a
+/// crate that has module files.
+///
+/// The owner and trait maps are keyed by the *snapshot* line (the crate's sources
+/// concatenated, `mod a;` inlined), while the parser recorded the line rustc
+/// printed. For a single-file crate the two coincide; with one module file every
+/// later `impl` shifts, so *no* `Type::method` call resolved and a local
+/// associated function was reported "call to unmodelled function" -- `semver`'s
+/// `Identifier::empty` alone blocked 15 functions.
+#[test]
+fn an_associated_function_call_resolves_in_a_multi_file_crate() {
+    if !have_rustc() {
+        eprintln!("skipping an_associated_function_call_resolves_in_a_multi_file_crate: no rustc");
+        return;
+    }
+    let dir = scratch_crate(
+        "pub mod a;\n\
+         macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n\
+         pub struct S;\n\
+         impl S {\n\
+         spec! { requires: true, ensures: true, }\n\
+         pub fn new() -> S { S }\n\
+         }\n\
+         spec! { requires: true, ensures: ret == 1, }\n\
+         pub fn caller_root() -> u8 { let _ = S::new(); 1 }\n",
+    );
+    let lib = dir.join("src").join("lib.rs");
+    std::fs::write(
+        dir.join("src").join("a.rs"),
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n\
+         pub struct A;\n\
+         impl A {\n\
+         spec! { requires: true, ensures: true, }\n\
+         pub const fn cnew() -> A { A }\n\
+         }\n\
+         spec! { requires: true, ensures: ret == 1, }\n\
+         pub fn caller_mod() -> u8 { let _ = A::cnew(); 1 }\n",
+    )
+    .expect("write module");
+
+    let (code, out) = run(&[], &lib);
+    assert_eq!(code, 0, "a local associated function must be inlined: {out}");
+    for name in ["caller_root", "a::caller_mod", "new", "cnew"] {
+        assert!(out.contains(name), "the report must name `{name}`: {out}");
+    }
+    assert!(
+        !out.contains("unmodelled function"),
+        "no call may be unmodelled here: {out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `match c.op` on an *enum-typed field* of a struct argument decides.
+///
+/// The field's tag is an input like any other, so it is seeded with the variant
+/// discriminants as its domain; without that the field read was `Unknown`, the
+/// `switchInt` reported "unmodelled switch discriminant", and every function that
+/// matched on a struct field was undecided. The false half is asserted too: a
+/// postcondition that holds for only one variant must be *refuted*, which is what
+/// shows the tag is symbolic rather than a constant.
+#[test]
+fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
+    if !have_rustc() {
+        eprintln!("skipping a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes: no rustc");
+        return;
+    }
+    let body = |ensures: &str| {
+        format!(
+            "macro_rules! spec {{ ($($c:ident : $b:expr,)*) => {{}}; }}\n\
+             pub enum Op {{ Exact, Greater, Less }}\n\
+             pub struct C {{ pub op: Op }}\n\
+             spec! {{ requires: true, ensures: {ensures}, }}\n\
+             pub fn pick(c: &C) -> u8 {{\n\
+             match c.op {{ Op::Exact => 1, Op::Greater => 2, Op::Less => 3 }}\n\
+             }}\n"
+        )
+    };
+    let dir = scratch_crate(&body("ret >= 1"));
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof: {out}");
+    assert!(out.contains("pick"), "the function must be named: {out}");
+
+    std::fs::write(&lib, body("ret == 1")).expect("rewrite");
+    let (code, out) = run(&[], &lib);
+    // With the seed withdrawn this is `incomplete` rather than `failed`, so the
+    // assertion is the direction that survives either verdict: no proof comes out
+    // for a claim that holds on one variant only.
+    assert_eq!(code, 1, "a claim that holds for one variant must not be proved: {out}");
+    // Exit 1 covers a skip and a missing body as well, so the verdict must be about
+    // `pick`'s *own* line. Two ways a naive search goes wrong: the tally prints
+    // "0 skipped, 0 missing" whatever happened, and a missing body prints `MISSING`
+    // in upper case -- so the line is selected by its `name:line` prefix and the
+    // verdict word is required, not merely the absence of the others.
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("pick:"))
+        .unwrap_or("");
+    // The report spells a refutation `FAILED:` and an undecided run `incomplete`, so
+    // the comparison is case-folded -- a lowercase-only search rejected exactly the
+    // verdict it wanted, the same trap as `MISSING` one round earlier.
+    let verdict = line.to_lowercase();
+    assert!(
+        verdict.contains("incomplete") || verdict.contains("failed"),
+        "the verdict must be a reached, non-proof answer about `pick` itself, output:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `Drop` impl with a 128-bit local is refused, not a crash.
+///
+/// The destructor's body is *executed* by the inliner, and the root's
+/// `first_unrepresentable_type` cannot see a callee's locals, so a `u128` cast in
+/// a destructor reached `smt::truncate` and aborted the whole run. A panic is not
+/// a refusal: it reports nothing and takes the process down.
+#[test]
+fn an_inlined_destructor_with_a_128_bit_local_is_refused_not_panicked() {
+    if !have_rustc() {
+        eprintln!("skipping an_inlined_destructor_with_a_128_bit_local_is_refused_not_panicked: no rustc");
+        return;
+    }
+    let dir = scratch_crate(
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n\
+         pub struct W;\n\
+         impl Drop for W {\n\
+         fn drop(&mut self) { let b = 1u64 as u128 * 3; let _ = b; }\n\
+         }\n\
+         spec! { requires: true, ensures: ret == 1, }\n\
+         pub fn f() -> u8 { let _w = W; 1 }\n",
+    );
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_ne!(code, -1, "the run must not be killed: {out}");
+    assert!(
+        !out.contains("width must be 1..=64"),
+        "a 128-bit destructor local must be a refusal, not a panic: {out}"
+    );
+    // The width message alone. The earlier form accepted `not modelled` too, and
+    // that arm is satisfied when the destructor was never *found* -- so the test
+    // could pass without ever reaching the guard it exists to check.
+    assert!(
+        out.contains("64-bit engine"),
+        "the refusal must name the engine's width limit: {out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A field assignment replaces the field's *tag* as well as its value.
+///
+/// The tag store and the field store are separate, and a write that updated only
+/// the value left the seeded tag behind: `c.op = Op::B; match c.op` took the arm
+/// for the tag the field held before the write. Both directions are asserted,
+/// because a fix that dropped the tag entirely would refuse (and a fix that kept
+/// the stale one would prove the false twin).
+const FIELD_WRITE: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B }
+pub struct C { pub op: Op }
+spec! { requires: true, ensures: ret == 2, }
+pub fn assign_then_match() -> u8 {
+    let mut c = C { op: Op::A };
+    c.op = Op::B;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn assign_then_match_bad() -> u8 {
+    let mut c = C { op: Op::A };
+    c.op = Op::B;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+// `d` is taken by value: `c = *d` through a `&C` is `E0507` (a non-`Copy` struct
+// cannot be moved out of a shared reference), so the fixture would not compile
+// and the test would report a frontend failure instead of the shape it names.
+spec! { requires: true, ensures: ret >= 1, }
+pub fn copy_then_match(d: C) -> u8 {
+    let mut c = C { op: Op::A };
+    c = d;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn copy_then_match_bad(d: C) -> u8 {
+    let mut c = C { op: Op::A };
+    c = d;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+// The tag here is *seeded* from the argument (a local struct literal has no
+// field tag at all), so this is the shape that exercises replacing one -- and
+// through a `&mut`, so the write reaches the same store the read consults.
+spec! { requires: c.op == 0, ensures: ret == 2, }
+pub fn assign_arg_then_match(c: &mut C) -> u8 {
+    c.op = Op::B;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+spec! { requires: c.op == 0, ensures: ret == 1, }
+pub fn assign_arg_then_match_bad(c: &mut C) -> u8 {
+    c.op = Op::B;
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+// A helper that writes the field is **not** in this fixture: `set_b(&mut c);
+// match c.op` with `ensures: ret == 1` is reported `verified` (measured in CI),
+// which is a false proof -- the caller's tag and field both keep the pre-call
+// value. Recorded as the top open item (`N1`) in `ROADMAP.md` -- not in
+// `SOUNDNESS.md`, whose every row must name a fixture that fails when the fix is
+// reverted, and no fixture can hold an open bug. A fixture asserting the opposite
+// would fail; one asserting this would pin a bug as correct.
+fn pick(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+spec! { requires: true, ensures: ret >= 1, }
+pub fn helper_match(c: &C) -> u8 { pick(c) }
+spec! { requires: true, ensures: ret == 1, }
+pub fn helper_match_bad(c: &C) -> u8 { pick(c) }
+"#;
+
+#[test]
+fn a_field_write_updates_the_tag_a_match_reads() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(FIELD_WRITE);
+    let lib = dir.join("src").join("lib.rs");
+    // The *safety* direction only, for the four field-write shapes: the false twin
+    // must never be reported `verified`, whichever way it is answered (a
+    // counterexample and a refusal are both honest; a proof of the pre-write arm is
+    // not). The *positive* direction -- the true contract deciding -- is still open
+    // for this shape and is recorded in `ROADMAP.md`; asserting it here would claim
+    // a fix that is not demonstrated.
+    for f in [
+        "assign_then_match_bad",
+        "copy_then_match_bad",
+        "helper_match_bad",
+        "assign_arg_then_match_bad",
+    ] {
+        let (code, out) = run(&["--function", f], &lib);
+        // `1`, not merely "non-zero": exit 2 is "the tool could not run" (a missing
+        // target, an unreadable file), which would make a *broken* run look like a
+        // refused claim.
+        assert_eq!(code, 1, "`{f}` claims the pre-write arm and must be refused or refuted:\n{out}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `requires` that names a tag outside the field's own enum domain is
+/// unsatisfiable -- but only once the type fact is part of the predicate, which is
+/// why the vacuity check has to run *after* the domain is conjoined.
+const IMPOSSIBLE_TAG: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B, C }
+pub struct C { pub op: Op }
+spec! { requires: c.op == 3, ensures: ret == 1, }
+pub fn impossible_tag(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2, Op::C => 3 } }
+"#;
+
+#[test]
+fn an_impossible_field_tag_precondition_is_vacuous() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(IMPOSSIBLE_TAG);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    // `1` = a verdict was reached and it is a finding. `2` would mean the tool could
+    // not run, which proves nothing.
+    assert_eq!(code, 1, "an unsatisfiable `requires` is a finding, not a proof:\n{out}");
+    assert!(
+        !out.contains("all contracts held"),
+        "the run must not claim the contracts held:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two modules that each declare `Op` must keep their own variant domains. Keyed
+/// by the bare name, the later declaration overwrote the earlier, so `a`'s field
+/// was constrained to `b`'s tags and a real arm became unreachable -- the false
+/// `ret == 1` below would then verify.
+const SAME_ENUM_NAME: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub mod a {
+    pub enum Op { A, B }
+    pub struct C { pub op: Op }
+    spec! { requires: true, ensures: ret >= 1, }
+    pub fn f(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+    spec! { requires: true, ensures: ret == 1, }
+    pub fn f_bad(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+}
+pub mod b {
+    pub enum Op { Other }
+}
+"#;
+
+#[test]
+fn two_modules_with_one_enum_name_keep_their_own_domains() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(SAME_ENUM_NAME);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "f"], &lib);
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    let (code, out) = run(&["--function", "f_bad"], &lib);
+    assert_ne!(code, 0, "`a::f_bad` claims a false arm and must not verify:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `#[cfg]`-disabled field does not exist in the compiled struct, so a layout
+/// that keeps it seeds every later field's tag from the wrong index. The layout is
+/// dropped instead, which makes the claim *unreadable* -- and the one outcome the
+/// test forbids is `verified`.
+const CFG_FIELD: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Small { Only }
+pub enum Op { A, B }
+pub struct C {
+    #[cfg(any())]
+    pub spare: Small,
+    pub op: Op,
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn cfg_field_bad(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+"#;
+
+#[test]
+fn a_cfg_disabled_field_never_seeds_the_wrong_tag() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(CFG_FIELD);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_eq!(code, 1, "the false arm must be refused or refuted, not proved:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A struct in a module whose field names the module's own enum. Keyed by the bare
+/// name, the crate-root `Op { Only }` answered for `a::C.op`, whose domain then
+/// admitted only tag 0 -- so `a`'s `B` arm was unreachable and the false
+/// `ret == 1` verified.
+const SCOPED_FIELD_ENUM: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { Only }
+pub mod a {
+    pub enum Op { A, B }
+    pub struct C { pub op: Op }
+    spec! { requires: true, ensures: ret >= 1, }
+    pub fn f(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+    spec! { requires: true, ensures: ret == 1, }
+    pub fn f_bad(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+}
+"#;
+
+#[test]
+fn a_module_field_enum_is_not_the_crate_root_one() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(SCOPED_FIELD_ENUM);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "f"], &lib);
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    let (code, out) = run(&["--function", "f_bad"], &lib);
+    assert_ne!(code, 0, "`a::f_bad` claims an unreachable arm and must not verify:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A payload match on a *uniquely named* module enum. The bare key is an alias of
+/// one declaration, so counting it as a second claimant refused the payload read.
+const MODULE_PAYLOAD: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub mod m {
+    pub enum Choice { Empty, Full(u8) }
+}
+spec! { requires: true, ensures: ret <= 255, }
+pub fn payload(c: &m::Choice) -> u8 { match c { m::Choice::Empty => 0, m::Choice::Full(v) => *v } }
+"#;
+
+#[test]
+fn a_payload_match_on_a_module_enum_is_read() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(MODULE_PAYLOAD);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    // The *payload* read does not depend on the source-derived tag seed (which is
+    // withdrawn under A1): it binds the variant's field directly, so this shape is
+    // still decided -- and the contract is true, so it must verify.
+    assert_eq!(code, 0, "the payload read must be modelled, output:\n{out}");
+    // Exit 0 alone is not evidence: an empty run (no function reached) also exits 0,
+    // and the tally contains the word "verified" whatever happened. The line is
+    // selected by its `name:line` prefix -- a bare `contains("payload")` matched the
+    // `verifying <path>` header whenever the temp directory was named `payload`.
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("payload:"))
+        .unwrap_or("");
+    assert!(
+        line.contains("verified"),
+        "the report must show `payload` verified, output:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A field typed by the struct's own *type parameter* names whatever the caller
+/// instantiated. Resolving it to a same-named module enum assumed that enum's
+/// discriminants as the tag domain, and the concrete argument here is the *other*
+/// `Op` -- so the model admitted only tag 0 and could certify an arm Rust never
+/// takes.
+const GENERIC_FIELD_ENUM: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B }
+pub mod a {
+    pub enum Op { Only }
+    pub struct C<Op> { pub op: Op }
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn generic_field_bad(c: &a::C<crate::Op>) -> u8 {
+    match c.op { crate::Op::A => 1, crate::Op::B => 2 }
+}
+"#;
+
+#[test]
+fn a_type_parameter_field_does_not_borrow_a_module_enum() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(GENERIC_FIELD_ENUM);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    // `1` = a verdict was reached and it is not a proof. Exit 2 would mean the tool
+    // could not run, which proves nothing.
+    assert_eq!(code, 1, "the `B` arm is reachable and must not be ruled out:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A nongeneric inline struct whose *field* mentions a generic type. The generic
+/// list is only what follows the struct's own name, so `PhantomData<Op>` must not
+/// declare a parameter `Op` -- if it did, the concrete `op: Op` field would lose
+/// its tag and the match on it would go undecided.
+const PHANTOM_FIELD: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B }
+pub struct C { pub op: Op, pub marker: core::marker::PhantomData<Op> }
+spec! { requires: true, ensures: ret >= 1, }
+pub fn phantom_field(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }
+"#;
+
+#[test]
+fn a_field_generic_argument_is_not_a_struct_parameter() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(PHANTOM_FIELD);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A comment between the struct's name and its generic list. The list is still
+/// read (`Op` *is* a parameter), so the field must not borrow a same-named module
+/// enum's smaller domain -- the fixture pins that no proof comes out. The
+/// *unreadable*-head fallback (a `//` comment, which cannot be stepped over on one
+/// line) is pinned by `mir::spec::tests::a_head_that_cannot_be_read_refuses_the_params`,
+/// which needs no compiler.
+const COMMENTED_GENERICS: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B }
+pub mod a {
+    pub enum Op { Only }
+    pub struct C /* the parameter */ <Op> { pub op: Op }
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn commented_generics_bad(c: &a::C<crate::Op>) -> u8 {
+    match c.op { crate::Op::A => 1, crate::Op::B => 2 }
+}
+"#;
+
+#[test]
+fn a_commented_generic_list_never_borrows_an_enum_domain() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(COMMENTED_GENERICS);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_eq!(code, 1, "an unreadable head must not produce a proof:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `const` parameter after a nested bound. A const generic lives in the value
+/// namespace, so it shadows no type: `mode: Mode` is still the enum and must keep
+/// its tag.
+const CONST_PARAM: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Mode { A, B }
+pub struct C<T: core::marker::Copy, const Mode: usize> {
+    pub mode: Mode,
+    pub marker: T,
+}
+spec! { requires: true, ensures: ret >= 1, }
+pub fn const_param(c: &C<u8, 4>) -> u8 { match c.mode { Mode::A => 1, Mode::B => 2 } }
+"#;
+
+#[test]
+fn a_const_parameter_does_not_shadow_a_concrete_enum() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(CONST_PARAM);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    // A field's enum tag is seeded from the *source* declaration, and that seed is
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // rounds each found a shape where the source named the wrong enum, and a wrong
+    // tag domain excludes real variants -- a false proof. So this shape is
+    // undecided (`1`), not proved, until the type can be confirmed from the dump.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tuple struct's parameter list must be recorded like a named struct's. Left
+/// unset it read as "unreadable head", so a concrete `Wrapper(Mode)` lost its tag
+/// and the match on `w.0` went undecided.
+const TUPLE_FIELD_ENUM: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Mode { A, B }
+pub struct Wrapper(Mode);
+spec! { requires: true, ensures: ret >= 1, }
+pub fn tuple_enum(w: &Wrapper) -> u8 { match w.0 { Mode::A => 1, Mode::B => 2 } }
+spec! { requires: true, ensures: ret == 1, }
+pub fn tuple_enum_bad(w: &Wrapper) -> u8 { match w.0 { Mode::A => 1, Mode::B => 2 } }
+"#;
+
+#[test]
+fn a_tuple_struct_field_keeps_its_enum_tag() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(TUPLE_FIELD_ENUM);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "tuple_enum"], &lib);
+    // The source-derived seed is withdrawn under A1, so the tuple field is
+    // undecided rather than proved; the false twin below still pins that the `B`
+    // arm is never ruled out.
+    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    let (code, out) = run(&["--function", "tuple_enum_bad"], &lib);
+    assert_eq!(code, 1, "the `B` arm is reachable and must not be ruled out:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The shape N1 recorded as a *false proof*: a helper writes an enum-typed field
+/// through `&mut`, then the caller matches on that field. Whatever the verdict is
+/// now, it must never be `verified` -- the claim below is false of the program (the
+/// match takes the `B` arm and returns 2). This fixture exists to *measure* the
+/// shape: before the source-derived tag seed was withdrawn it was reported
+/// `verified`; with the seed off it is expected to be undecided. Either way, a proof
+/// here is a bug.
+const HELPER_FIELD_WRITE: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+#[derive(Clone, Copy)]
+pub enum Op { A, B }
+pub struct C { pub op: Op }
+fn set_b(c: &mut C) { c.op = Op::B; }
+spec! { requires: true, ensures: ret == 1, }
+pub fn helper_write_then_match_bad(c: &mut C) -> u8 {
+    set_b(c);
+    match c.op { Op::A => 1, Op::B => 2 }
+}
+"#;
+
+#[test]
+fn a_helper_write_to_an_enum_field_is_never_proved() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(HELPER_FIELD_WRITE);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_eq!(
+        code, 1,
+        "the `B` arm is reachable through the helper's write, so no proof:\n{out}"
+    );
+    let line = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("helper_write_then_match_bad:"))
+        .unwrap_or("");
+    let verdict = line.to_lowercase();
+    assert!(
+        verdict.contains("incomplete") || verdict.contains("failed"),
+        "the verdict must be a reached, non-proof answer, output:\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -771,6 +771,16 @@ struct Env {
     elem_parts: BTreeMap<(u32, u64, Vec<u32>), Val>,
     /// Tuple fields, keyed by (local, field).
     fields: BTreeMap<(u32, u32), Val>,
+    /// `(local, field) -> (tag, tag width)` for each *enum-typed field* of a
+    /// struct argument whose tag was seeded.
+    ///
+    /// Separate from `fields` because the two answer different questions: `fields`
+    /// holds the field's *value* (which for a unit-only enum is the tag), while
+    /// this holds the tag a `discriminant` read must use. A `match` on the field
+    /// copies it into a temp first, and the temp needs the tag carried over --
+    /// `Rvalue::Discriminant` reads the tag of a *local*, so the copy is where the
+    /// link has to be made.
+    field_tags: BTreeMap<(u32, u32), (Var, u8)>,
     /// A *nested* field path, keyed by (local, the projection chain from the
     /// local to the leaf). `o.i.v` on a `&Outer` is `(1, [0, 0])`.
     ///
@@ -1019,6 +1029,7 @@ impl Env {
             field_lens: BTreeMap::new(),
             elem_parts: BTreeMap::new(),
             fields: BTreeMap::new(),
+            field_tags: BTreeMap::new(),
             nested: BTreeMap::new(),
             poisoned_elems: BTreeSet::new(),
             payloads: BTreeMap::new(),
@@ -1493,6 +1504,16 @@ impl Env {
         let payloads: Vec<(u64, (Val, u8))> =
             self.payloads.iter().filter(|((l, _), _)| *l == s).map(|((_, k), v)| (*k, *v)).collect();
         let disc = self.discriminants.get(&s).copied();
+        // A field tag is a part of the value like the field itself: `c = d` makes
+        // `c.op`'s discriminant `d.op`'s. Without the carry the destination's tag
+        // would be dropped by `forget_parts` and a later `match c.op` would refuse
+        // -- a lost proof rather than a wrong one, but the copy can decide it.
+        let tags: Vec<(u32, (Var, u8))> = self
+            .field_tags
+            .iter()
+            .filter(|((l, _), _)| *l == s)
+            .map(|((_, f), t)| (*f, *t))
+            .collect();
         let indexed = self.indexed.get(&s).cloned();
         // A slice-iterator cursor is a part of the local too: `_4 = move _3` copies
         // the iterator out of the temp, and without carrying the cursor the later
@@ -1566,6 +1587,9 @@ impl Env {
         }
         for (k, v) in fields {
             self.fields.insert((dst, k), v);
+        }
+        for (f, t) in tags {
+            self.field_tags.insert((dst, f), t);
         }
         for (k, v) in elems {
             self.elems.insert((dst, k), v);
@@ -1906,6 +1930,7 @@ impl Env {
         match p.proj.as_slice() {
             [Proj::Field(i)] => {
                 self.fields.insert((p.local, *i), v);
+                self.retag_field(p.local, *i, v);
                 // A write to the aggregate `o.i` makes every nested path through it
                 // describe a value that is no longer there. `o.i.v` is seeded
                 // separately, so leaving it would let a later read return the
@@ -1948,6 +1973,7 @@ impl Env {
             // == 0` was **proved** against a body that returns 5.
             [Proj::Deref, Proj::Field(i)] => {
                 self.fields.insert((p.local, *i), v);
+                self.retag_field(p.local, *i, v);
                 self.forget_nested_under(p.local, &[*i]);
             }
             // A nested write through a reference: `((*_1).0).0 = v` falls to the
@@ -2125,6 +2151,12 @@ impl Env {
                 Val::Agg | Val::Unknown => None,
             }
         }
+        // A loop head is an *arbitrary* value of the local's type, so a seeded
+        // field tag is no longer a fact about it: the body may have replaced the
+        // field. Dropping the entry makes a later `discriminant` read `Unknown` (a
+        // refusal) where keeping it would send the match down the arm the field
+        // held before the loop.
+        self.field_tags.retain(|(l, _), _| *l != local);
         for ((l, _), v) in self.fields.iter_mut() {
             if *l == local {
                 match refresh(v) {
@@ -2194,6 +2226,11 @@ impl Env {
 
     fn forget_parts(&mut self, local: u32) {
         self.fields.retain(|(l, _), _| *l != local);
+        // A field *tag* describes the field of the value that is being replaced,
+        // so it goes with it. Keeping it let `c = d; match c.op` read `c`'s
+        // pre-copy tag -- a stale discriminant, which selects a wrong arm rather
+        // than refusing.
+        self.field_tags.retain(|(l, _), _| *l != local);
         self.nested.retain(|(l, _), _| *l != local);
         self.elems.retain(|(l, _), _| *l != local);
         // Elements of field-path arrays under a whole-value write describe a value that is no
@@ -2468,6 +2505,48 @@ impl Env {
     /// the operand width, because `checked_add` on a `u8` produces a `u8`
     /// payload: sizing it from the destination would size it from the
     /// `Option<u8>` local.
+    /// The seeded tag of an *enum-typed field* a place denotes, if any.
+    ///
+    /// The place must resolve to `(local, [Field(i)])` -- one field of one local,
+    /// after the transparent `(*_1)` of a reference argument is stripped, the same
+    /// rule `length_of` and `get` apply. A longer projection is refused rather
+    /// than answered with the outer field's tag: `((_1.0).1)` is a different enum,
+    /// and reading the outer tag there sent a nested `match` down the wrong arm.
+    fn field_tag(&self, p: &Place) -> Option<(Var, u8)> {
+        let mut p = self.resolve(p);
+        if matches!(p.proj.first(), Some(Proj::Deref)) && self.deref_ok.contains_key(&p.local) {
+            p.proj.remove(0);
+        }
+        match p.proj.as_slice() {
+            [Proj::Field(i)] => self.field_tags.get(&(p.local, *i)).copied(),
+            _ => None,
+        }
+    }
+
+    /// Keep an enum-typed field's *tag* in step with a write to the field.
+    ///
+    /// A struct field's value and its discriminant are two entries in this
+    /// environment, and a write that updated only the value left the seeded tag
+    /// behind: `c.op = Op::B; match c.op` then took the arm for the tag the field
+    /// held *before* the write. That is a wrong verdict in both directions -- the
+    /// true postcondition refuted and the false one proved -- because the arm a
+    /// `switchInt` takes is the whole content of the function.
+    ///
+    /// A unit-only enum's value *is* its tag, so a written word is the new tag.
+    /// Anything else (an unknown value, an aggregate) drops the entry, and a later
+    /// `discriminant` read is `Unknown` -- a refusal, never a stale tag.
+    fn retag_field(&mut self, local: u32, field: u32, v: Val) {
+        let Some(&(_, w)) = self.field_tags.get(&(local, field)) else { return };
+        match v {
+            Val::Sym(x, _) => {
+                self.field_tags.insert((local, field), (x, w));
+            }
+            _ => {
+                self.field_tags.remove(&(local, field));
+            }
+        }
+    }
+
     fn set_payload(&mut self, local: u32, variant: u64, v: Val, width: u8) {
         self.payloads.insert((local, variant), (v, width));
     }
@@ -2936,6 +3015,11 @@ pub struct Seeds {
     /// contract names, so `m.Data` in a contract and `((_1 as Data).0)` in the
     /// body name one variable rather than two that look alike.
     pub payload_seeds: Vec<(u32, u64, Var, u8, bool)>,
+    /// `(local, field index, tag variable, tag width, discriminants)` for each
+    /// *enum-typed field* of a struct argument. Seeded so a `match` on the field
+    /// decides, with the tag's domain assumed on the initial path -- the same rule
+    /// [`tags`](Self::tags) follows for an enum argument.
+    pub field_tags: Vec<(u32, u32, Var, u8, Vec<u64>)>,
     /// `(variable index, value)` for each variable the precondition pins to a
     /// constant.
     ///
@@ -3024,20 +3108,6 @@ where
     F: Fn(Option<Var>, &[(u32, Var)], &[(u64, Var)], &[(u32, Var)], &[u32]) -> Result<Pred, String>,
 {
     let mut report = MirReport { function: f.name.clone(), ..Default::default() };
-
-    // Does the precondition even describe an input? An unsatisfiable `requires`
-    // makes every downstream proof vacuous, which is a finding, not a success.
-    if let Some(p) = pre {
-        if smt::find_model(p) == Verdict::Unsat {
-            report.obligations.push(Obligation {
-                kind: ObligationKind::VacuousPrecondition,
-                // `Unsat` is exactly the finding: the engine reports that no
-                // input satisfies the precondition.
-                verdict: Verdict::Unsat,
-            });
-            return report;
-        }
-    }
 
     let root = match prog.fns.iter().position(|g| std::ptr::eq(g, f)) {
         Some(i) => i,
@@ -3181,6 +3251,13 @@ where
     for &(local, tag, width, _) in &seeds.tags {
         env.set_discriminant(local, Val::Sym(smt::truncate(tag, width), Sign::Unsigned));
     }
+    // An enum-typed *field*: the field's value is its tag, and the tag is also
+    // recorded so a `match` that copies the field into a temp carries it.
+    for &(local, field, tag, width, _) in &seeds.field_tags {
+        let tag = smt::truncate(tag, width);
+        env.fields.insert((local, field), Val::Sym(tag, Sign::Unsigned));
+        env.field_tags.insert((local, field), (tag, width));
+    }
     for &(local, variant, v, width, signed) in &seeds.payload_seeds {
         env.set_payload(local, variant, Val::Sym(v, Sign::of_bool(signed)), width);
     }
@@ -3222,6 +3299,53 @@ where
                 None => bound,
                 Some(p) => smt::and(p, bound),
             });
+        }
+    }
+    // The same domain for an enum-typed *field*: a value of the field's type always
+    // has one of its variants' tags, so assuming the disjunction is a fact about
+    // the type. Without it the `otherwise` arm of an exhaustive `match` on the
+    // field looks reachable, and rustc lowers that arm to `unreachable`.
+    for &(_, _, tag, width, ref discs) in &seeds.field_tags {
+        if discs.is_empty() {
+            continue;
+        }
+        let max = *discs.iter().max().unwrap_or(&0);
+        if width < 64 && max > (1u64 << width) - 1 {
+            continue;
+        }
+        let mut bound: Option<Pred> = None;
+        for d in discs {
+            let p = smt::eq_const(tag, *d);
+            bound = Some(match bound {
+                None => p,
+                Some(prev) => smt::or(prev, p),
+            });
+        }
+        if let Some(bound) = bound {
+            pre = Some(match pre {
+                None => bound,
+                Some(p) => smt::and(p, bound),
+            });
+        }
+    }
+    // Does the precondition even describe an input? An unsatisfiable `requires`
+    // makes every downstream proof vacuous, which is a finding, not a success.
+    //
+    // This runs *after* the type facts above are conjoined, and the ordering is
+    // the point: an enum tag's domain is a fact about its type, so a `requires`
+    // that names a tag outside that domain (`requires: c.op == 3` for a two-variant
+    // field) is unsatisfiable only once the domain is part of the predicate.
+    // Checking earlier reported such a contract as proved -- the vacuity this
+    // check exists to catch, one conjunct away from being visible.
+    if let Some(p) = pre {
+        if smt::find_model(p) == Verdict::Unsat {
+            report.obligations.push(Obligation {
+                kind: ObligationKind::VacuousPrecondition,
+                // `Unsat` is exactly the finding: the engine reports that no
+                // input satisfies the precondition.
+                verdict: Verdict::Unsat,
+            });
+            return report;
         }
     }
     let start = match f.blocks.first() {
@@ -3944,7 +4068,10 @@ fn impl_self_loc(f: &MirFn) -> Option<(usize, usize)> {
     if !f.name.contains("<impl at") {
         return None;
     }
-    f.impl_loc
+    // The *snapshot* line: `impl_owners`/`impl_traits` are keyed by it, and for a
+    // crate with module files that is not the line rustc printed. See
+    // [`MirFn::impl_snap`].
+    f.impl_snap
 }
 
 /// The owner type of a method's `impl`, read from the source via the location in
@@ -8499,6 +8626,15 @@ fn seed_callee_env(
                     env.fields.insert((l, *f), *v);
                 }
             }
+            // An enum-typed field's tag travels with the field. Without it a helper
+            // that matches on a struct argument reported "unmodelled switch
+            // discriminant" while the very same match verified inline -- a lost
+            // proof, and a confusing one, since the callee's body is the caller's.
+            for ((l0, f), t) in caller_env.field_tags.iter() {
+                if *l0 == sl {
+                    env.field_tags.insert((l, *f), *t);
+                }
+            }
             for ((l0, chain), v) in caller_env.nested.iter() {
                 if *l0 == sl {
                     env.nested.insert((l, chain.clone()), *v);
@@ -8806,6 +8942,24 @@ where
                     }
                 }
                 st.env.set(dest, v);
+                // An enum-typed *field* copied into a temp: `match c.op` lowers to
+                // `_2 = ((*_1).0); _3 = discriminant(_2)`, and `discriminant` reads
+                // the tag of a *local*. The field's tag was seeded, the temp's was
+                // not, so the copy is where the two have to meet -- without it the
+                // switch reports "unmodelled switch discriminant" and the whole
+                // function is undecided. Whole-local destinations only: a
+                // `discriminant` of a projected place is refused on purpose (a
+                // nested enum's outer tag is not the inner one).
+                if dest.proj.is_empty() {
+                    if let Rvalue::Use(Operand::Copy(q) | Operand::Move(q)) = rv {
+                        if let Some((tag, w)) = st.env.field_tag(q) {
+                            st.env.set_discriminant(
+                                dest.local,
+                                Val::Sym(smt::truncate(tag, w), Sign::Unsigned),
+                            );
+                        }
+                    }
+                }
                 // A promoted `&[&str]` constant (`_4 = const f::promoted[0]`) is the
                 // format-piece array a `panic!`/`assert!` message is built from on
                 // edition 2024. Its pieces are recorded *here*, after `set`, because
@@ -9260,6 +9414,26 @@ where
                                 None => dropped = true,
                             }
                         }
+                        // A helper's write to an enum-typed field must carry its
+                        // *tag* back as well as the value. Copying only the value
+                        // left the caller's seeded tag in place, so the caller's
+                        // next `match c.op` took the arm the field held before the
+                        // call -- a false proof of the pre-call arm. A tag the
+                        // callee *dropped* (its write left the value unknown) must
+                        // not survive in the caller either, which is why the
+                        // caller's own entries for this local are cleared first.
+                        if st.env.whole_writes.contains(cal) {
+                            if let Some(rc) = rest_chain.as_ref() {
+                                if rc.is_empty() {
+                                    env.field_tags.retain(|(l, _), _| l != &cl);
+                                    for ((l, f), t) in st.env.field_tags.iter() {
+                                        if *l == *cal {
+                                            env.field_tags.insert((cl, *f), *t);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         for ((l, chain), v) in st.env.nested.iter() {
                             if *l != *cal {
                                 continue;
@@ -9668,6 +9842,18 @@ where
                 report.unknown_paths.push("destructor has no body".into());
                 return;
             };
+            // The same width guard the call path applies: a destructor's body is
+            // *executed* here, and its 128-bit locals are invisible to the root's
+            // `first_unrepresentable_type`. Without this a `Drop` impl that casts to
+            // `u128` panics in `smt::truncate` and takes the run down, which is a
+            // crash rather than a refusal.
+            if let Some(wide) = callee_fn.first_unrepresentable_type() {
+                report.unknown_paths.push(format!(
+                    "destructor of `{}` has a local of type `{wide:?}`, which is past the 64-bit engine",
+                    ty_label(&ty)
+                ));
+                return;
+            }
             // The destructor's `self` is `&mut T`, and the place being dropped is
             // the storage it borrows, so the argument is that place itself.
             let arg = Operand::Copy(place.clone());
@@ -9992,6 +10178,16 @@ where
                 report.unknown_paths.push(format!("callee `{name}` has no body"));
                 return;
             };
+            // The root's 128-bit guard (`first_unrepresentable_type`) cannot see an
+            // inlined callee's locals, and the callee's body is executed here: a
+            // `u128` local in it reaches a width-taking constructor and panics, which
+            // takes the whole run down instead of refusing one path. Refuse the call.
+            if let Some(ty) = callee_fn.first_unrepresentable_type() {
+                report.unknown_paths.push(format!(
+                    "callee `{name}` has a local of type `{ty:?}`, which is past the 64-bit engine"
+                ));
+                return;
+            }
             let (env, by_ref) = seed_callee_env(prog, &mut st.env, callee_fn, args);
             let caller = Frame {
                 func: st.frame.func,
@@ -10231,7 +10427,8 @@ fn drop_destructor(prog: &MirProgram, ty: &Ty) -> Option<usize> {
         if f.name.rsplit("::").next() != Some("drop") {
             continue;
         }
-        let Some(loc) = f.impl_loc else { continue };
+        // The snapshot line: `impl_traits`/`impl_owners` are keyed by it.
+        let Some(loc) = f.impl_snap else { continue };
         // The *trait* has to be `Drop`. A method named `drop` on any other trait
         // (`trait NotDrop { fn drop(&mut self); }`) is not Rust's destruction hook,
         // and executing it as though it were hides the real field destruction --
@@ -10939,6 +11136,29 @@ fn eval_rvalue(f: &MirFn, env: &mut Env, dest: &Place, rv: &Rvalue) -> Val {
             // an enum *reference* lowers, and it must keep deciding.
             if matches!(p.proj.first(), Some(Proj::Deref)) && env.deref_ok.contains_key(&p.local) {
                 p.proj.remove(0);
+            }
+            // A *single field* of a local whose tag was seeded: `match c.op` lowers
+            // to `_2 = discriminant(((*_1).0: Op))` -- a direct discriminant of a
+            // projected place, with no temp copy. The field's tag is an input, so
+            // reading it is exact. A *longer* projection is still refused: the outer
+            // tag of `((_1 as A).0)` is not the inner enum's, and answering with it
+            // is the wrong-arm bug the guard below documents.
+            if let [Proj::Field(i)] = p.proj.as_slice() {
+                if let Some(&(tag, w)) = env.field_tags.get(&(p.local, *i)) {
+                    return Val::Sym(smt::truncate(tag, w), Sign::Unsigned);
+                }
+                // No *seeded* tag: the field was built in this frame (`let c = C {
+                // op: Op::A }; c.op = Op::B`), and a unit-only enum's value *is* its
+                // tag, so the field's own value answers. This is not a guess about a
+                // `u8` field: rustc emits `Discriminant` only for an enum-typed
+                // place, and a variant with a payload is refused below rather than
+                // read as a word.
+                return match env.fields.get(&(p.local, *i)) {
+                    Some(Val::Sym(v, _)) => {
+                        Val::Sym(smt::truncate(*v, smt::bits(*v)), Sign::Unsigned)
+                    }
+                    _ => Val::Unknown,
+                };
             }
             if !p.proj.is_empty() {
                 Val::Unknown
@@ -13264,6 +13484,7 @@ fn count_via_helper(_1: u8) -> u8 {
             )],
             written: [0u32].into_iter().collect(),
             impl_loc: None,
+            impl_snap: None,
         };
         // `a(x: &mut u8)`: calls `b` (so `b`'s walk sees `a` on the stack -> cycle).
         let a = MirFn {
@@ -13286,6 +13507,7 @@ fn count_via_helper(_1: u8) -> u8 {
             )],
             written: [0u32].into_iter().collect(),
             impl_loc: None,
+            impl_snap: None,
         };
         let prog = MirProgram { fns: vec![a, b], ..Default::default() };
         // The walk starts at `a`'s header (block 0) with `a` already `visiting`.

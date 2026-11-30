@@ -62,7 +62,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mir::parse::{split_top_level, Const, Ty, USIZE_WIDTH};
+use crate::mir::parse::{skip_literal_or_comment, split_top_level, Const, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var};
 
 /// How long an array may be before a symbolic subscript is refused.
@@ -476,6 +476,26 @@ pub struct StructDef {
     /// index, because a struct without `repr(transparent)`/reordering has its
     /// fields in declaration order and rustc prints `.0` for the first one.
     pub fields: Vec<(String, Ty)>,
+    /// The struct's declared type parameters (`C<Op>` -> `["Op"]`).
+    ///
+    /// A field typed by a parameter (`op: Op`) names *whatever the caller
+    /// instantiated*, not the module item that shares the spelling. Seeding it from
+    /// a same-named enum would assume that enum's discriminants as the tag domain,
+    /// which can exclude a real match arm -- a false proof. The parameter is
+    /// recorded so the seed can be refused instead.
+    /// `None` when the head could not be read unambiguously (a comment between the
+    /// name and its generic list, or an unbalanced `<`), which makes the *safe*
+    /// answer the default: a `None` refuses every enum tag seed for this struct
+    /// rather than risk assuming a same-named enum's discriminants.
+    pub params: Option<Vec<String>>,
+    /// The module-qualified path this layout was filed under (`a::C`).
+    ///
+    /// A field's type is stored as the *source* spelled it (`op: Op`), and rustc
+    /// prints the argument's type by its shortest unique path (`C`, not `a::C`), so
+    /// neither spelling says which module's `Op` the field means. The declaration's
+    /// own path does: `a::C` looks for `a::Op` first. Without it a crate-root `Op`
+    /// answered for a module's field and the tag domain excluded real arms.
+    pub key: String,
 }
 
 impl StructDef {
@@ -3285,6 +3305,20 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
     // share a bare name. See `Specs::structs` and `Specs::struct_of`.
     let mut struct_paths: BTreeMap<String, String> = BTreeMap::new();
     let mut struct_name_counts: BTreeMap<String, u32> = BTreeMap::new();
+    // The same keying for enums, and for the same reason: two modules that each
+    // declare `Op` must not share one layout, or a field's tag domain can be the
+    // *other* module's variants and exclude real arms -- a wrong arm, hence a
+    // false proof. `Specs::enums` was keyed by the bare name alone, so the later
+    // declaration silently overwrote the earlier one.
+    let mut enum_paths: BTreeMap<String, String> = BTreeMap::new();
+    let mut enum_name_counts: BTreeMap<String, u32> = BTreeMap::new();
+    // A struct whose body carries a field-level attribute (`#[cfg(...)] spare: T`).
+    // The layout reader cannot evaluate an arbitrary `cfg`, and MIR field indices
+    // describe the *compiled* struct, in which a disabled field does not exist. A
+    // layout that kept it would seed each later field's tag from the wrong index,
+    // so such a struct's layout is dropped: a contract naming its fields is then
+    // refused rather than checked against another field.
+    let mut struct_attr_field = false;
     // Last line index consumed by a multi-line `spec! { … }` block, so the loop
     // below does not re-read its contents as ordinary lines.
     let mut skip_through: Option<usize> = None;
@@ -3349,13 +3383,13 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                 continue;
             }
             if line.starts_with('}') {
-                let (name, def) = cur_enum.take().unwrap();
+                let (key, def) = cur_enum.take().unwrap();
                 // A variant whose cfg could not be decided means the tags this
                 // reader would assign may not be the ones rustc compiled, so the
                 // layout is dropped: a contract naming a variant is then refused
                 // instead of being checked against another variant's arm.
                 if !enum_undecidable {
-                    specs.enums.insert(name, def);
+                    specs.enums.insert(key, def);
                 }
                 enum_undecidable = false;
                 enum_comment_depth = 0;
@@ -3469,9 +3503,31 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                 // Inside a struct body: read fields until the closing brace.
         if cur_struct.is_some() {
             if line.starts_with('}') {
-                let (name, def) = cur_struct.take().unwrap();
-                specs.structs.insert(name, def);
+                let (name, mut def) = cur_struct.take().unwrap();
+                // A body with a field-level attribute is not a layout this reader
+                // can trust: see `struct_attr_field`.
+                if !struct_attr_field {
+                    // The key, not the bare name: `enum_in_scope` resolves a field's
+                    // enum through the *declaring* module, and an empty key skipped
+                    // that lookup for every multi-line struct.
+                    def.key = name.clone();
+                    specs.structs.insert(name, def);
+                }
+                struct_attr_field = false;
                 continue;
+            }
+            // An attribute applies to the field below it, and it may share a line
+            // with the *previous* field's trailing comma (`prefix: u8, #[cfg(any())]`
+            // then `optional: u8,`). So the test is "does this body line carry an
+            // attribute", not "does it start with one" -- and it runs on the line
+            // with its comment removed, because a comment that merely *mentions*
+            // `#[cfg]` is not an attribute and treating it as one discarded the whole
+            // layout. A layout with a field attribute is dropped rather than
+            // trusted: rustc removes a disabled field *before* numbering the MIR
+            // fields, so keeping it binds every later field to the wrong index.
+            let code_only = line.split("//").next().unwrap_or("");
+            if code_only.contains("#[") {
+                struct_attr_field = true;
             }
             if let Some((fname, fty)) = struct_field(line) {
                 if let Some((_, def)) = cur_struct.as_mut() {
@@ -3493,6 +3549,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
             // must not share one layout: the drop-glue check would otherwise read
             // whichever was recorded last, and if that one is glue-free a
             // panicking field destructor vanishes from the proof.
+            struct_attr_field = false;
             let scope = scope_path.get(lineno).cloned().unwrap_or_default();
             let key_of = |name: &str| -> String {
                 if scope.is_empty() {
@@ -3503,6 +3560,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     p.join("::")
                 }
             };
+            let params = struct_type_params(line);
             match head {
                 // A tuple struct carries its fields in the head, numbered by
                 // position, so there is no body to cursor over.
@@ -3516,6 +3574,8 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     if key != name {
                         struct_paths.insert(name, key.clone());
                     }
+                    def.key = key.clone();
+                    def.params = params.clone();
                     specs.structs.insert(key, def);
                 }
                 // A unit struct (`struct Guard;`) is a zero-field layout: the
@@ -3528,9 +3588,12 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     if key != name {
                         struct_paths.insert(name, key.clone());
                     }
-                    specs.structs.insert(key, StructDef::default());
+                    specs.structs.insert(
+                        key.clone(),
+                        StructDef { key, params: params.clone(), ..Default::default() },
+                    );
                 }
-                StructHead::Named { name, closed_inline } => {
+                StructHead::Named { name, closed_inline, open } => {
                     // A one-line body is complete already; opening a cursor would run
                     // past the closing brace and consume every following line -- contracts
                     // and functions included -- as fields, so the functions would silently
@@ -3539,13 +3602,15 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     if closed_inline {
                         let t =
                             line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
+                        let tc: Vec<char> = t.chars().collect();
                         let mut def = StructDef::default();
-                        if let Some(open) = t.find('{') {
-                            if let Some(close) = t[open + 1..].rfind('}') {
-                                for f in split_top_level(&t[open + 1..open + 1 + close], ',') {
-                                    if let Some((fname, fty)) = struct_field(&f) {
-                                        def.fields.push((fname, Ty::parse(&fty)));
-                                    }
+                        // The body's own brace, not the first one on the line: a
+                        // comment before the body may contain `{`.
+                        if let Some(close) = body_extent(&tc, open) {
+                            let inner: String = tc[open + 1..close].iter().collect();
+                            for f in split_top_level(&inner, ',') {
+                                if let Some((fname, fty)) = struct_field(&f) {
+                                    def.fields.push((fname, Ty::parse(&fty)));
                                 }
                             }
                         }
@@ -3554,6 +3619,8 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                         if key != name {
                             struct_paths.insert(name, key.clone());
                         }
+                        def.key = key.clone();
+                        def.params = params.clone();
                         specs.structs.insert(key, def);
                     } else {
                         let key = key_of(&name);
@@ -3561,7 +3628,10 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                         if key != name {
                             struct_paths.insert(name, key.clone());
                         }
-                        cur_struct = Some((key, StructDef::default()));
+                        cur_struct = Some((
+                            key,
+                            StructDef { params: params.clone(), ..Default::default() },
+                        ));
                     }
                 }
             }
@@ -3575,10 +3645,20 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
             match head {
                 // A one-line body is complete already; it needs no cursor.
                 EnumHead::Inline(variants) => {
-                    specs.enums.insert(name, EnumDef { variants });
+                    let key = enum_key_of(&name, lineno, &scope_path);
+                    *enum_name_counts.entry(name.clone()).or_insert(0) += 1;
+                    if key != name {
+                        enum_paths.insert(name, key.clone());
+                    }
+                    specs.enums.insert(key, EnumDef { variants });
                 }
                 EnumHead::MultiLine => {
-                    cur_enum = Some((name, EnumDef::default()));
+                    let key = enum_key_of(&name, lineno, &scope_path);
+                    *enum_name_counts.entry(name.clone()).or_insert(0) += 1;
+                    if key != name {
+                        enum_paths.insert(name.clone(), key.clone());
+                    }
+                    cur_enum = Some((key, EnumDef::default()));
                     enum_undecidable = false;
                     variant_depth = 0;
                     cfg_pending_unknown = false;
@@ -3751,6 +3831,19 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
     // misses, and the caller reports the layout as not modelled rather than
     // reading whichever of the two happened to be inserted last (the false proof
     // this keying exists to prevent).
+    for (bare, count) in &enum_name_counts {
+        if *count != 1 {
+            continue;
+        }
+        if specs.enums.contains_key(bare) {
+            continue;
+        }
+        if let Some(qualified) = enum_paths.get(bare) {
+            if let Some(def) = specs.enums.get(qualified).cloned() {
+                specs.enums.insert(bare.clone(), def);
+            }
+        }
+    }
     for (bare, count) in &struct_name_counts {
         if *count != 1 {
             continue;
@@ -4994,6 +5087,19 @@ pub struct FieldEnv {
     /// means the body's `((_1 as Data).0)` and a contract's `m.Data` name one
     /// variable rather than two that look alike.
     pub payload_seeds: Vec<(u32, u64, Var, u8, bool)>,
+    /// `(local, field index, tag variable, tag width, discriminants)` for each
+    /// *enum-typed field* of a struct argument.
+    ///
+    /// A field's tag is an input like any other: the caller chose which variant
+    /// the field holds. Binding it is what makes `match c.op` decidable -- without
+    /// it the field read was `Unknown`, the `switchInt` on its discriminant
+    /// reported "unmodelled switch discriminant", and every function that matched
+    /// on a struct field was undecided (`semver`: 89 of 93 functions).
+    ///
+    /// The discriminants travel with the seed so the executor can assume exactly
+    /// the tag's domain, the same rule [`tag_seeds`](Self::tag_seeds) follows for
+    /// an enum *argument*.
+    pub field_tag_seeds: Vec<(u32, u32, Var, u8, Vec<u64>)>,
     /// `Enum::Variant` → `(discriminant, tag width)`, so a contract can write
     /// `m == Mode::Idle` and have it mean the tag equals that variant's index.
     /// A name not in here is refused, which keeps a misspelled variant from being
@@ -5635,6 +5741,35 @@ impl FieldEnv {
         self.len_seeds.push((local, v, elem_w, elem_signed));
         self.known_args.insert(arg.to_string());
         Some(v)
+    }
+
+    /// Bind an *enum-typed field* of a struct argument: the field's name is the
+    /// tag, and the tag is a symbolic input whose domain is the variant
+    /// discriminants.
+    ///
+    /// The value of a unit-only enum *is* its tag, so the field also goes through
+    /// [`bind_bits`](Self::bind_bits) at the tag's width: a contract's `c.op` and
+    /// the body's `((*_1).0)` then read one variable. Only the tag is modelled --
+    /// a variant *payload* reached through a field projection is still refused,
+    /// which is the honest boundary (`get`'s downcast arm answers a payload of a
+    /// local, not of a field).
+    pub fn bind_enum_field(
+        &mut self,
+        local: u32,
+        arg: &str,
+        field: &str,
+        index: u32,
+        def: &EnumDef,
+    ) -> Option<()> {
+        if def.variants.is_empty() {
+            return None;
+        }
+        let width = def.tag_width();
+        self.bind_bits(local, arg, field, index, width, false)?;
+        let tag = *self.vars.get(&format!("{arg}__f{index}"))?;
+        let discs: Vec<u64> = def.variants.iter().map(|(_, _, d)| *d).collect();
+        self.field_tag_seeds.push((local, index, tag, width, discs));
+        Some(())
     }
 
     /// Bind the *length* of a slice- or `str`-typed field: `self.slice.len()`.
@@ -9418,8 +9553,16 @@ impl<'a> Parser<'a> {
 /// field-glue check finds no fields rather than refusing the type as an unknown
 /// container), while a contract naming `.0` on it is still an "unknown field"
 /// refusal, because the layout has no field 0.
+#[derive(Debug)]
 enum StructHead {
-    Named { name: String, closed_inline: bool },
+    Named {
+        name: String,
+        closed_inline: bool,
+        /// Char index of the body's `{` in the trimmed head line (`t`), so the caller
+        /// reads the fields from the *real* body rather than from the first `{` it
+        /// finds -- which a comment could supply.
+        open: usize,
+    },
     Tuple { name: String, fields: Vec<(String, String)> },
     /// A unit struct: `struct Guard;` — a layout with no fields.
     Unit { name: String },
@@ -9463,25 +9606,203 @@ pub(crate) fn struct_lookup<'a>(
     structs.get(no_generics)
 }
 
+/// The type parameters a `struct` head declares: `struct C<Op, T>` -> `["Op", "T"]`.
+///
+/// Only names are kept, and only a balanced `<...>` immediately after the struct's
+/// own name counts, so a lifetime or a bound (`T: Ord`) does not leak into the list.
+/// Whether a field's enum tag may be seeded from the *source* declaration.
+///
+/// Off: see the comment at the seed site. A tag seeded from source is an assumption
+/// about the concrete type, and the source cannot be trusted to name it -- three
+/// review rounds each found a shape where it named the wrong enum, and a wrong tag
+/// domain excludes real variants, which is a false proof.
+const FIELD_ENUM_SEEDS: bool = false;
+
+fn struct_type_params(line: &str) -> Option<Vec<String>> {
+    let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
+    let Some(rest) = t.strip_prefix("struct ") else { return Some(Vec::new()) };
+    let name_end = rest
+        .find(|c: char| c == '{' || c == '(' || c == '<' || c == ';' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    // Only a `<` that *immediately* follows the struct's own name declares its
+    // parameters. Searching the whole line for the first `<` found the one inside a
+    // *field* type instead -- `struct C { op: Op, marker: PhantomData<Op> }` declared
+    // a parameter `Op`, so the concrete `op: Op` field lost its tag and the match on
+    // it went undecided.
+    let mut after = rest[name_end..].trim_start();
+    // A comment between the name and the list hides whether there *is* a list, and
+    // guessing "no parameters" would let a parameter-typed field borrow a
+    // same-named enum's tag domain -- the false proof this reader exists to avoid.
+    // So the answer is "unknown", which refuses the seed.
+    while after.starts_with("/*") || after.starts_with("//") {
+        let end = after.find("*/")?;
+        after = after[end + 2..].trim_start();
+    }
+    let Some(list) = after.strip_prefix('<') else { return Some(Vec::new()) };
+    // The matching `>`, with depth, so a nested bound cannot end the list early.
+    let mut depth = 0i32;
+    let mut end = None;
+    for (i, c) in list.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth == 0 => {
+                end = Some(i);
+                break;
+            }
+            '>' => depth -= 1,
+            _ => {}
+        }
+    }
+    let end = end?;
+    // Split at *top-level* commas, so `T: Into<A, B>` stays one parameter.
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for c in list[..end].chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    Some(
+        out.into_iter()
+            .filter(|p| p.split_whitespace().next() != Some("const"))
+            .filter_map(|p| {
+                let head = p.split(':').next()?.trim();
+                let name = head.split_whitespace().last()?;
+                (!name.is_empty() && !name.starts_with('\'')).then(|| name.to_string())
+            })
+            .collect(),
+    )
+}
+
+/// Where a `struct` head's body begins, and which form it is.
+///
+/// The body is searched for *after* the name's generic list and past any `where`
+/// clause, because a paren in either belongs to a bound -- `struct W<T: Fn(u8,
+/// u8)>(T, u8)` has a paren inside `<...>`, and `struct S<T> where T: Fn(u8) { .. }`
+/// has one in the clause. Reading either as a tuple body gave the struct the wrong
+/// field list, and a field *type* at an index decides that field's width and sign,
+/// so a wrong list is a wrong value rather than a missing one.
+/// Where a `struct` head's body begins, and which form it is.
+///
+/// A little lexer rather than a `find`: the body must be located *after* the name's
+/// generic list and past any `where` clause, and none of the following is code --
+/// a comment (which nests), a string literal (`b"//"` is data, not a comment), or
+/// the `>` of a `->` (a token, not a bracket). Each of those, read as code, gave the
+/// struct the wrong body: a comment's `;` made a unit struct, an arrow's `>` ended
+/// the generic list early, and a comment's `{` started a bogus inline body. A wrong
+/// field list hides a panicking field destructor, so the function that panics on
+/// drop verifies.
+fn struct_body_at(rest: &str, name_end: usize) -> Option<(char, usize)> {
+    let b: Vec<char> = rest.chars().collect();
+    let mut i = name_end;
+    let mut depth = 0i32;
+    let mut in_where = false;
+    while i < b.len() {
+        if b[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        // A string literal is data, and its contents may spell a comment opener.
+        if let Some(next) = skip_literal_or_comment(&b, i) {
+            i = next;
+            continue;
+        }
+        // `->` is one token: its `>` must not change the angle-bracket depth.
+        if b[i] == '-' && b.get(i + 1) == Some(&'>') {
+            i += 2;
+            continue;
+        }
+        let c = b[i];
+        // The tuple arm comes *before* the depth arm, or `(` raises the depth and
+        // the body is never recognised.
+        if c == '(' && depth == 0 && !in_where {
+            return Some((c, i));
+        }
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ']' | ')' => depth -= 1,
+            '{' | ';' if depth <= 0 => return Some((c, i)),
+            _ => {}
+        }
+        if depth == 0 && b[i..].starts_with(&['w', 'h', 'e', 'r', 'e']) {
+            in_where = true;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The index of the `}` that closes the `{` at `open`, skipping comments and string
+/// literals so a brace inside either cannot close the body early -- or, worse, open
+/// one: a comment's `{` used to start a bogus inline body, whose fragment hid a real
+/// field with a panicking destructor.
+fn body_extent(bytes: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut i = open;
+    while i < bytes.len() {
+        if let Some(next) = skip_literal_or_comment(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The index of the bracket that closes the one at `open`, depth-matched.
+fn matching_close(bytes: &[char], open: usize, from: char, to: char) -> Option<usize> {
+    let mut depth = 0i32;
+    for (k, c) in bytes.iter().enumerate().skip(open) {
+        if *c == from {
+            depth += 1;
+        } else if *c == to {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
 fn struct_head(line: &str) -> Option<StructHead> {
     let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
     let rest = t.strip_prefix("struct ")?;
-    let name = rest.split(|c: char| c == '{' || c == '(' || c == '<' || c == ';' || c.is_whitespace()).next()?;
+    let name_end = rest
+        .find(|c: char| c == '{' || c == '(' || c == '<' || c == ';' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    let name = &rest[..name_end];
     if name.is_empty() {
         return None;
     }
-    // A tuple struct: the parenthesised list is the field list, and its
-    // position in the list *is* the MIR field index, exactly as a named
-    // struct's declaration order is. `pub u8` and a bare `u8` are the same
-    // field, so the `pub` is stripped the way a named field's is.
-    if let Some(open) = rest.find('(') {
-        // The brace form wins if a `{` precedes the `(`: `struct S { f: fn(u8) }`
-        // has a paren inside a field type, not a tuple body.
-        let brace = rest.find('{');
-        if brace.is_none() || open < brace.unwrap() {
-            let close = rest[open + 1..].find(')')? + open + 1;
-            let inner = &rest[open + 1..close];
-            let fields = split_top_level(inner, ',')
+    let bytes: Vec<char> = rest.chars().collect();
+    // `name_end` is a *byte* offset from `str::find`, but the scanner indexes chars,
+    // so a multibyte name (`Café`) pushed the start past the tuple opener and the
+    // head was read as a unit struct -- a layout with no fields, which hides a
+    // panicking field destructor from the drop check.
+    let name_chars = rest[..name_end].chars().count();
+    match struct_body_at(rest, name_chars)? {
+        ('(', open) => {
+            let close = matching_close(&bytes, open, '(', ')')?;
+            let inner: String = bytes[open + 1..close].iter().collect();
+            let fields = split_top_level(&inner, ',')
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, f)| {
@@ -9489,37 +9810,31 @@ fn struct_head(line: &str) -> Option<StructHead> {
                     if f.is_empty() {
                         return None;
                     }
-                    let f = f.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
-                    // A tuple field cannot be empty and has no name of its own,
-                    // so its name is its index. A field type with a trailing
-                    // attribute is left as-is: `Ty::parse` reads the front of it,
-                    // and an unreadable one widens to `Other`, which refuses a
-                    // contract on it rather than fabricating a width.
+                    let f = f
+                        .trim_start_matches("pub(crate) ")
+                        .trim_start_matches("pub ")
+                        .trim();
                     Some((i.to_string(), f.to_string()))
                 })
                 .collect();
-            return Some(StructHead::Tuple { name: name.to_string(), fields });
+            Some(StructHead::Tuple { name: name.to_string(), fields })
         }
-    }
-    // Only a brace body on this line is a named-field struct.
-    let Some(open) = rest.find('{') else {
-        // A `;`-terminated head with no `(` and no `{` is a unit struct
-        // (`struct Guard;`) or a generic unit struct (`struct Marker<T>;`). Both
-        // are a zero-field layout, which is what the drop-glue check needs.
-        //
-        // The `;` is required: a head whose brace is on a *later* line (a
-        // `where`-clause, say) must not be read as unit here, or its real fields
+        ('{', open) => {
+            let closed_inline = body_extent(&bytes, open).is_some();
+            // `open` is an index into `rest`; the caller indexes the trimmed line,
+            // which carries the `struct ` prefix (one ASCII word, so seven chars).
+            Some(StructHead::Named {
+                name: name.to_string(),
+                closed_inline,
+                open: open + "struct ".chars().count(),
+            })
+        }
+        // A `;`-terminated head with no body. The `;` is required: a head whose
+        // brace is on a later line must not be read as unit, or its real fields
         // would be lost and a field with its own destructor would look glue-free.
-        // That shape stays `None` — an unrecorded layout, which refuses rather
-        // than guesses.
-        if rest.trim_end().ends_with(';') {
-            return Some(StructHead::Unit { name: name.to_string() });
-        }
-        return None;
-    };
-    // Closed on the head line iff a `}` follows the `{`.
-    let closed_inline = rest[open + 1..].contains('}');
-    Some(StructHead::Named { name: name.to_string(), closed_inline })
+        (';', _) => Some(StructHead::Unit { name: name.to_string() }),
+        _ => None,
+    }
 }
 
 /// Pull `(field, type)` out of one line of a struct body.
@@ -9573,6 +9888,45 @@ enum EnumHead {
 /// the head text, and getting that wrong would number the variants wrongly, which
 /// is the one thing this layout must not do. A missing layout makes a contract
 /// naming a variant a refusal, which is the safe direction.
+/// The key an enum layout is filed under: its module-qualified source path, and
+/// the bare name only when the crate declares exactly one enum of that name (see
+/// the post-pass in [`extract`]). The bare key is what a *bare* field type resolves
+/// through, and rustc prints a type bare exactly when it could shorten it that far
+/// -- so a bare answer is sound only while the name is unique.
+/// The enum a *field* names, resolved in the scope of the struct that declares it.
+///
+/// A field's type is stored as the source spelled it (`op: Op`), while the layout
+/// is keyed by its module-qualified path. With a crate-root `Op { Only }` and a
+/// module's `a::Op { A, B }`, a bare lookup answered `a::C.op` with the *root*
+/// enum, so the tag domain admitted only tag 0 and `a`'s real arm became
+/// unreachable -- a false proof. The struct's own path supplies the scope: `a::C`
+/// looks for `a::Op` first, then the spelling as written.
+fn enum_in_scope<'a>(
+    enums: &'a BTreeMap<String, EnumDef>,
+    decl_key: &str,
+    field_ty: &str,
+) -> Option<&'a EnumDef> {
+    if !field_ty.contains("::") {
+        if let Some((scope, _)) = decl_key.rsplit_once("::") {
+            if let Some(def) = enums.get(&format!("{scope}::{field_ty}")) {
+                return Some(def);
+            }
+        }
+    }
+    enums.get(field_ty)
+}
+
+fn enum_key_of(name: &str, lineno: usize, scope_path: &[Vec<String>]) -> String {
+    let scope = scope_path.get(lineno).cloned().unwrap_or_default();
+    if scope.is_empty() {
+        name.to_string()
+    } else {
+        let mut p = scope;
+        p.push(name.to_string());
+        p.join("::")
+    }
+}
+
 fn enum_head(line: &str, cfgs: &CfgSet) -> Option<(String, EnumHead)> {
     let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
     let rest = t.strip_prefix("enum ")?;
@@ -10175,6 +10529,50 @@ pub fn field_env_named(
         env.declare_arg(&arg);
         let Some(def) = struct_lookup(structs, name) else { continue };
         for (i, (fname, fty)) in def.fields.iter().enumerate() {
+            // An enum-typed field is bound as its *tag*, which is the only thing a
+            // `match` on it reads. Checked before `bind`, because `bind` returns
+            // `None` for a type with no width and the field would stay unseeded.
+            if let Ty::Other(fname_ty) = fty {
+                // A field typed by the struct's own *type parameter* (`C<Op> { op:
+                // Op }`) names whatever the caller instantiated. Resolving it to a
+                // same-named enum would assume that enum's discriminants as the tag
+                // domain -- and the concrete argument may be a different enum, whose
+                // other variants the model would then rule out: a false proof. The
+                // seed is refused, which leaves the match undecided.
+                match &def.params {
+                    // `None` is "the head was not readable": refuse rather than
+                    // assume, because a wrong domain excludes real arms.
+                    None => {
+                        env.declare_arg(&arg);
+                        continue;
+                    }
+                    Some(ps) if ps.iter().any(|p| p == fname_ty) => {
+                        env.declare_arg(&arg);
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+                // **Withdrawn under A1.** Seeding a tag from the *source* field
+                // type means assuming an enum's discriminants as the tag domain,
+                // and every ambiguity in the source scan then becomes a false
+                // proof: a type parameter shadowing an enum, a `<` inside a field
+                // type, a `Fn(...)` bound read as tuple fields, an *imported* enum
+                // sharing a name with a crate-root one, a comment inside the head.
+                // Three review rounds found three more such holes, so the seed is
+                // off until the field's type can be confirmed from the MIR dump
+                // itself rather than guessed from one source line. A match on such
+                // a field is then undecided -- a lost proof, never a wrong one.
+                // `enum_in_scope`/`std_enum_def` stay because the *body's* own
+                // `discriminant` path and the locally constructed enums use them.
+                if FIELD_ENUM_SEEDS {
+                    let def = enum_in_scope(enums, &def.key, fname_ty)
+                        .cloned()
+                        .or_else(|| std_enum_def(fname_ty));
+                    if let Some(def) = def {
+                        env.bind_enum_field(l, &arg, fname, i as u32, &def);
+                    }
+                }
+            }
             env.bind(l, &arg, fname, i as u32, fty);
             if FieldEnv::field_has_len(fty) {
                 env.bind_field_len(l, &arg, fname, i as u32);
@@ -13837,6 +14235,136 @@ pub fn inc(n: u8) -> u8 { n + 1 }
     /// `requires: x == 0` above a struct makes `ensures: ret == 0` for a body
     /// returning `x` *verify*, because the check is only made for `x == 0`. The
     /// same contract with no struct above it is correctly refuted.
+    #[test]
+    fn a_struct_head_reads_its_body_past_the_generics_and_the_where_clause() {
+        // A paren in the generic list belongs to a *bound*, not to a tuple body.
+        // Reading it as one gave the struct the bound's argument list as its fields,
+        // and a field's type decides its width and sign -- a wrong value, not a
+        // missing one.
+        match struct_head("pub struct W<T: Fn(u8, u8)>(T, u8)") {
+            Some(StructHead::Tuple { name, fields }) => {
+                assert_eq!(name, "W");
+                assert_eq!(
+                    fields,
+                    vec![("0".to_string(), "T".to_string()), ("1".to_string(), "u8".to_string())]
+                );
+            }
+            other => panic!("expected a tuple struct, got {other:?}"),
+        }
+        // A `where` clause may hold a paren too, and the body still follows it.
+        match struct_head("pub struct S<T> where T: Fn(u8) { f: T }") {
+            Some(StructHead::Named { name, closed_inline, .. }) => {
+                assert_eq!(name, "S");
+                assert!(closed_inline);
+            }
+            other => panic!("expected a named struct, got {other:?}"),
+        }
+        // The plain shapes are unchanged.
+        match struct_head("pub struct W(Box<dyn Fn(u8) -> u8>)") {
+            Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
+            other => panic!("expected one tuple field, got {other:?}"),
+        }
+        assert!(matches!(struct_head("pub struct Guard;"), Some(StructHead::Unit { .. })));
+        assert!(matches!(struct_head("pub struct Marker<T>;"), Some(StructHead::Unit { .. })));
+        assert!(matches!(struct_head("pub struct S { f: fn(u8) }"), Some(StructHead::Named { .. })));
+    }
+
+    #[test]
+    fn a_struct_head_is_not_confused_by_a_name_comment_or_arrow() {
+        // A multibyte name: `name_end` is a byte offset, so reading it as a char
+        // index skipped the tuple opener and made the layout a *unit* struct -- no
+        // fields, which hides a panicking field destructor from the drop check.
+        match struct_head("pub struct Café(Inner)") {
+            Some(StructHead::Tuple { name, fields }) => {
+                assert_eq!(name, "Café");
+                assert_eq!(fields, vec![("0".to_string(), "Inner".to_string())]);
+            }
+            other => panic!("expected a tuple struct, got {other:?}"),
+        }
+        // A `;` inside a comment is not a terminator.
+        match struct_head("pub struct Outer /* note; see Inner */ { inner: Inner }") {
+            Some(StructHead::Named { name, closed_inline, .. }) => {
+                assert_eq!(name, "Outer");
+                assert!(closed_inline);
+            }
+            other => panic!("expected a named struct, got {other:?}"),
+        }
+        // `->` is a token, not a `>`: a callable bound must not end the list early.
+        match struct_head("pub struct W<F: Fn(Inner) -> u8>(Inner, F)") {
+            Some(StructHead::Tuple { fields, .. }) => {
+                assert_eq!(
+                    fields,
+                    vec![("0".to_string(), "Inner".to_string()), ("1".to_string(), "F".to_string())]
+                );
+            }
+            other => panic!("expected a tuple struct, got {other:?}"),
+        }
+        // And a *field* returning a tuple is one field, not two.
+        match struct_head("pub struct W(fn() -> (u8, u8))") {
+            Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
+            other => panic!("expected one tuple field, got {other:?}"),
+        }
+        // Rust block comments *nest*: the `;` after the inner close is still comment
+        // text, not a terminator.
+        match struct_head("pub struct N /* a /* b */ ; */ { f: u8 }") {
+            Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
+            other => panic!("expected a named struct, got {other:?}"),
+        }
+        // A `//` inside a string in the *generic list* is data, not a comment: read
+        // as one, it ended the line and the head had no body at all. (A `usize`
+        // default, so the fixture is source stable Rust accepts.)
+        match struct_head("pub struct B<const N: usize = { \"//\".len() }>(u8)") {
+            Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
+            other => panic!("expected a tuple struct, got {other:?}"),
+        }
+        // A `{` inside a byte literal is data too, or the body looks unclosed and the
+        // struct cursor swallows the contracts that follow it.
+        match struct_head("pub struct T { c: [u8; b'{' as usize + 1] }") {
+            Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
+            other => panic!("expected a closed named struct, got {other:?}"),
+        }
+        // An escaped quote in a **byte string** must be honoured: read by the
+        // hash-terminated path, `b"\""` ended early and the struct's `}` was lost.
+        match struct_head("pub struct S { d: [u8; b\"\\\"\".len()] }") {
+            Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
+            other => panic!("expected a closed named struct, got {other:?}"),
+        }
+        // An *escaped* apostrophe must consume its whole escape, or the real closing
+        // quote opens a fake literal and the `{` after it counts as code.
+        match struct_head("pub struct E { c: [u8; ('\\''<'{') as usize] }") {
+            Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
+            other => panic!("expected a closed named struct, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_head_that_cannot_be_read_refuses_the_params() {
+        // A `//` comment between the name and the list cannot be stepped over on
+        // one line, so whether the struct declares parameters is unknown. `None`
+        // makes the binder refuse every enum tag seed for it, which is the safe
+        // answer: guessing "no parameters" would let a parameter-typed field borrow
+        // a same-named enum's tag domain.
+        assert_eq!(struct_type_params("pub struct C // note"), None);
+        // A block comment *is* steppable, so the list is still read.
+        assert_eq!(
+            struct_type_params("pub struct C /* p */ <Op, T> { x: u8 }"),
+            Some(vec!["Op".to_string(), "T".to_string()])
+        );
+        // A plain struct has no parameters -- and that is a *known* empty list, not
+        // an unknown head.
+        assert_eq!(struct_type_params("pub struct C { x: u8 }"), Some(Vec::new()));
+        // A `<` that belongs to a field type is not a parameter list.
+        assert_eq!(
+            struct_type_params("pub struct C { op: Op, m: PhantomData<Op> }"),
+            Some(Vec::new())
+        );
+        // A const generic lives in the value namespace and shadows no type.
+        assert_eq!(
+            struct_type_params("pub struct C<T: Copy, const Mode: usize> { m: Mode }"),
+            Some(vec!["T".to_string()])
+        );
+    }
+
     #[test]
     fn a_contract_above_a_struct_does_not_attach_to_the_next_function() {
         let src = "/// requires: x == 0\n\

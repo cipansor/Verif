@@ -544,6 +544,19 @@ pub struct MirFn {
     /// free function. The owner type is not in the dump; it is looked up from
     /// [`MirProgram::impl_owners`] by this location.
     pub impl_loc: Option<(usize, usize)>,
+    /// The same `impl` location, translated to the *snapshot* line the contract
+    /// maps are keyed by (the crate's sources concatenated, module files inlined).
+    ///
+    /// Two consumers want opposite spellings of one fact, and both are right:
+    /// `resolve_targets` pairs a contract key back to a body through
+    /// `Specs::original_loc`, so it needs the line rustc printed; the owner and
+    /// trait lookups (`method_owner_type`, `impl_self_loc`, the destructor
+    /// resolver) index `MirProgram::impl_owners`/`impl_traits`, which the scanner
+    /// built over the snapshot. Storing both is what keeps them from having to
+    /// agree on a number neither can compute alone. For a single-file crate the two
+    /// are equal; for `mod a;` they differ, and using the original line for the
+    /// owner lookup made *every* `Type::method` call unmodelled.
+    pub impl_snap: Option<(usize, usize)>,
 }
 
 impl MirFn {
@@ -806,29 +819,146 @@ fn split_field_name(field: &str) -> Option<(&str, &str)> {
 
 /// Split `s` on `sep`, ignoring separators nested in `()`, `[]`, `{}`, `<…>` or
 /// string literals.
+/// The index just past a literal or comment that starts at `k`, or `None` if none
+/// does. One definition of Rust's literal syntax for both readers that need it: the
+/// field splitter here and the struct-head lexer in `spec`.
+///
+/// A brace, comma or semicolon inside a literal is *data*, and a comment's
+/// punctuation is not code. Counting either as a delimiter gives a struct the wrong
+/// field list -- which hides a panicking field destructor from the drop check -- or
+/// leaves a one-line body looking unclosed, so the struct cursor swallows the
+/// contracts that follow it.
+pub(crate) fn skip_literal_or_comment(bytes: &[char], k: usize) -> Option<usize> {
+    match bytes.get(k)? {
+        '"' => {
+            let mut i = k + 1;
+            while i < bytes.len() {
+                match bytes[i] {
+                    '\\' => i += 2,
+                    '"' => return Some(i + 1),
+                    _ => i += 1,
+                }
+            }
+            Some(bytes.len())
+        }
+        // A raw string (`r"…"`, `r#"…"#`, `br#"…"#`) or a byte string (`b"…"`). The
+        // closing quote of a raw string must be followed by the same number of `#`s,
+        // so a `"` inside it does not end it -- read as an ordinary string, the rest
+        // of the raw text became code, and a `#[cfg]`-looking line in a doc string
+        // hid the enum variants behind it.
+        'r' | 'b' => {
+            let mut i = k + 1;
+            // A **byte string** (`b"…"`) is escaped like an ordinary string, not
+            // terminated by hashes: `b"\""` read by the raw path ended at the escaped
+            // quote, so the real closing quote started a phantom string and the
+            // struct's `}` was lost -- the cursor then swallowed the next contract.
+            if bytes[k] == 'b' && bytes.get(i) == Some(&'"') {
+                return skip_literal_or_comment(bytes, i);
+            }
+            if bytes.get(i) == Some(&'r') {
+                i += 1;
+            }
+            let mut hashes = 0;
+            while bytes.get(i) == Some(&'#') {
+                hashes += 1;
+                i += 1;
+            }
+            if bytes.get(i) != Some(&'"') {
+                return None;
+            }
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == '"' {
+                    let mut j = i + 1;
+                    let mut seen = 0;
+                    while seen < hashes && bytes.get(j) == Some(&'#') {
+                        seen += 1;
+                        j += 1;
+                    }
+                    if seen == hashes {
+                        return Some(j);
+                    }
+                }
+                i += 1;
+            }
+            Some(bytes.len())
+        }
+        // A char or byte literal -- but not a lifetime, which has no closing quote.
+        // The escape is consumed as a unit, so `'\''` does not end at its inner
+        // apostrophe and leave the real closing quote to open a fake literal.
+        '\'' => {
+            let mut i = k + 1;
+            let mut steps = 0;
+            while i < bytes.len() && steps < 12 {
+                match bytes[i] {
+                    '\\' => i += 2,
+                    '\'' => return Some(i + 1),
+                    c if c.is_whitespace()
+                        || matches!(c, ',' | ';' | '>' | ')' | ']' | '=') =>
+                    {
+                        return None;
+                    }
+                    _ => i += 1,
+                }
+                steps += 1;
+            }
+            None
+        }
+        '/' => match bytes.get(k + 1) {
+            Some('/') => Some(bytes.len()),
+            // Rust block comments nest.
+            Some('*') => {
+                let mut depth = 1i32;
+                let mut i = k + 2;
+                while i < bytes.len() {
+                    if bytes[i] == '/' && bytes.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == '*' && bytes.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                Some(bytes.len())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub fn split_top_level(s: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut cur = String::new();
-    let mut in_str = false;
-    let mut escaped = false;
-    for ch in s.chars() {
-        if in_str {
-            cur.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_str = false;
-            }
+    // A `->` is a token, not a `>`: counting the arrow as a closing bracket drove
+    // the depth negative, so a field returning a tuple (`fn() -> (u8, u8)`) had its
+    // return type's commas read as field separators -- a field list with the wrong
+    // types at the wrong indices. A literal's or comment's punctuation is not a
+    // separator either, for the same reason.
+    let chars: Vec<char> = s.chars().collect();
+    let mut prev_dash = false;
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some(next) = skip_literal_or_comment(&chars, i) {
+            cur.extend(&chars[i..next.min(chars.len())]);
+            i = next;
             continue;
         }
+        let ch = chars[i];
+        i += 1;
+        if prev_dash && ch == '>' {
+            prev_dash = false;
+            cur.push(ch);
+            continue;
+        }
+        prev_dash = ch == '-';
         match ch {
-            '"' => {
-                in_str = true;
-                cur.push(ch);
-            }
             '(' | '[' | '{' | '<' => {
                 depth += 1;
                 cur.push(ch);
@@ -938,6 +1068,15 @@ pub fn variant_index(name: &str, enums: &BTreeMap<String, EnumLayout>) -> Option
     // the variant is named `Some` or `None`: a user enum with those names is not
     // `Option`, and resolving it to `Option`'s numbering would take the wrong arm.
     if let Some(qual) = segs.len().checked_sub(2).map(|i| segs[i]) {
+        // The qualifier is a *path*, and the layout may be keyed by a longer
+        // suffix of it than its last segment: with two `Option` declarations the
+        // dump prints `b::Option::Some`, and a lookup of `Option` alone would miss
+        // the declared layout and fall through to the standard numbering -- a wrong
+        // tag, hence a wrong arm. Longest suffix first, then the bare segment.
+        let qualifier = segs[..segs.len() - 1].join("::");
+        if let Some(l) = enums.get(&qualifier) {
+            return l.index_of(short);
+        }
         if let Some(l) = enums.get(qual) {
             return l.index_of(short);
         }
@@ -981,8 +1120,18 @@ pub fn variant_index(name: &str, enums: &BTreeMap<String, EnumLayout>) -> Option
     // same variant name is a genuine ambiguity, and refusing is the only answer
     // that cannot pick the wrong arm.
     let mut found = None;
+    let mut seen: Vec<&EnumLayout> = Vec::new();
     for l in enums.values() {
         if let Some(i) = l.index_of(short) {
+            // The bare key back-inserted for a uniquely named module enum is an
+            // *alias* of one declaration, not a second one: two layouts with the
+            // same variants cannot disagree about a tag, so counting them as an
+            // ambiguity would refuse every payload read of such an enum (`as Full`
+            // is printed unqualified and matches both keys).
+            if seen.iter().any(|s| s.variants == l.variants) {
+                continue;
+            }
+            seen.push(l);
             if found.is_some() {
                 return None;
             }
@@ -1948,6 +2097,7 @@ fn fold_const_block(
         blocks: Vec::new(),
         written: std::collections::BTreeSet::new(),
         impl_loc: None,
+        impl_snap: None,
     };
     f.locals.insert(0, ret_ty.clone());
     parse_fn_body(lines, start, &mut f, enums);
@@ -3245,6 +3395,7 @@ fn parse_program_impl(
                 blocks: Vec::new(),
                 written: std::collections::BTreeSet::new(),
                 impl_loc,
+                impl_snap: None,
             };
             // Local `_0` is the return place, so it carries the return type.
             f.locals.insert(0, ret_ty);
