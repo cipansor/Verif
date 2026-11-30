@@ -2305,6 +2305,20 @@ build script's output, which no single-file frontend can read).
   `overflow-checks.workspace = true` (a profile key, which is not inheritable) and a
   manifest with no target are rejected by Cargo — both fixed, so the assertions now
   describe a build Cargo accepts.
+- **Fixed (twelfth review, reproduced): the Cargo cross-check could not tell a member
+  from a standalone crate.** `assert_cargo_accepts` only required that
+  `cargo metadata` succeeded and listed the package — which a *standalone* crate also
+  does, so it passed for both outcomes. The helper asserts `workspace_root` now, and
+  every exclusion case is a layout Cargo accepts and is cross-checked against Cargo's
+  own answer. That immediately corrected two things: `..` is **not** collapsed by
+  Cargo (so `tools/b/../oracle` excludes nothing, where verification used to say it
+  did — the wrong profile, again), and several fixtures were layouts Cargo rejects
+  (a globbed `members` whose directories have no manifest, `members = []` with a crate
+  inside the directory). The comparison is now plain `Path` equality on the joined
+  path, which is exactly Cargo's rule; the lexical `..` resolution is gone. Pinned by
+  the ten cross-checked cases in `an_excluded_crate_uses_its_own_profile`, and each
+  mutant (collapse `..`, raw string compare, drop the root join, a wrong Cargo
+  expectation) fails.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same
