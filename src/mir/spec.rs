@@ -14311,14 +14311,21 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             other => panic!("expected a named struct, got {other:?}"),
         }
         // A `//` inside a string in the *generic list* is data, not a comment: read
-        // as one, it ended the line and the head had no body at all.
-        match struct_head("pub struct B<const S: &'static str = \"//\">(u8)") {
+        // as one, it ended the line and the head had no body at all. (A `usize`
+        // default, so the fixture is source stable Rust accepts.)
+        match struct_head("pub struct B<const N: usize = { \"//\".len() }>(u8)") {
             Some(StructHead::Tuple { fields, .. }) => assert_eq!(fields.len(), 1),
             other => panic!("expected a tuple struct, got {other:?}"),
         }
         // A `{` inside a byte literal is data too, or the body looks unclosed and the
         // struct cursor swallows the contracts that follow it.
         match struct_head("pub struct T { c: [u8; b'{' as usize + 1] }") {
+            Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
+            other => panic!("expected a closed named struct, got {other:?}"),
+        }
+        // An escaped quote in a **byte string** must be honoured: read by the
+        // hash-terminated path, `b"\""` ended early and the struct's `}` was lost.
+        match struct_head("pub struct S { d: [u8; b\"\\\"\".len()] }") {
             Some(StructHead::Named { closed_inline, .. }) => assert!(closed_inline),
             other => panic!("expected a closed named struct, got {other:?}"),
         }

@@ -848,6 +848,13 @@ pub(crate) fn skip_literal_or_comment(bytes: &[char], k: usize) -> Option<usize>
         // hid the enum variants behind it.
         'r' | 'b' => {
             let mut i = k + 1;
+            // A **byte string** (`b"…"`) is escaped like an ordinary string, not
+            // terminated by hashes: `b"\""` read by the raw path ended at the escaped
+            // quote, so the real closing quote started a phantom string and the
+            // struct's `}` was lost -- the cursor then swallowed the next contract.
+            if bytes[k] == 'b' && bytes.get(i) == Some(&'"') {
+                return skip_literal_or_comment(bytes, i);
+            }
             if bytes.get(i) == Some(&'r') {
                 i += 1;
             }
