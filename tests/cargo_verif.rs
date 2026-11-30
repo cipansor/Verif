@@ -765,3 +765,60 @@ fn a_field_generic_argument_is_not_a_struct_parameter() {
     assert_eq!(code, 0, "the concrete field's tag must still be seeded:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A comment between the struct's name and its generic list. The head is then
+/// unreadable, so the safe answer is to refuse the tag seed rather than assume the
+/// field's type is a concrete enum -- a parameter-typed field would otherwise
+/// borrow a same-named module enum's smaller domain and rule out a real arm.
+const COMMENTED_GENERICS: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Op { A, B }
+pub mod a {
+    pub enum Op { Only }
+    pub struct C /* the parameter */ <Op> { pub op: Op }
+}
+spec! { requires: true, ensures: ret == 1, }
+pub fn commented_generics_bad(c: &a::C<crate::Op>) -> u8 {
+    match c.op { crate::Op::A => 1, crate::Op::B => 2 }
+}
+"#;
+
+#[test]
+fn a_commented_generic_list_never_borrows_an_enum_domain() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(COMMENTED_GENERICS);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_eq!(code, 1, "an unreadable head must not produce a proof:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `const` parameter after a nested bound. A const generic lives in the value
+/// namespace, so it shadows no type: `mode: Mode` is still the enum and must keep
+/// its tag.
+const CONST_PARAM: &str = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+pub enum Mode { A, B }
+pub struct C<T: core::marker::Copy, const Mode: usize> {
+    pub mode: Mode,
+    pub marker: T,
+}
+spec! { requires: true, ensures: ret >= 1, }
+pub fn const_param(c: &C<u8, 4>) -> u8 { match c.mode { Mode::A => 1, Mode::B => 2 } }
+"#;
+
+#[test]
+fn a_const_parameter_does_not_shadow_a_concrete_enum() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let dir = scratch_crate(CONST_PARAM);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&[], &lib);
+    assert_eq!(code, 0, "the concrete field's tag must still be seeded:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

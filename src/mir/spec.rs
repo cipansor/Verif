@@ -483,7 +483,11 @@ pub struct StructDef {
     /// a same-named enum would assume that enum's discriminants as the tag domain,
     /// which can exclude a real match arm -- a false proof. The parameter is
     /// recorded so the seed can be refused instead.
-    pub params: Vec<String>,
+    /// `None` when the head could not be read unambiguously (a comment between the
+    /// name and its generic list, or an unbalanced `<`), which makes the *safe*
+    /// answer the default: a `None` refuses every enum tag seed for this struct
+    /// rather than risk assuming a same-named enum's discriminants.
+    pub params: Option<Vec<String>>,
     /// The module-qualified path this layout was filed under (`a::C`).
     ///
     /// A field's type is stored as the *source* spelled it (`op: Op`), and rustc
@@ -9595,9 +9599,9 @@ pub(crate) fn struct_lookup<'a>(
 ///
 /// Only names are kept, and only a balanced `<...>` immediately after the struct's
 /// own name counts, so a lifetime or a bound (`T: Ord`) does not leak into the list.
-fn struct_type_params(line: &str) -> Vec<String> {
+fn struct_type_params(line: &str) -> Option<Vec<String>> {
     let t = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
-    let Some(rest) = t.strip_prefix("struct ") else { return Vec::new() };
+    let Some(rest) = t.strip_prefix("struct ") else { return Some(Vec::new()) };
     let name_end = rest
         .find(|c: char| c == '{' || c == '(' || c == '<' || c == ';' || c.is_whitespace())
         .unwrap_or(rest.len());
@@ -9606,8 +9610,18 @@ fn struct_type_params(line: &str) -> Vec<String> {
     // *field* type instead -- `struct C { op: Op, marker: PhantomData<Op> }` declared
     // a parameter `Op`, so the concrete `op: Op` field lost its tag and the match on
     // it went undecided.
-    let after = rest[name_end..].trim_start();
-    let Some(list) = after.strip_prefix('<') else { return Vec::new() };
+    let mut after = rest[name_end..].trim_start();
+    // A comment between the name and the list hides whether there *is* a list, and
+    // guessing "no parameters" would let a parameter-typed field borrow a
+    // same-named enum's tag domain -- the false proof this reader exists to avoid.
+    // So the answer is "unknown", which refuses the seed.
+    while after.starts_with("/*") || after.starts_with("//") {
+        match after.find("*/") {
+            Some(end) => after = after[end + 2..].trim_start(),
+            None => return None,
+        }
+    }
+    let Some(list) = after.strip_prefix('<') else { return Some(Vec::new()) };
     // The matching `>`, with depth, so a nested bound cannot end the list early.
     let mut depth = 0i32;
     let mut end = None;
@@ -9622,7 +9636,7 @@ fn struct_type_params(line: &str) -> Vec<String> {
             _ => {}
         }
     }
-    let Some(end) = end else { return Vec::new() };
+    let Some(end) = end else { return None };
     // Split at *top-level* commas, so `T: Into<A, B>` stays one parameter.
     let mut out = Vec::new();
     let mut depth = 0i32;
@@ -9638,13 +9652,16 @@ fn struct_type_params(line: &str) -> Vec<String> {
         }
     }
     out.push(cur);
-    out.into_iter()
-        .filter_map(|p| {
-            let head = p.split(':').next()?.trim();
-            let name = head.split_whitespace().last()?;
-            (!name.is_empty() && !name.starts_with('\'')).then(|| name.to_string())
-        })
-        .collect()
+    Some(
+        out.into_iter()
+            .filter(|p| p.split_whitespace().next() != Some("const"))
+            .filter_map(|p| {
+                let head = p.split(':').next()?.trim();
+                let name = head.split_whitespace().last()?;
+                (!name.is_empty() && !name.starts_with('\'')).then(|| name.to_string())
+            })
+            .collect(),
+    )
 }
 
 fn struct_head(line: &str) -> Option<StructHead> {
@@ -10408,9 +10425,18 @@ pub fn field_env_named(
                 // domain -- and the concrete argument may be a different enum, whose
                 // other variants the model would then rule out: a false proof. The
                 // seed is refused, which leaves the match undecided.
-                if def.params.iter().any(|p| p == fname_ty) {
-                    env.declare_arg(&arg);
-                    continue;
+                match &def.params {
+                    // `None` is "the head was not readable": refuse rather than
+                    // assume, because a wrong domain excludes real arms.
+                    None => {
+                        env.declare_arg(&arg);
+                        continue;
+                    }
+                    Some(ps) if ps.iter().any(|p| p == fname_ty) => {
+                        env.declare_arg(&arg);
+                        continue;
+                    }
+                    Some(_) => {}
                 }
                 let def = enum_in_scope(enums, &def.key, fname_ty)
                     .cloned()
