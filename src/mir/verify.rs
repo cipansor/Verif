@@ -281,13 +281,22 @@ pub fn crate_options(file: &Path) -> MirOptions {
     crate_options_for(file, &[], Profile::Debug)
 }
 
-/// Which Cargo profile's artifacts to prefer when a dependency has builds in both.
+/// Which Cargo profile a run models.
 ///
-/// It is a *preference*, not a filter: a dependency built only in the other profile
-/// still resolves. Without it the scan had to pick one order for every run, and any
-/// fixed choice is wrong half the time -- a stale debug artifact shadowed a fresh
-/// release build (measured: the artifact's macro expansion decided the verdict), and
-/// the reverse was true for the previous order.
+/// It decides three things, and the second and third are not visible from the name:
+///
+/// 1. **which dependency artifacts are preferred** -- a *preference*, not a filter, so
+///    a dependency built only in the other profile still resolves;
+/// 2. **which build-script `cfg` record is read** (`[profile.<name>]` in the workspace
+///    root, a flag-free record being a record rather than a missing one); and
+/// 3. **which compiler settings apply** -- Cargo's effective `overflow-checks` and
+///    `debug-assertions` for the profile, which decide whether `a + b` panics and
+///    which branch `cfg!(debug_assertions)` takes.
+///
+/// Without (1) the scan had to pick one order for every run, and any fixed choice is
+/// wrong half the time: a stale debug artifact shadowed a fresh release build
+/// (measured -- the artifact's macro expansion decided the verdict) and the reverse
+/// was true for the previous order.
 #[cfg(feature = "std")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
@@ -355,14 +364,23 @@ fn crate_options_at(
     };
     let crate_name = lib_crate_name(&text);
     let mut rustc_args = cfg_args(&text, &target_dir, profile);
-    // Cargo's release profile turns these two off, and both change what the code
-    // *means*: `debug_assertions` picks a `cfg!` branch, and `overflow-checks` decides
-    // whether `a + b` panics or wraps. Reading a release crate with the debug defaults
-    // would verify a program Cargo does not build.
-    if profile == Profile::Release {
-        rustc_args.push("-Cdebug-assertions=off".to_string());
-        rustc_args.push("-Coverflow-checks=off".to_string());
-    }
+    // Both settings change what the code *means* -- `debug_assertions` picks a `cfg!`
+    // branch, `overflow-checks` decides whether `a + b` panics or wraps -- so they are
+    // taken from the manifest's effective profile, not assumed. Cargo's *defaults* are
+    // on/on for `dev` and off/off for `release`, but a crate may override either
+    // (`[profile.release] overflow-checks = true`), and reading a crate under settings
+    // it does not build with would verify a program that does not exist. They are
+    // passed explicitly for both profiles so the result does not depend on a bare
+    // `rustc`'s defaults either.
+    let (overflow_checks, debug_assertions) = profile_settings(&text, &manifest, profile);
+    rustc_args.push(format!(
+        "-Coverflow-checks={}",
+        if overflow_checks { "on" } else { "off" }
+    ));
+    rustc_args.push(format!(
+        "-Cdebug-assertions={}",
+        if debug_assertions { "on" } else { "off" }
+    ));
     if let Some(name) = &crate_name {
         rustc_args.push("--crate-name".to_string());
         rustc_args.push(name.clone());
@@ -848,7 +866,17 @@ fn profile_record(pkg: &str, target_dir: &Path, profile: Profile) -> Option<Vec<
             let Some(dir_name) = name.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if dir_name != pkg && !dir_name.starts_with(&format!("{pkg}-")) {
+            // Cargo's build directory is `build/<package>-<hash>`, and a *different*
+            // package can share a name prefix (`foo` and `foo-sys`). Matching on
+            // `starts_with("foo-")` therefore let `foo-sys`'s record answer for `foo`
+            // -- and since a flag-free record now participates, that could erase
+            // `foo`'s flags entirely rather than merely contradict them. The suffix
+            // must be Cargo's hash: hexadecimal only.
+            let owned = dir_name == pkg
+                || dir_name.strip_prefix(pkg).and_then(|r| r.strip_prefix('-')).is_some_and(|hash| {
+                    hash.len() >= 8 && hash.chars().all(|c| c.is_ascii_hexdigit())
+                });
+            if !owned {
                 continue;
             }
             let Ok(hashes) = std::fs::read_dir(pkg_dir.path()) else { continue };
@@ -1422,6 +1450,51 @@ fn workspace_root(manifest: &Path, text: &str) -> Option<PathBuf> {
         }
         dir = dir.parent()?;
     }
+}
+
+/// Cargo's effective `(overflow-checks, debug-assertions)` for a profile.
+///
+/// Defaults are Cargo's own -- on/on for `dev`, off/off for `release` -- and a
+/// manifest may override either, in the crate's `[profile.<name>]` or in the
+/// workspace root's (via `overflow-checks.workspace = true`). An unreadable value is
+/// the *profile's default*, never a guess: the two are independent, so a crate that
+/// sets only one still gets the other's default.
+#[cfg(feature = "std")]
+fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, bool) {
+    let (table, defaults) = match profile {
+        Profile::Debug => ("profile.dev", (true, true)),
+        Profile::Release => ("profile.release", (false, false)),
+    };
+    // Cargo keeps profiles in the *workspace root*: a member's own `[profile.*]`
+    // table is ignored (with a warning), so reading the member's would verify under
+    // settings the build does not use. A standalone crate is its own root.
+    let (_root, root_text) = profile_source(manifest, text);
+    let read = |key: &str| -> Option<bool> {
+        match manifest_value(&root_text, table, key)?.as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    };
+    (
+        read("overflow-checks").unwrap_or(defaults.0),
+        read("debug-assertions").unwrap_or(defaults.1),
+    )
+}
+
+/// The manifest whose `[profile.*]` tables Cargo uses for `manifest`: the workspace
+/// root when there is one, else the crate's own.
+#[cfg(feature = "std")]
+fn profile_source(manifest: &Path, text: &str) -> (PathBuf, String) {
+    let is_root = text.lines().any(|l| l.trim().starts_with("[workspace"));
+    if !is_root {
+        if let Some(root) = workspace_root(manifest, text) {
+            if let Ok(t) = std::fs::read_to_string(&root) {
+                return (root, t);
+            }
+        }
+    }
+    (manifest.to_path_buf(), text.to_string())
 }
 
 /// The value of a scalar key in a table of a TOML-ish manifest.
@@ -2930,6 +3003,7 @@ pub fn emit_test_source(
     file: &std::path::Path,
     report: &FileReport,
     name: &str,
+    profile: Profile,
 ) -> Result<String, String> {
     let outcome = report.outcomes.iter().find(|(n, _)| n == name).map(|(_, o)| o);
     let Some(FnOutcome::Failed { kind, detail }) = outcome else {
@@ -2973,11 +3047,21 @@ pub fn emit_test_source(
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
         .collect();
+    // The panic may exist only under the profile it was found in -- a release build
+    // without overflow checks wraps where a debug build panics -- so the test says
+    // which profile to replay it under. A `cargo test` in the default profile would
+    // then pass while the bug is present, which is the one outcome a reproduction
+    // must not have.
+    let (label, cmd) = match profile {
+        Profile::Debug => ("debug", "cargo test"),
+        Profile::Release => ("release", "cargo test --release"),
+    };
     Ok(format!(
         "#[test]\nfn {sanitized}_reproduces_the_counterexample() {{\n    \
-         // `verif` refuted `{name}`: {kind} at `{detail}`.\n    \
+         // `verif` refuted `{name}` under the `{label}` profile: {kind} at `{detail}`.\n    \
          // While the bug exists this call panics, so the test fails; fix the\n    \
          // function and it passes.\n    \
+         // Replay it with `{cmd}`: the profile decides whether the panic exists.\n    \
          let _ = {name}({});\n}}\n",
         args.join(", ")
     ))
@@ -3780,6 +3864,51 @@ mod render_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Cargo's defaults are on/on for `dev` and off/off for `release`, and a manifest
+    /// may override either one independently -- including from the workspace root.
+    #[test]
+    fn profile_settings_follow_cargo_defaults_and_overrides() {
+        let root = std::env::temp_dir().join(format!("verif-profiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ws")).expect("create ws");
+        std::fs::create_dir_all(root.join("crate")).expect("create crate");
+        let ws = root.join("ws").join("Cargo.toml");
+        std::fs::write(
+            &ws,
+            "[workspace]\nmembers = []\n\n[profile.release]\ndebug-assertions = true\n",
+        )
+        .expect("write workspace manifest");
+        let plain = root.join("crate").join("Cargo.toml");
+        std::fs::write(&plain, "[package]\nname = \"c\"\n").expect("write manifest");
+        let text = std::fs::read_to_string(&plain).expect("read manifest");
+        assert_eq!(
+            super::profile_settings(&text, &plain, super::Profile::Debug),
+            (true, true)
+        );
+        assert_eq!(
+            super::profile_settings(&text, &plain, super::Profile::Release),
+            (false, false)
+        );
+        // One override, in the crate's own manifest, leaves the other at its default.
+        let own = "[package]\nname = \"c\"\n\n[profile.release]\noverflow-checks = true\n";
+        std::fs::write(&plain, own).expect("write manifest");
+        assert_eq!(
+            super::profile_settings(own, &plain, super::Profile::Release),
+            (true, false)
+        );
+        // A workspace member's profile table is the *root's*: Cargo ignores the
+        // member's own, so verification must too.
+        let inherited =
+            "[package]\nname = \"c\"\nworkspace = \"../ws\"\n\n[profile.release]\noverflow-checks.workspace = true\n";
+        std::fs::write(&plain, inherited).expect("write manifest");
+        assert_eq!(
+            super::profile_settings(inherited, &plain, super::Profile::Release),
+            (false, true),
+            "the root's `debug-assertions` applies, the crate's inherited overflow default does not"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A build script's `cfg`s are per profile, so the *preferred* profile's record
     /// decides. A record that emits no `cargo:rustc-cfg` is still a record -- inheriting
     /// the other profile's flags there would compile a configuration Cargo never built --
@@ -3801,8 +3930,8 @@ mod render_tests {
             d.join("output")
         };
         let text = "[package]\nname = \"pkg\"\nversion = \"0.0.0\"\n";
-        let dbg = rec("debug", "h1", "cargo:rustc-cfg=debug_only\n");
-        let rel = rec("release", "h2", "cargo:rustc-cfg=release_only\n");
+        let dbg = rec("debug", "0123456789abcdef", "cargo:rustc-cfg=debug_only\n");
+        let rel = rec("release", "fedcba9876543210", "cargo:rustc-cfg=release_only\n");
         // The debug record is the newer one, so a profile-blind "newest wins" reads it.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
         if let Ok(f) = std::fs::File::options().write(true).open(&dbg) {
@@ -3818,10 +3947,27 @@ mod render_tests {
         );
         // A *flag-free* release record must not inherit the debug flags.
         let _ = std::fs::remove_file(&rel);
-        rec("release", "h3", "cargo:warning=no cfgs here\n");
+        rec("release", "aaaabbbbccccdddd", "cargo:warning=no cfgs here\n");
         assert!(
             super::build_script_cfgs(text, &root, super::Profile::Release).is_empty(),
             "a flag-free record is not a missing record"
+        );
+        // A *neighbouring package* whose name starts with this one (`pkg-sys`) is a
+        // different crate: its record must not answer for `pkg`, or its (flag-free)
+        // build would erase this package's flags.
+        let _ = std::fs::remove_dir_all(root.join("release"));
+        rec("release", "fedcba9876543210", "cargo:rustc-cfg=release_only\n");
+        let neighbour = root.join("release").join("build").join("pkg-sys-0123456789abcdef");
+        std::fs::create_dir_all(neighbour.join("run")).expect("create neighbour dir");
+        let nrec = neighbour.join("run").join("output");
+        std::fs::write(&nrec, "cargo:rustc-link-lib=z\n").expect("write neighbour record");
+        if let Ok(f) = std::fs::File::options().write(true).open(&nrec) {
+            let _ = f.set_modified(later); // newer than this package's own record
+        }
+        assert_eq!(
+            super::build_script_cfgs(text, &root, super::Profile::Release),
+            vec!["release_only".to_string()],
+            "a neighbouring package must not answer for this one"
         );
         // ...and only a missing one falls back.
         let _ = std::fs::remove_dir_all(root.join("release"));

@@ -14701,7 +14701,7 @@ fn a_counterexample_becomes_a_failing_then_fixed_test() {
     std::fs::write(&file, buggy).expect("write fixture");
     let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts())
         .expect("verify the fixture");
-    let emitted = verify::emit_test_source(&file, &report, "bad")
+    let emitted = verify::emit_test_source(&file, &report, "bad", verify::Profile::Debug)
         .expect("a panic counterexample must become a test");
     assert!(emitted.contains("#[test]"), "must be a `#[test]`:\n{emitted}");
     assert!(
@@ -14926,7 +14926,7 @@ fn a_replay_call_uses_the_real_declaration_not_a_comment() {
     )
     .expect("fixture");
     let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("verify");
-    let emitted = verify::emit_test_source(&file, &report, "bad").expect("a panic counterexample");
+    let emitted = verify::emit_test_source(&file, &report, "bad", verify::Profile::Debug).expect("a panic counterexample");
     assert!(
         emitted.contains("bad(0, 1)"),
         "the real parameter order (a, b) must be used, not the comment's; got:\n{emitted}"

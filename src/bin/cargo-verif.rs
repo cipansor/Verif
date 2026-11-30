@@ -129,9 +129,10 @@ fn main() {
                      dependency's own deps: `cargo build` first, then point at\n\
                      target/debug/deps. A call into a dependency is unmodelled, so a\n\
                      function that makes one is `incomplete`, never proved.\n\
-                     --profile debug|release (default debug) picks which Cargo\n\
-                     profile's dependency artifacts are preferred, so a stale build\n\
-                     of the other profile cannot decide the verdict.\n\
+                     --profile debug|release (default debug) models that Cargo\n\
+                     profile: its dependency artifacts, its build-script cfgs, and\n\
+                     its overflow-checks / debug-assertions, so the verdict is about\n\
+                     the program Cargo builds.\n\
                      Set VERIF_RUSTC to choose the compiler the frontend runs."
                 );
                 return;
@@ -193,7 +194,7 @@ fn main() {
     // U3: a counterexample becomes a test. Handled before the format dispatch,
     // because it *replaces* the report with a source file.
     if let Some(name) = emit_test {
-        match verify::emit_test_source(&file, &report, &name) {
+        match verify::emit_test_source(&file, &report, &name, profile) {
             Ok(text) => {
                 print!("{text}");
                 std::process::exit(0);

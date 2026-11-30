@@ -2210,6 +2210,32 @@ build script's output, which no single-file frontend can read).
   whether arithmetic panics, so `--profile release` verified a program Cargo does not
   build. Both flags are now passed for `Release`; pinned by
   `the_release_profile_turns_debug_assertions_off`.
+- **Fixed (seventh review, reproduced): a release shift was modelled with the wrong
+  rule.** Without the overflow check, Rust masks a shift amount (`x << n` is
+  `x << (n & (w - 1))`, so `1u8 << 8` is `1`); the executor sent a symbolic amount to
+  `shift_var`, which saturates to zero, and refused a constant past the width. So
+  `ensures: ret == x` on `x << n` with `n == 8` was *refuted* in release, where the
+  compiled function returns `x` -- and the mirror claim `ret == 0` was provable. Both
+  paths mask now; masking is a no-op where the check is emitted, so debug keeps its
+  panic. Pinned by `a_release_shift_masks_its_amount_like_rust` (release verifies the
+  identity and refutes the zero-fill, debug refutes the panic).
+- **Fixed (seventh review): the profile's compiler settings were assumed, not read.**
+  `[profile.release] overflow-checks = true` (and `debug-assertions`) were overridden
+  by the defaults, so a crate that keeps its checks in release was verified as a
+  wrapping build and a real panic went unreported. `profile_settings` reads Cargo's
+  effective values -- defaults per profile, the workspace root's table (a member's own
+  is ignored, as Cargo does) -- and both are passed explicitly for both profiles.
+  Pinned by `profile_settings_follow_cargo_defaults_and_overrides` and
+  `a_release_overflow_checks_override_is_honoured`.
+- **Fixed (seventh review): a neighbouring package's build record answered for its
+  namesake prefix.** The directory filter accepted `foo-sys`'s record as `foo`'s, so a
+  newer flag-free `foo-sys` build erased `foo`'s flags. The suffix must be Cargo's
+  hash (hexadecimal only). Pinned by the neighbour case in
+  `build_script_cfgs_reads_the_preferred_profile`.
+- **Fixed (seventh review, docs): the profile's non-artifact effects are documented.**
+  The `Profile` doc, the CLI help and the emitted reproduction now say the profile
+  also decides build-script cfgs, compiler settings, and which command replays a
+  refutation; pinned by `an_emitted_reproduction_names_its_profile`.
 - **Open: Cargo's own artifact report.** The scan above is still a filename heuristic;
   the authoritative selection is the `compiler-artifact` list from
   `cargo build --message-format=json`. Exit criterion: a stale artifact in the same

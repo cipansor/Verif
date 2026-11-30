@@ -1443,3 +1443,94 @@ pub fn wants_two() -> u8 { if cfg!(debug_assertions) { 1 } else { 2 } }
     assert_eq!(code, 1, "and the debug branch must no longer hold:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Cargo's release profile may *enable* overflow checks, and the verifier must read
+/// the crate's effective settings rather than assuming the defaults: otherwise a
+/// panic the shipped build really has is reported as a wrap.
+#[test]
+fn a_release_overflow_checks_override_is_honoured() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let src = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: true, ensures: ret == x + 1, }
+pub fn inc(x: u8) -> u8 { x + 1 }
+"#;
+    let dir = scratch_crate(src);
+    let lib = dir.join("src").join("lib.rs");
+    // The default release profile does not check overflow, so `x + 1` wraps.
+    let (code, out) = run(&["--profile", "release", "--function", "inc"], &lib);
+    assert_eq!(code, 0, "wrapping release build: the identity holds:\n{out}");
+    // With the crate's override the same source panics at x == 255.
+    let mut manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("read manifest");
+    manifest.push_str("\n[profile.release]\noverflow-checks = true\n");
+    std::fs::write(dir.join("Cargo.toml"), manifest).expect("write manifest");
+    let (code, out) = run(&["--profile", "release", "--function", "inc"], &lib);
+    assert_eq!(code, 1, "the crate's overflow-checks override must be honoured:\n{out}");
+    assert!(out.contains("overflow"), "the failure must name the overflow:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Rust masks a shift amount to the operand's width when the shift is compiled
+/// without the overflow check. The engine's `shift_var` zero-fills past the width,
+/// so a release run modelled `1u8 << 8` as `0` where the compiled function returns
+/// `1` -- a refuted true contract, and the mirror claim provable.
+#[test]
+fn a_release_shift_masks_its_amount_like_rust() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let src = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: n == 8, ensures: ret == x, }
+pub fn masked_is_identity(x: u8, n: u32) -> u8 { x << n }
+spec! { requires: n == 8, ensures: ret == 0, }
+pub fn masked_is_zero(x: u8, n: u32) -> u8 { x << n }
+"#;
+    let dir = scratch_crate(src);
+    let lib = dir.join("src").join("lib.rs");
+    // In release the count is masked, so `x << 8` is `x << 0`, i.e. `x`.
+    let (code, out) = run(&["--profile", "release", "--function", "masked_is_identity"], &lib);
+    assert_eq!(code, 0, "a masked count leaves the value unchanged:\n{out}");
+    let (code, out) = run(&["--profile", "release", "--function", "masked_is_zero"], &lib);
+    assert_eq!(code, 1, "the zero-fill model must not be used in release:\n{out}");
+    // In debug the same shift is a checked overflow: a panic, not a value.
+    let (code, out) = run(&["--function", "masked_is_identity"], &lib);
+    assert_eq!(code, 1, "debug keeps the shift-overflow check:\n{out}");
+    assert!(out.contains("shift"), "the failure must name the shift:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An emitted reproduction must say which profile it was found under: a panic that
+/// exists only with overflow checks on passes silently under `cargo test --release`,
+/// so the test has to name the command that reproduces it.
+#[test]
+fn an_emitted_reproduction_names_its_profile() {
+    if !have_rustc() {
+        eprintln!("cargo_verif: no rustc; skipping");
+        return;
+    }
+    let src = r#"
+macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+spec! { requires: x == 255, ensures: ret == x, }
+pub fn boom(x: u8) -> u8 { x + 1 }
+"#;
+    let dir = scratch_crate(src);
+    let lib = dir.join("src").join("lib.rs");
+    let (code, out) = run(&["--function", "boom", "--emit-test", "boom"], &lib);
+    assert_eq!(code, 0, "emitting a reproduction is a success:\n{out}");
+    assert!(out.contains("cargo test"), "the debug reproduction replays under `cargo test`:\n{out}");
+    let (code, out) = run(
+        &["--profile", "release", "--function", "boom", "--emit-test", "boom"],
+        &lib,
+    );
+    assert_eq!(
+        code, 2,
+        "release without checks does not panic, so there is nothing to emit (exit 2, \
+         the tool could not run -- not 1, which would read as a refuted contract):\n{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

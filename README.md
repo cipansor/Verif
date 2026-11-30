@@ -165,6 +165,7 @@ $ cargo verif --file src/foo.rs       # a specific file
 $ cargo verif --function add          # one function by name
 $ cargo verif --format json           # one machine-readable object for CI
 $ cargo verif --emit-test add         # a `#[test]` that reproduces a panic counterexample
+                                      # (the emitted test names the profile to replay it under)
 $ cargo verif --cache .verif-cache    # reuse decided verdicts across runs (unchanged MIR+contracts)
 $ cargo verif --extern dep=target/debug/deps/libdep-1a2b.rlib \
               --search-path target/debug/deps   # a dependency the manifest probe misses
@@ -196,10 +197,21 @@ the profile decides three things, not one: which artifacts are selected, which
 build-script `cfg` record is read (a flag-free record is not a missing one, so a
 release run never inherits a debug build script's flags), and whether Cargo's release
 settings are applied to the compiler — `-C debug-assertions=off -C overflow-checks=off`,
-because both change what the code *means*. A probe that cannot load the preferred
-profile's set is repaired *per dependency*: the working mappings are kept, only the
-unloadable one is substituted from the other profile, and the repaired set is probed
-as a whole. That is still a filename scan, not Cargo's own answer: asking
+because both change what the code *means*. Those two are read from the manifest's
+effective profile — Cargo keeps profiles in the *workspace root*, so a member's own
+`[profile.*]` table is ignored and so is a `[profile.release] overflow-checks = true`
+override, which a run must honour because it decides whether `a + b` panics at all.
+A probe that cannot load the preferred profile's set is repaired *per dependency*: the
+working mappings are kept, only the unloadable one is substituted from the other
+profile, and the repaired set is probed as a whole.
+
+One semantic consequence of compiling without overflow checks is modelled explicitly:
+Rust **masks** a shift amount to the operand's width (`x << n` is `x << (n & (w - 1))`,
+so `1u8 << 8` is `1`), where the engine's barrel shifter saturates to zero past the
+width. The MIR frontend masks the amount in both modes — where the check *is* emitted,
+`assert(n < w)` holds on every path that reaches the shift and masking is a no-op — so
+a release run and a debug run agree with the compiled function instead of with each
+other. That is still a filename scan, not Cargo's own answer: asking
 `cargo build --message-format=json` for the selected artifact is the authoritative form
 and is tracked in `ROADMAP.md`.
 
