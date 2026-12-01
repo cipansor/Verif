@@ -79,9 +79,39 @@ impl std::fmt::Display for Edition {
     }
 }
 
+impl Default for MirOptions {
+    /// Every field is empty, **including the exploration budget**: a wall-clock
+    /// bound makes a *verdict* depend on the machine, so the library is
+    /// deterministic by default and the whole-crate tools (`cargo verif`,
+    /// `mir_coverage`) opt in with [`tool_time_budget`]. A caller who
+    /// wants the guard asks for it; a caller who wants a reproducible number gets
+    /// one without asking.
+    fn default() -> Self {
+        Self {
+            time_budget: None,
+            edition: None,
+            externs: Vec::new(),
+            search_paths: Vec::new(),
+            probed_with: None,
+            rustc_args: Vec::new(),
+            rustc_env: Vec::new(),
+            cache: None,
+        }
+    }
+}
+
 /// Options that shape a frontend run.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MirOptions {
+    /// How long one function may be explored before the run reports
+    /// `Incomplete` rather than waiting it out.
+    ///
+    /// `None` (the default) means no budget: a *wall-clock* bound makes a verdict
+    /// depend on the machine, so the library does not impose one. The whole-crate
+    /// tools enable it with [`tool_time_budget`], which reads
+    /// `VERIF_TIME_BUDGET_MS` (`0` = none) and falls back to
+    /// [`DEFAULT_TIME_BUDGET`]. It only ever *loses* a proof.
+    pub time_budget: Option<std::time::Duration>,
     /// The Rust edition to compile under.
     ///
     /// `None` resolves it: from the nearest `Cargo.toml`'s `package.edition`
@@ -2016,6 +2046,27 @@ impl std::fmt::Display for FnOutcome {
 
 /// Verify one function from a parsed program plus its source contracts.
 pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome {
+    // No wall-clock budget: a verdict must not depend on how fast the machine is.
+    // The whole-crate tools pass one through `MirOptions::time_budget`.
+    verify_function_budgeted(prog, f, specs, None)
+}
+
+/// [`verify_function`] with an explicit exploration budget (`None` = none).
+///
+/// The budget only ever turns a would-be verdict into `Incomplete`; it cannot
+/// produce one. See [`DEFAULT_TIME_BUDGET`].
+pub fn verify_function_budgeted(
+    prog: &MirProgram,
+    f: &MirFn,
+    specs: &Specs,
+    time_budget: Option<std::time::Duration>,
+) -> FnOutcome {
+    // One clock for the whole function, started *before* the contract's solver
+    // calls (the symbolic index bounds below, then the executor's vacuity query):
+    // a budget that began at the first explored path left those queries
+    // unbudgeted, so a "10 s" function could run for 10 s plus their cost.
+    let budget = time_budget.map(exec::TimeBudget::new);
+
     // A 128-bit type is wider than the engine, whose every width-taking
     // constructor asserts `1..=64`. Refusing here, before any of them runs, is
     // what keeps the refusal whole: the argument seeding, the loop havoc and the
@@ -2195,6 +2246,15 @@ pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome
     // falling through the chain to a wrong value. The second is a fact about the
     // length, not the index, which is why bounding the index alone is not enough.
     for (idx, bound) in fields.index_guards() {
+        // Each iteration is a `prove`, so the clock is consulted here as well:
+        // an expired budget stops the contract checks and lets the executor
+        // report the timeout, which is one message and one code path. The
+        // function cannot then be explored with an unchecked chain, because the
+        // expired clock refuses the first path too -- so this loses a proof and
+        // never invents one.
+        if budget.is_some_and(|b| b.expired()) {
+            break;
+        }
         // Two facts, checked separately so the refusal names the one that is
         // missing. A combined message would leave a user who wrote one of the two
         // bounds unable to tell which one the checker wanted.
@@ -2569,6 +2629,7 @@ pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome
             pins,
         },
         rec,
+        budget,
     );
 
     // A definite failure outranks incompleteness: a counterexample is a result.
@@ -2754,7 +2815,8 @@ pub fn verify_file_with_opts(
         let outcome = match cached.get(&f.name) {
             Some(c) => c.to_outcome(),
             None => {
-                let fresh_outcome = smt::with_fresh(|| verify_function(&prog, f, &specs));
+                let fresh_outcome =
+                    smt::with_fresh(|| verify_function_budgeted(&prog, f, &specs, opts.time_budget));
                 // Only a *cacheable* verdict this run computed is worth writing back:
                 // a hit is already in the file, and a `Skipped`/`Incomplete` is never
                 // stored, so counting it would create an empty entry on a cold run
@@ -3145,6 +3207,33 @@ pub fn verify_mir_text(
     specs: &Specs,
     only: &[String],
 ) -> Result<FileReport, String> {
+    // No wall-clock budget: a verdict must not depend on the machine. The
+    // whole-crate tools call [`verify_mir_text_budgeted`] with one.
+    verify_mir_text_budgeted(mir, specs, only, None)
+}
+
+/// The per-function exploration budget the whole-crate tools use, read from
+/// `VERIF_TIME_BUDGET_MS` (`0` = none) with [`DEFAULT_TIME_BUDGET`] as the
+/// fallback. Re-exported here because `exec` is a private module and the tools
+/// (`mir_coverage`, `cargo verif`) live outside it.
+pub fn tool_time_budget() -> Option<std::time::Duration> {
+    exec::time_budget_from_env()
+}
+
+/// The default the whole-crate tools fall back to when `VERIF_TIME_BUDGET_MS` is
+/// unset; see [`tool_time_budget`].
+pub use exec::DEFAULT_TIME_BUDGET;
+
+/// [`verify_mir_text`] with an explicit exploration budget (`None` = none).
+///
+/// `mir_coverage` uses this with [`tool_time_budget`] so a whole-crate
+/// run terminates; the library default stays deterministic.
+pub fn verify_mir_text_budgeted(
+    mir: &str,
+    specs: &Specs,
+    only: &[String],
+    time_budget: Option<std::time::Duration>,
+) -> Result<FileReport, String> {
     let mut prog =
         parse::parse_program_scoped(mir, &enum_layouts(specs), &specs.crate_consts, &specs.const_generics, &specs.impl_owners, &specs.impl_traits, &specs.impl_trait_args, &specs.declared_traits);
     // `impl_owners`/`impl_traits` are keyed by the *snapshot* line (the crate's
@@ -3170,7 +3259,8 @@ pub fn verify_mir_text(
             continue;
         }
         seen.push(ptr);
-        let outcome = smt::with_fresh(|| verify_function(&prog, f, specs));
+        let outcome =
+            smt::with_fresh(|| verify_function_budgeted(&prog, f, specs, time_budget));
         report.outcomes.push((key, outcome));
     }
     Ok(report)

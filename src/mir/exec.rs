@@ -68,6 +68,82 @@ pub const DEFAULT_INLINE_DEPTH: u32 = 4;
 /// no invariant to prove them with.
 pub const DEFAULT_PATH_BUDGET: usize = 64;
 
+/// How long one function may be *explored* before the run gives up and reports
+/// `Incomplete`.
+///
+/// The path budget bounds the number of paths, but not the *cost* of a path: a
+/// path that builds a wide term is bounded by the engine's own budgets (each of
+/// which returns `Unknown` rather than hanging), so the total is bounded only by
+/// paths x per-path cost. Measured on published crates, that product is not
+/// small enough: `semver 1.0.23` took 245 s for 93 functions and `ryu 1.0.18`
+/// had not finished after 500 s, and a run that never returns reports *nothing*
+/// -- the worst outcome a verifier has, worse than any verdict.
+///
+/// The budget only ever *loses* proofs: tripping it pushes an `unknown_paths`
+/// entry, which the report renders as `Incomplete`. It cannot turn a refutation
+/// into a proof or the reverse. `VERIF_TIME_BUDGET_MS` overrides it, and `0`
+/// means "no budget".
+/// Ten seconds, not thirty: measured on `ryu 1.0.18`, 42 functions finish in
+/// 3m36s at 30 s each and produce the *same* three verdicts at 10 s each -- the
+/// extra twenty seconds bought no proof, only latency. `semver 1.0.23` likewise
+/// decides the same five of 93 at either bound, in 31 s instead of 245 s.
+pub const DEFAULT_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One clock per function, owned by the caller that holds the budget.
+///
+/// The deadline is created *before* the contract's solver calls, not at the first
+/// explored path, so every query the function makes -- a symbolic index bound, the
+/// precondition's satisfiability check, each path -- draws on the same allowance.
+/// Creating it later (inside the worklist loop) let those earlier queries run
+/// unbudgeted and stretch a "10 s" function to 10 s plus however long they took.
+#[derive(Clone, Copy, Debug)]
+pub struct TimeBudget {
+    /// What the caller asked for, so the message can name it.
+    total: std::time::Duration,
+    deadline: std::time::Instant,
+}
+
+impl TimeBudget {
+    pub fn new(total: std::time::Duration) -> Self {
+        Self { total, deadline: std::time::Instant::now() + total }
+    }
+
+    pub fn expired(&self) -> bool {
+        std::time::Instant::now() >= self.deadline
+    }
+
+    /// The refusal a function reports when the clock stopped it.
+    ///
+    /// The hint leads, because a report column truncates the detail (72 chars in
+    /// `mir_coverage`) and a truncated message that has lost `VERIF_TIME_BUDGET_MS`
+    /// names a problem with no fix.
+    pub fn reason(&self, paths: usize) -> String {
+        format!(
+            "time budget exhausted (VERIF_TIME_BUDGET_MS=0 disables it); stopped after \
+             {paths} paths, {} ms allowed",
+            self.total.as_millis()
+        )
+    }
+}
+
+/// The per-function exploration budget from the environment, if one applies.
+///
+/// `VERIF_TIME_BUDGET_MS` is read here rather than at the call site so the CLI,
+/// the examples and the tests all honour one rule: unset means
+/// [`DEFAULT_TIME_BUDGET`], `0` means no budget, and any other value is
+/// milliseconds.
+pub fn time_budget_from_env() -> Option<std::time::Duration> {
+    match std::env::var("VERIF_TIME_BUDGET_MS") {
+        Ok(v) => match v.trim().parse::<u64>() {
+            Ok(0) => None,
+            Ok(ms) => Some(std::time::Duration::from_millis(ms)),
+            // A malformed value must not silently disable the guard.
+            Err(_) => Some(DEFAULT_TIME_BUDGET),
+        },
+        Err(_) => Some(DEFAULT_TIME_BUDGET),
+    }
+}
+
 /// The largest path budget a declared `unwind:` may buy.
 ///
 /// The budget grows with the declared bound (see [`path_budget`]) because a
@@ -3103,6 +3179,7 @@ pub fn verify_fn<F>(
     callees: &CalleeEnv<'_>,
     seeds: &Seeds,
     rec: Option<Recursion>,
+    clock: Option<TimeBudget>,
 ) -> MirReport
 where
     F: Fn(Option<Var>, &[(u32, Var)], &[(u64, Var)], &[(u32, Var)], &[u32]) -> Result<Pred, String>,
@@ -3337,6 +3414,15 @@ where
     // field) is unsatisfiable only once the domain is part of the predicate.
     // Checking earlier reported such a contract as proved -- the vacuity this
     // check exists to catch, one conjunct away from being visible.
+    // The clock is checked before the *first* query, not only between paths: the
+    // vacuity check below is a solver call, and a budget that starts after it does
+    // not bound the function it names.
+    if let Some(c) = clock {
+        if c.expired() {
+            report.unknown_paths.push(c.reason(0));
+            return report;
+        }
+    }
     if let Some(p) = pre {
         if smt::find_model(p) == Verdict::Unsat {
             report.obligations.push(Obligation {
@@ -3430,7 +3516,17 @@ where
     // The path budget grows with a *declared* bound: a caller who asks for more
     // iterations is asking for more paths. See [`path_budget`].
     let budget = path_budget(loops.unwind);
+    // The *time* budget, checked before each path: each `run_state` is itself
+    // bounded by the engine's step budgets, so the total is the allowance plus one
+    // unit of solver work. The clock itself was started by the caller, before the
+    // contract's queries. See [`DEFAULT_TIME_BUDGET`].
     while let Some(st) = work.pop() {
+        if let Some(c) = clock {
+            if c.expired() {
+                report.unknown_paths.push(c.reason(explored));
+                break;
+            }
+        }
         // Bound the *number of paths*, not just each loop. A branch inside an
         // unwound loop multiplies paths without any single loop exceeding
         // `DEFAULT_UNWIND`, so this is the guard that makes the search
@@ -11897,6 +11993,7 @@ fn overflow_pred(op: BinOp, a: Val, b: Val, w: u8) -> Option<Pred> {
 }
 #[cfg(test)]
 mod tests {
+
     //! The oracle for the per-kind discharge polarity, and for the report
     //! aggregation built on it.
     //!
@@ -11936,7 +12033,26 @@ mod tests {
     /// A one-element `Vec` (whose length folds to the literal `1`) must be length 1 --
     /// the old code looked a pin up by `smt::index(1) == 1`, so it borrowed arg-1's pin
     /// of 0 and modeled the vec as empty (a false proof).
+        /// A budget refusal must never *replace* a failure the run already found.
+    ///
+    /// `verify_mir_text` asks `first_failure` before it looks at `unknown_paths`,
+    /// which is what makes a timeout lose a proof rather than a refutation. The
+    /// ordering is the whole property, so it is pinned here instead of only being
+    /// asserted end to end (a timing-dependent test could not reach it reliably).
     #[test]
+    fn a_definite_failure_outranks_a_budget_refusal() {
+        let mut report = MirReport { function: "f".into(), ..Default::default() };
+        // An `Unsat` postcondition is a failure with no witness, so this needs no
+        // arena and no solver: the polarity alone is enough for `first_failure`.
+        report.obligations.push(Obligation {
+            kind: ObligationKind::Postcondition,
+            verdict: Verdict::Unsat,
+        });
+        report.unknown_paths.push(TimeBudget::new(std::time::Duration::ZERO).reason(3));
+        let failure = report.first_failure().expect("the failure must survive the timeout");
+        assert_eq!(failure.kind, ObligationKind::Postcondition);
+    }
+#[test]
     fn iterator_const_len_reads_a_folded_length_not_a_pin() {
         let ix = Indexed {
             len: smt::word(1, USIZE_WIDTH),

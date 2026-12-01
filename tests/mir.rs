@@ -7541,6 +7541,108 @@ fn probe_opts() -> verify::MirOptions {
     verify::MirOptions { edition: Some(verify::Edition::Rust2024), ..Default::default() }
 }
 
+/// A slow function must produce a *verdict*, not silence: the exploration budget
+/// turns a run that would outlast any caller into `Incomplete`, and the same
+/// function with no budget still verifies. Both directions matter -- a budget
+/// that reported `Incomplete` for everything would pass the first half alone.
+///
+/// The fixture is a loop with a division in it, which is the shape that made
+/// `ryu 1.0.18` run past 500 s: the *path* budget does not bound it, because
+/// each path's diagram is larger than the last.
+#[test]
+fn a_slow_function_reports_the_time_budget_instead_of_running_on() {
+    // A *zero* budget, not a small one: the property is "the clock is consulted
+    // before the work", and a 1 ms budget would only prove it on a machine slow
+    // enough to miss the deadline -- an optimised build can finish this fixture
+    // inside a millisecond, which is exactly how the first version of this test
+    // failed. `Duration::ZERO` is expired at the first check by construction.
+    let src = r#"
+/// requires: n <= 20
+/// unwind: 20
+/// ensures: ret <= 20
+pub fn counted(n: u8) -> u8 {
+    let mut i = 0u8;
+    let mut c = 0u8;
+    while i < n {
+        let d = (i as u32) / 7;
+        if d == 0 { c += 1; }
+        i += 1;
+    }
+    c
+}
+"#;
+    let zero = verify::MirOptions {
+        edition: Some(verify::Edition::Rust2024),
+        time_budget: Some(std::time::Duration::ZERO),
+        ..Default::default()
+    };
+    let Some(o) = verify_src_with("counted", src, &zero) else { return };
+    match &o {
+        FnOutcome::Incomplete { reasons, .. } => {
+            assert!(
+                reasons.iter().any(|r| r.contains("time budget")
+                    && r.contains("VERIF_TIME_BUDGET_MS")),
+                "the refusal must name the budget and how to raise it: {reasons:?}"
+            );
+            // Zero paths: the clock is checked *before* the first query, so an
+            // expired budget stops the function before any exploration. A clock
+            // started at the first path would report at least one.
+            assert!(
+                reasons.iter().any(|r| r.contains("stopped after 0 paths")),
+                "an expired budget must stop before the first path: {reasons:?}"
+            );
+        }
+        other => panic!("an expired budget must refuse, not decide: {other:?}"),
+    }
+    let unlimited = verify::MirOptions {
+        edition: Some(verify::Edition::Rust2024),
+        time_budget: None,
+        ..Default::default()
+    };
+    let Some(o) = verify_src_with("counted", src, &unlimited) else { return };
+    assert!(
+        matches!(o, FnOutcome::Verified { .. }),
+        "with no budget the same function must verify, got {o:?}"
+    );
+}
+
+/// The clock starts before the *contract's* solver calls, not at the first path.
+///
+/// The distinguishing case is a contract the frontend would otherwise refuse: an
+/// unbounded symbolic index makes `verify_function_budgeted` run a `prove` for the
+/// bound, so a budget that began later would report that refusal (`Skipped`)
+/// instead of the timeout. Reporting the timeout is the evidence the clock was
+/// already running when the contract was checked.
+#[test]
+fn an_expired_budget_stops_the_contract_checks_too() {
+    // The *contract* names the index, which is what registers the guard the
+    // frontend proves: a body-only read registers nothing, so a fixture without
+    // it would pass even with the guard removed (measured -- the first version of
+    // this test did exactly that).
+    let src = r#"
+/// ensures: ret == a[i]
+pub fn first(a: [u8; 4], i: usize) -> u8 {
+    a[i]
+}
+"#;
+    let zero = verify::MirOptions {
+        edition: Some(verify::Edition::Rust2024),
+        time_budget: Some(std::time::Duration::ZERO),
+        ..Default::default()
+    };
+    let Some(o) = verify_src_with("first", src, &zero) else { return };
+    match &o {
+        FnOutcome::Incomplete { reasons, .. } => assert!(
+            reasons.iter().any(|r| r.contains("time budget")),
+            "the timeout must be the reported reason: {reasons:?}"
+        ),
+        FnOutcome::Skipped { reason } => panic!(
+            "the index bound was proved before the clock was consulted: {reason}"
+        ),
+        other => panic!("an expired budget must refuse, not decide: {other:?}"),
+    }
+}
+
 /// [`probe_opts`] with a `--cfg` set, so a `#[cfg]`-gated item is read the way the
 /// compiler read it.
 fn probe_opts_with_cfgs(cfgs: &[&str]) -> verify::MirOptions {

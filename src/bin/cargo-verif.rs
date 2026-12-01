@@ -174,6 +174,10 @@ fn main() {
     // afterwards would arrive too late to recover the dependency.
     let mut opts = verify::crate_options_for(&file, &search_paths, profile);
     opts.cache = cache_dir;
+    // A whole-crate run must terminate: the CLI is where a hang hurts, so it opts
+    // in to the guard (`VERIF_TIME_BUDGET_MS`, `0` = none). The library default is
+    // no budget, so a *verdict* never depends on how fast the machine is.
+    opts.time_budget = verify::tool_time_budget();
     // A manual `--extern` for an alias the manifest probe already found must
     // *replace* it, not join it: rustc refuses two candidates for one alias
     // (`E0464`), so the run would fail to start -- measured with a crate whose

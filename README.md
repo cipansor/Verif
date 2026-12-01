@@ -471,6 +471,44 @@ coverage does deliberately. The three functions still `incomplete` in `everyday.
 wall, an unbounded-length sum, and a nonlinear inductive invariant -- and are tracked in
 [`ROADMAP.md`](ROADMAP.md) as C7, C11 and C12.
 
+## A whole-crate run finishes: the per-function time budget
+
+A verifier that never returns reports *nothing*, which is worse than any verdict, and
+the *path* budget (`DEFAULT_PATH_BUDGET`) does not bound a run: each path's diagram is
+larger than the last, so 64 paths can still cost minutes. `exec::DEFAULT_TIME_BUDGET`
+(10 s per function) is checked once per explored path; tripping it is reported as
+`Incomplete`, naming the budget, the paths explored and `VERIF_TIME_BUDGET_MS` -- the
+variable that raises it, with `0` meaning no budget at all.
+
+The guard lives in the *tools*, not the library: `cargo verif` and `mir_coverage` opt in
+with `verify::tool_time_budget()`, while `MirOptions::default()` leaves it off, because a
+wall-clock bound would make a *verdict* depend on how fast the machine is. That
+distinction is not cosmetic -- CI caught it. With the budget on by default, the coverage
+floor and the MIR demo both changed their counts on a slower runner (`actuator.rs` 18 ->
+17), which is exactly the nondeterminism the repository refuses elsewhere. The scoreboard
+therefore runs `mir_coverage` with `VERIF_TIME_BUDGET_MS=0`: the number it prints is a
+measurement, and a measurement has to reproduce. The guard only ever *loses* a proof.
+
+Measured on published crates from crates.io with `mir_coverage` (this repository's
+container, cargo 1.100.1), with `/// ensures: true` on every function so the number
+measures *modelling*, not contract-writing:
+
+| crate | functions | before the budget | after (10 s) |
+|---|---|---|---|
+| `semver 1.0.23` | 93 | 5 verified, 245 s | **5 verified, 16 s** |
+| `ryu 1.0.18` | 42 | never finished (>500 s) | **3 verified, 2m02s** |
+| `itoa 1.0.11` | 11 | 0 verified, 0.04 s | unchanged |
+
+Thirty seconds produced the *identical* verdicts on both crates, so the extra twenty
+seconds bought latency and no proof -- which is why the default is ten.
+
+The clock is created once per function, *before* the contract's own queries (the symbolic
+index bounds, then the executor's precondition check), and consulted before each of them
+as well as before each explored path. Starting it at the first path would have left those
+queries unbudgeted, so a "10 s" function could run for 10 s plus their cost. What the
+budget still cannot do is interrupt a single solver call: one `run_state` is bounded by the
+engine's own step budgets, so the worst case is the allowance plus one unit of solver work.
+
 ## Documentation
 
 - The crate's own docs are on [docs.rs/verif](https://docs.rs/verif). They are

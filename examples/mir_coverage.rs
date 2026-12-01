@@ -97,7 +97,12 @@ fn main() {
         // -- the attribution path for a slow shape.
         Some(want) => {
             let started = Instant::now();
-            match verify::verify_mir_text(&mir, &specs, std::slice::from_ref(want)) {
+            match verify::verify_mir_text_budgeted(
+                    &mir,
+                    &specs,
+                    std::slice::from_ref(want),
+                    verify::tool_time_budget(),
+                ) {
                 Ok(report) => {
                     let elapsed = started.elapsed();
                     total = report.outcomes.len() + report.missing.len();
@@ -106,7 +111,7 @@ fn main() {
                         if label == "verified" {
                             decided += 1;
                         }
-                        let short: String = detail.chars().take(72).collect();
+                        let short = clip(&detail);
                         println!("{fname:<22} {label:<12} {:>8.2}s  {short}", elapsed.as_secs_f64());
                     }
                     for m in &report.missing {
@@ -121,7 +126,12 @@ fn main() {
         // so an inherited-only corpus cannot print `decided N of 0`.
         None => {
             let started = Instant::now();
-            match verify::verify_mir_text(&mir, &specs, &[]) {
+            match verify::verify_mir_text_budgeted(
+                    &mir,
+                    &specs,
+                    &[],
+                    verify::tool_time_budget(),
+                ) {
                 Ok(report) => {
                     // Read the clock before printing so `elapsed` is engine-only, not the
                     // cost of formatting every row.
@@ -136,7 +146,7 @@ fn main() {
                         }
                         // Truncate on a char boundary, not a byte offset: a counterexample
                         // can contain a multi-byte character and slicing blind would panic.
-                        let short: String = detail.chars().take(72).collect();
+                        let short = clip(&detail);
                         println!("{fname:<22} {label:<12}  {short}");
                     }
                     // An unmatched contract is in the denominator; name it so the reader
@@ -156,6 +166,17 @@ fn main() {
 }
 
 /// The label and detail for one outcome, so the `match` lives in one place.
+/// The detail column, cut to 72 characters *and marked*: a silent cut reads as a
+/// complete sentence that happens to end oddly.
+fn clip(detail: &str) -> String {
+    if detail.chars().count() <= 72 {
+        return detail.to_string();
+    }
+    let mut s: String = detail.chars().take(72).collect();
+    s.push('…');
+    s
+}
+
 fn describe(outcome: &FnOutcome) -> (&'static str, String) {
     match outcome {
         FnOutcome::Verified { obligations, panics_ruled_out } => (
@@ -163,7 +184,16 @@ fn describe(outcome: &FnOutcome) -> (&'static str, String) {
             format!("{obligations} obligation(s), {panics_ruled_out} panic(s) ruled out"),
         ),
         FnOutcome::Failed { kind, detail } => ("FAILED", format!("{kind} — {detail}")),
-        FnOutcome::Incomplete { reasons, .. } => ("incomplete", reasons.join("; ")),
+        FnOutcome::Incomplete { reasons, .. } => {
+            // A timeout is the one reason a reader has to act on, and the detail
+            // column is cut at 72 characters, so it goes first: reasons arrive in
+            // exploration order and "unmodelled ..." lines would otherwise crowd
+            // the budget out of the message that names how to raise it.
+            let mut ordered: Vec<&str> = Vec::with_capacity(reasons.len());
+            ordered.extend(reasons.iter().filter(|r| r.contains("time budget")).map(|r| r.as_str()));
+            ordered.extend(reasons.iter().filter(|r| !r.contains("time budget")).map(|r| r.as_str()));
+            ("incomplete", ordered.join("; "))
+        }
         FnOutcome::Skipped { reason } => ("skipped", reason.clone()),
     }
 }
