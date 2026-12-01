@@ -2061,6 +2061,12 @@ pub fn verify_function_budgeted(
     specs: &Specs,
     time_budget: Option<std::time::Duration>,
 ) -> FnOutcome {
+    // One clock for the whole function, started *before* the contract's solver
+    // calls (the symbolic index bounds below, then the executor's vacuity query):
+    // a budget that began at the first explored path left those queries
+    // unbudgeted, so a "10 s" function could run for 10 s plus their cost.
+    let budget = time_budget.map(exec::TimeBudget::new);
+
     // A 128-bit type is wider than the engine, whose every width-taking
     // constructor asserts `1..=64`. Refusing here, before any of them runs, is
     // what keeps the refusal whole: the argument seeding, the loop havoc and the
@@ -2240,6 +2246,15 @@ pub fn verify_function_budgeted(
     // falling through the chain to a wrong value. The second is a fact about the
     // length, not the index, which is why bounding the index alone is not enough.
     for (idx, bound) in fields.index_guards() {
+        // Each iteration is a `prove`, so the clock is consulted here as well:
+        // an expired budget stops the contract checks and lets the executor
+        // report the timeout, which is one message and one code path. The
+        // function cannot then be explored with an unchecked chain, because the
+        // expired clock refuses the first path too -- so this loses a proof and
+        // never invents one.
+        if budget.is_some_and(|b| b.expired()) {
+            break;
+        }
         // Two facts, checked separately so the refusal names the one that is
         // missing. A combined message would leave a user who wrote one of the two
         // bounds unable to tell which one the checker wanted.
@@ -2614,7 +2629,7 @@ pub fn verify_function_budgeted(
             pins,
         },
         rec,
-        time_budget,
+        budget,
     );
 
     // A definite failure outranks incompleteness: a counterexample is a result.

@@ -89,6 +89,43 @@ pub const DEFAULT_PATH_BUDGET: usize = 64;
 /// decides the same five of 93 at either bound, in 31 s instead of 245 s.
 pub const DEFAULT_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// One clock per function, owned by the caller that holds the budget.
+///
+/// The deadline is created *before* the contract's solver calls, not at the first
+/// explored path, so every query the function makes -- a symbolic index bound, the
+/// precondition's satisfiability check, each path -- draws on the same allowance.
+/// Creating it later (inside the worklist loop) let those earlier queries run
+/// unbudgeted and stretch a "10 s" function to 10 s plus however long they took.
+#[derive(Clone, Copy, Debug)]
+pub struct TimeBudget {
+    /// What the caller asked for, so the message can name it.
+    total: std::time::Duration,
+    deadline: std::time::Instant,
+}
+
+impl TimeBudget {
+    pub fn new(total: std::time::Duration) -> Self {
+        Self { total, deadline: std::time::Instant::now() + total }
+    }
+
+    pub fn expired(&self) -> bool {
+        std::time::Instant::now() >= self.deadline
+    }
+
+    /// The refusal a function reports when the clock stopped it.
+    ///
+    /// The hint leads, because a report column truncates the detail (72 chars in
+    /// `mir_coverage`) and a truncated message that has lost `VERIF_TIME_BUDGET_MS`
+    /// names a problem with no fix.
+    pub fn reason(&self, paths: usize) -> String {
+        format!(
+            "time budget exhausted (VERIF_TIME_BUDGET_MS=0 disables it); stopped after \
+             {paths} paths, {} ms allowed",
+            self.total.as_millis()
+        )
+    }
+}
+
 /// The per-function exploration budget from the environment, if one applies.
 ///
 /// `VERIF_TIME_BUDGET_MS` is read here rather than at the call site so the CLI,
@@ -3142,7 +3179,7 @@ pub fn verify_fn<F>(
     callees: &CalleeEnv<'_>,
     seeds: &Seeds,
     rec: Option<Recursion>,
-    time_budget: Option<std::time::Duration>,
+    clock: Option<TimeBudget>,
 ) -> MirReport
 where
     F: Fn(Option<Var>, &[(u32, Var)], &[(u64, Var)], &[(u32, Var)], &[u32]) -> Result<Pred, String>,
@@ -3377,6 +3414,15 @@ where
     // field) is unsatisfiable only once the domain is part of the predicate.
     // Checking earlier reported such a contract as proved -- the vacuity this
     // check exists to catch, one conjunct away from being visible.
+    // The clock is checked before the *first* query, not only between paths: the
+    // vacuity check below is a solver call, and a budget that starts after it does
+    // not bound the function it names.
+    if let Some(c) = clock {
+        if c.expired() {
+            report.unknown_paths.push(c.reason(0));
+            return report;
+        }
+    }
     if let Some(p) = pre {
         if smt::find_model(p) == Verdict::Unsat {
             report.obligations.push(Obligation {
@@ -3470,18 +3516,14 @@ where
     // The path budget grows with a *declared* bound: a caller who asks for more
     // iterations is asking for more paths. See [`path_budget`].
     let budget = path_budget(loops.unwind);
-    // The *time* budget, checked per path: each `run_state` is itself bounded by
-    // the engine's step budgets, so the total is bounded by the budget plus one
-    // path. See [`DEFAULT_TIME_BUDGET`].
-    let deadline = time_budget.map(|b| std::time::Instant::now() + b);
+    // The *time* budget, checked before each path: each `run_state` is itself
+    // bounded by the engine's step budgets, so the total is the allowance plus one
+    // unit of solver work. The clock itself was started by the caller, before the
+    // contract's queries. See [`DEFAULT_TIME_BUDGET`].
     while let Some(st) = work.pop() {
-        if let Some(d) = deadline {
-            if std::time::Instant::now() >= d {
-                let ms = time_budget.map(|b| b.as_millis()).unwrap_or(0);
-                report.unknown_paths.push(format!(
-                    "time budget of {ms} ms exhausted after {explored} paths; \
-                     the remainder was not explored (raise VERIF_TIME_BUDGET_MS, or 0 for none)"
-                ));
+        if let Some(c) = clock {
+            if c.expired() {
+                report.unknown_paths.push(c.reason(explored));
                 break;
             }
         }
@@ -11951,6 +11993,7 @@ fn overflow_pred(op: BinOp, a: Val, b: Val, w: u8) -> Option<Pred> {
 }
 #[cfg(test)]
 mod tests {
+
     //! The oracle for the per-kind discharge polarity, and for the report
     //! aggregation built on it.
     //!
@@ -11990,7 +12033,26 @@ mod tests {
     /// A one-element `Vec` (whose length folds to the literal `1`) must be length 1 --
     /// the old code looked a pin up by `smt::index(1) == 1`, so it borrowed arg-1's pin
     /// of 0 and modeled the vec as empty (a false proof).
+        /// A budget refusal must never *replace* a failure the run already found.
+    ///
+    /// `verify_mir_text` asks `first_failure` before it looks at `unknown_paths`,
+    /// which is what makes a timeout lose a proof rather than a refutation. The
+    /// ordering is the whole property, so it is pinned here instead of only being
+    /// asserted end to end (a timing-dependent test could not reach it reliably).
     #[test]
+    fn a_definite_failure_outranks_a_budget_refusal() {
+        let mut report = MirReport { function: "f".into(), ..Default::default() };
+        // An `Unsat` postcondition is a failure with no witness, so this needs no
+        // arena and no solver: the polarity alone is enough for `first_failure`.
+        report.obligations.push(Obligation {
+            kind: ObligationKind::Postcondition,
+            verdict: Verdict::Unsat,
+        });
+        report.unknown_paths.push(TimeBudget::new(std::time::Duration::ZERO).reason(3));
+        let failure = report.first_failure().expect("the failure must survive the timeout");
+        assert_eq!(failure.kind, ObligationKind::Postcondition);
+    }
+#[test]
     fn iterator_const_len_reads_a_folded_length_not_a_pin() {
         let ix = Indexed {
             len: smt::word(1, USIZE_WIDTH),

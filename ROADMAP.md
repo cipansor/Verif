@@ -974,9 +974,10 @@ is a different one.
 | `serde_json` 1.0.128 | not measurable standalone | -- | -- | -- | -- | -- |
 
 `itoa` and `semver` are `no_std`-friendly and have no dependency of their own, so a
-loose-file run is a fair measure. `ryu` has no per-function time budget, so a
-whole-crate run still does not finish (see D2 below); `serde_json` needs its
-dependency rlibs, and `cargo verif` (C8) is the route.
+loose-file run is a fair measure. All three now finish, because `mir_coverage` runs under
+the per-function time budget (D2): `ryu` was unmeasurable before it (>500 s, no verdict)
+and reports 3 of 42 in 2m02s, and `semver` went from 245 s to 16 s with the same five
+verdicts. `serde_json` needs its dependency rlibs, and `cargo verif` (C8) is the route.
 
 What moved in this round, and what the numbers say about the *next* move:
 

@@ -500,9 +500,14 @@ measures *modelling*, not contract-writing:
 | `itoa 1.0.11` | 11 | 0 verified, 0.04 s | unchanged |
 
 Thirty seconds produced the *identical* verdicts on both crates, so the extra twenty
-seconds bought latency and no proof -- which is why the default is ten. What the budget
-cannot do is interrupt a single expensive path: one `run_state` is bounded by the
-engine's own step budgets, so the worst case is the budget plus one path.
+seconds bought latency and no proof -- which is why the default is ten.
+
+The clock is created once per function, *before* the contract's own queries (the symbolic
+index bounds, then the executor's precondition check), and consulted before each of them
+as well as before each explored path. Starting it at the first path would have left those
+queries unbudgeted, so a "10 s" function could run for 10 s plus their cost. What the
+budget still cannot do is interrupt a single solver call: one `run_state` is bounded by the
+engine's own step budgets, so the worst case is the allowance plus one unit of solver work.
 
 ## Documentation
 
