@@ -38,7 +38,7 @@ impl State {
     /// them up never rules anything out.
     pub(crate) fn absorb(&mut self, cx: &Symbols<'_>) {
         for fact in cx.take_facts() {
-            if self.known.insert(fact.0.0) {
+            if self.known.insert(fact.0.id()) {
                 self.assume(fact);
             }
         }

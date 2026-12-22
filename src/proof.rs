@@ -1,65 +1,33 @@
-//! Machine-checked proofs, and proof composition.
+//! Proofs as values.
 //!
-//! There are two layers here, and it is worth being precise about what each one
-//! guarantees.
-//!
-//! # 1. The type-level kernel ([`Truth`], [`And`], [`Imp`], [`Equals`], ...)
-//!
-//! Propositions are *types*; a proof is a *value* of the proposition's `Proof`
-//! type. The only way to obtain a proof is through a kernel rule, and there is
-//! deliberately no rule that builds evidence for [`Falsity`]. So "proving" a
-//! proposition means making `rustc` accept a term of the right type: if the
-//! reasoning is wrong, the program does not compile. This is the
-//! Curry–Howard–Lambek reading of the Rust type system, used as a small proof
-//! kernel.
-//!
-//! # 2. Certificates from the embedded decision procedure ([`Certificate`])
-//!
-//! For statements about bit-vectors, the kernel above is not enough: the fact
-//! "for all `x`, `x & 0xff < 256`" is not a *type*, it is a formula. So we pair
-//! it with [`crate::smt`]: a [`Certificate`] can only be constructed from a
-//! [`Verdict::Valid`] verdict, and certificates compose by the ordinary rules of
-//! natural deduction (conjunction introduction, modus ponens), with each rule
-//! discharging its own obligation. A certificate is therefore a proof object
-//! that the artifact itself can carry, inspect, and hand to a checker.
-//!
-//! # A proposition that cannot be proved
-//!
-//! [`Falsity`] is uninhabited and has no [`Theorem`] impl, so asking the kernel
-//! for its proof is a *compile* error rather than a runtime failure:
-//!
-//! ```compile_fail
-//! use verif::proof::Falsity;
-//! use verif::assert_proof;
-//! assert_proof!(Falsity);
-//! ```
-//!
-//! The same must hold for a *false implication*, and it is a separate check because an
-//! implication is the one connective that carries reasoning. `Imp<P, Q>` is only a theorem
-//! when `P` and `Q` are, so `Truth => Falsity` must not compile:
-//!
-//! ```compile_fail
-//! use verif::assert_proof;
-//! use verif::proof::{Falsity, Imp, Truth};
-//! assert_proof!(Imp<Truth, Falsity>);
-//! ```
-//!
-//! This example is not decoration. The `Theorem` impl for `Imp` originally carried no
-//! bounds and used the *propositions* `P, Q` as its `Proof` type, so the kernel accepted
-//! `Truth => Falsity` -- a proof of a falsehood, from the module whose doc says a wrong
-//! proof does not compile. The two `compile_fail` examples are the teeth.
-//!
-//! # A proposition that is proved by the compiler
+//! [`Theorem`] is about types: a proposition is a type, and a proof of it a value that only
+//! the functions here can make. Something false has no proof, so a program that needs one
+//! does not compile:
 //!
 //! ```
 //! use verif::assert_proof;
 //! use verif::proof::{And, Equals, Imp, Truth};
-//! assert_proof!(Truth);
+//!
 //! assert_proof!(And<Truth, Imp<Truth, Truth>>);
 //! assert_proof!(Equals<u8, u8>);
 //! ```
+//!
+//! ```compile_fail
+//! use verif::assert_proof;
+//! use verif::proof::{Falsity, Imp, Truth};
+//!
+//! assert_proof!(Imp<Truth, Falsity>);
+//! ```
+//!
+//! ```compile_fail
+//! verif::assert_proof!(verif::proof::Falsity);
+//! ```
+//!
+//! A [`Certificate`] is about a formula. Only the solver makes one, when it has proved the
+//! formula, and what is made from certificates is proved again or follows from them.
 
-use crate::smt::{self, Pred, Verdict};
+use crate::smt::engine::is_current;
+use crate::smt::{self, Pred};
 use core::marker::PhantomData;
 
 // ---------------------------------------------------------------------------
@@ -81,10 +49,28 @@ pub struct Imp<P, Q>(PhantomData<(P, Q)>);
 /// Type-level equality. Only `Equals<A, A>` is inhabited.
 pub struct Equals<A, B>(PhantomData<(A, B)>);
 
-/// A proposition we can prove.
-pub trait Theorem {
+/// A proposition with a proof.
+///
+/// It cannot be implemented elsewhere, so what is one is decided here:
+///
+/// ```compile_fail
+/// struct FermatIsWrong;
+/// impl verif::proof::Theorem for FermatIsWrong {
+///     type Proof = ();
+/// }
+/// ```
+pub trait Theorem: sealed::Sealed {
     /// The proof term for this proposition.
     type Proof;
+}
+
+mod sealed {
+    /// The propositions of this module.
+    pub trait Sealed {}
+    impl Sealed for super::Truth {}
+    impl<P, Q> Sealed for super::And<P, Q> {}
+    impl<P, Q> Sealed for super::Imp<P, Q> {}
+    impl<A, B> Sealed for super::Equals<A, B> {}
 }
 
 /// The unique proof of [`Truth`].
@@ -120,20 +106,8 @@ impl<P: Theorem, Q: Theorem> Theorem for And<P, Q> {
 }
 
 impl<P: Theorem, Q: Theorem> Theorem for Imp<P, Q> {
-    // A proof of `P => Q` is a function from proofs of `P` to proofs of `Q`, so the
-    // parameters are the *proof* types, not the propositions.
-    //
-    // Both bounds are load-bearing, and the first version of this impl had neither. With
-    // no bounds and `type Proof = ImpProof<P, Q>`, the associated type was the function
-    // `fn(P) -> Q` over the *propositions*, which is not a function between proofs at all
-    // -- and, because no bound mentioned `Theorem`, `assert_proof!(Imp<Truth, Falsity>)`
-    // compiled. The kernel accepted `Truth => Falsity`, a falsehood, while correctly
-    // rejecting `And<Truth, Falsity>` and `Equals<u8, u16>`; the module's own promise that
-    // "if the reasoning is wrong, the program does not compile" was false for the one
-    // connective that carries reasoning. `imp_intro` and `modus_ponens` already used
-    // `P::Proof`/`Q::Proof`, so the constructors did not type-check against the associated
-    // type either -- a mismatch nothing was testing, because no test named the associated
-    // type. `tests/kernel.rs` now does.
+    // A function from proofs to proofs. Without the bounds `Truth => Falsity` would be a
+    // theorem.
     type Proof = ImpProof<P::Proof, Q::Proof>;
 }
 
@@ -190,132 +164,84 @@ pub fn truth_proof() -> TruthProof {
 // Certificates from the decision procedure
 // ---------------------------------------------------------------------------
 
-/// A proof of a bit-vector formula, obtained from the embedded decision
-/// procedure. Constructible only from [`Verdict::Valid`].
+/// A formula that was proved.
 ///
-/// A certificate is tied to the arena that produced it. Term ids are recycled when the
-/// arena is reset ([`crate::smt::with_fresh`]), so the same id means a different formula
-/// afterwards; a certificate that outlived its arena would otherwise attest to whatever
-/// now occupies that id. Every rule re-checks the generation and returns `None` on a
-/// mismatch, so a stale certificate composes into nothing rather than into a falsehood.
+/// There is no other way to one than through [`Certificate::discharge`] and the rules
+/// below. It is about a term of the arena it was made in: after a
+/// [`reset`](crate::smt::reset) every rule gives `None`.
 #[derive(Debug, Clone, Copy)]
 pub struct Certificate {
     statement: Pred,
-    generation: u32,
 }
 
 impl Certificate {
-    /// Discharge `statement` symbolically. `None` means the statement was not
-    /// proved (refuted or unknown) — the caller must not assume it.
+    /// Prove a formula. `None` when it is not true for every input, or not decided.
     pub fn discharge(statement: Pred) -> Option<Certificate> {
-        match smt::prove(statement) {
-            Verdict::Valid => Some(Certificate { statement, generation: smt::generation() }),
-            _ => None,
-        }
+        smt::prove(statement).is_proved().then_some(Certificate { statement })
     }
 
-    /// The statement this certificate proves.
-    ///
-    /// `None` if the arena has been reset since: the id no longer names this formula, so
-    /// there is no statement to hand back. This is the safe reading of a stale handle,
-    /// not a limitation — the alternative is a formula the certificate never proved.
+    /// The formula, if its arena is still there.
     pub fn statement(&self) -> Option<Pred> {
-        if self.is_current() { Some(self.statement) } else { None }
+        self.is_current().then_some(self.statement)
     }
 
-    /// True if this certificate still refers to the arena that produced it.
+    /// Whether the arena the formula is in is still there.
     pub fn is_current(&self) -> bool {
-        self.generation == smt::generation()
+        is_current(self.statement)
     }
 
-    /// Conjunction introduction: two proved statements yield their conjunction.
-    /// This is a kernel rule, so no re-checking is required.
-    ///
-    /// Both certificates must belong to the current arena; otherwise this returns `None`,
-    /// because a recycled id would make the conjunction say something neither proved.
+    /// From `P` and `Q`, `P && Q`. Nothing is proved again.
     pub fn and(self, other: Certificate) -> Option<Certificate> {
-        if !self.is_current() || !other.is_current() {
-            return None;
-        }
-        Some(Certificate {
-            statement: smt::and(self.statement, other.statement),
-            generation: self.generation,
-        })
+        let both = self.is_current() && other.is_current();
+        both.then(|| Certificate { statement: smt::and(self.statement, other.statement) })
     }
 
-    /// Weakening: a proved statement may be re-checked against a weaker one.
-    /// Returns `None` if the weakening does not hold, or if the certificate is stale.
+    /// From `P`, a formula that follows from it.
     pub fn weaken_to(self, weaker: Pred) -> Option<Certificate> {
-        if !self.is_current() {
-            return None;
-        }
-        match smt::prove_implies(self.statement, weaker) {
-            Verdict::Valid => Some(Certificate { statement: weaker, generation: self.generation }),
-            _ => None,
-        }
+        let follows = smt::prove_implies(self.statement, weaker).is_proved();
+        follows.then_some(Certificate { statement: weaker })
     }
 }
 
-/// A proved implication, applicable to a certificate with [`Implication::apply`].
-///
-/// Like [`Certificate`], an implication is valid only in the arena that produced it; every
-/// rule re-checks the generation.
+/// An implication that was proved. Like a [`Certificate`], it is about terms of one arena.
 #[derive(Debug, Clone, Copy)]
 pub struct Implication {
     pre: Pred,
     post: Pred,
-    generation: u32,
 }
 
 impl Implication {
-    /// Discharge `pre => post` symbolically.
+    /// Prove `pre => post`.
     pub fn discharge(pre: Pred, post: Pred) -> Option<Implication> {
-        match smt::prove_implies(pre, post) {
-            Verdict::Valid => Some(Implication { pre, post, generation: smt::generation() }),
-            _ => None,
-        }
+        smt::prove_implies(pre, post).is_proved().then_some(Implication { pre, post })
     }
 
-    /// True if this implication still refers to the arena that produced it.
+    /// Whether the arena the two formulas are in is still there.
     pub fn is_current(&self) -> bool {
-        self.generation == smt::generation()
+        is_current(self.pre) && is_current(self.post)
     }
 
-    /// The antecedent, or `None` if the arena has been reset since.
+    /// What it takes, if its arena is still there.
     pub fn antecedent(&self) -> Option<Pred> {
-        if self.is_current() { Some(self.pre) } else { None }
+        self.is_current().then_some(self.pre)
     }
 
-    /// The consequent, or `None` if the arena has been reset since.
+    /// What it gives, if its arena is still there.
     pub fn consequent(&self) -> Option<Pred> {
-        if self.is_current() { Some(self.post) } else { None }
+        self.is_current().then_some(self.post)
     }
 
-    /// Modus ponens for formulas: given a certificate for the antecedent,
-    /// produce a certificate for the consequent. The kernel checks that the
-    /// certificate really proves the antecedent before applying the rule.
+    /// From `P => Q` and `P`, `Q`. That the certificate is one of `P` is proved, so the
+    /// two may be written differently.
     pub fn apply(self, premise: Certificate) -> Option<Certificate> {
-        if !self.is_current() || !premise.is_current() {
-            return None;
-        }
-        match smt::prove_equiv(premise.statement, self.pre) {
-            Verdict::Valid => {
-                Some(Certificate { statement: self.post, generation: self.generation })
-            }
-            _ => None,
-        }
+        let same = smt::prove_equiv(premise.statement, self.pre).is_proved();
+        (same && self.is_current()).then_some(Certificate { statement: self.post })
     }
 
-    /// Cut: chain two proved implications.
+    /// From `P => Q` and `Q => R`, `P => R`.
     pub fn then(self, next: Implication) -> Option<Implication> {
-        if !self.is_current() || !next.is_current() {
-            return None;
-        }
-        match smt::prove_equiv(self.post, next.pre) {
-            Verdict::Valid => {
-                Some(Implication { pre: self.pre, post: next.post, generation: self.generation })
-            }
-            _ => None,
-        }
+        let same = smt::prove_equiv(self.post, next.pre).is_proved();
+        let both = self.is_current() && next.is_current();
+        (same && both).then_some(Implication { pre: self.pre, post: next.post })
     }
 }

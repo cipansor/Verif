@@ -188,7 +188,7 @@ impl<'a> Scope<'_, 'a> {
 }
 
 fn is_true(p: Pred) -> bool {
-    smt::evaluate_pred(p, |_| None) == Some(true)
+    smt::truth_of(p) == Some(true)
 }
 
 struct Eval<'e, 's, 'a> {

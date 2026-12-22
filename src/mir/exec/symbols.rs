@@ -5,7 +5,7 @@ use crate::mir::exec::value::{
     Contents, EnumValue, Index, Iter, Lazy, Loc, Rest, Seq, Slot, Step, Target, Value, constant,
 };
 use crate::mir::parse::{Int, Ty, USIZE_WIDTH};
-use crate::smt::{self, Cex, Pred, Var};
+use crate::smt::{self, Pred, Var};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -50,45 +50,8 @@ pub(crate) enum Show {
     Variant(Rc<EnumDef>),
 }
 
-/// How to show a counterexample: what each variable is in the source.
-#[derive(Clone, Debug, Default)]
-pub struct Witness(BTreeMap<u32, (String, Show)>);
-
-impl Witness {
-    /// The inputs that make a run fail, as `x = -8, o is Some, o.Some = 9`.
-    ///
-    /// The addresses, positions and counts the executor made up are left out: nothing
-    /// in the source has their value.
-    pub fn render(&self, cex: &Cex) -> String {
-        let mut shown = Vec::new();
-        for (var, _, value) in cex.iter() {
-            let Some((label, show)) = self.0.get(&var) else { continue };
-            shown.push(match show {
-                Show::Int(Int::Char) => match char::from_u32(value as u32) {
-                    Some(c) => format!("{label} = {c:?}"),
-                    None => format!("{label} = {value}"),
-                },
-                Show::Int(int) if int.is_signed() => {
-                    let unused = 64 - u32::from(int.width());
-                    format!("{label} = {}", ((value << unused) as i64) >> unused)
-                }
-                Show::Int(_) => format!("{label} = {value}"),
-                Show::Bool => format!("{label} = {}", value != 0),
-                Show::Variant(def) => match def.variants.get(value as usize) {
-                    Some(v) => format!("{label} is {}", v.name),
-                    None => continue,
-                },
-            });
-        }
-        if !cex.is_complete() {
-            shown.push(format!("and {} more", cex.total() as usize - cex.len()));
-        }
-        match shown.is_empty() {
-            true => "for some input, whatever its value".into(),
-            false => shown.join(", "),
-        }
-    }
-}
+/// How many inputs a counterexample shows.
+const SHOWN: usize = 16;
 
 impl<'a> Symbols<'a> {
     pub(crate) fn new(layouts: Layouts<'a>, first_free: u32) -> Symbols<'a> {
@@ -115,8 +78,41 @@ impl<'a> Symbols<'a> {
         self.pins.borrow_mut().extend(pins.iter().copied());
     }
 
-    pub(crate) fn witness(self) -> Witness {
-        Witness(self.names.into_inner())
+    /// The input the last query found, as `x = -8, o is Some, o.Some = 9`.
+    ///
+    /// The addresses, positions and counts the executor made up are left out: nothing in
+    /// the source has their value.
+    pub(crate) fn input(&self) -> String {
+        let names = self.names.borrow();
+        let mut shown = Vec::new();
+        for (&var, (label, show)) in names.iter() {
+            let Some(value) = smt::found(var) else { continue };
+            shown.push(match show {
+                Show::Int(Int::Char) => match char::from_u32(value as u32) {
+                    Some(c) => format!("{label} = {c:?}"),
+                    None => format!("{label} = {value}"),
+                },
+                Show::Int(int) if int.is_signed() => {
+                    let unused = 64 - u32::from(int.width());
+                    format!("{label} = {}", ((value << unused) as i64) >> unused)
+                }
+                Show::Int(_) => format!("{label} = {value}"),
+                Show::Bool => format!("{label} = {}", value != 0),
+                Show::Variant(def) => match def.variants.get(value as usize) {
+                    Some(v) => format!("{label} is {}", v.name),
+                    None => continue,
+                },
+            });
+        }
+        let more = shown.len().saturating_sub(SHOWN);
+        shown.truncate(SHOWN);
+        if more > 0 {
+            shown.push(format!("and {more} more"));
+        }
+        match shown.is_empty() {
+            true => "for some input, whatever its value".into(),
+            false => shown.join(", "),
+        }
     }
 
     /// The variables made so far, by the name a counterexample would give them.
@@ -455,7 +451,7 @@ impl<'a> Symbols<'a> {
         if a == b {
             return a.clone();
         }
-        match smt::evaluate_pred(c, |_| None) {
+        match smt::truth_of(c) {
             Some(true) => return a.clone(),
             Some(false) => return b.clone(),
             None => {}

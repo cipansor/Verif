@@ -281,7 +281,7 @@ impl PartialEq for Lazy {
 
 /// The constant a word is, when it is one.
 pub(crate) fn constant(v: Var) -> Option<u64> {
-    smt::evaluate(v, |_| None)
+    smt::const_of(v)
 }
 
 impl Value {

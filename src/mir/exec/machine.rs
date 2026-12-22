@@ -3,9 +3,7 @@
 use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::layout::Layouts;
-use crate::mir::exec::obligation::{
-    MirReport, Obligation, ObligationKind, find_obligation, prove_obligation,
-};
+use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind};
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
@@ -23,8 +21,6 @@ pub(crate) struct Machine<'a> {
     pub(crate) report: MirReport,
     /// The function being verified and its contract.
     pub(crate) root: Root<'a>,
-    /// Variables the precondition fixes, for the queries that need the hint.
-    pub(crate) pins: Vec<(u32, u64)>,
     /// False when the build being verified has its overflow checks off, so a method
     /// of `core` that would panic in a debug build wraps instead.
     pub(crate) overflow_checks: bool,
@@ -58,7 +54,6 @@ impl<'a> Machine<'a> {
             env,
             cx: Symbols::new(Layouts::new(&env.specs.krate), first_free),
             report,
-            pins: Vec::new(),
             overflow_checks,
             constants: BTreeMap::new(),
             confirmed: Default::default(),
@@ -77,15 +72,25 @@ impl<'a> Machine<'a> {
     }
 
     pub(crate) fn oblige(&mut self, kind: ObligationKind, verdict: Verdict) {
-        self.report.obligations.push(Obligation { kind, verdict });
+        let input = match &verdict {
+            // Only the last query's input is there to be read, and this is it.
+            Verdict::Counterexample(c) => {
+                let last = c.iter().all(|(v, _, value)| smt::found(v) == Some(value));
+                last.then(|| self.cx.input())
+            }
+            _ => None,
+        };
+        self.report.obligations.push(Obligation { kind, verdict, input });
     }
 
+    /// Whether `goal` is true wherever `path` is.
     pub(crate) fn prove(&self, path: Pred, goal: Pred) -> Verdict {
-        prove_obligation(path, goal, &self.pins)
+        smt::until::prove_implies(path, goal, self.clock.map(|c| c.deadline()))
     }
 
+    /// An input that takes `path`.
     pub(crate) fn find(&self, path: Pred) -> Verdict {
-        find_obligation(path, &self.pins)
+        smt::until::find_model(path, self.clock.map(|c| c.deadline()))
     }
 
     /// Report a panic reachable under `when`, and go on assuming it did not happen.

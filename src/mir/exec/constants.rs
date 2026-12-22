@@ -5,7 +5,7 @@ use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::{Region, State};
-use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value, constant};
+use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
 use crate::mir::parse::path::{tail, type_head};
 use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
@@ -172,10 +172,6 @@ impl<'a> Machine<'a> {
                 Value::Seq(s)
             }
             Value::Boxed(v) => Value::Boxed(Box::new(self.outlive(v, mem, moved))),
-            Value::Word(v, int) => {
-                Value::Word(constant(*v).map_or(*v, |k| smt::word(k, int.width())), *int)
-            }
-            Value::Bool(p) => Value::Bool(smt::evaluate_pred(*p, |_| None).map_or(*p, smt::truth)),
             v => v.clone(),
         }
     }

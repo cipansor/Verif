@@ -1,95 +1,67 @@
-//! Q16.16 fixed point.
-//!
-//! The workhorse representation in flight control and motor control:
-//! deterministic, no floating point, no soft-float dependency. The properties
-//! that make it safe to add and to scale are proved in [`crate::prove`].
+//! Numbers with 16 bits before the binary point and 16 after it.
 
-/// A Q16.16 fixed-point number: 16 integer bits, 16 fractional bits.
+/// `self.0 / 65536`, a number from -32768 to just under 32768.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Fixed(pub i32);
 
 impl Fixed {
-    /// The scaling factor, `2^16`.
+    /// What the bits of 1 are.
     pub const SCALE: i32 = 1 << 16;
-    /// One, as Q16.16.
+    /// 1.
     pub const ONE: Fixed = Fixed(Self::SCALE);
-    /// Zero.
+    /// 0.
     pub const ZERO: Fixed = Fixed(0);
-    /// The largest representable value.
+    /// The largest number.
     pub const MAX: Fixed = Fixed(i32::MAX);
-    /// The smallest representable value.
+    /// The smallest number.
     pub const MIN: Fixed = Fixed(i32::MIN);
 
-    /// From an integer, saturating.
-    ///
-    /// The range of Q16.16 in `i32` is `[-32768, 32767]` integers, so `v << 16`
-    /// silently wraps for `|v| >= 32768`: `from_int(32768)` used to give
-    /// `-32768`. A shift is a total function, which is exactly why the wrap is
-    /// invisible. Saturating keeps this module's promise that no primitive
-    /// overflows without saying so.
+    /// The number closest to `v`. It is `v` itself from -32768 to 32767.
     pub const fn from_int(v: i32) -> Fixed {
         if v > i32::MAX >> 16 {
-            Fixed(i32::MAX)
+            Fixed::MAX
         } else if v < i32::MIN >> 16 {
-            Fixed(i32::MIN)
+            Fixed::MIN
         } else {
             Fixed(v << 16)
         }
     }
 
-    /// The integer part, truncated toward zero.
-    ///
-    /// Truncation toward zero is not `self.0 >> 16` for negative values: an
-    /// arithmetic shift is a floor, so `-0.5 >> 16` gives `-1`, not `0`. That
-    /// one-bit bias on every negative fractional input is the kind of error a
-    /// control law cannot see. The magnitude is truncated and the sign restored,
-    /// which is `as i32` behaviour.
+    /// The number without its fraction: -0.5 becomes 0, as `as` does it.
     pub const fn to_int(self) -> i32 {
-        if self.0 >= 0 { self.0 >> 16 } else { -((self.0.unsigned_abs() >> 16) as i32) }
+        self.0 / Self::SCALE
     }
 
-    /// Construct from raw bits.
+    /// The number with these bits.
     pub const fn from_bits(bits: i32) -> Fixed {
         Fixed(bits)
     }
 
-    /// The raw bits.
+    /// The bits.
     pub const fn to_bits(self) -> i32 {
         self.0
     }
 
-    /// Saturating addition.
+    /// The sum, or the largest or smallest number when it is beyond that.
     pub const fn saturating_add(self, other: Fixed) -> Fixed {
         Fixed(self.0.saturating_add(other.0))
     }
 
-    /// Saturating subtraction.
+    /// The difference, or the largest or smallest number when it is beyond that.
     pub const fn saturating_sub(self, other: Fixed) -> Fixed {
         Fixed(self.0.saturating_sub(other.0))
     }
 
-    /// Multiply by an integer, saturating.
+    /// `k` times the number, or the largest or smallest number when that is beyond it.
     pub const fn saturating_mul_int(self, k: i32) -> Fixed {
-        match self.0.checked_mul(k) {
-            Some(v) => Fixed(v),
-            None => {
-                if (self.0 < 0) ^ (k < 0) {
-                    Fixed(i32::MIN)
-                } else {
-                    Fixed(i32::MAX)
-                }
-            }
-        }
+        Fixed(self.0.saturating_mul(k))
     }
 
-    /// Truncating division by an integer. `None` when `k == 0`, and also when
-    /// the quotient is not representable -- the single overflowing case,
-    /// `i32::MIN / -1`, whose true result `2^31` is one past `i32::MAX`.
-    /// `checked_div` reports both, so this returns `None` for either rather than
-    /// wrapping to `i32::MIN`.
+    /// The number divided by `k`, rounded towards 0. `None` when `k` is 0, and when the
+    /// result is too large, which is only for [`MIN`](Fixed::MIN) divided by -1.
     pub const fn checked_div_int(self, k: i32) -> Option<Fixed> {
         match self.0.checked_div(k) {
-            Some(v) => Some(Fixed(v)),
+            Some(bits) => Some(Fixed(bits)),
             None => None,
         }
     }

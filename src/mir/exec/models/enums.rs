@@ -137,7 +137,7 @@ impl<'a> Machine<'a> {
                 if self.needs_drop(&held)? {
                     return Ok(None);
                 }
-                let v = match smt::evaluate_pred(is_good, |_| None) {
+                let v = match smt::truth_of(is_good) {
                     Some(false) => Value::Unknown,
                     _ => self.follow(&st, &good),
                 };

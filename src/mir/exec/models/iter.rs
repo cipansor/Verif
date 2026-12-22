@@ -37,7 +37,7 @@ impl Pulled {
 
     /// Whether there is an item, when that is the same for every input.
     fn settled(&self) -> Option<bool> {
-        smt::evaluate_pred(self.some, |_| None)
+        smt::truth_of(self.some)
     }
 }
 
@@ -99,7 +99,7 @@ impl<'a> Machine<'a> {
                         // `contains` ignores that iteration may have used it up only
                         // while it has not.
                         let Value::Bool(done) = self.cx.force(&end(2)) else { return None };
-                        if smt::evaluate_pred(done, |_| None) != Some(false) {
+                        if smt::truth_of(done) != Some(false) {
                             return None;
                         }
                         smt::and(from(self, &end(0))?, self.order(&st, &item, &end(1), BinOp::Le)?)
@@ -437,7 +437,7 @@ impl<'a> Machine<'a> {
             st.absorb(&self.cx);
             stopped = step(self, st, p)?;
             st.absorb(&self.cx);
-            match smt::evaluate_pred(stopped, |_| None) {
+            match smt::truth_of(stopped) {
                 Some(true) => {
                     *it = if left_open { Iter::Lost } else { rest };
                     return Ok(());
@@ -698,7 +698,7 @@ impl<'a> Machine<'a> {
         } else {
             (less, less)
         };
-        let step = |v: Var, by: Var| match smt::evaluate_pred(moves, |_| None) {
+        let step = |v: Var, by: Var| match smt::truth_of(moves) {
             Some(true) => by,
             Some(false) => v,
             None => smt::ite(moves, by, v),
@@ -759,7 +759,7 @@ impl<'a> Machine<'a> {
     /// `new` where `now` holds and `old` elsewhere, for the payload of an option that is
     /// `Some` once `had` or `now` holds. Before there was any, there is no old one to keep.
     fn replaced(&self, had: Pred, now: Pred, new: Value, old: &Value) -> Value {
-        match smt::evaluate_pred(had, |_| None) {
+        match smt::truth_of(had) {
             Some(false) => new,
             _ => self.cx.select(now, &new, old),
         }

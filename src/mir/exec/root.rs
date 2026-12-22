@@ -5,9 +5,9 @@ use crate::mir::exec::budget::TimeBudget;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
-use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind};
+use crate::mir::exec::obligation::{MirReport, ObligationKind};
 use crate::mir::exec::state::{Region, State};
-use crate::mir::exec::symbols::{Show, Witness};
+use crate::mir::exec::symbols::Show;
 use crate::mir::exec::value::Value;
 use crate::mir::link::{Claim, Linked};
 use crate::mir::parse::{Int, MirFn, Ty};
@@ -109,13 +109,6 @@ pub struct RunOptions {
     pub overflow_checks: bool,
 }
 
-/// The outcome of a run: what it found, and how to show a counterexample.
-#[derive(Debug)]
-pub struct Run {
-    pub report: MirReport,
-    pub witness: Witness,
-}
-
 /// Run a function against its contract. `Err` says why the contract cannot be
 /// checked at all.
 pub(crate) fn verify_fn(
@@ -123,7 +116,7 @@ pub(crate) fn verify_fn(
     f: &MirFn,
     claim: Option<&Claim<'_>>,
     options: RunOptions,
-) -> Result<Run, String> {
+) -> Result<MirReport, String> {
     let promises = claim.map(|c| Promises::read(c.contract)).transpose()?.unwrap_or_default();
     let root = Root {
         f,
@@ -139,7 +132,7 @@ pub(crate) fn verify_fn(
     };
     let mut m = Machine::new(env, root, options.clock, options.overflow_checks);
     m.verify(claim)?;
-    Ok(Run { report: m.report, witness: m.cx.witness() })
+    Ok(m.report)
 }
 
 impl<'a> Machine<'a> {
@@ -235,10 +228,7 @@ impl<'a> Machine<'a> {
         }
         st.absorb(&self.cx);
 
-        let mut pins = [(0u32, 0u64); smt::MAX_PINS];
-        let n = smt::pinned_vars(st.path, &mut pins);
-        self.pins = pins[..n].to_vec();
-        self.cx.pin(&self.pins);
+        self.cx.pin(&smt::pinned_vars(st.path));
 
         for need in needs {
             if self.out_of_budget() {
@@ -309,9 +299,7 @@ impl<'a> Machine<'a> {
                     return;
                 }
                 let verdict = self.prove(st.path, post.yes);
-                self.report
-                    .obligations
-                    .push(Obligation { kind: ObligationKind::Postcondition, verdict });
+                self.oblige(ObligationKind::Postcondition, verdict);
             }
         }
     }

@@ -1,258 +1,305 @@
-//! SMT-LIB2 export: hand a verification condition to an independent solver.
+//! A verification condition as SMT-LIB2, for another solver to check.
 //!
-//! The embedded decision procedure is good at masks, bounds and shifts, and bad
-//! at wide multipliers. When it returns [`crate::smt::Verdict::Unknown`], the
-//! honest move is to say so — but you do not have to stop there. This module
-//! prints the *same* formula the engine reasons about as SMT-LIB2, so an external
-//! solver can decide it, and so a reviewer can read what was actually proved.
+//! A proof made again by a different program from a text anyone can read says more than one
+//! made by the program that stated it. It also helps where the engine here gives up, as it
+//! may on products of wide numbers.
 //!
-//! Independence matters for a safety argument. A proof produced by the same code
-//! that generated the obligation is weaker evidence than a proof reproduced by a
-//! different tool from a textual, auditable artifact. [`Query::write_smtlib2`]
-//! produces that artifact.
+//! ```
+//! # #[cfg(feature = "std")] {
+//! use verif::smt::{var, with_fresh};
+//! use verif::smtscript::Query;
 //!
-//! Nothing here depends on `std`: it writes into any [`core::fmt::Write`], which
-//! includes a fixed buffer on bare metal. With the `std` feature there is also
-//! `Query::to_smtlib2`, an owned-string convenience for host tooling.
-//!
-//! ```text
-//! (set-logic QF_BV)
-//! (declare-fun x () (_ BitVec 8))
-//! (assert (bvult x (_ bv200 8)))
-//! (assert (not (bvule x (_ bv100 8))))
+//! let text = with_fresh(|| {
+//!     let x = var(8);
+//!     Query::new(&[x], x.le_val(100)).assuming(&[x.lt_val(100)]).to_smtlib2()
+//! });
+//! assert!(text.ends_with("\
+//! (declare-fun x0_8 () (_ BitVec 8))
+//! (assert (bvult x0_8 (_ bv100 8)))
+//! (assert (not (bvule x0_8 (_ bv100 8))))
 //! (check-sat)
 //! (get-model)
+//! "));
+//! # }
 //! ```
+//!
+//! The text is about the terms as the engine has them, which is after the rules that
+//! simplify while a term is made. Something used more than once gets a name, so the text is
+//! as long as the formula is large, however often its parts occur.
 
 use core::fmt::{self, Write};
 
-use crate::smt::{self, Op, Pred, Term, Var};
+use crate::smt::engine::{Engine, with_engine};
+use crate::smt::term::{FIRST, FULL, ILL_FORMED, Id, Node, Op};
+use crate::smt::{self, Pred, Var, Why};
 
-/// A satisfiability query in the form an SMT solver expects: a list of
-/// declarations, a list of asserted facts, and a goal to refute.
+/// Whether there is an input for which every assumption is true and the goal is not.
 ///
-/// The intended reading is *"is there an input that satisfies every assumption
-/// but falsifies the goal?"*. A solver answering `unsat` proves the goal under
-/// the assumptions, which is exactly what [`crate::smt::prove_implies`] means.
+/// An answer of `unsat` proves the goal under the assumptions, as
+/// [`prove_implies`](crate::smt::prove_implies) does.
 #[derive(Debug, Clone, Copy)]
 pub struct Query<'a> {
-    /// The variables to declare, in order.
+    /// The variables to declare first, in this order. Any other the formula has is declared
+    /// after them.
     pub vars: &'a [Var],
-    /// Facts that hold before the goal is checked.
+    /// What may be assumed.
     pub assumptions: &'a [Pred],
-    /// The predicate to refute.
+    /// What is to be shown.
     pub goal: Pred,
 }
 
+/// Expressions are nested this deep and then get a name.
+const NESTED: u64 = 12;
+
+/// How a term is written.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Where SMT-LIB wants a `Bool`.
+    Bool,
+    /// Where it wants a bit vector.
+    Word,
+}
+
 impl<'a> Query<'a> {
-    /// Build a query with no assumptions: "can `goal` be falsified at all?".
+    /// Whether `goal` is true for every input.
     pub const fn new(vars: &'a [Var], goal: Pred) -> Query<'a> {
         Query { vars, assumptions: &[], goal }
     }
 
-    /// Add assumptions. The result is a new query; nothing is mutated.
+    /// The same query with these assumptions.
     pub const fn assuming(mut self, assumptions: &'a [Pred]) -> Query<'a> {
         self.assumptions = assumptions;
         self
     }
 
-    /// Write the query as SMT-LIB2.
+    /// Write the query.
     ///
-    /// The emitted text asserts the assumptions and then the *negation* of the
-    /// goal, so `unsat` from any compliant solver is a proof of the goal.
+    /// When it is about a term without a meaning, what is written is a comment that says
+    /// so: there is nothing to ask a solver then, and the engine would answer
+    /// [`Unknown`](crate::smt::Verdict::Unknown) too.
+    ///
+    /// # Errors
+    ///
+    /// Those of `out`, and one when `out` itself asks the engine something.
     pub fn write_smtlib2<W: Write>(&self, out: &mut W) -> fmt::Result {
-        // A refused term still has a tree, and printing it produces a file no solver will
-        // parse: a mixed-width operation like `(bvadd x0_12 x1_8)` is ill-sorted. Emitting
-        // that is the worst of both worlds -- the engine said `Unknown`, so there is no
-        // proof to check, and the artifact meant to let an independent solver help instead
-        // fails to load, which reads as a broken proof rather than a refused term. So check
-        // the same flag the engine does and say so in the file, in a form every solver
-        // ignores, rather than writing a query that cannot be answered.
-        if smt::is_ill_formed() {
-            writeln!(out, "; refused: the term is ill-formed (mixed operand widths, an")?;
-            writeln!(out, "; out-of-range constant, or a duplicate substitution target)")?;
-            writeln!(out, "; the engine answers `Unknown` for this query, so there is nothing")?;
-            writeln!(out, "; to hand to a solver")?;
-            return Ok(());
-        }
-        writeln!(out, "; generated by verif (in-code formal verification)")?;
+        let text = match with_engine(|e| self.prepare(e)) {
+            Ok(text) => text,
+            Err(why) => return writeln!(out, "; refused: {why}"),
+        };
         writeln!(out, "(set-logic QF_BV)")?;
         writeln!(out, "(set-option :produce-models true)")?;
-        for v in self.vars {
-            writeln!(out, "(declare-fun {} () (_ BitVec {}))", var_name(*v), smt::bits(*v))?;
+        for (i, v) in self.vars.iter().enumerate() {
+            if smt::is_var(*v) && !self.vars[..i].contains(v) {
+                declare(out, var_name(*v))?;
+            }
+        }
+        for i in 0..text.len {
+            let (id, n, named) = text.part(i)?;
+            let name = Name(n.a, n.width);
+            if n.op == Op::Var && !self.vars.iter().any(|v| var_name(*v) == name) {
+                declare(out, name)?;
+            }
+            if named {
+                match is_truth(&n) {
+                    true => write!(out, "(define-fun t{id} () Bool ")?,
+                    false => write!(out, "(define-fun t{id} () (_ BitVec {}) ", n.width)?,
+                }
+                text.inner(out, &n, if is_truth(&n) { Place::Bool } else { Place::Word })?;
+                writeln!(out, ")")?;
+            }
         }
         for a in self.assumptions {
-            writeln!(out, "(assert {})", as_bool(*a))?;
+            write!(out, "(assert ")?;
+            text.write(out, a.0.id(), Place::Bool)?;
+            writeln!(out, ")")?;
         }
-        writeln!(out, "(assert (not {}))", as_bool(self.goal))?;
+        write!(out, "(assert (not ")?;
+        text.write(out, self.goal.0.id(), Place::Bool)?;
+        writeln!(out, "))")?;
         writeln!(out, "(check-sat)")?;
-        writeln!(out, "(get-model)")?;
-        Ok(())
+        writeln!(out, "(get-model)")
+    }
+
+    /// Find the parts of the query, and which of them get a name.
+    fn prepare(&self, e: &mut Engine) -> Result<Text, Why> {
+        let roots = self.assumptions.iter().chain([&self.goal]).map(|p| p.0);
+        for t in roots.clone() {
+            match e.terms.open(t) {
+                ILL_FORMED => return Err(Why::IllFormed),
+                FULL => return Err(Why::ArenaFull),
+                id if id < FIRST => return Err(Why::Stale),
+                _ => {}
+            }
+        }
+        e.cone.collect(&e.terms, roots.map(|t| t.id()));
+        // Above bit 32 how often a term is used, below it how deep it is written.
+        const USE: u64 = 1 << 32;
+        e.cone.ids().iter().for_each(|&id| e.number[id as usize] = 0);
+        for i in 0..e.cone.len() {
+            let n = e.terms.node(e.cone.get(i));
+            n.operands().for_each(|x| e.number[x as usize] += USE);
+        }
+        for i in 0..e.cone.len() {
+            let id = e.cone.get(i);
+            let n = e.terms.node(id);
+            let depth = n.operands().map(|x| match e.known[x as usize] {
+                1 => 0,
+                _ => e.number[x as usize] % USE,
+            });
+            let depth = depth.max().map_or(0, |d| d + 1);
+            let used = e.number[id as usize] / USE;
+            let named = n.op.arity() > 0 && (used > 1 || depth >= NESTED);
+            e.known[id as usize] = u8::from(named);
+            e.number[id as usize] = depth;
+        }
+        Ok(Text { version: e.cone.version, len: e.cone.len() })
+    }
+
+    /// The query as a string.
+    #[cfg(feature = "std")]
+    pub fn to_smtlib2(&self) -> std::string::String {
+        let mut s = std::string::String::new();
+        self.write_smtlib2(&mut s).expect("a string takes everything");
+        s
     }
 }
 
-/// Render `p` as a boolean SMT-LIB term.
-///
-/// The engine represents a boolean as a one-bit word, so a term has to be
-/// coerced: a genuine boolean connective prints as-is, while a one-bit word is
-/// compared against `#b0`.
-fn as_bool(p: Pred) -> Bool {
-    Bool(p.0)
+fn declare(out: &mut impl Write, name: Name) -> fmt::Result {
+    writeln!(out, "(declare-fun {name} () (_ BitVec {}))", name.1)
 }
 
-/// Wrapper marking a term as boolean-typed for printing.
-struct Bool(Term);
+/// Whether what an operation gives is a `Bool` in SMT-LIB. On one bit the connectives are
+/// both, and are written as those of `Bool` unless they stand between words.
+fn is_truth(n: &Node) -> bool {
+    n.op.compares() || n.width == 1 && n.op.is_bitwise()
+}
 
-/// Wrapper marking a term as a bit-vector for printing.
-struct Bits(Term);
+/// The query that is being written. Its parts are in the engine, which has room for those
+/// of one query.
+struct Text {
+    version: u64,
+    len: usize,
+}
 
-/// Wrapper printing a comparison as its native, boolean-sorted SMT-LIB form.
-///
-/// Comparisons are the one class of term whose SMT-LIB sort is fixed -- always `Bool`,
-/// never a bit-vector -- so both `Bool` and `Bits` need their spelling. Printing it in
-/// one place keeps `Bool` from delegating to `Bits` which delegates back to `Bool` for
-/// the same node, which recursed forever.
-struct Cmp(Term);
+impl Text {
+    fn read<R>(&self, f: impl FnOnce(&Engine) -> R) -> Result<R, fmt::Error> {
+        with_engine(|e| (e.cone.version == self.version).then(|| f(e))).ok_or(fmt::Error)
+    }
 
-impl fmt::Display for Cmp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let n = smt::pred_node(Pred(self.0));
+    fn part(&self, i: usize) -> Result<(Id, Node, bool), fmt::Error> {
+        self.read(|e| {
+            let id = e.cone.get(i);
+            (id, e.terms.node(id), e.known[id as usize] == 1)
+        })
+    }
+
+    /// Write a term, by its name if it has one.
+    fn write(&self, out: &mut impl Write, id: Id, place: Place) -> fmt::Result {
+        let (n, named) = self.read(|e| (e.terms.node(id), e.known[id as usize] == 1))?;
+        if !named {
+            return self.inner(out, &n, place);
+        }
+        match (place, is_truth(&n)) {
+            (Place::Word, true) => write!(out, "(ite t{id} (_ bv1 1) (_ bv0 1))"),
+            (Place::Bool, false) => write!(out, "(= t{id} (_ bv1 1))"),
+            _ => write!(out, "t{id}"),
+        }
+    }
+
+    /// Write what a term is.
+    fn inner(&self, out: &mut impl Write, n: &Node, place: Place) -> fmt::Result {
+        let number = u64::from(n.a) | u64::from(n.b) << 32;
+        match place {
+            Place::Bool if n.op == Op::Const => write!(out, "{}", number == 1),
+            Place::Bool if !is_truth(n) => {
+                write!(out, "(= ")?;
+                self.inner(out, n, Place::Word)?;
+                write!(out, " (_ bv1 1))")
+            }
+            // `!(y < x)` is `x <= y`.
+            Place::Bool if n.op == Op::Not => {
+                let of = self.read(|e| (e.known[n.a as usize] == 0).then(|| e.terms.node(n.a)))?;
+                match of {
+                    Some(m) if matches!(m.op, Op::Ult | Op::Slt) => {
+                        let name = if m.op == Op::Ult { "bvule" } else { "bvsle" };
+                        self.call(out, name, [m.b, m.a], [Place::Word; 2])
+                    }
+                    _ => self.call(out, "not", [n.a], [Place::Bool]),
+                }
+            }
+            Place::Bool if n.op.is_bitwise() => {
+                let name = match n.op {
+                    Op::And => "and",
+                    Op::Or => "or",
+                    _ => "xor",
+                };
+                self.call(out, name, [n.a, n.b], [Place::Bool; 2])
+            }
+            Place::Word if n.op.compares() => {
+                write!(out, "(ite ")?;
+                self.inner(out, n, Place::Bool)?;
+                write!(out, " (_ bv1 1) (_ bv0 1))")
+            }
+            _ => self.word(out, n, number),
+        }
+    }
+
+    fn word(&self, out: &mut impl Write, n: &Node, number: u64) -> fmt::Result {
+        let two = |out: &mut _, name| self.call(out, name, [n.a, n.b], [Place::Word; 2]);
         match n.op {
-            Op::Eq => write!(f, "(= {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            Op::Ult => write!(f, "(bvult {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            Op::Ule => write!(f, "(bvule {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            _ => unreachable!("Cmp is only built for comparisons"),
-        }
-    }
-}
-
-/// Does this operation *always* produce a boolean rather than a word?
-///
-/// Only the comparisons do. `And`, `Or`, `Xor` and `Not` are ambiguous: they are a
-/// boolean operator when their operand is a proposition and a one-bit-vector operator
-/// when it is a word, and the engine gives them width 1 either way. The width alone
-/// cannot decide the sort, and neither can the operator -- the *context* decides.
-/// SMT-LIB is strongly sort-checked, so the two are not interchangeable even where
-/// their truth tables agree; treating them as boolean (as this function's predecessor
-/// did) emitted `(bvule (_ bv1 1) (or ...))`, ill-sorted and rejected by any compliant
-/// solver. `Display for Bool` and `Display for Bits` therefore render from the expected
-/// sort, and this predicate is used only to classify genuine comparisons.
-fn is_comparison(op: Op) -> bool {
-    matches!(op, Op::Eq | Op::Ult | Op::Ule)
-}
-
-/// Whether a term is a one-bit connective, which exists in both a boolean and a
-/// one-bit-vector reading.
-fn is_one_bit_connective(op: Op) -> bool {
-    matches!(op, Op::Not | Op::And | Op::Or | Op::Xor)
-}
-
-impl fmt::Display for Bool {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let n = smt::pred_node(Pred(self.0));
-        if is_comparison(n.op) {
-            return write!(f, "{}", Cmp(self.0));
-        }
-        if n.width == 1 && is_one_bit_connective(n.op) {
-            // A one-bit connective is already a proposition in this reading.
-            return match n.op {
-                Op::Not => write!(f, "(not {})", Bool(Term(n.a))),
-                Op::And => write!(f, "(and {} {})", Bool(Term(n.a)), Bool(Term(n.b))),
-                Op::Or => write!(f, "(or {} {})", Bool(Term(n.a)), Bool(Term(n.b))),
-                _ => write!(f, "(xor {} {})", Bool(Term(n.a)), Bool(Term(n.b))),
-            };
-        }
-        // Any other word used as a proposition: `w != 0`.
-        //
-        // This used to print `(= w (_ bv0 w))`, the negation of what the comment
-        // says. A constant goal came out inverted: `truth(false)` was written as
-        // `(assert (not (= (_ bv0 1) (_ bv0 1))))`, i.e. `(assert false)`, which any
-        // solver reports `unsat` -- so an external checker would call an impossible
-        // obligation *proved*, the opposite of the engine's verdict. `distinct` is
-        // the right spelling of `!=`.
-        let w = n.width;
-        write!(f, "(distinct {} (_ bv0 {}))", Bits(self.0), w)
-    }
-}
-
-impl fmt::Display for Bits {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let n = smt::pred_node(Pred(self.0));
-        let w = n.width;
-        match n.op {
-            Op::Var => write!(f, "{}", name_of_var(n.a, w)),
-            Op::Const => {
-                let v = (n.a as u64) | ((n.hi as u64) << 32);
-                write!(f, "(_ bv{} {})", v, w)
-            }
-            // `Not`, `And`, `Or` and `Xor` exist in both readings. In a bit-vector
-            // position the `bv*` spelling is the well-sorted one at every width,
-            // including 1: the boolean spelling has sort Bool, which is not
-            // `(_ BitVec 1)` even though the truth tables coincide. The boolean
-            // reading is produced by `Display for Bool`, so no information is lost.
-            Op::Not => write!(f, "(bvnot {})", Bits(Term(n.a))),
-            Op::And => write!(f, "(bvand {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            Op::Or => write!(f, "(bvor {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            Op::Xor => write!(f, "(bvxor {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            Op::Add => write!(f, "(bvadd {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            Op::Sub => write!(f, "(bvsub {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            Op::Mul => write!(f, "(bvmul {} {})", Bits(Term(n.a)), Bits(Term(n.b))),
-            Op::Shl => write!(f, "(bvshl {} {})", Bits(Term(n.a)), shift(n.b, w)),
-            Op::LShr => write!(f, "(bvlshr {} {})", Bits(Term(n.a)), shift(n.b, w)),
-            Op::Shr => write!(f, "(bvashr {} {})", Bits(Term(n.a)), shift(n.b, w)),
-            // A comparison has sort Bool, so in a bit-vector position it is coerced to a
-            // one-bit vector: `(bvadd (= a b) x)` is ill-sorted, and this is what a solver
-            // accepts. The other half of the same sort bug as the `bv*` connectives below.
-            Op::Eq | Op::Ult | Op::Ule => {
-                write!(f, "(ite {} (_ bv1 1) (_ bv0 1))", Cmp(self.0))
-            }
-            // Truncate: keep the low bits, zero-fill the rest. The direction decides
-            // the operator, and the source width `n.b` decides the direction.
-            //
-            // `(_ extract w-1 0 x)` needs `x` to be at least `w` bits wide, so it is only
-            // valid when the result is *no wider* than the source. Emitting it for a
-            // widening `truncate` produced `((_ extract 15 0) x0_8)` -- extracting bit 15
-            // from an 8-bit vector, which is ill-sorted. Widening is `zero_extend`.
-            Op::Trunc if w > n.b as u8 => {
-                write!(f, "((_ zero_extend {}) {})", w - n.b as u8, Bits(Term(n.a)))
-            }
-            Op::Trunc => write!(f, "((_ extract {} 0) {})", w.saturating_sub(1), Bits(Term(n.a))),
+            Op::Poison => Err(fmt::Error),
+            Op::Var => write!(out, "{}", Name(n.a, n.width)),
+            Op::Const => write!(out, "(_ bv{number} {})", n.width),
+            Op::Not => self.call(out, "bvnot", [n.a], [Place::Word]),
+            Op::And => two(out, "bvand"),
+            Op::Or => two(out, "bvor"),
+            Op::Xor => two(out, "bvxor"),
+            Op::Add => two(out, "bvadd"),
+            Op::Sub => two(out, "bvsub"),
+            Op::Mul => two(out, "bvmul"),
+            Op::UDiv => two(out, "bvudiv"),
+            Op::URem => two(out, "bvurem"),
+            Op::Shl => two(out, "bvshl"),
+            Op::LShr => two(out, "bvlshr"),
+            Op::AShr => two(out, "bvashr"),
+            Op::Eq => two(out, "="),
+            Op::Ult => two(out, "bvult"),
+            Op::Slt => two(out, "bvslt"),
             Op::Ite => {
-                write!(f, "(ite {} {} {})", Bool(Term(n.a)), Bits(Term(n.b)), Bits(Term(n.c)))
+                self.call(out, "ite", [n.a, n.b, n.c], [Place::Bool, Place::Word, Place::Word])
+            }
+            Op::Resize | Op::Extend => {
+                let from = self.read(|e| e.terms.width(n.a))?;
+                match (n.op, from < n.width) {
+                    (Op::Extend, true) => write!(out, "((_ sign_extend {})", n.width - from)?,
+                    (_, true) => write!(out, "((_ zero_extend {})", n.width - from)?,
+                    (_, false) => write!(out, "((_ extract {} 0)", n.width - 1)?,
+                }
+                write!(out, " ")?;
+                self.write(out, n.a, Place::Word)?;
+                write!(out, ")")
             }
         }
     }
-}
 
-fn shift(amount: u32, width: u8) -> ShiftAmount {
-    ShiftAmount(amount, width)
-}
-
-struct ShiftAmount(u32, u8);
-
-impl fmt::Display for ShiftAmount {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The shift amount is a *value*, and it has to be a legal literal of the shift's
-        // width. `(_ bv300 8)` is not: 300 does not fit 8 bits, so a solver either rejects
-        // the file or reads 44 -- and when `amount >= 2^width` the meaning changes outright
-        // (a shift by 256 on an 8-bit value became a shift by 0, i.e. the identity). The
-        // engine's rule is `amount >= width` yields 0 (or the sign for `ashr`), so any
-        // amount at or above `width` is clamped to `width`, which is a legal literal and
-        // yields exactly that. This is the shift-amount twin of the out-of-range constant
-        // bug (`word`): the same "a literal is a claim about a width" mistake, in a
-        // different place.
-        let w = self.1;
-        let amount = if self.0 >= w as u32 { w as u32 } else { self.0 };
-        write!(f, "(_ bv{} {})", amount, w)
+    fn call<const N: usize>(
+        &self,
+        out: &mut impl Write,
+        name: &str,
+        of: [Id; N],
+        places: [Place; N],
+    ) -> fmt::Result {
+        write!(out, "({name}")?;
+        for (x, place) in of.into_iter().zip(places) {
+            write!(out, " ")?;
+            self.write(out, x, place)?;
+        }
+        write!(out, ")")
     }
 }
 
-fn name_of_var(idx: u32, width: u8) -> Name {
-    Name(idx, width)
-}
-
-/// An SMT-LIB identifier for a symbolic variable.
-#[derive(Debug, Clone, Copy)]
+/// The name of a variable in the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Name(u32, u8);
 
 impl fmt::Display for Name {
@@ -261,220 +308,7 @@ impl fmt::Display for Name {
     }
 }
 
-/// The SMT-LIB name for a variable: `x<index>_<width>`.
+/// The name of a variable: `x<index>_<width>`.
 pub fn var_name(v: Var) -> Name {
     Name(smt::index(v), smt::bits(v))
-}
-
-/// Whether the predicate prints as a comparison, i.e. a term whose SMT-LIB sort is
-/// `Bool` natively rather than a one-bit word. Exposed so tests can assert the shape of
-/// the output.
-///
-/// A one-bit `and`/`or`/`xor`/`not` is *not* counted: it is a word that `Bool` may render
-/// as a boolean connective, but `Bits` renders it as a `bv*` term, so its sort depends on
-/// context rather than on the node.
-pub fn is_boolean_term(p: Pred) -> bool {
-    let n = smt::pred_node(p);
-    is_comparison(n.op)
-}
-
-#[cfg(feature = "std")]
-impl<'a> Query<'a> {
-    /// The query as an owned string. Convenience for host-side tooling.
-    pub fn to_smtlib2(&self) -> std::string::String {
-        let mut s = std::string::String::new();
-        // Writing into a `String` cannot fail.
-        let _ = self.write_smtlib2(&mut s);
-        s
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::smt::{self, var};
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn exports_a_readable_query() {
-        smt::with_fresh(|| {
-            let x = var(8);
-            let goal = x.lt_val(100);
-            let vars = [x];
-            let assumptions = [x.lt_val(200)];
-            let q = Query::new(&vars, goal).assuming(&assumptions);
-            let text = q.to_smtlib2();
-
-            assert!(text.contains("(set-logic QF_BV)"), "missing logic: {}", text);
-            assert!(
-                text.contains("(declare-fun x0_8 () (_ BitVec 8))"),
-                "missing declaration: {}",
-                text
-            );
-            assert!(
-                text.contains("(assert (bvult x0_8 (_ bv200 8)))"),
-                "missing assumption: {}",
-                text
-            );
-            // The goal is negated, so `unsat` means "proved".
-            assert!(
-                text.contains("(assert (not (bvult x0_8 (_ bv100 8))))"),
-                "missing negated goal: {}",
-                text
-            );
-            assert!(text.contains("(check-sat)"), "missing check-sat: {}", text);
-        });
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn exports_arithmetic_and_shifts() {
-        smt::with_fresh(|| {
-            let a = var(16);
-            let b = var(16);
-            let goal = smt::ule(smt::add(a, b), a);
-            let vars = [a, b];
-            let text = Query::new(&vars, goal).to_smtlib2();
-            assert!(
-                text.contains("(assert (not (bvule (bvadd x0_16 x1_16) x0_16)))"),
-                "unexpected text: {}",
-                text
-            );
-
-            let shifted = smt::ule(smt::lshr(a, 4), a);
-            let vars = [a];
-            let text = Query::new(&vars, shifted).to_smtlib2();
-            assert!(text.contains("(bvlshr x0_16 (_ bv4 16))"), "unexpected shift text: {}", text);
-        });
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn one_bit_words_are_coerced_to_booleans() {
-        smt::with_fresh(|| {
-            let a = var(1);
-            // `a` is a one-bit word, so using it as a goal must compare to zero.
-            let vars = [a];
-            let text = Query::new(&vars, a.eq_val(1)).to_smtlib2();
-            assert!(text.contains("(assert (not (= x0_1 (_ bv1 1))))"), "{}", text);
-        });
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn a_one_bit_connective_in_a_bitvector_position_prints_as_a_bitvector() {
-        // The sort bug the `is_comparison` note describes. A one-bit `and`/`or`/`xor`/
-        // `not` is a word when it feeds a bit-vector operator and a proposition when it is
-        // the goal. Printing it as a boolean operator in the bit-vector position emitted
-        // `(bvule (_ bv1 1) (or ...))`, which z3 rejects as ill-sorted -- so an independent
-        // check of the *wrong formula* would fail, silently, and the export would look
-        // like a failed proof rather than a broken printer.
-        smt::with_fresh(|| {
-            let x = var(1);
-            let y = var(1);
-            let p = smt::eq(smt::band(x, y), smt::word(1, 1));
-            let text = Query::new(&[x, y], p).to_smtlib2();
-            assert!(
-                text.contains("(assert (not (= (bvand x0_1 x1_1) (_ bv1 1))))"),
-                "a one-bit word operand must use the bv spelling: {}",
-                text
-            );
-        });
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn a_comparison_used_as_a_word_is_coerced() {
-        // The other half: a comparison has sort Bool, so in a bit-vector position it needs
-        // `(ite <cmp> (_ bv1 1) (_ bv0 1))`. This shape is reachable through `smt::ite`
-        // over one-bit branches, where a branch may be a comparison.
-        smt::with_fresh(|| {
-            let a = var(8);
-            let b = var(8);
-            let t = smt::ult(a, b); // a Pred: boolean-sorted
-            let one = smt::word(1, 1);
-            let zero = smt::word(0, 1);
-            // `ite(t, one, zero)` forces both branches to one bit, and `t` to a word.
-            let w = smt::ite(t, one, zero);
-            let p = smt::eq(w, one);
-            let text = Query::new(&[a, b], p).to_smtlib2();
-            assert!(
-                text.contains("(ite (bvult x0_8 x1_8) (_ bv1 1) (_ bv0 1))"),
-                "a comparison in a word position must be coerced: {}",
-                text
-            );
-        });
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn a_boolean_combination_of_comparisons_stays_boolean() {
-        // The positive control: when the term *is* the goal, the boolean spelling is the
-        // right one, and the fix must not have turned it into a `bv*` form.
-        smt::with_fresh(|| {
-            let x = var(1);
-            let y = var(1);
-            let p = smt::and(x.lt_val(1), y.le_val(1));
-            let text = Query::new(&[x, y], p).to_smtlib2();
-            assert!(
-                text.contains("(assert (not (and (bvult x0_1 (_ bv1 1)) (bvule x1_1 (_ bv1 1)))))"),
-                "a boolean goal must keep the boolean spelling: {}",
-                text
-            );
-        });
-    }
-
-    #[test]
-    fn every_operator_has_a_printer() {
-        smt::with_fresh(|| {
-            let a = var(8);
-            let b = var(8);
-            let preds = [
-                smt::eq(a, b),
-                smt::ult(a, b),
-                smt::ule(a, b),
-                smt::and(smt::ult(a, b), smt::ult(b, a)),
-                smt::or(smt::ult(a, b), smt::not(smt::ult(a, b))),
-                smt::eq(smt::add(a, b), smt::sub(a, b)),
-                smt::eq(smt::mul(a, b), smt::band(a, b)),
-                smt::eq(smt::bor(a, b), smt::bxor(a, b)),
-                smt::eq(smt::shl(a, 1), smt::lshr(a, 1)),
-                smt::eq(smt::ashr(a, 1), smt::ite(smt::ult(a, b), a, b)),
-                smt::truth(true),
-            ];
-            for p in preds {
-                // Rendering must not panic and must produce non-empty output.
-                let mut buf = FixedBuf::new();
-                let _ = write!(&mut buf, "{}", as_bool(p));
-                assert!(!buf.contents().is_empty());
-            }
-        });
-    }
-
-    /// A tiny `core::fmt::Write` sink, to prove the exporter works without `std`.
-    struct FixedBuf {
-        buf: [u8; 512],
-        len: usize,
-    }
-
-    impl FixedBuf {
-        fn new() -> Self {
-            FixedBuf { buf: [0; 512], len: 0 }
-        }
-        fn contents(&self) -> &str {
-            core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-        }
-    }
-
-    impl fmt::Write for FixedBuf {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            let bytes = s.as_bytes();
-            if self.len + bytes.len() > self.buf.len() {
-                return Err(fmt::Error);
-            }
-            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-            self.len += bytes.len();
-            Ok(())
-        }
-    }
 }

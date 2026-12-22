@@ -6,7 +6,6 @@
 
 use crate::mir::exec::budget::TimeBudget;
 use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind};
-use crate::mir::exec::symbols::Witness;
 use crate::smt::{self, Verdict};
 
 /// A real counterexample. Only the engine can build one, so this asks for a query that
@@ -29,9 +28,7 @@ fn a_definite_failure_outranks_a_budget_refusal() {
     let mut report = MirReport { function: "f".into(), ..Default::default() };
     // An `Unsat` postcondition is a failure with no witness, so this needs no
     // arena and no solver: the polarity alone is enough for `first_failure`.
-    report
-        .obligations
-        .push(Obligation { kind: ObligationKind::Postcondition, verdict: Verdict::Unsat });
+    report.obligations.push(ob(ObligationKind::Postcondition, Verdict::Unsat));
     report.unknown_paths.push(TimeBudget::new(std::time::Duration::ZERO).reason(3));
     let failure = report.first_failure().expect("the failure must survive the timeout");
     assert_eq!(failure.kind, ObligationKind::Postcondition);
@@ -42,7 +39,7 @@ fn panic_kind() -> ObligationKind {
 }
 
 fn ob(kind: ObligationKind, verdict: Verdict) -> Obligation {
-    Obligation { kind, verdict }
+    Obligation { kind, verdict, input: None }
 }
 
 /// The truth table for `is_discharged`, written out rather than derived from
@@ -151,8 +148,8 @@ fn the_two_witnessless_failures_are_told_apart() {
     let post = ob(ObligationKind::Postcondition, Verdict::Unsat);
     let panic = ob(panic_kind(), Verdict::Valid);
 
-    let post_detail = post.failure_detail(&Witness::default());
-    let panic_detail = panic.failure_detail(&Witness::default());
+    let post_detail = post.failure_detail();
+    let panic_detail = panic.failure_detail();
 
     assert!(
         post_detail.contains("no input"),
@@ -239,8 +236,8 @@ fn a_vacuous_precondition_is_a_finding_not_a_pass() {
     let failure = report.first_failure().expect("the vacuity is a decided failure");
     assert_eq!(failure.kind, ObligationKind::VacuousPrecondition);
     assert!(
-        failure.failure_detail(&Witness::default()).contains("vacuous"),
+        failure.failure_detail().contains("vacuous"),
         "the detail must name the vacuity, got: {}",
-        failure.failure_detail(&Witness::default())
+        failure.failure_detail()
     );
 }

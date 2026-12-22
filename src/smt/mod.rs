@@ -1,80 +1,80 @@
 //! An SMT decision procedure that lives *inside* the compiled artifact.
 //!
-//! This is the piece that lets Rust code carry its own proof engine, the way a
-//! SPARK/Ada project carries `gnatprove`: formulas are built as bit-vector
-//! terms, then bit-blasted into a Reduced Ordered Binary Decision Diagram
-//! (ROBDD). A BDD is a canonical form, so two formulas are equivalent exactly
-//! when their diagrams are the *same node*. That single property gives us, with
-//! no external solver and no `std`:
+//! A formula is built from [`var`]s with the functions here, and then asked about:
 //!
-//! * [`prove`]         -> the formula holds for every input (diagram is `true`)
-//! * [`find_model`]    -> a concrete input satisfying the formula, or `Unsat`
-//! * [`prove_implies`] -> `pre => post` holds for every input
+//! * [`prove`]: is it true for every input?
+//! * [`find_model`]: for which input is it true?
+//! * [`prove_implies`]: is it true for every input that another one admits?
 //!
-//! Everything is heap-free: nodes live in a fixed-capacity arena, so a
-//! safety-critical build gets no allocator, no OOM-abort surprise, and a
-//! compile-time-bounded worst-case memory ([`ARENA_BYTES`]).
+//! ```
+//! use verif::smt::{Verdict, add, prove, ule, var, with_fresh};
 //!
-//! # Honesty about scale
+//! with_fresh(|| {
+//!     let (x, y) = (var(8), var(8));
+//!     // A sum of bytes can be less than one of them, and here is when.
+//!     let Verdict::Counterexample(cex) = prove(ule(x, add(x, y))) else { panic!() };
+//!     assert!(cex.value_of(0).unwrap() + cex.value_of(1).unwrap() > 255);
+//! });
+//! ```
 //!
-//! BDDs are canonical but not a silver bullet. Boolean *equality* of two 32-bit
-//! multipliers can blow up (the classic BDD wall). We keep a deterministic node
-//! budget and return [`Verdict::Unknown`] rather than lie or loop forever. For
-//! the identities that actually appear in safety code (masks, bounds,
-//! saturating ops, shifts, fixed-point scaling) the diagrams stay tiny; see the
-//! tests and `examples/`.
+//! # How it answers
+//!
+//! Every operation first tries a few rules that need no search ([`word`]s are computed,
+//! `p && !p` is false). What is left is turned into circuits, and those into a binary
+//! decision diagram. One function has one diagram, so the formula is valid exactly when
+//! its diagram is the constant. When the diagram grows too large, as those of products and
+//! quotients do, the same circuits go to a SAT solver instead.
+//!
+//! An input that is found is run through the formula before it is reported.
+//!
+//! # What it costs
+//!
+//! Everything has a fixed size: the memory is known when the program is compiled
+//! (`MEMORY` bytes without `std`, where nothing is allocated), and every loop has a
+//! bound. When a bound is reached the answer is [`Verdict::Unknown`], and
+//! [`why_unknown`] says which it was.
 
 mod arena;
 mod bdd;
+mod blast;
 mod build;
-#[cfg(test)]
-mod const_fold_tests;
-mod div;
+mod cone;
+pub(crate) mod engine;
 mod eval;
-#[cfg(test)]
-mod generation_tests;
+pub(crate) mod gates;
 mod limits;
 mod ops;
-#[cfg(test)]
-mod pin_tests;
 #[cfg(feature = "std")]
 mod pins;
-#[cfg(test)]
-mod prove_implies_tests;
 mod query;
+mod semantics;
 mod solve;
+mod subst;
+pub(crate) mod term;
 #[cfg(test)]
-mod subst_tests;
-mod term;
-#[cfg(test)]
-mod var_tests;
+mod tests;
 mod verdict;
-#[cfg(test)]
-mod word_tests;
 
-pub(crate) use arena::Ctx;
-#[cfg(test)]
-pub(crate) use arena::with_ctx;
-pub use arena::{generation, node_count, reset, term_count, with_fresh};
-pub use div::{divmod, sdiv, sdivmod, sdivmod_pow2, srem, udiv, udivmod_pow2, urem};
-pub use eval::{evaluate, evaluate_pred, var_width};
-#[cfg(feature = "std")]
-pub(crate) use limits::MAX_PINS;
-pub use limits::{ARENA_BYTES, CAP, MAX_CEX, MAX_VARS};
-#[cfg(feature = "std")]
-pub(crate) use ops::const_of;
-pub use ops::{
-    Shift, add, add_eq, all, all_ones, and, any, ashr, band, bit_set, bor, bxor, eq, eq_const, iff,
-    implies, index, is_var, ite, lshr, mul, mul_eq, negative, not, or, sge, sgt, shift_var, shl,
-    sign_extend, sle, slt, sub, sub_eq, truncate, truth, uge_const, ugt_const, ule, ule_const, ult,
-    ult_const, word, xor,
+#[cfg(not(feature = "std"))]
+pub use engine::MEMORY;
+pub use engine::{
+    Why, generation, is_ill_formed, node_count, reset, term_count, why_unknown, with_fresh,
 };
+pub use eval::{depends_on, evaluate, evaluate_pred, var_width};
+pub use limits::{CAP, MAX_CEX, MAX_VARS};
+pub use ops::{
+    Shift, add, add_eq, all, all_ones, and, any, ashr, band, bit_set, bits, bor, bxor, divmod, eq,
+    eq_const, iff, implies, index, is_var, ite, lshr, mul, mul_eq, negative, not, or, sdiv,
+    sdivmod, sge, sgt, shift_var, shl, sign_extend, sle, slt, srem, sub, sub_eq, truncate, truth,
+    udiv, uge_const, ugt_const, ule, ule_const, ult, ult_const, urem, var, var_named, word, xor,
+};
+#[cfg(feature = "std")]
+pub(crate) use ops::{const_of, truth_of};
 #[cfg(feature = "std")]
 pub(crate) use pins::pinned_vars;
-pub(crate) use query::pred_node;
-pub use query::{
-    find_model, is_ill_formed, prove, prove_equiv, prove_implies, substitute, substitute_word,
-};
-pub(crate) use term::{Op, Term};
-pub use term::{Pred, TERM_SENTINEL, Var, bits, var, var_named};
+pub use query::{find_model, prove, prove_equiv, prove_implies};
+#[cfg(feature = "std")]
+pub(crate) use query::{found, until};
+pub use subst::{substitute, substitute_word};
+pub use term::{Pred, Var};
 pub use verdict::{Cex, Verdict};

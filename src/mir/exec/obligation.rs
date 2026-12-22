@@ -1,9 +1,7 @@
 //! Proof obligations, how each kind is discharged, and the report that collects them.
 
-use crate::mir::exec::symbols::Witness;
 use crate::mir::parse::path::{tail, type_head};
-use crate::smt;
-use crate::smt::{Pred, Var, Verdict};
+use crate::smt::Verdict;
 
 /// What an obligation is about, for the report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +180,8 @@ pub struct Obligation {
     /// The engine's answer. `Valid` means proved; `Counterexample` carries the
     /// failing input.
     pub verdict: Verdict,
+    /// That input, by the names of the source: `x = -8, o is Some, o.Some = 9`.
+    pub input: Option<String>,
 }
 
 impl Obligation {
@@ -199,10 +199,13 @@ impl Obligation {
     ///
     /// Failing on every input leaves no single one to show, and what that means is
     /// opposite for a promise and for a panic, so the two read differently.
-    pub fn failure_detail(&self, witness: &Witness) -> String {
+    pub fn failure_detail(&self) -> String {
         match (&self.verdict, self.kind.wanted()) {
             _ if self.is_discharged() => "nothing: it is met".into(),
-            (Verdict::Counterexample(c), _) => witness.render(c),
+            (Verdict::Counterexample(c), _) => match &self.input {
+                Some(input) => input.clone(),
+                None => c.to_string(),
+            },
             (Verdict::Unknown, _) => "the engine could not decide it".into(),
             (_, Wanted::Always) => {
                 let what = match self.kind {
@@ -279,55 +282,4 @@ impl std::fmt::Display for MirReport {
         }
         Ok(())
     }
-}
-
-/// Put the value the precondition gives a variable in the variable's place, in the path
-/// and in the goal.
-///
-/// The precondition is part of the path and entails `v == k`, so the rewritten query has
-/// the same answer. The whole path is rewritten and not only the precondition: a branch on
-/// `v` that the pin rules out is ruled out by substituting there too.
-fn pinned_pair(path: Pred, goal: Pred, pins: &[(u32, u64)]) -> (Pred, Pred) {
-    let bindings: Vec<(Var, Var)> = pins
-        .iter()
-        .filter_map(|&(idx, k)| match smt::var_width(idx) {
-            0 => None,
-            w => {
-                // A pin is written signed, and the word is its bit pattern.
-                let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-                Some((smt::var_named(idx, w), smt::word(k & mask, w)))
-            }
-        })
-        .collect();
-    match bindings.is_empty() {
-        true => (path, goal),
-        false => (smt::substitute(path, &bindings), smt::substitute(goal, &bindings)),
-    }
-}
-
-/// Decide `path => goal`.
-///
-/// The pins are put in only when the engine could not answer without: a counterexample
-/// found with them cannot name the variables they replaced.
-pub(super) fn prove_obligation(path: Pred, goal: Pred, pins: &[(u32, u64)]) -> Verdict {
-    retry_pinned(path, goal, pins, smt::prove_implies)
-}
-
-/// Find an input that satisfies `path`.
-pub(super) fn find_obligation(path: Pred, pins: &[(u32, u64)]) -> Verdict {
-    retry_pinned(path, smt::truth(true), pins, |path, _| smt::find_model(path))
-}
-
-fn retry_pinned(
-    path: Pred,
-    goal: Pred,
-    pins: &[(u32, u64)],
-    ask: impl Fn(Pred, Pred) -> Verdict,
-) -> Verdict {
-    let first = ask(path, goal);
-    if first != Verdict::Unknown || pins.is_empty() {
-        return first;
-    }
-    let (path, goal) = pinned_pair(path, goal, pins);
-    ask(path, goal)
 }

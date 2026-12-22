@@ -6,7 +6,6 @@
 //!
 //! ```
 //! use verif::prelude::*;
-//! use verif::sym::*;
 //!
 //! verif::smt::with_fresh(|| {
 //!     let x = var(8);
@@ -31,7 +30,6 @@ macro_rules! verify {
     ($p:expr $(,)?) => {{
         let verdict = $crate::smt::prove($p);
         assert!(verdict.is_proved(), "verif: verification obligation failed: {}", verdict);
-        verdict
     }};
 }
 
@@ -41,7 +39,6 @@ macro_rules! verify_implies {
     ($pre:expr, $post:expr $(,)?) => {{
         let verdict = $crate::smt::prove_implies($pre, $post);
         assert!(verdict.is_proved(), "verif: implication failed: {}", verdict);
-        verdict
     }};
 }
 
@@ -65,8 +62,7 @@ macro_rules! contract {
 
 /// Produce a [`Certificate`](crate::proof::Certificate) for a predicate, or
 /// panic if the prover could not establish it. The certificate is a value you
-/// can pass around and compose, and its existence is what lets you build a
-/// [`Verified`](crate::vc::Verified).
+/// can pass around and compose.
 #[macro_export]
 macro_rules! proof {
     ($p:expr $(,)?) => {{
@@ -101,7 +97,6 @@ macro_rules! check {
 ///
 /// ```
 /// use verif::prelude::*;
-/// use verif::sym::*;
 /// // ∀ a b:u8. (a + b) wraps  <=>  result < a
 /// verify_exhaustive!(a: u8, b: u8 => (a as u16 + b as u16 > 255) == (a.wrapping_add(b) < a));
 /// ```

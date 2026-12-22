@@ -1,179 +1,159 @@
-//! Weakest preconditions, and the symbolic step a loop measure is checked by.
+//! From what must be true after a statement to what must be true before it.
 
-use crate::smt;
-use crate::smt::{Pred, Var};
-use crate::wp::frame::{MAX_WRITES, writes};
-use crate::wp::obligation::{Obligation, Rule};
-use crate::wp::stmt::{Stmt, havoc_writes};
+use crate::smt::{self, Pred, Var};
+use crate::wp::stmt::{Proc, Stmt};
 
-/// The weakest precondition of `post` under `s`.
-///
-/// This is the textbook definition, written as recursion on the syntax:
+/// What must be true before `s` for `s` to do everything it promises and for `post` to be
+/// true when it ends, if it does.
 ///
 /// ```text
-/// wp(skip, Q)          = Q
-/// wp(x := e, Q)        = Q[x := e]
-/// wp(assume c, Q)      = c => Q
-/// wp(assert c, Q)      = c && Q
-/// wp(s1; s2, Q)        = wp(s1, wp(s2, Q))
-/// wp(if c then A else B, Q) = (c && wp(A,Q)) || (!c && wp(B,Q))
-/// wp(while c inv I { B }, Q) = I        (with the three loop conditions
-///                                        checked separately, see `obligations`)
-/// wp(call p(a), Q)     = ensures[a]' => Q'   (with the written targets havoced;
-///                                        `false` if the frame is not modelled)
+/// wp(Q, skip)                     = Q
+/// wp(Q, x := e)                   = Q[x := e]
+/// wp(Q, assume c)                 = c => Q
+/// wp(Q, assert c)                 = c && Q
+/// wp(Q, s; t)                     = wp(wp(Q, t), s)
+/// wp(Q, if c then s else t)       = (c => wp(Q, s)) && (!c => wp(Q, t))
+/// wp(Q, while c invariant I do s) = I && (I && c => wp(I, s))' && (I && !c => Q)'
+/// wp(Q, call)                     = requires && (ensures => Q)'
 /// ```
 ///
-/// For `while` the returned predicate is the invariant, because that is all the
-/// weakest-precondition calculus can conclude without a variant to show
-/// termination. The obligations that make the invariant sound — preservation and
-/// exit — are produced by [`obligations`](crate::wp::obligations), and by [`verify`](crate::wp::verify), which runs them.
-///
-/// A call applies the *same* rule as [`obligations`](crate::wp::obligations), including the frame check
-/// [`Stmt::frame`]. There is no report here to carry a failure, so an unmodelled call
-/// returns `false`: nothing is guaranteed about the state after a call whose writes the
-/// caller did not name. Skipping the check would make `wp` assume that every variable the
-/// callee writes kept its old value, which is how `wp(call, g == 7)` once proved that a
-/// callee which zeroes `g` had not.
+/// In `(..)'` each variable that the loop or the call may write is a new one, so what is
+/// inside has to be true whatever they leave in it. Of a call that has no meaning, and so
+/// may do anything, it is `false`.
 pub fn wp(post: Pred, s: &Stmt<'_>) -> Pred {
-    wp_of(s, post)
+    before(s, post, true)
 }
 
-pub(super) fn wp_of(s: &Stmt<'_>, post: Pred) -> Pred {
+/// [`wp`], or without what `s` itself promises, which is then taken to be true. That is
+/// what a claim made after `s` depends on when the promises of `s` are claims of their own.
+pub(super) fn before(s: &Stmt<'_>, q: Pred, promised: bool) -> Pred {
+    let given = |promise: Pred, q: Pred| match promised {
+        true => smt::and(promise, q),
+        false => smt::implies(promise, q),
+    };
     match s {
-        Stmt::Skip => post,
-        Stmt::Assign { var, expr } => smt::substitute(post, &[(*var, *expr)]),
-        Stmt::AssignMany { binds } => smt::substitute(post, binds),
-        Stmt::Call { proc_, actuals, writes } => {
-            // Same rule as `collect`, including the havoc *and the frame check*; see the
-            // comment there. The frame check is not optional: without it this rule
-            // silently assumes the caller's variables that the callee writes keep their
-            // old values, and `wp(call, Q)` comes out true for a `Q` the call cannot
-            // establish. `collect` reports the bad frame as an obligation; here there is
-            // no report to report to, so the honest weakest precondition of an unmodelled
-            // call is `false` -- nothing is guaranteed about the state after it.
-            if !Stmt::frame(proc_, actuals, writes) {
-                return smt::truth(false);
+        Stmt::Skip => q,
+        Stmt::Assign { var, expr } => smt::substitute(q, &[(*var, *expr)]),
+        Stmt::AssignMany { binds } => smt::substitute(q, binds),
+        Stmt::Assume(c) => smt::implies(*c, q),
+        Stmt::Assert(c) => given(*c, q),
+        Stmt::Seq { first, second } => before(first, before(second, q, promised), promised),
+        Stmt::If { cond, then_, else_ } => smt::and(
+            smt::implies(*cond, before(then_, q, promised)),
+            smt::or(*cond, before(else_, q, promised)),
+        ),
+        Stmt::While { cond, invariant, body, .. } => {
+            let ended = smt::implies(smt::and(*invariant, smt::not(*cond)), q);
+            let ended = forget(body, ended);
+            if !promised {
+                return ended;
             }
-            let renamed = smt::substitute(proc_.ensures, actuals);
-            let (havoc, n_havoc) = havoc_writes(actuals, writes);
-            let renamed = smt::substitute(renamed, &havoc[..n_havoc]);
-            let post = smt::substitute(post, &havoc[..n_havoc]);
-            smt::implies(renamed, post)
+            let again = smt::implies(smt::and(*invariant, *cond), before(body, *invariant, true));
+            smt::and(*invariant, smt::and(forget(body, again), ended))
         }
-        Stmt::Assume(cond) => smt::implies(*cond, post),
-        Stmt::Assert(cond) => smt::and(*cond, post),
+        Stmt::Call { proc_, actuals } => match has_meaning(proc_, actuals) {
+            true => given(smt::substitute(proc_.requires, actuals), returned(proc_, actuals, q)),
+            false => smt::truth(false),
+        },
+    }
+}
+
+/// Whether `q` is true after any return the contract of a procedure admits.
+fn returned(proc_: &Proc<'_>, actuals: &[(Var, Var)], q: Pred) -> Pred {
+    let (mut ensures, mut q) = (proc_.ensures, q);
+    // What it writes is new, under its name there and under its name here. After that
+    // `ensures` has no variable left of those it writes, and the rest are as they were.
+    each_written(proc_.body, &mut |v| {
+        let here = image(actuals, v);
+        if smt::depends_on(ensures, v) || smt::depends_on(q, here) {
+            let new = smt::var(smt::bits(v));
+            ensures = smt::substitute(ensures, &[(v, new)]);
+            q = smt::substitute(q, &[(here, new)]);
+        }
+    });
+    smt::implies(smt::substitute(ensures, actuals), q)
+}
+
+/// `p` with a new variable for each that `s` may write.
+pub(super) fn forget(s: &Stmt<'_>, mut p: Pred) -> Pred {
+    each_written(s, &mut |v| {
+        if smt::is_var(v) && smt::depends_on(p, v) {
+            p = smt::substitute(p, &[(v, smt::var(smt::bits(v)))]);
+        }
+    });
+    p
+}
+
+/// What a variable of a procedure stands for in a call.
+fn image(actuals: &[(Var, Var)], v: Var) -> Var {
+    actuals.iter().find(|(there, _)| *there == v).map_or(v, |(_, here)| *here)
+}
+
+/// Every variable `s` may write, on any path and through any call. Some come more than
+/// once.
+fn each_written(s: &Stmt<'_>, f: &mut dyn FnMut(Var)) {
+    match s {
+        Stmt::Assign { var, .. } => f(*var),
+        Stmt::AssignMany { binds } => binds.iter().for_each(|(v, _)| f(*v)),
         Stmt::Seq { first, second } => {
-            let after_second = wp_of(second, post);
-            wp_of(first, after_second)
+            each_written(first, f);
+            each_written(second, f);
         }
-        Stmt::If { cond, then_, else_ } => {
-            let t = wp_of(then_, post);
-            let e = wp_of(else_, post);
-            ite_pred(*cond, t, e)
+        Stmt::If { then_, else_, .. } => {
+            each_written(then_, f);
+            each_written(else_, f);
         }
-        Stmt::While { invariant, .. } => *invariant,
+        Stmt::While { body, .. } => each_written(body, f),
+        Stmt::Call { proc_, actuals } => {
+            each_written(proc_.body, &mut |v| f(image(actuals, v)));
+        }
+        Stmt::Assume(_) | Stmt::Assert(_) | Stmt::Skip => {}
     }
 }
 
-/// `c ? t : e` as a predicate.
-pub fn ite_pred(c: Pred, t: Pred, e: Pred) -> Pred {
-    smt::or(smt::and(c, t), smt::and(smt::not(c), e))
+/// Whether `s` may write `v`, on any path and through any call.
+///
+/// When it may not, `v` has the same value after `s` as before, and a claim about it needs
+/// no invariant and no postcondition to carry it over.
+pub fn may_write(s: &Stmt<'_>, v: Var) -> bool {
+    let mut found = false;
+    each_written(s, &mut |w| found |= w == v);
+    found
 }
 
-/// Whether every target in a simultaneous assignment is distinct.
-///
-/// A repeated target would make the result depend on evaluation order, which is
-/// the one thing a simultaneous assignment is supposed to rule out. This is
-/// quadratic, but only runs under `debug_assertions` and the lists are short.
-pub(super) fn distinct_targets(binds: &[(Var, Var)]) -> bool {
-    for (i, (target, _)) in binds.iter().enumerate() {
-        for (other, _) in binds.iter().skip(i + 1) {
-            if target == other {
-                return false;
-            }
-        }
-    }
-    true
+/// Whether a call says what it does: each name once, and what is written goes to a variable
+/// of its own.
+pub(super) fn has_meaning(proc_: &Proc<'_>, actuals: &[(Var, Var)]) -> bool {
+    let named = |i: usize| {
+        let (v, _) = actuals[i];
+        smt::is_var(v) && actuals[..i].iter().all(|(w, _)| *w != v)
+    };
+    let mut kept = (0..actuals.len()).all(named);
+    each_written(proc_.body, &mut |v| {
+        let here = image(actuals, v);
+        kept &= smt::is_var(here);
+        each_written(proc_.body, &mut |w| kept &= w == v || image(actuals, w) != here);
+    });
+    kept && calls_have_meaning(proc_.body)
 }
 
-/// The value of the expression `e` after executing `s`, as a symbolic word.
-///
-/// This is symbolic evaluation, not the weakest-precondition calculus: it builds
-/// an expression rather than a predicate, so a conditional yields `ite` instead
-/// of a conjunction. It is what lets a loop variant be written once and have its
-/// next-iteration value derived.
-///
-/// * `Assign { var, expr }` substitutes, so `e` is read in the new state.
-/// * `If` produces `ite(cond, then_value, else_value)`.
-/// * `Seq` composes in the order the statements run.
-/// * `Assume` and `Assert` do not change the state, so the value passes through.
-pub fn variant_after(s: &Stmt<'_>, e: Var) -> Var {
+fn calls_have_meaning(s: &Stmt<'_>) -> bool {
     match s {
-        Stmt::Skip | Stmt::Assume(_) | Stmt::Assert(_) => e,
-        // A measure over a variable the call does not write survives it, because the
-        // derived frame is complete. A measure over one the call *does* write has an
-        // unknown value afterwards, so it is havoced: the resulting obligation then
-        // mentions a fresh variable and cannot be discharged, which is the honest
-        // answer — a call that writes the measure makes termination unprovable.
-        Stmt::Call { actuals, writes, .. } => {
-            let (havoc, n_havoc) = havoc_writes(actuals, writes);
-            smt::substitute_word(e, &havoc[..n_havoc])
-        }
-        Stmt::Assign { var, expr } => smt::substitute_word(e, &[(*var, *expr)]),
-        Stmt::AssignMany { binds } => smt::substitute_word(e, binds),
-        Stmt::Seq { first, second } => variant_after(first, variant_after(second, e)),
-        Stmt::If { cond, then_, else_ } => {
-            let t = variant_after(then_, e);
-            let el = variant_after(else_, e);
-            smt::ite(*cond, t, el)
-        }
-        // A nested loop's effect on the measure is *not* a no-op, and treating it as one
-        // was a soundness hole in the termination claim. `while i < 100 { i := i + 1;
-        // while i != 0 { i := 0 } }` diverges -- the inner loop resets the counter every
-        // iteration -- but with the inner loop read as "leaves `i` alone", the outer
-        // obligation `100 - i' < 100 - i` came back `Valid` and the report claimed `Total`
-        // for a program that never halts.
-        //
-        // The honest reading is that after a nested loop, every variable its body can
-        // write has an *unknown* value: the loop runs an unknown number of times, so the
-        // value is the result of applying the body some non-negative number of times. So
-        // havoc exactly those variables. A measure that does not mention them survives
-        // untouched, which is what makes the common shape (an inner scan over `j`, an
-        // outer measure over `i`) still provable. A measure that *does* mention them
-        // becomes an obligation about a fresh variable, which cannot be discharged --
-        // the caller must then supply a measure that accounts for the inner loop, which
-        // is the real obligation when nesting loops.
-        Stmt::While { body, .. } => {
-            let frame = writes(body);
-            if !frame.complete {
-                // The write set is not the truth, so the effect is unknown outright.
-                return smt::var(smt::bits(e));
-            }
-            let mut binds = [(Var::SENTINEL, Var::SENTINEL); MAX_WRITES];
-            let mut n = 0;
-            for v in frame.vars[..frame.n].iter() {
-                binds[n] = (*v, smt::var(smt::bits(*v)));
-                n += 1;
-            }
-            smt::substitute_word(e, &binds[..n])
-        }
+        Stmt::Call { proc_, actuals } => has_meaning(proc_, actuals),
+        Stmt::Seq { first, second } => calls_have_meaning(first) && calls_have_meaning(second),
+        Stmt::If { then_, else_, .. } => calls_have_meaning(then_) && calls_have_meaning(else_),
+        Stmt::While { body, .. } => calls_have_meaning(body),
+        _ => true,
     }
 }
 
-/// Check a loop for termination by an explicit variant, returning the obligation.
-///
-/// `variant` is the measure in loop-head terms; `body` is the loop body. The
-/// obligation is `invariant && guard => variant_after(body) < variant`, which for
-/// an unsigned measure is both necessary and sufficient for the loop to make
-/// progress.
-pub fn termination_obligation(
-    guard: Pred,
-    invariant: Pred,
-    variant: Var,
-    body: &Stmt<'_>,
-) -> Obligation {
-    Obligation::new(
-        Rule::LoopVariant,
-        smt::implies(smt::and(invariant, guard), smt::ult(variant_after(body, variant), variant)),
-    )
+/// Whether every loop in `s`, and in what it calls, has a number that is to get smaller.
+pub(super) fn is_measured(s: &Stmt<'_>) -> bool {
+    match s {
+        Stmt::Seq { first, second } => is_measured(first) && is_measured(second),
+        Stmt::If { then_, else_, .. } => is_measured(then_) && is_measured(else_),
+        Stmt::While { variant, body, .. } => variant.is_some() && is_measured(body),
+        Stmt::Call { proc_, .. } => is_measured(proc_.body),
+        _ => true,
+    }
 }

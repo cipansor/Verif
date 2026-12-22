@@ -182,7 +182,7 @@ impl<'a> Machine<'a> {
     /// A sequence with one more element at its end, where the condition holds.
     pub(crate) fn pushed(&self, mut s: Seq, len: Var, when: Pred, v: Value) -> Seq {
         let end = Index::of(len);
-        let always = smt::evaluate_pred(when, |_| None) == Some(true);
+        let always = smt::truth_of(when) == Some(true);
         // Past the end nothing reads the element, so it can be written either way.
         set_element(Rc::make_mut(&mut s.contents), end, v);
         let more = smt::add(len, usize_word(1));

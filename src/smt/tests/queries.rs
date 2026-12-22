@@ -1,0 +1,83 @@
+//! What a query answers.
+
+use crate::smt::*;
+
+#[test]
+fn an_answer_is_about_every_input() {
+    with_fresh(|| {
+        let (x, y) = (var(8), var(8));
+        assert_eq!(prove(ule(band(x, y), x)), Verdict::Valid);
+        assert_eq!(find_model(ult(bor(x, y), x)), Verdict::Unsat);
+        let Verdict::Counterexample(c) = prove(ule(x, add(x, y))) else { panic!() };
+        let sum = c.value_of(0).unwrap() + c.value_of(1).unwrap();
+        assert!(sum > 255 && c.is_complete() && c.len() == 2, "{c}");
+        let Verdict::Counterexample(c) = find_model(eq(mul(x, x), word(49, 8))) else { panic!() };
+        assert_eq!(c.value_of(0).unwrap().pow(2) % 256, 49);
+        assert_eq!(c.value_of(1), None, "y has nothing to do with it");
+        assert_eq!(why_unknown(), None);
+    });
+}
+
+#[test]
+fn a_constant_is_an_answer() {
+    with_fresh(|| {
+        for (p, proved, found) in [
+            (truth(true), Verdict::Valid, Verdict::Valid),
+            (truth(false), Verdict::Unsat, Verdict::Unsat),
+        ] {
+            assert_eq!((prove(p), find_model(p)), (proved, found));
+        }
+        assert_eq!(prove_implies(truth(false), truth(false)), Verdict::Valid);
+    });
+}
+
+/// Associativity of a product is beyond the diagrams, and the two sides are not one term.
+#[test]
+fn what_is_too_much_for_a_diagram_is_searched() {
+    with_fresh(|| {
+        let w = if cfg!(feature = "std") { 6 } else { 4 };
+        let (a, b) = (var(w), var(w));
+        // (a + b)^2 = a^2 + 2ab + b^2
+        let square = |x| mul(x, x);
+        let right = add(add(square(a), shl(mul(a, b), 1)), square(b));
+        assert_eq!(prove(eq(square(add(a, b)), right)), Verdict::Valid);
+    });
+    with_fresh(|| {
+        // The factors of a product of two primes.
+        let w = if cfg!(feature = "std") { 16 } else { 8 };
+        let (a, b) = (var(w), var(w));
+        let wide = |x| truncate(x, 2 * w);
+        let product = eq(mul(wide(a), wide(b)), word(251 * 241, 2 * w));
+        let proper = and(ugt_const(a, 1), ugt_const(b, 1));
+        let Verdict::Counterexample(c) = find_model(and(product, proper)) else { panic!() };
+        assert_eq!(c.value_of(0).unwrap() * c.value_of(1).unwrap(), 251 * 241);
+    });
+}
+
+#[test]
+fn a_counterexample_says_when_it_is_not_all() {
+    with_fresh(|| {
+        let vars: Vec<Var> = (0..MAX_CEX as u32 + 4).map(|_| var(8)).collect();
+        let sum = vars.iter().fold(word(0, 8), |s, v| add(s, *v));
+        let Verdict::Counterexample(c) = find_model(eq_const(sum, 9)) else { panic!() };
+        assert_eq!((c.len(), c.total() as usize, c.is_complete()), (MAX_CEX, vars.len(), false));
+        let shown: Vec<u32> = c.iter().map(|(v, _, _)| v).collect();
+        assert_eq!(shown, (0..MAX_CEX as u32).collect::<Vec<_>>());
+        assert!(format!("{c}").contains("16/20 shown"), "{c}");
+    });
+}
+
+/// The time a query may take ends it, whatever it is doing.
+#[test]
+#[cfg(feature = "std")]
+fn a_query_ends_when_its_time_does() {
+    with_fresh(|| {
+        let (a, b, c) = (var(32), var(32), var(32));
+        let hard = eq(mul(mul(a, b), c), mul(a, mul(b, c)));
+        let start = std::time::Instant::now();
+        let soon = start + std::time::Duration::from_millis(50);
+        let v = crate::smt::until::prove_implies(truth(true), hard, Some(soon));
+        assert_eq!((v, why_unknown()), (Verdict::Unknown, Some(Why::OutOfTime)));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+    });
+}

@@ -1,0 +1,186 @@
+//! Circuits for the operators, over any kind of gate.
+//!
+//! The decision diagram and the SAT solver are both reached through [`Gates`], so there is
+//! one adder, one multiplier and one divider, and a query cannot mean one thing to one of
+//! them and another to the other.
+
+use crate::smt::term::Op;
+
+/// One bit. The lowest bit of it says whether it is negated.
+pub(crate) type Bit = u32;
+
+pub(crate) const TRUE: Bit = 0;
+pub(crate) const FALSE: Bit = 1;
+
+/// The most bits a term has.
+pub(crate) const WIDEST: usize = 64;
+
+pub(crate) trait Gates {
+    fn and(&mut self, a: Bit, b: Bit) -> Bit;
+    fn xor(&mut self, a: Bit, b: Bit) -> Bit;
+    fn ite(&mut self, p: Bit, t: Bit, e: Bit) -> Bit;
+
+    fn or(&mut self, a: Bit, b: Bit) -> Bit {
+        self.and(a ^ 1, b ^ 1) ^ 1
+    }
+
+    /// Whether an odd number of three bits is set.
+    fn sum(&mut self, a: Bit, b: Bit, c: Bit) -> Bit {
+        let ab = self.xor(a, b);
+        self.xor(ab, c)
+    }
+
+    /// Whether two of three bits are set.
+    fn majority(&mut self, a: Bit, b: Bit, c: Bit) -> Bit {
+        let ab = self.xor(a, b);
+        self.ite(ab, c, a)
+    }
+}
+
+pub(crate) const fn constant(b: bool) -> Bit {
+    if b { TRUE } else { FALSE }
+}
+
+/// `a + b + carry` into `out`, giving the carry out of the highest bit.
+///
+/// `b` is negated bit by bit when `flip`, which with a carry of one subtracts it.
+fn add<G: Gates>(g: &mut G, a: &[Bit], b: &[Bit], flip: bool, out: &mut [Bit]) -> Bit {
+    let mut carry = constant(flip);
+    for i in 0..a.len() {
+        let b = b[i] ^ u32::from(flip);
+        out[i] = g.sum(a[i], b, carry);
+        carry = g.majority(a[i], b, carry);
+    }
+    carry
+}
+
+/// `a < b`, both without a sign.
+fn below<G: Gates>(g: &mut G, a: &[Bit], b: &[Bit]) -> Bit {
+    // The borrow of `a - b`.
+    a.iter().zip(b).fold(FALSE, |borrow, (&a, &b)| g.majority(a ^ 1, b, borrow))
+}
+
+/// Whether every bit is a constant.
+fn is_known(bits: &[Bit]) -> bool {
+    bits.iter().all(|b| *b <= FALSE)
+}
+
+fn multiply<G: Gates>(g: &mut G, a: &[Bit], b: &[Bit], out: &mut [Bit]) {
+    let w = a.len();
+    // The operand that is known, or more of which is, picks the rows.
+    let known = |x: &[Bit]| x.iter().filter(|b| **b <= FALSE).count();
+    let (a, b) = if known(a) > known(b) { (b, a) } else { (a, b) };
+    out.fill(FALSE);
+    if is_known(b) {
+        // By a constant: add and subtract shifted copies, as few as there can be. A run
+        // of ones is one of each.
+        let mut c = b.iter().rev().fold(0u128, |c, b| c << 1 | u128::from(*b == TRUE));
+        let mut k = 0;
+        while c != 0 && k < w {
+            if c & 1 == 1 {
+                let minus = c & 3 == 3;
+                c = if minus { c + 1 } else { c - 1 };
+                let mut row = [FALSE; WIDEST];
+                row[..w - k].copy_from_slice(&out[k..]);
+                add(g, &row[..w - k], &a[..w - k], minus, &mut out[k..]);
+            }
+            c >>= 1;
+            k += 1;
+        }
+        return;
+    }
+    for (j, &bj) in b.iter().enumerate() {
+        let mut carry = FALSE;
+        for i in j..w {
+            let partial = g.and(a[i - j], bj);
+            let sum = g.sum(out[i], partial, carry);
+            carry = g.majority(out[i], partial, carry);
+            out[i] = sum;
+        }
+    }
+}
+
+/// Long division, one bit of the quotient at a time from the highest.
+///
+/// Nothing is ever too small for a divisor of zero to be taken from, so the quotient comes
+/// out as all ones and the remainder as the dividend, which is what the operators mean.
+fn divide<G: Gates>(g: &mut G, a: &[Bit], b: &[Bit], quotient: bool, out: &mut [Bit]) {
+    let w = a.len();
+    let mut rem = [FALSE; WIDEST + 1];
+    let mut divisor = [FALSE; WIDEST + 1];
+    divisor[..w].copy_from_slice(b);
+    for i in (0..w).rev() {
+        rem.copy_within(0..w, 1);
+        rem[0] = a[i];
+        let mut less = [FALSE; WIDEST + 1];
+        let fits = add(g, &rem[..=w], &divisor[..=w], true, &mut less[..=w]);
+        for k in 0..=w {
+            rem[k] = g.ite(fits, less[k], rem[k]);
+        }
+        if quotient {
+            out[i] = fits;
+        }
+    }
+    if !quotient {
+        out.copy_from_slice(&rem[..w]);
+    }
+}
+
+fn shift<G: Gates>(g: &mut G, op: Op, a: &[Bit], b: &[Bit], out: &mut [Bit]) {
+    let w = a.len();
+    let fill = if op == Op::AShr { a[w - 1] } else { FALSE };
+    out.copy_from_slice(a);
+    let stages = w.next_power_of_two().trailing_zeros() as usize;
+    for (s, &by) in b.iter().take(stages).enumerate() {
+        let k = 1 << s;
+        let mut moved = [fill; WIDEST];
+        if op == Op::Shl {
+            moved[k..w].copy_from_slice(&out[..w - k]);
+        } else {
+            moved[..w - k].copy_from_slice(&out[k..]);
+        }
+        for i in 0..w {
+            out[i] = g.ite(by, moved[i], out[i]);
+        }
+    }
+    // An amount that needs more bits than those is the width or more.
+    let far = b.iter().skip(stages).fold(FALSE, |far, &by| g.or(far, by));
+    for bit in out {
+        *bit = g.ite(far, fill, *bit);
+    }
+}
+
+/// The circuit of an operator. `out` is as long as the result is wide.
+pub(crate) fn circuit<G: Gates>(g: &mut G, op: Op, [a, b, c]: [&[Bit]; 3], out: &mut [Bit]) {
+    let w = a.len();
+    match op {
+        Op::Poison | Op::Var | Op::Const => unreachable!("not an operator"),
+        Op::Not => (0..w).for_each(|i| out[i] = a[i] ^ 1),
+        Op::And => (0..w).for_each(|i| out[i] = g.and(a[i], b[i])),
+        Op::Or => (0..w).for_each(|i| out[i] = g.or(a[i], b[i])),
+        Op::Xor => (0..w).for_each(|i| out[i] = g.xor(a[i], b[i])),
+        Op::Add => _ = add(g, a, b, false, out),
+        Op::Sub => _ = add(g, a, b, true, out),
+        Op::Mul => multiply(g, a, b, out),
+        Op::UDiv => divide(g, a, b, true, out),
+        Op::URem => divide(g, a, b, false, out),
+        Op::Shl | Op::LShr | Op::AShr => shift(g, op, a, b, out),
+        Op::Eq => {
+            out[0] = (0..w).fold(TRUE, |all, i| {
+                let same = g.xor(a[i], b[i]) ^ 1;
+                g.and(all, same)
+            });
+        }
+        Op::Ult => out[0] = below(g, a, b),
+        Op::Slt => {
+            let rest = below(g, &a[..w - 1], &b[..w - 1]);
+            // The sign counts the other way round.
+            out[0] = g.majority(a[w - 1], b[w - 1] ^ 1, rest);
+        }
+        Op::Ite => (0..b.len()).for_each(|i| out[i] = g.ite(a[0], b[i], c[i])),
+        Op::Resize | Op::Extend => {
+            let fill = if op == Op::Extend { a[w - 1] } else { FALSE };
+            out.iter_mut().enumerate().for_each(|(i, o)| *o = *a.get(i).unwrap_or(&fill));
+        }
+    }
+}

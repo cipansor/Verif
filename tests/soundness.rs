@@ -178,7 +178,10 @@ fn the_soundness_ledger_names_fixtures_that_are_tests() {
         .unwrap_or_else(|e| panic!("the soundness ledger must exist at {}: {e}", path.display()));
 
     let test_sources = rs_sources(&root().join("tests"));
-    let src_sources = rs_sources(&root().join("src"));
+    let mut src_sources = rs_sources(&root().join("src"));
+    for (file, text) in rs_sources(&root().join("verif-arithmetic/tests")) {
+        src_sources.insert(format!("verif-arithmetic/tests/{file}"), text);
+    }
     // `name -> (is_test, relative file)` for every function in the tree.
     let mut known: BTreeMap<String, (bool, String)> = BTreeMap::new();
     for (file, text) in test_sources.iter().chain(src_sources.iter()) {

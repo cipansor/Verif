@@ -207,24 +207,16 @@ fn main() {
         failures += 1;
     }
 
-    // 3. A kernel-checked certificate, used to build a `Verified` value.
-    let cert = smt::with_fresh(|| {
+    // 3. A certificate, and what follows from it.
+    let follows = smt::with_fresh(|| {
         let raw = var(16);
-        let max = word(ADC_MAX as u64, 16);
-        Certificate::discharge(implies(raw.le(max), raw.le(max)))
+        let clamped = ite(raw.gt_val(ADC_MAX as u64), word(ADC_MAX as u64, 16), raw);
+        let certificate = Certificate::discharge(clamped.le_val(ADC_MAX as u64))?;
+        certificate.weaken_to(clamped.lt_val(1 << 12))
     });
-    match cert {
-        Some(c) => {
-            let v = Verified::from_certificate(map_reading(2048), c);
-            match v {
-                Some(v) => println!("[kernel]    certificate accepted, value = {}", v.get()),
-                None => println!("[kernel]    certificate was stale, refused"),
-            }
-        }
-        None => {
-            println!("[kernel]    certificate rejected");
-            failures += 1;
-        }
+    println!("[kernel]    a clamped reading has 12 bits  : {}", follows.is_some());
+    if follows.is_none() {
+        failures += 1;
     }
 
     // 4. A deliberately false claim, to show the tools *do* refute.

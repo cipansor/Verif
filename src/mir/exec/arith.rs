@@ -71,16 +71,9 @@ pub(crate) fn compare(op: BinOp, x: Var, y: Var, signed: bool) -> Pred {
     }
 }
 
-/// Quotient and remainder. A power of two divides by shifting, which stays small at
-/// widths where the general divider does not.
+/// Quotient and remainder.
 pub(crate) fn divide(x: Var, y: Var, int: Int) -> (Var, Var) {
-    let w = int.width();
-    match (int.is_signed(), constant(y)) {
-        (true, Some(c)) => smt::sdivmod_pow2(x, as_signed(c, w), w),
-        (false, Some(d)) => smt::udivmod_pow2(x, d, w),
-        _ => None,
-    }
-    .unwrap_or_else(|| if int.is_signed() { smt::sdivmod(x, y) } else { smt::divmod(x, y) })
+    if int.is_signed() { smt::sdivmod(x, y) } else { smt::divmod(x, y) }
 }
 
 /// `x << n` or `x >> n`, with the amount reduced to the width, as the hardware and

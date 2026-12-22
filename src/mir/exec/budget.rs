@@ -60,6 +60,11 @@ impl TimeBudget {
         Self { total, deadline: std::time::Instant::now() + total }
     }
 
+    /// When the time is over.
+    pub fn deadline(&self) -> std::time::Instant {
+        self.deadline
+    }
+
     pub fn expired(&self) -> bool {
         std::time::Instant::now() >= self.deadline
     }

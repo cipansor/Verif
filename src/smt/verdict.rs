@@ -1,70 +1,70 @@
-//! What a query answers: a proof, a refutation with its witness, or a refusal.
+//! What a query answers, and the input that shows it.
 
 use crate::smt::limits::MAX_CEX;
 use core::fmt;
 
-/// A concrete assignment (model or counterexample), as bit-vector values.
+/// An input for which a formula has the value that was asked about.
 ///
-/// `MAX_CEX` entries are inlined rather than heap-allocated, which keeps the
-/// type `Copy` and allocation-free. That makes this the largest variant of
-/// [`Verdict`]; boxing it would require an allocator, which this crate does not
-/// use, so the size is accepted deliberately.
-///
-/// Because the buffer is fixed, a model with more than `MAX_CEX` variables cannot be
-/// reported in full. It used to be truncated silently, and `value_of` then returned
-/// `None` for a *dropped* variable exactly as it does for one that was never mentioned —
-/// so a caller could not tell an incomplete witness from a complete one. A model is the
-/// evidence for a refutation; a truncated one is evidence with a hole in it, and the hole
-/// has to be visible. [`Cex::is_complete`] reports it, and `total` records how many
-/// variables the model actually touched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// It has every variable the formula depends on, up to [`MAX_CEX`]. When there are more,
+/// [`Cex::is_complete`] is false.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Cex {
-    pub(super) assignments: [(u32, u8, u64); MAX_CEX],
-    pub(super) n: u8,
-    /// How many variables the model touched, which may exceed `n` when the buffer was
-    /// too small to hold them all. `n < total` means the witness is truncated.
-    pub(super) total: u32,
+    assignments: [(u32, u8, u64); MAX_CEX],
+    n: u8,
+    total: u32,
 }
 
 impl Cex {
-    /// Value assigned to variable `var`, if that variable appears in the model.
-    ///
-    /// `None` means either that the variable was not mentioned or that the model was
-    /// truncated before reaching it. Check [`Cex::is_complete`] to tell those apart; a
-    /// `None` from an incomplete model is not evidence that the variable is unconstrained.
-    pub fn value_of(&self, var: u32) -> Option<u64> {
-        self.assignments[..self.n as usize].iter().find(|a| a.0 == var).map(|a| a.2)
+    pub(crate) const EMPTY: Cex = Cex { assignments: [(0, 0, 0); MAX_CEX], n: 0, total: 0 };
+
+    /// Add a variable, keeping them in the order of their index.
+    pub(crate) fn push(&mut self, var: u32, width: u8, value: u64) {
+        self.total += 1;
+        let n = self.n as usize;
+        let at = self.assignments[..n].partition_point(|a| a.0 < var);
+        if at == MAX_CEX {
+            return;
+        }
+        let end = n.min(MAX_CEX - 1);
+        self.assignments.copy_within(at..end, at + 1);
+        self.assignments[at] = (var, width, value);
+        self.n = (end + 1) as u8;
     }
 
-    /// Number of variables reported.
+    /// The number a variable has, by its index.
+    pub fn value_of(&self, var: u32) -> Option<u64> {
+        self.iter().find(|a| a.0 == var).map(|a| a.2)
+    }
+
+    /// How many assignments it carries.
     pub fn len(&self) -> usize {
         self.n as usize
     }
 
-    /// True when no variable was mentioned.
+    /// Whether the formula depends on no variable.
     pub fn is_empty(&self) -> bool {
         self.n == 0
     }
 
-    /// The variables the model gives a value to, each with its index, its width and the
-    /// value. A caller that knows what a variable stands for can print it as that.
+    /// Each variable's index, width and value.
     pub fn iter(&self) -> impl Iterator<Item = (u32, u8, u64)> + '_ {
-        self.assignments[..self.n as usize].iter().copied()
+        self.assignments[..self.len()].iter().copied()
     }
 
-    /// True when every variable the model touched is present.
-    ///
-    /// A complete model is a witness: replaying its assignments satisfies the query. An
-    /// incomplete one is a *partial* witness — the assignments it does carry are correct,
-    /// but the model also relied on variables that were dropped, so replaying it alone
-    /// need not reproduce the verdict.
+    /// Whether every variable the formula depends on is among the assignments.
     pub fn is_complete(&self) -> bool {
-        self.n as u32 == self.total
+        u32::from(self.n) == self.total
     }
 
-    /// How many variables the model touched, reported or not.
+    /// How many variables the formula depends on.
     pub fn total(&self) -> u32 {
         self.total
+    }
+}
+
+impl fmt::Debug for Cex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Cex({self})")
     }
 }
 
@@ -81,33 +81,36 @@ impl fmt::Display for Cex {
     }
 }
 
-/// Result of a decision-procedure query.
+/// The answer to a query.
 ///
-/// The `Counterexample` variant inlines its assignments so that `Verdict` stays
-/// `Copy` and allocation-free. That makes it the largest variant, which the
-/// `large_enum_variant` lint flags; boxing it would require an allocator, which
-/// this crate deliberately does not use.
+/// `Valid` and `Unsat` are proofs over every input. The other two are not the opposite of
+/// each other: `Unknown` says nothing about the formula.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a query that is not looked at has proved nothing"]
 pub enum Verdict {
-    /// Holds for every input.
+    /// True for every input.
     Valid,
-    /// Holds for no input (unsatisfiable).
+    /// False for every input.
     Unsat,
-    /// A concrete input falsifies the property (for a validity query).
+    /// The input asked for: from [`prove`](crate::smt::prove) one that makes the formula
+    /// false, from [`find_model`](crate::smt::find_model) one that makes it true.
+    ///
+    /// The formula was run on it, so it is one. When a formula is false for every input,
+    /// `prove` may give one of them in place of [`Verdict::Unsat`], and `find_model` one in
+    /// place of [`Verdict::Valid`] when it is true for every input.
     Counterexample(Cex),
-    /// The node budget was exhausted before a conclusion was reached. We refuse
-    /// to guess: "unknown" is a first-class, safe answer.
+    /// Not decided. [`why_unknown`](crate::smt::why_unknown) has the reason.
     Unknown,
 }
 
 impl Verdict {
-    /// True only when the property was *proved*. `Unknown` is not a proof.
+    /// Whether the formula was proved to be true for every input.
     pub const fn is_proved(&self) -> bool {
         matches!(self, Verdict::Valid)
     }
 
-    /// True when the query completed with a definite answer.
+    /// Whether there is an answer at all.
     pub const fn is_decided(&self) -> bool {
         !matches!(self, Verdict::Unknown)
     }
@@ -119,12 +122,6 @@ impl fmt::Display for Verdict {
             Verdict::Valid => write!(f, "valid (proved for all inputs)"),
             Verdict::Unsat => write!(f, "unsat (no input satisfies it)"),
             Verdict::Counterexample(c) => write!(f, "refuted: {}", c),
-            // `Unknown` has more than one cause: the node budget, an ill-formed query
-            // (a width clash, an out-of-range constant, or a duplicated binding target),
-            // an out-of-range variable index, or a stale handle. Naming only the budget
-            // made an ill-formed query read as "try a smaller formula". The cause is not
-            // carried in the verdict (it would widen a `Copy` enum used in hot loops), so
-            // the message stays general and honest.
             Verdict::Unknown => write!(
                 f,
                 "unknown (no conclusion: budget exhausted, ill-formed query, or stale handle)"

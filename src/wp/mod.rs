@@ -1,41 +1,49 @@
-//! Hoare logic: weakest preconditions, and automatic verification-condition
-//! generation from a small imperative language.
+//! Hoare logic: what has to be true for a program to keep its contract, worked out from
+//! the program.
 //!
-//! [`crate::vc`] lets you write a verification condition by hand. This module
-//! *derives* it from the program, the way SPARK does: you state the precondition
-//! and the postcondition, describe the body, and the engine computes what has to
-//! be proved.
+//! [`crate::vc`] is for stating a verification condition by hand. Here the program is
+//! given as a [`Stmt`], with the precondition and the postcondition, and [`verify`] finds
+//! the conditions and proves them.
 //!
-//! The interesting rule is assignment. Hoare's axiom is
+//! ```
+//! use verif::prelude::*;
+//! use verif::wp::{Established, Stmt, verify};
 //!
-//! ```text
-//! wp(x := e, Q) = Q[x := e]
+//! verif::smt::with_fresh(|| {
+//!     // while i < 10 { i := i + 1 }
+//!     let i = var(8);
+//!     let step = Stmt::Assign { var: i, expr: i + 1u32 };
+//!     let count = Stmt::While {
+//!         cond: i.lt_val(10),
+//!         invariant: i.le_val(10),
+//!         variant: Some(verif::smt::word(10, 8) - i),
+//!         body: &step,
+//!     };
+//!     let report = verify(&count, i.eq_val(0), i.eq_val(10));
+//!     assert_eq!(report.establishes(), Established::Total);
+//! });
 //! ```
 //!
-//! so `wp` rewrites the postcondition by substitution. That substitution must be
-//! *simultaneous* and bottom-up: `x, y := y, x` has to swap, and a naive top-down
-//! walk captures the wrong variable and proves a falsehood. `tests/wp.rs` checks
-//! this against execution on concrete inputs.
+//! # How
 //!
-//! Everything is `no_std` and allocation-free. A program is a tree of [`Stmt`]
-//! built on the stack; intermediate predicates live in the same arena as
-//! everything else in [`crate::smt`].
+//! What must be true after a statement is turned into what must be true before it. An
+//! assignment `x := e` puts `e` in the place of `x`, for all targets at once, so that
+//! `x, y := y, x` changes the two around. A branch asks for it on each side under the side's
+//! condition. A loop, which may run any number of times, and a call, of which only the
+//! contract counts, forget what they may write: every such variable becomes a new one that
+//! may be anything the invariant or the postcondition admits.
+//!
+//! Nothing is allocated. A program is a tree of [`Stmt`] on the stack, and the formulas are
+//! in the arena of [`crate::smt`].
 
-mod collect;
-mod frame;
 mod obligation;
 mod report;
-mod search;
 mod stmt;
 #[cfg(test)]
 mod tests;
 mod transform;
 
-pub use frame::{Frame, MAX_WRITES, unchanged, unchanged_vars, writes};
 pub use obligation::{MAX_OBLIGATIONS, Obligation, Rule, obligations};
-pub use report::{
-    Correctness, Established, Report, verify, verify_contract, verify_modular, verify_proc,
-};
-pub use search::{Search, domain_of_bits, enumerate_counterexample};
-pub use stmt::{MAX_CALL_ARGS, Proc, Stmt};
-pub use transform::{ite_pred, termination_obligation, variant_after, wp};
+pub use report::{Established, Report, verify, verify_proc};
+pub use stmt::{Proc, Stmt};
+pub use transform::{may_write, wp};

@@ -143,7 +143,7 @@ impl<'a> Machine<'a> {
         cond: Pred,
         run: impl FnOnce(&mut Self, State) -> Result<Returns, Stuck>,
     ) -> Result<Value, Stuck> {
-        let always = smt::evaluate_pred(cond, |_| None);
+        let always = smt::truth_of(cond);
         if always == Some(false) {
             return Ok(Value::Unknown);
         }
@@ -203,7 +203,7 @@ impl<'a> Machine<'a> {
         args: Vec<Value>,
         depth: u32,
     ) -> Result<Pred, Stuck> {
-        if smt::evaluate_pred(cond, |_| None) == Some(false) {
+        if smt::truth_of(cond) == Some(false) {
             return Ok(cond);
         }
         match self.apply(st, cond, f, args, &Ty::Bool, depth)? {

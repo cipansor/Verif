@@ -65,18 +65,14 @@ pub(super) fn check(
         return skip(format!("line {line}: {text}"));
     }
     let options = exec::RunOptions { clock, overflow_checks };
-    let run = match exec::verify_fn(env, f, claim.as_ref(), options) {
-        Ok(run) => run,
+    let report = match exec::verify_fn(env, f, claim.as_ref(), options) {
+        Ok(report) => report,
         Err(reason) => return skip(reason),
     };
-    let report = run.report;
     // A definite failure outranks what was left undecided: a counterexample is a
     // result.
     if let Some(ob) = report.first_failure() {
-        return FnOutcome::Failed {
-            kind: ob.kind.to_string(),
-            detail: ob.failure_detail(&run.witness),
-        };
+        return FnOutcome::Failed { kind: ob.kind.to_string(), detail: ob.failure_detail() };
     }
     let mut reasons = report.unknown_paths.clone();
     if report.undecided() > 0 {
