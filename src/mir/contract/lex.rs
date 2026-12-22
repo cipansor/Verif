@@ -1,0 +1,153 @@
+//! Tokens of a contract clause.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Tok {
+    /// A name or a `::` path.
+    Name(String),
+    /// An integer literal and its type suffix.
+    Num(u128, Option<String>),
+    Char(char),
+    Op(&'static str),
+}
+
+impl std::fmt::Display for Tok {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Tok::Name(n) => write!(f, "{n}"),
+            Tok::Num(k, suffix) => write!(f, "{k}{}", suffix.as_deref().unwrap_or("")),
+            Tok::Char(c) => write!(f, "{c:?}"),
+            Tok::Op(o) => write!(f, "{o}"),
+        }
+    }
+}
+
+/// Longest first, so `<<` is not read as two `<`.
+const OPS: [&str; 26] = [
+    "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+", "-", "*", "/", "%", "&", "|", "^", "<",
+    ">", "!", "(", ")", "[", "]", ".", ",", "@",
+];
+
+fn is_name_start(c: char) -> bool {
+    c == '_' || c.is_alphabetic()
+}
+
+fn is_name(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+pub(super) fn tokens(text: &str) -> Result<Vec<Tok>, String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c.is_whitespace() {
+            rest = &rest[c.len_utf8()..];
+        } else if rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |i| &rest[i..]);
+        } else if rest.starts_with("/*") {
+            rest = &rest[comment_end(rest).ok_or("a comment is not closed")?..];
+        } else if c.is_ascii_digit() {
+            let end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
+            out.push(number(&rest[..end])?);
+            rest = &rest[end..];
+        } else if is_name_start(c) {
+            let mut end = 0;
+            loop {
+                end += rest[end..].find(|c| !is_name(c)).unwrap_or(rest.len() - end);
+                match rest[end..].strip_prefix("::").and_then(|r| r.chars().next()) {
+                    Some(c) if is_name_start(c) => end += 2,
+                    _ => break,
+                }
+            }
+            out.push(Tok::Name(rest[..end].to_string()));
+            rest = &rest[end..];
+        } else if c == '\'' {
+            let (c, len) = char_literal(rest).ok_or("a character literal cannot be read")?;
+            out.push(Tok::Char(c));
+            rest = &rest[len..];
+        } else {
+            let op = OPS.iter().find(|o| rest.starts_with(**o));
+            let op = op.ok_or_else(|| format!("unexpected character `{c}`"))?;
+            out.push(Tok::Op(op));
+            rest = &rest[op.len()..];
+        }
+    }
+    Ok(out)
+}
+
+fn comment_end(s: &str) -> Option<usize> {
+    let mut depth = 0;
+    let mut i = 0;
+    while i < s.len() {
+        if s[i..].starts_with("/*") {
+            depth += 1;
+            i += 2;
+        } else if s[i..].starts_with("*/") {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return Some(i);
+            }
+        } else {
+            i += s[i..].chars().next()?.len_utf8();
+        }
+    }
+    None
+}
+
+/// Read a literal such as `255`, `0xFF_u8` or `1_000`.
+fn number(s: &str) -> Result<Tok, String> {
+    let bad = || format!("`{s}` is a numeric literal that is not an exact integer");
+    let (radix, body) = match s.get(..2) {
+        Some("0x") => (16, &s[2..]),
+        Some("0o") => (8, &s[2..]),
+        Some("0b") => (2, &s[2..]),
+        _ => (10, s),
+    };
+    // A hex literal's digits run into its suffix, and no suffix starts with one.
+    let end = body.find(|c: char| c != '_' && !c.is_digit(radix)).unwrap_or(body.len());
+    let digits: String = body[..end].chars().filter(|c| *c != '_').collect();
+    let value = u128::from_str_radix(&digits, radix).map_err(|_| bad())?;
+    let suffix = &body[end..];
+    let known = ["u8", "u16", "u32", "u64", "u128", "usize"];
+    let signed = ["i8", "i16", "i32", "i64", "i128", "isize"];
+    if suffix.is_empty() {
+        return Ok(Tok::Num(value, None));
+    }
+    if !known.contains(&suffix) && !signed.contains(&suffix) {
+        return Err(bad());
+    }
+    Ok(Tok::Num(value, Some(suffix.to_string())))
+}
+
+/// The character a literal at the start of `s` spells, and the literal's length.
+fn char_literal(s: &str) -> Option<(char, usize)> {
+    let mut chars = s.char_indices().skip(1);
+    let (_, first) = chars.next()?;
+    let c = if first == '\\' {
+        match chars.next()?.1 {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            '0' => '\0',
+            '\\' => '\\',
+            '\'' => '\'',
+            '"' => '"',
+            'x' => {
+                let digits: String = chars.by_ref().take(2).map(|(_, c)| c).collect();
+                let code = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
+                (digits.len() == 2).then_some(char::from(code))?
+            }
+            'u' => {
+                (chars.next()?.1 == '{').then_some(())?;
+                let digits = chars.by_ref().map(|(_, c)| c).take_while(|c| *c != '}');
+                let digits: String = digits.filter(|c| *c != '_').collect();
+                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?
+            }
+            _ => return None,
+        }
+    } else {
+        (first != '\'').then_some(first)?
+    };
+    let (end, close) = chars.next()?;
+    (close == '\'').then_some((c, end + 1))
+}

@@ -1,9 +1,6 @@
 //! Clause splitting, block forms, measures and bounds.
 
-use crate::mir::spec::eval::eval_measure;
 use crate::mir::spec::extract::extract;
-use crate::smt;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// A contract written as a `spec! { … }` block is read from the source text,
 /// and it must read *exactly* like the `///` spelling.
@@ -424,44 +421,4 @@ fn a_non_numeric_or_zero_unwind_is_refused() {
         let c = specs.by_fn.get("f").expect("the item is still read");
         assert!(c.unwind.is_none(), "`{bad}` must not become a bound; got {:?}", c.unwind);
     }
-}
-
-/// The measure is evaluated against the arguments, and its signedness travels
-/// with the value. A signed argument must give a *signed* measure, because the
-/// decrease test is `slt` rather than `ult` for a signed one -- reading `i8`
-/// as unsigned would prove `n - 1 < n` for a measure that actually runs
-/// negative, which is exactly the well-foundedness the check exists to keep.
-#[test]
-fn a_measure_takes_its_sign_from_its_arguments() {
-    let mut args = BTreeMap::new();
-    args.insert("n".to_string(), smt::var_named(1, 8));
-    let consts = BTreeMap::new();
-
-    let unsigned = BTreeSet::new();
-    let (_, u_signed) = eval_measure("n", &args, &unsigned, &consts).expect("`n` parses");
-    assert!(!u_signed, "an unsigned argument gives an unsigned measure");
-
-    let signed: BTreeSet<String> = ["n".to_string()].into_iter().collect();
-    let (_, s_signed) = eval_measure("n", &args, &signed, &consts).expect("`n` parses");
-    assert!(s_signed, "a signed argument gives a signed measure");
-
-    // A compound measure keeps the argument's sign through the arithmetic.
-    let (_, sum_signed) = eval_measure("n + 1", &args, &signed, &consts).expect("`n + 1` parses");
-    assert!(sum_signed, "the sign must survive the addition");
-}
-
-/// A measure that does not parse is an error, not a silently absent measure.
-///
-/// This is the same rule the other clauses follow: an unreadable clause must
-/// never become `true` (or here, `None`), because then a function would be
-/// verified against a contract the reader never understood.
-#[test]
-fn an_unreadable_measure_is_an_error() {
-    let mut args = BTreeMap::new();
-    args.insert("n".to_string(), smt::var_named(1, 8));
-    let consts = BTreeMap::new();
-    let signed = BTreeSet::new();
-    assert!(eval_measure("n +", &args, &signed, &consts).is_err(), "a dangling `+`");
-    assert!(eval_measure("nope", &args, &signed, &consts).is_err(), "an unknown name");
-    assert!(eval_measure("", &args, &signed, &consts).is_err(), "an empty measure");
 }

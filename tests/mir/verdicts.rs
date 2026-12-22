@@ -215,15 +215,7 @@ fn a_counterexample_is_rendered_with_source_names() {
         "the guard's witness must name both arguments, got: {detail}"
     );
 
-    // The unnamed *assignment* itself, not only its absence. A witness whose
-    // constrained variable has no `debug` name (a temporary, a promoted constant,
-    // an aggregate part) must still be rendered, as `v{index}:u{width}`. Dropping
-    // unnamed assignments would silently shrink a witness to the named subset --
-    // and every check above would still pass, because they assert named names are
-    // *present* and unnamed names are *absent from named functions*, never that an
-    // unnamed one appears at all. `a_field_array_write_is_not_the_seed` (in the
-    // realistic corpus) is the shape that produces one: its only constrained
-    // variable is a temporary, so its witness is entirely unnamed.
+    // A part of an argument is named by its path, down to the element.
     let Some(report) = verify_realistic(&["a_field_array_write_is_not_the_seed"]) else {
         return;
     };
@@ -231,10 +223,7 @@ fn a_counterexample_is_rendered_with_source_names() {
     let FnOutcome::Failed { detail, .. } = o else {
         panic!("a_field_array_write_is_not_the_seed must be refuted, got: {o}");
     };
-    assert!(
-        detail.contains("v") && detail.contains(":u8 = "),
-        "a variable with no source name must still render as `vN:uW = value`, got: {detail}"
-    );
+    assert!(detail.contains("x.a[0] = "), "the element is named by its path, got: {detail}");
 }
 
 /// The other direction of the oracle: a function reported panic-free must not

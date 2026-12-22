@@ -2,8 +2,8 @@
 
 use crate::driver::probe_opts;
 use crate::support::{assert_refuted, outcome, rustc, verify_realistic, verify_src};
+use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
-use verif::mir::{spec, verify};
 
 /// A contract can name a struct field, and the field's *value* reaches the body.
 ///
@@ -39,16 +39,9 @@ fn struct_fields_are_independent_inputs_not_one_aliased_variable() {
         );
     };
     assert_eq!(kind, "postcondition", "got: {o}");
-    // The witness must name two different variables for the two fields. If the
-    // binding aliased, the same variable index would appear for both.
-    let names: Vec<&str> = detail.split_whitespace().filter(|t| t.starts_with('v')).collect();
     assert!(
-        names.len() >= 2,
-        "the counterexample must assign both fields to show they differ, got: {detail}"
-    );
-    assert!(
-        names.iter().collect::<std::collections::BTreeSet<_>>().len() >= 2,
-        "the two fields were assigned the same variable, so they are aliased: {detail}"
+        detail.contains("c.lo = ") && detail.contains("c.hi = "),
+        "the witness must give both fields, each its own value: {detail}"
     );
 }
 
@@ -70,10 +63,9 @@ fn slice_elements_are_independent_inputs_not_one_aliased_variable() {
         );
     };
     assert_eq!(kind, "postcondition", "got: {o}");
-    let names: Vec<&str> = detail.split_whitespace().filter(|t| t.starts_with('v')).collect();
     assert!(
-        names.iter().collect::<std::collections::BTreeSet<_>>().len() >= 2,
-        "the two elements were assigned the same variable, so they are aliased: {detail}"
+        detail.contains("xs[0] = ") && detail.contains("xs[1] = "),
+        "the witness must give both elements, each its own value: {detail}"
     );
 }
 
@@ -140,10 +132,9 @@ fn array_elements_are_independent_inputs_not_one_aliased_variable() {
         );
     };
     assert_eq!(kind, "postcondition", "got: {o}");
-    let names: Vec<&str> = detail.split_whitespace().filter(|t| t.starts_with('v')).collect();
     assert!(
-        names.iter().collect::<std::collections::BTreeSet<_>>().len() >= 2,
-        "the two elements were assigned the same variable, so they are aliased: {detail}"
+        detail.contains("a[0] = ") && detail.contains("a[1] = "),
+        "the witness must give both elements, each its own value: {detail}"
     );
 }
 
@@ -157,7 +148,7 @@ fn array_elements_are_independent_inputs_not_one_aliased_variable() {
 fn a_write_cannot_prove_a_stale_contract() {
     let names = [
         "array_write_then_symbolic_read",
-        "mut_ref_array_write_then_symbolic_read",
+        "mut_ref_array_write_cannot_prove_this",
         "generated_name_shadows_argument",
     ];
     let Some(report) = verify_realistic(&names) else { return };
@@ -1351,85 +1342,6 @@ fn a_scalar_reference_argument_is_named_in_a_contract() {
     }
 }
 
-/// A scalar `&mut` argument's name and `old(name)`, checked directly so the guard
-/// runs even without a nightly `rustc`.
-#[test]
-fn a_scalar_reference_argument_reads_as_its_referent() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let mut args = std::collections::BTreeMap::new();
-        args.insert("c".to_string(), smt::var(16));
-        let mut old = std::collections::BTreeMap::new();
-        old.insert("c".to_string(), smt::var(16));
-        // `c` (final) and `old(c)` (entry) are distinct inputs, so their equality
-        // is not a tautology.
-        let p = spec::eval_ensures(
-            "c == old(c) + 1",
-            &args,
-            None,
-            spec::RET_IS_AGGREGATE,
-            &std::collections::BTreeSet::new(),
-            false,
-            &spec::FieldEnv::default(),
-            &old,
-        )
-        .expect("a scalar reference argument and `old` must parse");
-        assert!(!smt::is_ill_formed(), "the contract must be well-formed");
-        // The claim is a real predicate over two distinct variables, not a
-        // tautology: it is refutable at `c == old(c)`.
-        assert!(
-            matches!(smt::prove(p), smt::Verdict::Counterexample(_)),
-            "`c == old(c) + 1` must be refutable, not a tautology"
-        );
-        // `*c` and `old(*c)` are the explicit spellings of the same two bindings,
-        // so the roadmap's exit shape parses and means the same predicate.
-        let star = spec::eval_ensures(
-            "*c == old(*c) + 1",
-            &args,
-            None,
-            spec::RET_IS_AGGREGATE,
-            &std::collections::BTreeSet::new(),
-            false,
-            &spec::FieldEnv::default(),
-            &old,
-        )
-        .expect("`*c` and `old(*c)` must parse");
-        assert!(
-            matches!(smt::prove(smt::iff(star, p)), smt::Verdict::Valid),
-            "`*c == old(*c) + 1` must mean the same as `c == old(c) + 1`"
-        );
-        // `*NAME` on an unbound name is refused, not read as a fresh variable.
-        assert!(
-            spec::eval_ensures(
-                "*d == 0",
-                &args,
-                None,
-                spec::RET_IS_AGGREGATE,
-                &std::collections::BTreeSet::new(),
-                false,
-                &spec::FieldEnv::default(),
-                &old,
-            )
-            .is_err(),
-            "`*d` on an unbound name must be refused"
-        );
-        // `old` on a name with no entry value is refused, not silently treated as
-        // the name itself.
-        let err = spec::eval_ensures(
-            "c == old(d)",
-            &args,
-            None,
-            spec::RET_IS_AGGREGATE,
-            &std::collections::BTreeSet::new(),
-            false,
-            &spec::FieldEnv::default(),
-            &old,
-        )
-        .expect_err("`old(d)` has no entry value and must be refused");
-        assert!(err.to_string().contains("old"), "the refusal must name `old`, got: {err}");
-    });
-}
-
 /// A reference reached *through* another reference, and a reference to a local copy.
 ///
 /// `**rr = 5` lowers to `_4 = no_retag copy (*_3); (*_4) = 5` with `_4: &mut u8`. The
@@ -1478,25 +1390,29 @@ fn a_reference_through_a_reference_is_not_dropped() {
 /// (`relay(&mut r)` with `v: &mut &mut u8`) crosses two frames and is refused rather
 /// than modelled -- the callee's write had been dropped, proving a false `ret == 0`.
 #[test]
-fn a_reference_to_a_reference_crosses_a_frame_only_when_refused() {
+fn a_reference_to_a_reference_crosses_a_frame() {
     let Some(report) = verify_realistic(&[
         "a_copy_between_two_reference_targets",
         "a_stale_copy_between_reference_targets_cannot_prove_this",
         "a_write_through_a_double_reference_to_a_struct",
         "a_stale_double_reference_struct_cannot_prove_this",
-        "a_call_through_a_reference_to_a_reference_is_refused",
+        "a_call_through_a_reference_to_a_reference",
+        "a_stale_reference_to_a_reference_cannot_prove_this",
     ]) else {
         return;
     };
-    for name in
-        ["a_copy_between_two_reference_targets", "a_write_through_a_double_reference_to_a_struct"]
-    {
+    for name in [
+        "a_copy_between_two_reference_targets",
+        "a_write_through_a_double_reference_to_a_struct",
+        "a_call_through_a_reference_to_a_reference",
+    ] {
         let o = outcome(&report, name);
-        assert!(o.is_verified(), "a local reference chain must be modelled; got: {o}");
+        assert!(o.is_verified(), "a reference chain must be followed; got: {o}");
     }
     for name in [
         "a_stale_copy_between_reference_targets_cannot_prove_this",
         "a_stale_double_reference_struct_cannot_prove_this",
+        "a_stale_reference_to_a_reference_cannot_prove_this",
     ] {
         let o = outcome(&report, name);
         assert!(
@@ -1504,11 +1420,6 @@ fn a_reference_to_a_reference_crosses_a_frame_only_when_refused() {
             "a stale or misdirected reference write must not prove this; got: {o}"
         );
     }
-    let refused = outcome(&report, "a_call_through_a_reference_to_a_reference_is_refused");
-    assert!(
-        matches!(refused, FnOutcome::Incomplete { .. }),
-        "a `&mut &mut T` call must be refused, not decided; got: {refused}"
-    );
 }
 
 /// An array that is a struct *field* carries its elements when the aggregate is moved.
@@ -2166,45 +2077,6 @@ fn a_contract_naming_a_different_symbolic_index_is_refused() {
     );
 }
 
-/// A contract error quotes the *source* text, not the rewritten form.
-///
-/// The parser reads the contract after the field/subscript rewrite, so its errors
-/// naturally quote mangled names (`a__chain`, `c__f0`) that appear nowhere in the
-/// source. A name the user cannot search for is a diagnosability bug, so the eval
-/// boundary re-points the error at the original text. This pins that, because it
-/// is the kind of thing a later refactor silently drops.
-#[test]
-fn a_contract_error_quotes_the_source_text() {
-    use verif::mir::spec;
-    use verif::smt;
-    let mut fields = spec::FieldEnv::default();
-    let mut args = std::collections::BTreeMap::new();
-    // Bind `a[i]` as a symbolic subscript, so the rewrite fires. `i` is an
-    // argument, which is what makes it bindable as an index.
-    let i = smt::var(64);
-    args.insert("i".to_string(), i);
-    fields.bind_array_len(0, "a", 8, false, 4);
-    fields.bind_sym_index("a", 8, spec::IndexBound::Const(4), "i", i);
-    let src = "ret == a[i] && ret == a[j]";
-    let err = spec::eval_ensures(
-        src,
-        &args,
-        Some(smt::var(8)),
-        spec::RET_IS_UNKNOWN,
-        &std::collections::BTreeSet::new(),
-        false,
-        &fields,
-        &std::collections::BTreeMap::new(),
-    )
-    .expect_err("`a[j]` has no chain and must be refused");
-    assert_eq!(err.text, src, "the error must quote the source contract, not the rewritten one");
-    assert!(
-        !err.text.contains("__"),
-        "no mangled name may leak into the quoted text: {}",
-        err.text
-    );
-}
-
 /// A subscript by a name that is a *direct alias* of an argument is resolved.
 ///
 /// `let k = i;` on a `Copy` value lowers to no local: the body's `a[k]` is
@@ -2340,30 +2212,18 @@ fn a_slice_chain_depends_on_the_index() {
     );
 }
 
-/// Each of a slice's two bounds is required on its own, and the refusal names the
-/// one that is missing.
-///
-/// The length bound is the half an index-only rule would miss, and the index bound
-/// is the half a length-only rule would miss. Each entry below supplies one fact
-/// and withholds the other, so a rule that checked only one of them would model a
-/// subscript it should refuse.
+/// A slice subscript needs an index that is in range, and nothing about how long the
+/// slice is.
 #[test]
-fn a_slice_subscript_missing_either_bound_is_refused() {
-    let cases = [
-        ("slice_unbounded_length_refused", "`xs.len() <= 64` does not hold"),
-        ("slice_unbounded_index_refused", "`i < xs.len()` does not hold"),
-    ];
-    for (name, want) in cases {
-        let Some(report) = verify_realistic(&[name]) else { return };
-        let o = outcome(&report, name);
-        match o {
-            FnOutcome::Skipped { reason } => assert!(
-                reason.contains(want),
-                "`{name}`'s refusal must name the missing bound `{want}`, got: {reason}"
-            ),
-            other => panic!("`{name}` must be skipped, got: {other}"),
-        }
-    }
+fn a_slice_subscript_needs_only_an_index_in_range() {
+    let names = ["slice_of_any_length", "slice_unbounded_index_refused"];
+    let Some(report) = verify_realistic(&names) else { return };
+    let o = outcome(&report, "slice_of_any_length");
+    assert!(o.is_verified(), "`i < xs.len()` is all `xs[i]` needs; got: {o}");
+    // The body indexes with the same `i`, and that is the panic reported.
+    let o = outcome(&report, "slice_unbounded_index_refused");
+    let FnOutcome::Failed { kind, .. } = o else { panic!("the index can be past the end: {o}") };
+    assert!(kind.contains("index out of bounds"), "got: {o}");
 }
 
 /// An element write must reach the store a *symbolic* read consults.
@@ -2394,14 +2254,15 @@ pub fn written_then_symbolic(mut a: [u8; 4], i: usize) -> u8 {
     );
 }
 
-/// The same property through a `&mut [u8; 4]` reborrow.
+/// The same property through a `&mut [u8; 4]` reborrow. `ensures` reads the state the
+/// body leaves, so the value from before the write is `old(a[i])`.
 #[test]
 fn an_element_write_through_a_mutable_reference_reaches_the_chain() {
     let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
 
 spec! {
     requires: i < 4 && i == 0,
-    ensures: ret == a[i],
+    ensures: ret == old(a[i]),
 }
 pub fn ref_written_then_symbolic(a: &mut [u8; 4], i: usize) -> u8 {
     a[0] = 0;

@@ -16,11 +16,11 @@ use crate::mir::spec::lexer::{
     strip_comments_with, top_level_commas,
 };
 use crate::mir::spec::scopes::{
-    declared_traits, impl_header, impl_keyword_col, impl_owner, impl_trait, impl_trait_args,
-    line_scopes, qualify_trait,
+    declared_traits, impl_header, impl_keyword_col, impl_owner, impl_parts, impl_trait,
+    impl_trait_args, line_scopes, qualify_trait,
 };
 use crate::mir::spec::signature::{fn_has_body, fn_name, fn_signature_full};
-use crate::mir::spec::specs::Specs;
+use crate::mir::spec::specs::{ImplBlock, Specs};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Read every contract from a single source string, keyed by the `mod`-qualified
@@ -75,6 +75,10 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
             let header = impl_header(&lines, idx);
             if let Some(owner) = impl_owner(&header) {
                 specs.impl_owners.insert((idx + 1, col), owner);
+            }
+            if let Some((params, ty)) = impl_parts(&header) {
+                let module = scope_path[idx].join("::");
+                specs.impls.insert((idx + 1, col), ImplBlock { params, ty, module });
             }
             if let Some(tr) = impl_trait(&header) {
                 // Qualify the trait the way a call prints it: resolve a module

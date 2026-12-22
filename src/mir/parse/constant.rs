@@ -209,6 +209,9 @@ pub(super) fn parse_const(s: &str) -> Const {
     if t == "()" {
         return Const::Unit;
     }
+    if let Some(c) = parse_char_literal(t) {
+        return Const::UInt(u128::from(u32::from(c)), Some(Ty::Char));
+    }
     // `<digits>_<ty>` — the suffix is the type, not part of the number.
     if let Some((num, ty)) = t.rsplit_once('_') {
         let ty = Ty::parse(ty);
@@ -240,49 +243,42 @@ pub(super) fn parse_const(s: &str) -> Const {
     // type rather than guessed. Only the standard integer types are recognized;
     // anything else stays `Other` and becomes unknown downstream.
     if let Some((prefix, name)) = t.rsplit_once("::") {
-        if name == "MAX" || name == "MIN" {
-            let ty = type_in_impl_path(t).or_else(|| {
-                let p = Ty::parse(prefix);
-                if p.width().is_some() { Some(p) } else { None }
-            });
-            if let Some(ty) = ty {
-                if let Some(w) = ty.width() {
-                    // `MAX` is `2^(w-1) - 1` for a signed type and `2^w - 1` for
-                    // an unsigned one. `MIN` is the *most negative* value for a
-                    // signed type, whose bit pattern is the top bit alone, and
-                    // zero for an unsigned one. Returning zero for both used to
-                    // make `a != i8::MIN` mean `a != 0`, so the assert guarding a
-                    // signed negation looked dischargeable and the negation was
-                    // reported panic-free.
-                    //
-                    // A `char` is the exception, and the exception is why this
-                    // reads the *type* rather than its width: `char::MAX` is the
-                    // Unicode scalar maximum `0x10FFFF`, not `2^32 - 1`. `char` is
-                    // modelled at 32 bits so a `char` comparison is exact, but the
-                    // value a bound *names* is a property of the type, and taking
-                    // it from the width made `c == char::MAX` a comparison against
-                    // `0xffffffff` -- a false proof for a body that reads the real
-                    // maximum. The `char` bounds are named here because a `char`
-                    // has no signed/unsigned split: `MAX` is the top scalar value
-                    // and `MIN` is `'\0'`.
-                    let v = match (name, ty.is_signed()) {
-                        ("MAX", _) if ty == Ty::Char => 0x10FFFF,
-                        ("MIN", _) if ty == Ty::Char => 0,
-                        ("MAX", true) => (1u128 << (w - 1)) - 1,
-                        ("MAX", false) => {
-                            if w == 64 {
-                                u128::from(u64::MAX)
-                            } else {
-                                (1u128 << w) - 1
-                            }
-                        }
-                        ("MIN", true) => 1u128 << (w - 1),
-                        _ => 0,
-                    };
-                    return Const::UInt(v, Some(ty));
-                }
-            }
+        let ty = type_in_impl_path(t).unwrap_or_else(|| Ty::parse(prefix));
+        if let Some(bound) = type_bound(&ty, name) {
+            return bound;
         }
     }
     Const::Other(t.to_string())
+}
+
+/// `MIN`, `MAX` or `BITS` of an integer type or `char`.
+///
+/// The value is a property of the *type*, not of its width: `char::MAX` is the last
+/// Unicode scalar value, not `2^32 - 1`, and the `MIN` of a signed type is the bit
+/// pattern of its most negative value, not zero.
+pub(crate) fn type_bound(ty: &Ty, name: &str) -> Option<Const> {
+    let w = ty.width().filter(|_| *ty != Ty::Bool)?;
+    let ones = |n: u8| if n >= 128 { u128::MAX } else { (1u128 << n) - 1 };
+    let value = match name {
+        "BITS" if *ty != Ty::Char => return Some(Const::UInt(u128::from(w), Some(Ty::U32))),
+        "MAX" if *ty == Ty::Char => u128::from(u32::from(char::MAX)),
+        "MIN" if *ty == Ty::Char => 0,
+        "MAX" if ty.is_signed() => ones(w - 1),
+        "MAX" => ones(w),
+        "MIN" if ty.is_signed() => 1u128 << (w - 1),
+        "MIN" => 0,
+        _ => return None,
+    };
+    Some(Const::UInt(value, Some(ty.clone())))
+}
+
+/// `'a'`, `'\n'`, `'\u{1f600}'` as the dump prints them.
+fn parse_char_literal(t: &str) -> Option<char> {
+    let inner = t.strip_prefix('\'')?.strip_suffix('\'')?;
+    // The escapes are the string literal's, except that a quote needs none there.
+    let text =
+        if inner == "\"" { "\"".to_string() } else { parse_str_literal(&format!("\"{inner}\""))? };
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    chars.next().is_none().then_some(c)
 }

@@ -1,13 +1,13 @@
 //! The entry points: verify a file, or an already emitted dump.
 
-use crate::mir::parse::MirFn;
+use crate::mir::parse::{ConstScope, MirFn, MirProgram};
 use crate::mir::spec::Specs;
 use crate::mir::verify::artifacts::check_probe_compiler;
 use crate::mir::verify::emit::emit_mir_with_opts;
-use crate::mir::verify::function::verify_function_budgeted;
+use crate::mir::verify::function::{verify_function_budgeted, verify_function_in_build};
 use crate::mir::verify::options::MirOptions;
 use crate::mir::verify::report::FileReport;
-use crate::mir::verify::targets::{enum_layouts, fill_impl_snapshot, resolve_targets, select};
+use crate::mir::verify::targets::{fill_impl_snapshot, resolve_targets, select};
 use crate::mir::{exec, parse, spec};
 use crate::smt;
 use std::path::Path;
@@ -53,18 +53,7 @@ pub fn verify_file_with_opts(
     // missing from a numbering shifts every later implicit discriminant.
     let specs = spec::extract_crate_with_cfgs(source, &text, &opts.rustc_args);
     let (mir, edition) = emit_mir_with_opts(rustc, source, opts)?;
-    let mut prog = parse::parse_program_scoped(
-        &mir,
-        &enum_layouts(&specs),
-        &specs.crate_consts,
-        &specs.const_generics,
-        &specs.impl_owners,
-        &specs.impl_traits,
-        &specs.impl_trait_args,
-        &specs.declared_traits,
-    );
-    fill_impl_snapshot(&mut prog, &specs);
-
+    let prog = read_dump(&mir, &specs);
     let (targets, missing) = resolve_targets(&prog, &specs);
     let mut report = FileReport {
         source: source.to_path_buf(),
@@ -104,8 +93,9 @@ pub fn verify_file_with_opts(
         let outcome = match cached.get(&f.name) {
             Some(c) => c.to_outcome(),
             None => {
+                let checks = overflow_checks(&opts.rustc_args);
                 let fresh_outcome = smt::with_fresh(|| {
-                    verify_function_budgeted(&prog, f, &specs, opts.time_budget)
+                    verify_function_in_build(&prog, f, &specs, opts.time_budget, checks)
                 });
                 // Only a *cacheable* verdict this run computed is worth writing back:
                 // a hit is already in the file, and a `Skipped`/`Incomplete` is never
@@ -140,6 +130,50 @@ pub fn verify_file_with_opts(
     Ok(report)
 }
 
+/// Parse a dump beside the source it was made from.
+fn read_dump(mir: &str, specs: &Specs) -> MirProgram {
+    let scope = ConstScope {
+        crate_level: specs.crate_consts.clone(),
+        generics: specs.const_generics.clone(),
+    };
+    let mut prog = parse::parse_program_scoped(mir, &scope);
+    // The dump gives each `impl` by its own file's line; the source reader numbers
+    // the lines of the whole crate.
+    fill_impl_snapshot(&mut prog, specs);
+    prog
+}
+
+/// Whether these compiler arguments leave the overflow checks in.
+///
+/// They decide the checks in the crate's own MIR, and the same flag decides whether
+/// `pow` or `abs` from `core` panics.
+fn overflow_checks(args: &[String]) -> bool {
+    let mut explicit = None;
+    let mut debug_assertions = None;
+    let mut optimized = false;
+    let mut settings = Vec::new();
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        match a.strip_prefix("-C") {
+            Some("") => settings.extend(args.next().cloned()),
+            Some(s) => settings.push(s.to_string()),
+            None if a == "-O" => optimized = true,
+            None => {}
+        }
+    }
+    for s in settings {
+        let (key, value) = s.split_once('=').unwrap_or((&s, "on"));
+        let on = !matches!(value, "off" | "no" | "n" | "false" | "0");
+        match key.trim() {
+            "overflow-checks" => explicit = Some(on),
+            "debug-assertions" => debug_assertions = Some(on),
+            "opt-level" => optimized = on,
+            _ => {}
+        }
+    }
+    explicit.or(debug_assertions).unwrap_or(!optimized)
+}
+
 /// Verify a whole MIR dump, using contracts from a companion source file.
 pub fn verify_mir_text(mir: &str, specs: &Specs, only: &[String]) -> Result<FileReport, String> {
     // No wall-clock budget: a verdict must not depend on the machine. The
@@ -165,26 +199,7 @@ pub fn verify_mir_text_budgeted(
     only: &[String],
     time_budget: Option<std::time::Duration>,
 ) -> Result<FileReport, String> {
-    let mut prog = parse::parse_program_scoped(
-        mir,
-        &enum_layouts(specs),
-        &specs.crate_consts,
-        &specs.const_generics,
-        &specs.impl_owners,
-        &specs.impl_traits,
-        &specs.impl_trait_args,
-        &specs.declared_traits,
-    );
-    // `impl_owners`/`impl_traits` are keyed by the *snapshot* line (the crate's
-    // sources concatenated, module files inlined), while the parser records the line
-    // rustc printed -- the file's own. For a single-file crate the two are the same
-    // number; for a crate with `mod a;` every later `impl` shifts, so *no*
-    // `Type::method` call resolved and a local associated function was reported
-    // "unmodelled" (`semver`'s `Identifier::empty`: 15 functions). Translating once,
-    // here, keeps every consumer (`method_owner_type`, `impl_self_loc`, the
-    // destructor resolver) on one key. A name whose line has no map entry becomes
-    // `None`: an unknown owner is a refusal, not a guess.
-    fill_impl_snapshot(&mut prog, specs);
+    let prog = read_dump(mir, specs);
     let (targets, missing) = resolve_targets(&prog, specs);
     let mut report = FileReport { missing, ..Default::default() };
     // A request matching both a bare tail and a full path (e.g. `f` and `m::f`)

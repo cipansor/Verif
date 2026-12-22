@@ -508,25 +508,33 @@ fn a_signature_the_scanner_cannot_read_refuses_the_call() {
     }
 }
 
-/// A caller that passes a reference to a callee outside the dump is refused.
-///
-/// `Ty::Ref` is modelled as its referent, so a `&mut` argument handed to a callee
-/// with no body would have its write vanish: the callee's contract talks about
-/// the referent, the caller holds the value, and a postcondition about the write
-/// would be checked against a state the callee never produced. No aliasing model,
-/// no contract route.
+/// What a callee outside the dump writes through a `&mut` is known by its contract only.
+/// One that promises nothing about it may have written anything.
 #[test]
-fn a_call_passing_a_reference_to_a_bodyless_callee_is_refused() {
-    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nunsafe extern \"C\" {\n    spec! {\n        requires: *r <= 10,\n        ensures: true,\n    }\n    fn ext_take(r: &mut u32);\n}\n\nspec! {\n    requires: x <= 10,\n    ensures: ret <= 10,\n}\npub fn caller_by_ref(x: u32) -> u32 {\n    let mut y = x;\n    unsafe { ext_take(&mut y) };\n    y\n}\n";
-    let Some(all) = verify_all_src(src) else { return };
+fn a_bodyless_callee_may_write_through_the_reference_it_is_given() {
+    let src = |ensures: &str| {
+        format!(
+            "macro_rules! spec {{ ($($c:ident : $b:expr,)*) => {{}}; }}
+unsafe extern \"C\" {{
+    spec! {{ requires: *r <= 10, ensures: {ensures}, }}
+    fn ext_take(r: &mut u32);
+}}
+spec! {{ requires: x <= 10, ensures: ret <= 10, }}
+pub fn caller_by_ref(x: u32) -> u32 {{
+    let mut y = x;
+    unsafe {{ ext_take(&mut y) }};
+    y
+}}
+"
+        )
+    };
+    let Some(all) = verify_all_src(&src("true")) else { return };
     let o = pick(&all, "caller_by_ref");
-    assert!(!o.is_verified(), "a reference argument needs the aliasing model, got: {o}");
-    match o {
-        FnOutcome::Incomplete { reasons, .. } => assert!(
-            reasons.iter().any(|r| r.contains("passes a reference")),
-            "the reason must name the reference, got: {reasons:?}"
-        ),
-        _ => panic!("expected Incomplete, got: {o}"),
+    assert!(matches!(o, FnOutcome::Failed { .. }), "`ext_take` promises nothing, got: {o}");
+    for (promise, holds) in [("*r <= 10", true), ("*r == old(*r)", true), ("*r <= 11", false)] {
+        let all = verify_all_src(&src(promise)).expect("the compiler was there just now");
+        let o = pick(&all, "caller_by_ref");
+        assert_eq!(o.is_verified(), holds, "promising `{promise}`: {o}");
     }
 }
 

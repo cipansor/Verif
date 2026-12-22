@@ -38,27 +38,8 @@
 //! quietly rewrite the other, and a contract that names a function the MIR dump
 //! does not contain is reported rather than ignored.
 //!
-//! # The expression language
-//!
-//! Deliberately small, and small enough to be obviously sound. A contract is a
-//! comparison between two arithmetic expressions over the argument names, the
-//! return value (`ret`), and integer literals:
-//!
-//! ```text
-//!   requires: a < 1000,
-//!   requires: b != 0,
-//!   ensures: ret <= a + b,
-//!   requires: a <= 100 && b <= 100,
-//!   ensures: (ret - a) <= 50,
-//! ```
-//!
-//! Operators: `+ - * / % & | ^ << >>`, comparisons `== != < <= > >=`, and
-//! `&& || !`, with Rust's own precedence, plus `as` casts and the
-//! `wrapping_*` methods. Anything outside that — a general function call, an
-//! array index, an arbitrary method — is *refused*, and a refused contract means
-//! the function is not verified at all. Refusing is the only safe response: a
-//! contract the frontend cannot read exactly is a contract it cannot check, and
-//! silently dropping it would report success for an unchecked property.
+//! What a clause may say, and what it means, is in `contract`. This module only finds the
+//! clauses and the item each belongs to.
 
 mod args;
 mod attrs;
@@ -66,43 +47,24 @@ mod clause;
 mod const_scope;
 mod contract;
 mod crate_files;
-mod eval;
 mod extract;
-mod field_env;
 mod imports;
 mod layout;
 mod lexer;
-mod parser;
-mod parser_arith;
-mod parser_atom;
-mod parser_const;
-mod parser_pred;
-mod parser_word;
-mod rewrite;
 mod scopes;
-mod sign;
 mod signature;
 mod specs;
 #[cfg(test)]
 mod tests;
-mod token;
 
-pub use args::{
-    ArgRename, arg_name_any, arg_name_of, arg_vars, arg_vars_named, signed_args, signed_args_named,
-};
+pub use args::{ArgRename, arg_name};
 pub use attrs::CfgSet;
 pub use const_scope::{const_generic_params, crate_level_consts};
-pub use contract::{FnContract, IndexBound, MAX_INDEX_CHAIN, ParamSlot, SpecError};
+pub use contract::{FnContract, ParamSlot};
 pub use crate_files::{extract_crate, extract_crate_with_cfgs};
-pub use eval::{
-    RET_IS_AGGREGATE, RET_IS_UNKNOWN, eval_ensures, eval_invariant, eval_measure, eval_requires,
-};
 pub use extract::{extract, extract_with_cfgs};
-pub use field_env::{FieldEnv, PathElem, bind_ret_payloads, field_env, field_env_named};
-pub(crate) use layout::struct_lookup;
-pub use layout::{EnumDef, StructDef, enum_ret_discriminants, ret_enum_def, std_enum_def};
-pub use rewrite::named_ret_components;
+pub use layout::{EnumDef, StructDef};
 pub(crate) use scopes::{angle_inner, impl_file, impl_location};
 pub use signature::function_params;
-pub use specs::Specs;
+pub use specs::{ImplBlock, Specs};
 pub(crate) use specs::{is_path_suffix, same_file};

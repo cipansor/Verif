@@ -412,34 +412,14 @@ fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
     let dir = scratch_crate(&body("ret >= 1"));
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
-    // rounds each found a shape where the source named the wrong enum, and a wrong
-    // tag domain excludes real variants -- a false proof. So this shape is
-    // undecided (`1`), not proved, until the type can be confirmed from the dump.
-    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof: {out}");
+    assert_eq!(code, 0, "each variant returns what the contract says:\n{out}");
     assert!(out.contains("pick"), "the function must be named: {out}");
 
     std::fs::write(&lib, body("ret == 1")).expect("rewrite");
     let (code, out) = run(&[], &lib);
-    // With the seed withdrawn this is `incomplete` rather than `failed`, so the
-    // assertion is the direction that survives either verdict: no proof comes out
-    // for a claim that holds on one variant only.
     assert_eq!(code, 1, "a claim that holds for one variant must not be proved: {out}");
-    // Exit 1 covers a skip and a missing body as well, so the verdict must be about
-    // `pick`'s *own* line. Two ways a naive search goes wrong: the tally prints
-    // "0 skipped, 0 missing" whatever happened, and a missing body prints `MISSING`
-    // in upper case -- so the line is selected by its `name:line` prefix and the
-    // verdict word is required, not merely the absence of the others.
     let line = out.lines().find(|l| l.trim_start().starts_with("pick:")).unwrap_or("");
-    // The report spells a refutation `FAILED:` and an undecided run `incomplete`, so
-    // the comparison is case-folded -- a lowercase-only search rejected exactly the
-    // verdict it wanted, the same trap as `MISSING` one round earlier.
-    let verdict = line.to_lowercase();
-    assert!(
-        verdict.contains("incomplete") || verdict.contains("failed"),
-        "the verdict must be a reached, non-proof answer about `pick` itself, output:\n{out}"
-    );
+    assert!(line.contains("FAILED: postcondition"), "`pick` must be refuted, output:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -476,7 +456,10 @@ fn an_inlined_destructor_with_a_128_bit_local_is_refused_not_panicked() {
     // The width message alone. The earlier form accepted `not modelled` too, and
     // that arm is satisfied when the destructor was never *found* -- so the test
     // could pass without ever reaching the guard it exists to check.
-    assert!(out.contains("64-bit engine"), "the refusal must name the engine's width limit: {out}");
+    assert!(
+        out.contains("the engine's 64 bits"),
+        "the refusal must name the engine's width limit: {out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -635,14 +618,9 @@ fn two_modules_with_one_enum_name_keep_their_own_domains() {
     let dir = scratch_crate(SAME_ENUM_NAME);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "f"], &lib);
-    // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
-    // rounds each found a shape where the source named the wrong enum, and a wrong
-    // tag domain excludes real variants -- a false proof. So this shape is
-    // undecided (`1`), not proved, until the type can be confirmed from the dump.
-    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    assert_eq!(code, 0, "each variant returns what the contract says:\n{out}");
     let (code, out) = run(&["--function", "f_bad"], &lib);
-    assert_ne!(code, 0, "`a::f_bad` claims a false arm and must not verify:\n{out}");
+    assert!(code == 1 && out.contains("FAILED"), "`a::f_bad` claims a false arm:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -702,14 +680,9 @@ fn a_module_field_enum_is_not_the_crate_root_one() {
     let dir = scratch_crate(SCOPED_FIELD_ENUM);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "f"], &lib);
-    // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
-    // rounds each found a shape where the source named the wrong enum, and a wrong
-    // tag domain excludes real variants -- a false proof. So this shape is
-    // undecided (`1`), not proved, until the type can be confirmed from the dump.
-    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    assert_eq!(code, 0, "each variant returns what the contract says:\n{out}");
     let (code, out) = run(&["--function", "f_bad"], &lib);
-    assert_ne!(code, 0, "`a::f_bad` claims an unreachable arm and must not verify:\n{out}");
+    assert!(code == 1 && out.contains("FAILED"), "`a::f_bad` claims a false arm:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -800,12 +773,7 @@ fn a_field_generic_argument_is_not_a_struct_parameter() {
     let dir = scratch_crate(PHANTOM_FIELD);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
-    // rounds each found a shape where the source named the wrong enum, and a wrong
-    // tag domain excludes real variants -- a false proof. So this shape is
-    // undecided (`1`), not proved, until the type can be confirmed from the dump.
-    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    assert_eq!(code, 0, "each variant returns what the contract says:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -864,12 +832,7 @@ fn a_const_parameter_does_not_shadow_a_concrete_enum() {
     let dir = scratch_crate(CONST_PARAM);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
-    // rounds each found a shape where the source named the wrong enum, and a wrong
-    // tag domain excludes real variants -- a false proof. So this shape is
-    // undecided (`1`), not proved, until the type can be confirmed from the dump.
-    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    assert_eq!(code, 0, "each variant returns what the contract says:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -895,10 +858,7 @@ fn a_tuple_struct_field_keeps_its_enum_tag() {
     let dir = scratch_crate(TUPLE_FIELD_ENUM);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "tuple_enum"], &lib);
-    // The source-derived seed is withdrawn under A1, so the tuple field is
-    // undecided rather than proved; the false twin below still pins that the `B`
-    // arm is never ruled out.
-    assert_eq!(code, 1, "with the source-derived seed withdrawn, no proof:\n{out}");
+    assert_eq!(code, 0, "each variant returns what the contract says:\n{out}");
     let (code, out) = run(&["--function", "tuple_enum_bad"], &lib);
     assert_eq!(code, 1, "the `B` arm is reachable and must not be ruled out:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);

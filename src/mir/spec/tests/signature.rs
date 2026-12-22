@@ -101,11 +101,10 @@ fn fn_signature_reads_names_positionally_or_not_at_all() {
     let (p, r) = fn_signature("    fn ext(a: u32) -> u32;");
     assert_eq!(p, vec![("a".to_string(), Ty::U32)]);
     assert_eq!(r, Some(Ty::U32));
-    // No return type is not "no signature": the parameters still bind, and the
-    // return is `None` so a postcondition over `ret` is refused.
+    // Without a return type it returns `()`.
     let (p, r) = fn_signature("fn g(a: u32) {");
     assert_eq!(p, vec![("a".to_string(), Ty::U32)]);
-    assert_eq!(r, None);
+    assert_eq!(r, Some(Ty::Unit));
     // A parameter list that cannot be read whole is not read in part.
     for bad in [
         "fn h(_: u32) {",
@@ -113,6 +112,8 @@ fn fn_signature_reads_names_positionally_or_not_at_all() {
         "fn h((a, b): (u32, u32)) {",
         "fn h(a u32) {",
         "fn h(a: u32",
+        // What it returns may be on the next line.
+        "fn h(a: u32)",
     ] {
         let (p, _) = fn_signature(bad);
         assert!(p.is_empty(), "`{bad}` must yield no parameters, got {p:?}");

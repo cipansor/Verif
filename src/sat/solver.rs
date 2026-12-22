@@ -60,6 +60,8 @@ pub struct Solver {
 }
 
 impl Solver {
+    // Built by the compiler into a static, so nothing this size is ever on a stack.
+    #[allow(unknown_lints, clippy::large_unopt_stack_frames)]
     pub(super) const fn new() -> Solver {
         Solver {
             lits: [0; MAX_LITS],

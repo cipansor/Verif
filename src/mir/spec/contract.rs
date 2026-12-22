@@ -1,43 +1,6 @@
 //! A function's contract, as written.
 
 use crate::mir::parse::Ty;
-use crate::smt::Var;
-
-/// How long an array may be before a symbolic subscript is refused.
-///
-/// `a[i]` is modelled as an ite chain over the array's whole domain, so the cost
-/// is linear in the length. A bound keeps a very large array from turning a
-/// contract into a term the solver cannot handle; past it the subscript is
-/// refused rather than silently approximated.
-pub const MAX_INDEX_CHAIN: u64 = 64;
-
-/// The bound a symbolic subscript's ite chain is valid under.
-///
-/// The chain is built by enumerating a *finite* range and selecting the element
-/// whose index matches. An array's range is its type length, a constant. A
-/// slice's length is a symbolic input, so its range is the length variable --
-/// but the chain can only enumerate a bounded number of steps, so a slice's
-/// chain is valid only where the length is within that bound.
-///
-/// Carrying the bound as a type rather than as a `u64` is what keeps the two
-/// from being confused: a slice has no constant to put in the `u64`, and writing
-/// one would be a guess about the caller.
-#[derive(Clone, Copy, Debug)]
-pub enum IndexBound {
-    /// An array: the length is in the type, so the bound is that constant, and
-    /// `i < n` is the whole obligation.
-    Const(u64),
-    /// A slice: the length is a symbolic input, and the chain enumerates
-    /// `0..MAX_INDEX_CHAIN`, so the chain is exact only where
-    /// `len <= MAX_INDEX_CHAIN`. The obligation is that *and* `i < len`.
-    ///
-    /// The length bound is what makes the chain exact for *every* index in the
-    /// slice rather than only for the index the contract named: with
-    /// `i < len <= MAX` any index the body reads is one the enumeration covers.
-    /// Bounding the index alone would leave a read at some other index falling
-    /// through the chain to a wrong value.
-    Len(Var),
-}
 
 /// A contract attached to a function.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -181,33 +144,4 @@ pub enum ParamSlot {
     Receiver,
     /// A `name: Type` parameter.
     Named(String),
-}
-
-/// Why a contract could not be turned into a predicate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpecError {
-    /// The contract text that could not be read.
-    pub text: String,
-    /// Why it could not be read.
-    pub reason: String,
-}
-
-impl SpecError {
-    /// Re-point the error at the *source* contract text.
-    ///
-    /// The parser reads the text *after* the field rewrite, so its errors quote
-    /// mangled names (`a__chain`, `c__f0`) that appear nowhere in the source.
-    /// Reporting those to the user is a diagnosability bug, not just a cosmetic
-    /// one: the name in the message cannot be searched for. The reason is kept as
-    /// is -- it is about the rewritten form -- and only the quoted text is the
-    /// source's.
-    pub(super) fn about(self, text: &str) -> Self {
-        Self { text: text.to_string(), reason: self.reason }
-    }
-}
-
-impl std::fmt::Display for SpecError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "cannot read contract `{}`: {}", self.text, self.reason)
-    }
 }

@@ -42,15 +42,92 @@ pub enum Ty {
     Array(Box<Ty>, u64),
     /// A slice, e.g. `[u32]` — the referent of a `&[u32]`. Its *length* is not
     /// part of the type (that is the whole point of a slice), so it is a symbolic
-    /// input rather than a constant; see `FieldEnv::bind_indexed_len`. An array's
-    /// length, by contrast, is in its type; see `FieldEnv::bind_array_len`.
+    /// input rather than a constant. An array's length, by contrast, is in its type.
     Slice(Box<Ty>),
     Unit,
-    /// A shared or mutable reference. Modelled as its referent's width, because
-    /// the frontend does not track aliasing (see the module docs on scope).
-    Ref(Box<Ty>),
-    /// Anything else: structs, enums, `!`, …
+    /// `&T` or `&mut T`.
+    Ref {
+        to: Box<Ty>,
+        mutable: bool,
+    },
+    /// `*const T` or `*mut T`.
+    Ptr(Box<Ty>),
+    /// `!`
+    Never,
+    /// Anything else, by its printed path: a struct, an enum, a closure, a type
+    /// parameter. What it stands for is the executor's `Layouts` to say.
     Other(String),
+}
+
+/// The integer types and `char`: everything whose value is one machine word.
+///
+/// The type travels with every modelled word, because two words of one bit pattern
+/// ask different questions depending on it: `-1 < 1` read signed and unsigned,
+/// `as` widening by sign or by zero, and `usize == u64`, which does not compile at
+/// all although both are 64 bits here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Int {
+    U8,
+    U16,
+    U32,
+    U64,
+    Usize,
+    I8,
+    I16,
+    I32,
+    I64,
+    Isize,
+    Char,
+}
+
+impl Int {
+    /// The integer type `ty` is, or `None` when a word cannot hold it.
+    pub fn of(ty: &Ty) -> Option<Int> {
+        Some(match ty {
+            Ty::U8 => Int::U8,
+            Ty::U16 => Int::U16,
+            Ty::U32 => Int::U32,
+            Ty::U64 => Int::U64,
+            Ty::Usize => Int::Usize,
+            Ty::I8 => Int::I8,
+            Ty::I16 => Int::I16,
+            Ty::I32 => Int::I32,
+            Ty::I64 => Int::I64,
+            Ty::Isize => Int::Isize,
+            Ty::Char => Int::Char,
+            _ => return None,
+        })
+    }
+
+    pub fn width(self) -> u8 {
+        match self {
+            Int::U8 | Int::I8 => 8,
+            Int::U16 | Int::I16 => 16,
+            Int::U32 | Int::I32 | Int::Char => 32,
+            Int::U64 | Int::I64 => 64,
+            Int::Usize | Int::Isize => USIZE_WIDTH,
+        }
+    }
+
+    pub fn is_signed(self) -> bool {
+        matches!(self, Int::I8 | Int::I16 | Int::I32 | Int::I64 | Int::Isize)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Int::U8 => "u8",
+            Int::U16 => "u16",
+            Int::U32 => "u32",
+            Int::U64 => "u64",
+            Int::Usize => "usize",
+            Int::I8 => "i8",
+            Int::I16 => "i16",
+            Int::I32 => "i32",
+            Int::I64 => "i64",
+            Int::Isize => "isize",
+            Int::Char => "char",
+        }
+    }
 }
 
 /// The width `usize`/`isize` are modelled at, and so the width of a slice's
@@ -94,9 +171,8 @@ impl Ty {
         match self {
             Ty::U128 | Ty::I128 => true,
             Ty::Tuple(xs) => xs.iter().any(Ty::has_unrepresentable_leaf),
-            Ty::Array(inner, _) | Ty::Slice(inner) | Ty::Ref(inner) => {
-                inner.has_unrepresentable_leaf()
-            }
+            Ty::Array(inner, _) | Ty::Slice(inner) => inner.has_unrepresentable_leaf(),
+            Ty::Ref { to, .. } | Ty::Ptr(to) => to.has_unrepresentable_leaf(),
             _ => false,
         }
     }
@@ -107,18 +183,16 @@ impl Ty {
     }
 
     /// The type a reference points at, or the type itself when it is not one.
-    ///
-    /// `Ty::Ref` is modelled as its referent throughout (a `&u16` argument's
-    /// value *is* the `u16` it addresses), so this is what a reader needs to size
-    /// a value reached through a reference. One level only: a `&mut &mut u8` is a
-    /// reference to a reference, which is a shape the frontend refuses rather than
-    /// models (see the `&mut &mut T` note in `exec.rs`), so collapsing both levels
-    /// here would claim a width the caller cannot reach.
     pub fn referent(&self) -> &Ty {
         match self {
-            Ty::Ref(inner) => inner,
+            Ty::Ref { to, .. } => to,
             other => other,
         }
+    }
+
+    /// True for `&T` and `&mut T`.
+    pub fn is_ref(&self) -> bool {
+        matches!(self, Ty::Ref { .. })
     }
 
     /// Parse a printed type. `usize`/`isize` are modelled at 64 bits, which is
@@ -151,31 +225,41 @@ impl Ty {
             "i128" => return Ty::I128,
             "isize" => return Ty::Isize,
             "()" => return Ty::Unit,
+            "!" => return Ty::Never,
             _ => {}
         }
-        if let Some(inner) = s.strip_prefix("&mut ") {
-            return Ty::Ref(Box::new(Ty::parse(inner)));
-        }
         if let Some(inner) = s.strip_prefix('&') {
-            return Ty::Ref(Box::new(Ty::parse(inner)));
+            let inner = strip_lifetime(inner.trim_start()).unwrap_or(inner).trim_start();
+            let (to, mutable) = match inner.strip_prefix("mut ") {
+                Some(rest) => (rest, true),
+                None => (inner, false),
+            };
+            return Ty::Ref { to: Box::new(Ty::parse(to)), mutable };
+        }
+        if let Some(to) = s.strip_prefix("*const ").or_else(|| s.strip_prefix("*mut ")) {
+            return Ty::Ptr(Box::new(Ty::parse(to)));
         }
         if s.starts_with('(') && s.ends_with(')') {
             let inner = &s[1..s.len() - 1];
-            if inner.trim().is_empty() {
-                return Ty::Unit;
-            }
-            return Ty::Tuple(split_top_level(inner, ',').iter().map(|t| Ty::parse(t)).collect());
+            let parts = split_top_level(inner, ',');
+            // `(T)` is a parenthesised type; `(T,)` is a one-element tuple.
+            return match parts.as_slice() {
+                [] => Ty::Unit,
+                [one] if !inner.trim_end().ends_with(',') => Ty::parse(one),
+                _ => Ty::Tuple(parts.iter().map(|t| Ty::parse(t)).collect()),
+            };
         }
         if s.starts_with('[') && s.ends_with(']') {
             let inner = &s[1..s.len() - 1];
             let parts = split_top_level(inner, ';');
             if parts.len() == 2 {
-                let n = parts[1].trim().parse::<u64>().unwrap_or(0);
-                return Ty::Array(Box::new(Ty::parse(&parts[0])), n);
+                // A length that is not a literal (`[u8; N]`) is not a length this
+                // reader knows, and `0` would be a wrong one.
+                return match parts[1].trim().trim_end_matches("_usize").parse::<u64>() {
+                    Ok(n) => Ty::Array(Box::new(Ty::parse(&parts[0])), n),
+                    Err(_) => Ty::Other(s.to_string()),
+                };
             }
-            // `[T]` with no length is a slice, which is what a `&[u8]` argument
-            // is a reference to. Distinguishing it from `Other("[u8]")` is what
-            // lets `PtrMetadata` and `(*xs)[i]` be modelled at all.
             return Ty::Slice(Box::new(Ty::parse(inner)));
         }
         Ty::Other(s.to_string())
@@ -199,40 +283,27 @@ fn strip_lifetime(s: &str) -> Option<&str> {
     Some(after.trim_start())
 }
 
-/// A projection out of a place: `_3.1` is `Field(1)`, `_2[0]` is `Index(0)`.
+/// One step of a place, as the dump prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Proj {
+    /// `_3.1` — a struct field, a tuple component or an enum payload field.
     Field(u32),
-    Index(u64),
-    /// `_2[_3]` — an index that is a local, not a literal.
+    /// `_2[_3]` — the element a local names. A constant subscript is lowered to a
+    /// local too, so this is the only spelling an index expression has.
+    Index(LocalIdx),
+    /// `_2[1 of 3]`, `_2[-1 of 3]` — an element an array or slice *pattern* names,
+    /// counted from the front, or from the back when `from_end`.
+    ConstIndex { offset: u64, from_end: bool },
+    /// `_2[1:]`, `_2[1:-1]`, `_2[1..3]` — the rest of a slice or array pattern.
+    /// `to` counts from the back when `from_end`.
+    Subslice { from: u64, to: u64, from_end: bool },
+    /// `(_2 as Some)` — the payload of one variant.
     ///
-    /// A slice read is `(*_1)[_2]` where `_2` came from a constant in the
-    /// *body*, but the body is not the only place an index can come from: a
-    /// contract may write `xs[i]` with `i` a parameter. Modelling only the
-    /// literal form would make the body and the contract disagree about which
-    /// element is named, so the variable form is carried too and resolved
-    /// against the environment when the place is read.
-    IndexVar(u32),
-    /// An enum downcast, e.g. the `(_2 as Some)` in `((_2 as Some).0)`.
-    ///
-    /// The payload of a modelled `Option`-returning call lives here, under the
-    /// variant's *discriminant* (`Some` is 1). Keeping it separate from `Field` is
-    /// what stops a payload from colliding with a tuple field of the same enum
-    /// local, and it is what lets a read be gated on the discriminant: reading `.0`
-    /// on a path where the enum is `None` must not hand back a payload that does
-    /// not exist.
-    ///
-    /// A discriminant, not a position: a variant after an explicit discriminant
-    /// (`B = 3`) has a value that is not its index, and the arm constants and
-    /// payload keys all have to agree on the same number.
-    Downcast(u64),
-    /// A pointer dereference, printed as `(*_1)`.
-    ///
-    /// This frontend does not track aliasing, so a dereference of a `&T` argument
-    /// reads the same symbolic value the argument itself stands for — which is
-    /// exactly what a *reference* means when there is only one owner. It is not a
-    /// model of aliasing, and it is refused for a pointer the frontend did not
-    /// introduce as an argument (see `Env::get`).
+    /// The variant is kept by *name*. Its number depends on which enum the place
+    /// holds, and only the value stored there says that: two enums may both have a
+    /// `Some`, at different positions.
+    Downcast(String),
+    /// `(*_1)` — the place a pointer names.
     Deref,
 }
 
@@ -301,6 +372,32 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    pub(crate) fn is_comparison(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+
+    /// The operator as Rust writes it.
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::BitXor => "^",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::Eq => "==",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Ne => "!=",
+            BinOp::Ge => ">=",
+            BinOp::Gt => ">",
+        }
+    }
+
     pub(super) fn parse(s: &str) -> Option<BinOp> {
         Some(match s {
             "Add" => BinOp::Add,
@@ -341,40 +438,26 @@ pub enum Rvalue {
     Unary(UnOp, Operand),
     /// `AddWithOverflow(a, b)` — yields a `(uN, bool)` tuple.
     CheckedBinary(BinOp, Operand, Operand),
-    /// `x as T`, with the printed kind (`IntToInt`, `Transmute`, …).
-    Cast(Operand, Ty),
-    /// An array or tuple literal.
-    Aggregate(Vec<Operand>),
-    /// A struct literal: `Config { lo: const 7_u8, hi: const 9_u8 }`.
-    ///
-    /// Kept apart from [`Rvalue::Aggregate`] because the two write to different
-    /// stores: a tuple component is read back as `_1.0` and a struct field as
-    /// `_1.0`, but a struct's fields are a *declared layout* while a tuple's are
-    /// positional, and the contract language can name one but not the other.
-    /// The operands are in the order rustc printed them, which is declaration
-    /// order -- the same order the `Field(N)` projections index.
-    Struct(Vec<Operand>),
+    /// `x as T (Kind)`.
+    Cast(Operand, Ty, String),
+    /// `[a, b, c]`
+    Array(Vec<Operand>),
+    /// `[a; 4]`
+    Repeat(Operand, u64),
+    /// `(a, b)`, `(a,)` or `()`
+    Tuple(Vec<Operand>),
+    /// A struct, enum variant or closure built from its fields, by printed path:
+    /// `Config { lo: .., hi: .. }`, `Pair(.., ..)`, `Msg::Data(..)`, `Mode::Idle`,
+    /// `{closure@f.rs:1:2: 1:5} { k: .. }`. The operands are in declaration order,
+    /// which is the order `Field(N)` counts in.
+    Adt(String, Vec<Operand>),
     /// `&place`
     Ref(Place),
-    /// `Len(place)` — array length.
+    /// `Len(place)` or `PtrMetadata(pointer)`: the length of the array or slice at
+    /// a place. `PtrMetadata` names the pointer, so its place ends in a `Deref`.
     Len(Place),
-    /// `PtrMetadata(place)` — the metadata of a pointer: for a `&[T]` it is the
-    /// slice's length, which is what the `assert` before an index reads. Modelled
-    /// for slices only; `PtrMetadata` on any other pointer (a trait object, say)
-    /// has metadata this frontend cannot express and stays `Unknown`.
-    PtrMetadata(Place),
-    /// `discriminant(place)` — the enum tag. Only modelled for the `Option`s
-    /// this frontend synthesises for `checked_*`, where the tag is `0` for
-    /// `None` and `1` for `Some`.
+    /// `discriminant(place)`
     Discriminant(Place),
-    /// An enum variant construction with a payload: `Msg::Data(const 9_u8)`.
-    ///
-    /// Kept apart from [`Rvalue::Aggregate`] because the operands are the
-    /// *payloads* of one variant, not the elements of a sequence: the tag is the
-    /// variant's discriminant and the operands are written as the variant's
-    /// fields. A model that stored them as elements would leave the match's
-    /// downcast read looking in a store the construction never wrote.
-    Variant(String, Vec<Operand>),
     /// Something this frontend does not model.
     Unknown(String),
 }
@@ -531,22 +614,29 @@ pub struct MirFn {
     /// free function. The owner type is not in the dump; it is looked up from
     /// [`MirProgram::impl_owners`] by this location.
     pub impl_loc: Option<(usize, usize)>,
-    /// The same `impl` location, translated to the *snapshot* line the contract
-    /// maps are keyed by (the crate's sources concatenated, module files inlined).
-    ///
-    /// Two consumers want opposite spellings of one fact, and both are right:
-    /// `resolve_targets` pairs a contract key back to a body through
-    /// `Specs::original_loc`, so it needs the line rustc printed; the owner and
-    /// trait lookups (`method_owner_type`, `impl_self_loc`, the destructor
-    /// resolver) index `MirProgram::impl_owners`/`impl_traits`, which the scanner
-    /// built over the snapshot. Storing both is what keeps them from having to
-    /// agree on a number neither can compute alone. For a single-file crate the two
-    /// are equal; for `mod a;` they differ, and using the original line for the
-    /// owner lookup made *every* `Type::method` call unmodelled.
+    /// The same `impl` location, translated to the *snapshot* line the source
+    /// scanner keys its maps by (the crate's files concatenated, modules inlined).
+    /// For a single-file crate the two are equal; for `mod a;` they differ.
     pub impl_snap: Option<(usize, usize)>,
 }
 
 impl MirFn {
+    /// An item with its signature read and no body yet.
+    pub(super) fn new(name: String, ret_ty: Ty) -> MirFn {
+        MirFn {
+            name,
+            arg_locals: Vec::new(),
+            locals: BTreeMap::from([(0, ret_ty.clone())]),
+            ret_ty,
+            local_names: BTreeMap::new(),
+            debug_bindings: Vec::new(),
+            blocks: Vec::new(),
+            written: std::collections::BTreeSet::new(),
+            impl_loc: None,
+            impl_snap: None,
+        }
+    }
+
     pub fn ty_of(&self, local: LocalIdx) -> Option<&Ty> {
         self.locals.get(&local)
     }
@@ -660,108 +750,36 @@ impl MirFn {
     }
 }
 
-/// Every function found in one MIR dump.
+/// A `const` item, or a promoted constant, as the dump defines it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConstItem {
+    /// `const K: u8 = const 7_u8;` — rustc already evaluated it.
+    Value(Const),
+    /// `const K: u8 = { … }` — the body that computes it. The executor runs it, the
+    /// way rustc's own const evaluation does; this reader does not fold it.
+    Body(Box<MirFn>),
+}
+
+/// Every function and constant found in one MIR dump.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MirProgram {
     pub fns: Vec<MirFn>,
-    /// Enum layouts from the source, so a `(base as Variant)` downcast can be
-    /// resolved to the discriminant the `switchInt` compares against. Empty when
-    /// the caller had no source (the MIR-only entry points), in which case only
-    /// the built-in `Option`/`Result` numbering resolves.
-    pub enums: BTreeMap<String, EnumLayout>,
-    /// Named `const` items, name → the constant the dump printed for them.
-    ///
-    /// rustc evaluates a `const` item at compile time and prints its *body*
-    /// separately (`const K: u8 = const 5_u8;`) while referring to it by name at
-    /// the use site (`_0 = const K;`). Inlining the definition here is what lets
-    /// the use site fold to a value instead of staying an unreadable
-    /// `Const::Other`, which is the difference between a decided contract and a
-    /// lost proof. Only constants whose printed body is a *literal* are kept: a
-    /// constant built by an expression has its own body with its own locals, and
-    /// re-deriving that value is the interpreter's job, not a table lookup.
-    pub consts: BTreeMap<String, Const>,
-    /// The owner type of each `impl` block, keyed by the 1-based `(line, column)`
-    /// of its `impl` keyword -- the same location a method's definition name
-    /// `<impl at FILE:L:C: L:C>::m` carries. Empty when the caller had no source
-    /// (the MIR-only entry points), in which case a method call whose name is not
-    /// an exact match is refused rather than answered from a guessed owner.
-    pub impl_owners: BTreeMap<(usize, usize), String>,
-    /// The *trait* each `impl` block implements, keyed as [`Self::impl_owners`]
-    /// and holding the trait's path as written. Absent for an inherent `impl`.
-    ///
-    /// The owner alone cannot separate a local `impl From<u8> for u16` from the
-    /// standard library's: both have owner `u16` and both answer the same method
-    /// tail. The trait path separates them, because the compiler qualifies the
-    /// library trait in the call it resolved (`<u16 as std::convert::From<u8>>::from`)
-    /// and the local impl's bare `From` is not a suffix of that. See
-    /// executor's `resolve_callee`.
-    pub impl_traits: BTreeMap<(usize, usize), String>,
-    /// The *trait arguments* each `impl` block instantiates, keyed as
-    /// [`Self::impl_traits`] and holding them as written (`u8` for
-    /// `impl From<u8> for u16`). Absent for an inherent `impl` or a trait with no
-    /// arguments.
-    ///
-    /// The trait path and the owner cannot separate the library's `From<u8> for u16`
-    /// from a local `From<Local> for u16`: both have owner `u16` and both answer the
-    /// method tail `from`. The instantiation separates them, so a call to one is not
-    /// answered from the other's body. See the executor's `resolve_callee`.
-    pub impl_trait_args: BTreeMap<(usize, usize), String>,
-    /// The traits the crate itself declares, as module-qualified paths (`From` for
-    /// a crate-root trait, `m::Trait` for one inside `mod m`). Empty when the
-    /// caller had no source.
-    ///
-    /// rustc prints a trait in a call as its *shortest crate-unique* path, so a
-    /// bare `Trait` in a dump names the crate-root trait only when the crate
-    /// declares no other trait of that name. Without this set a bare call name
-    /// cannot be told apart from an unrelated same-named trait in another module,
-    /// and a suffix match would let the wrong `impl` answer -- a false proof. See
-    /// the executor's `trait_candidate_admits`.
-    pub declared_traits: std::collections::BTreeSet<String>,
-    /// The string pieces of each `promoted` constant, keyed by the name a use
-    /// site spells (`lit::promoted[0]`).
-    ///
-    /// Edition 2024 lowers `panic!("literal")` and `panic!("a{}", x)` through
-    /// `Arguments::new_const`/`new_v1`, whose first argument is a *promoted*
-    /// constant holding an array of `&str` pieces. That body prints as its own
-    /// `const NAME::promoted[0]: &[&str; N] = { … }` item, outside any function,
-    /// so the executor cannot see it by walking the function's blocks: without
-    /// this table the format pieces are unknown and the panic's message cannot be
-    /// recovered. Only the literal pieces are kept -- the `&_1` that borrows them
-    /// is not a value the message needs.
-    pub promoted_strs: BTreeMap<String, Vec<String>>,
-}
-
-/// A variant's name and discriminant, for resolving a downcast.
-///
-/// Distinct from `spec::EnumDef` on purpose: the executor needs only
-/// name → index, and the spec reader also carries payload *types* that are of no
-/// use here. Keeping the executor's view narrow means the parser has no reason to
-/// reach for the contract reader.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EnumLayout {
-    /// `(name, discriminant)` in declaration order. The discriminant is rustc's
-    /// value, which is the position only when no variant gives an explicit one
-    /// (`B = 3` makes every later variant's value differ from its position).
-    pub variants: Vec<(String, u64)>,
-}
-
-impl EnumLayout {
-    /// The discriminant for a variant name.
-    pub fn index_of(&self, name: &str) -> Option<u64> {
-        self.variants.iter().find(|(n, _)| n == name).map(|(_, d)| *d)
-    }
-
-    /// The width that can hold every discriminant, and no more.
-    pub fn tag_width(&self) -> u8 {
-        let max = self.variants.iter().map(|(_, d)| *d).max().unwrap_or(0);
-        (64 - max.leading_zeros()).max(1) as u8
-    }
+    /// `const` items and promoted constants, keyed by the path a use site prints
+    /// (`LIMIT`, `m::LIMIT`, `f::promoted[0]`).
+    pub consts: BTreeMap<String, ConstItem>,
+    /// Constant names two different definitions print. Neither can be told from the
+    /// other at a use site, so a use of one is refused.
+    pub ambiguous_consts: std::collections::BTreeSet<String>,
 }
 
 impl MirProgram {
+    /// The function printed as `name`, or the only one whose last segment is `name`.
     pub fn get(&self, name: &str) -> Option<&MirFn> {
-        // MIR prints bare names for same-crate items; match on the last path
-        // segment so a call written `crate::m::f` still resolves.
-        self.fns.iter().find(|f| f.name == name || f.name.rsplit("::").next() == Some(name))
+        if let Some(f) = self.fns.iter().find(|f| f.name == name) {
+            return Some(f);
+        }
+        let mut hits = self.fns.iter().filter(|f| f.name.rsplit("::").next() == Some(name));
+        let first = hits.next()?;
+        hits.next().is_none().then_some(first)
     }
 }

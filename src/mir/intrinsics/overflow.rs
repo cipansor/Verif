@@ -6,7 +6,7 @@ use crate::smt::{Pred, Var};
 
 /// The operation with the result taken modulo `2^w`.
 ///
-/// For `+`, `-`, `*` and the bitwise ops this is MIR's plain operator, so the
+/// For `+`, `-` and `*` this is MIR's plain operator, so the
 /// term is the same one a hand-written `a + b` produces. Division and remainder
 /// go through the engine's restoring divider, which is exact for a non-zero
 /// divisor; the zero-divisor case is defined there too, and it is the failure
@@ -16,9 +16,6 @@ pub(super) fn plain_result(op: BinOp, x: Var, y: Var, signed: bool) -> Option<Va
         BinOp::Add => smt::add(x, y),
         BinOp::Sub => smt::sub(x, y),
         BinOp::Mul => smt::mul(x, y),
-        BinOp::BitAnd => smt::band(x, y),
-        BinOp::BitOr => smt::bor(x, y),
-        BinOp::BitXor => smt::bxor(x, y),
         // A signed operand needs the *signed* divider: the unsigned one returns
         // a huge positive quotient for `-7 / 2`, which is a wrong value and not
         // merely a weaker proof.
@@ -117,17 +114,6 @@ fn mul_failure(x: Var, y: Var, w: u8, signed: bool) -> Option<Pred> {
         let limit = limit.saturating_mul(2);
         smt::uge_const(exact, limit)
     })
-}
-
-/// The wrapped value of a mixed-signedness addition.
-///
-/// The two operands have opposite signedness, but the value does not care: rustc
-/// reinterprets the operand of the opposite signedness to the method's own type
-/// and adds, which is a plain `w`-bit addition. So this is the *same term* the
-/// body would build for `x.wrapping_add(r as _)`, and one expression serves both
-/// directions.
-pub(super) fn mixed_add_result(x: Var, y: Var) -> Var {
-    smt::add(x, y)
 }
 
 /// When a mixed-signedness addition has no representable result.

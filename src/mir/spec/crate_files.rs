@@ -5,17 +5,6 @@ use crate::mir::spec::lexer::{Lex, Lit, brace_delta_code, code_of_line};
 use crate::mir::spec::specs::Specs;
 use std::path::{Path, PathBuf};
 
-/// Extract contracts from Rust source text.
-///
-/// The scanner is line-oriented and deliberately shallow: it collects
-/// `requires:` / `ensures:` lines from doc comments and attaches them to the
-/// next `fn` item. It fails closed — a contract it cannot parse becomes a
-/// [`SpecError`](crate::mir::spec::SpecError) at evaluation time, which causes the function to be *skipped*
-/// rather than verified against a contract that was silently dropped.
-///
-/// Only `///` (outer) doc comments are read. `//!` (inner) comments are ignored
-/// so that module documentation describing the syntax is not read as a contract
-/// for the next function in the file.
 /// Like [`extract`](crate::mir::spec::extract), but for a *multi-file* crate: it inlines every external
 /// `mod name;` declaration with the contents of `name.rs` / `name/mod.rs`
 /// (recursively) before scanning. A contract written in a module file is then read

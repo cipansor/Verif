@@ -1,5 +1,6 @@
 //! Lexical scopes: the module, trait, function or impl each line sits in.
 
+use crate::mir::parse::split_top_level;
 use crate::mir::spec::lexer::comment_mask;
 use crate::mir::spec::signature::fn_name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -664,4 +665,48 @@ pub(super) fn impl_header(lines: &[&str], start: usize) -> String {
         out.push(' ');
     }
     out
+}
+
+/// The generic parameters an `impl` header declares and the type it is written for,
+/// as written: `impl<T: Copy> Tr<u8> for Wrap<T> where …` is `(["T"], "Wrap<T>")`.
+pub(super) fn impl_parts(header: &str) -> Option<(Vec<String>, String)> {
+    let rest = header.trim_start();
+    let rest = rest.strip_prefix("unsafe ").unwrap_or(rest).trim_start().strip_prefix("impl")?;
+    let (params, rest) = match rest.trim_start().strip_prefix('<') {
+        Some(r) => {
+            let list = angle_inner(&format!("<{r}"))?.to_string();
+            let names = split_top_level(&list, ',').into_iter().filter_map(|p| {
+                let p = p.strip_prefix("const ").unwrap_or(&p);
+                let name = p.split([':', '=']).next()?.trim();
+                (!name.starts_with('\'')).then(|| name.to_string())
+            });
+            (names.collect(), &r[list.len() + 1..])
+        }
+        None => (Vec::new(), rest),
+    };
+    // `for` separates the trait from the type unless it opens a `for<'a>` bound.
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut end = rest.len();
+    let mut prev = ' ';
+    for (i, c) in rest.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if prev != '-' => depth -= 1,
+            ')' | ']' => depth -= 1,
+            c if c.is_whitespace() && depth == 0 => {
+                let word = rest[i..].split_whitespace().next().unwrap_or("");
+                if word == "for" {
+                    start = i + rest[i..].find("for")? + 3;
+                } else if word == "where" {
+                    end = i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+        prev = c;
+    }
+    let ty = rest.get(start..end)?.trim().trim_start_matches('!').to_string();
+    (!ty.is_empty()).then_some((params, ty))
 }

@@ -1,81 +1,337 @@
-//! The values an environment holds: a word with a signedness, a predicate, or a refusal.
+//! The values a program computes, and the places they live in.
+//!
+//! A value is a tree with the shape of its type. Copying, overwriting, forgetting
+//! and merging a value are each one recursion over that tree, so no part of an
+//! aggregate can be left behind by an operation that did not know about it.
 
-use crate::mir::parse::Ty;
-use crate::smt::{Pred, Var};
+use crate::mir::exec::layout::{EnumDef, RecordDef};
+use crate::mir::parse::{Int, LocalIdx, Ty};
+use crate::smt::{self, Pred, Var};
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
-/// A symbolic value.
-///
-/// `Unknown` propagates: any operation on it stays unknown, and a path that
-/// returns or asserts an unknown value is not evidence of anything. That is the
-/// single rule that keeps this frontend honest — there is no place where an
-/// unmodelled construct is quietly given a convenient meaning.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sign {
-    /// The type is `i8`/`i16`/`i32`/`i64`/`i128`/`isize`.
-    Signed,
-    /// The type is unsigned, or has no integer signedness at all.
-    Unsigned,
-    /// The dump did not print enough type for the sign to be read -- a literal
-    /// with no suffix, and nothing in scope to take it from.
-    ///
-    /// This variant is why the enum has three cases rather than two. The bug the
-    /// type exists to prevent was a *default*: a site that could not read the
-    /// sign fell back to unsigned, and unsigned `0 < a` on an `i8` calls
-    /// `i8::MIN` the largest value. With only two variants that fallback is
-    /// always available to write; with three, every signedness-sensitive site has
-    /// to handle `Unknown` explicitly and the compiler names the ones that do not.
+/// A value, or as much of one as is known.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Value {
+    /// Nothing is known about it. Every operation on it is refused, never guessed.
     Unknown,
+    Word(Var, Int),
+    Bool(Pred),
+    Record(Rc<RecordDef>, Vec<Value>),
+    Enum(EnumValue),
+    Seq(Seq),
+    /// A reference or a raw pointer.
+    Ref(Target),
+    /// A `Box`, holding what it owns.
+    Boxed(Box<Value>),
+    /// The result of `discriminant(place)`: which variant of this enum it is.
+    Tag(Rc<EnumDef>, Var),
+    /// A function item, by its printed path. It has no size and no state.
+    Fn(Rc<str>),
+    /// A closure, by its printed type, with what it captured.
+    Closure(Rc<str>, Vec<Value>),
+    Iter(Box<Iter>),
+    /// A `core::fmt::Arguments`, as the message it formats to.
+    Message(Rc<str>),
+    /// An input nothing has looked at yet.
+    Lazy(Lazy),
 }
 
-impl Sign {
-    /// The sign `ty` declares.
-    ///
-    /// A type with no integer signedness (`bool`, an aggregate, a reference)
-    /// answers `Unsigned`, which is the right reading for *widening* it (zero
-    /// fill) but not for a comparison -- but rustc gives such a type no
-    /// comparison to make, so `Unsigned` is not a fallback here, it is the
-    /// reading.
-    pub fn of(ty: &Ty) -> Sign {
-        if ty.is_signed() { Sign::Signed } else { Sign::Unsigned }
+/// An enum: which variant, and what each variant would hold if it were that one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EnumValue {
+    pub(crate) def: Rc<EnumDef>,
+    /// The position of the variant in `def`, or `None` when it is not known.
+    pub(crate) tag: Option<Var>,
+    /// Payloads by variant position. A variant that is absent was never written and
+    /// is not the value's variant on any path that reaches here.
+    pub(crate) payload: BTreeMap<u32, Vec<Value>>,
+}
+
+impl EnumValue {
+    pub(crate) fn new(def: Rc<EnumDef>, variant: u32, fields: Vec<Value>) -> EnumValue {
+        let tag = smt::word(u64::from(variant), def.tag_width());
+        EnumValue { def, tag: Some(tag), payload: BTreeMap::from([(variant, fields)]) }
     }
 
-    /// The sign, or `None` when it could not be read.
-    ///
-    /// Deliberately *not* named `is_signed`: a `bool` answer would let a
-    /// signedness-sensitive site write `if v.is_signed()` and silently take the
-    /// unsigned branch on `Unknown`, which is the false proof the type prevents.
-    /// Every caller has to say what it does when the sign is missing.
-    pub fn known(self) -> Option<bool> {
+    /// The condition under which the value is `variant`.
+    pub(crate) fn is(&self, variant: u32) -> Option<Pred> {
+        self.tag.map(|t| smt::eq_const(t, u64::from(variant)))
+    }
+
+    /// False when the tag is a known variant other than `variant`.
+    pub(crate) fn admits(&self, variant: u32) -> bool {
+        match self.tag.and_then(constant) {
+            Some(k) => k == u64::from(variant),
+            None => true,
+        }
+    }
+}
+
+/// The elements of an array, a slice, a string, a `Vec` or a `String`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Seq {
+    pub(crate) elem: Ty,
+    pub(crate) len: Var,
+    /// True for a `Vec` or a `String`, whose length a write can change.
+    pub(crate) growable: bool,
+    /// The literal this is, for a message that quotes it.
+    pub(crate) text: Option<Rc<str>>,
+    pub(crate) contents: Rc<Contents>,
+}
+
+/// Which element an operation names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Index {
+    At(u64),
+    Sym(Var),
+}
+
+impl Index {
+    pub(crate) fn of(v: Var) -> Index {
+        constant(v).map_or(Index::Sym(v), Index::At)
+    }
+
+    pub(crate) fn word(self) -> Var {
         match self {
-            Sign::Signed => Some(true),
-            Sign::Unsigned => Some(false),
-            Sign::Unknown => None,
+            Index::At(k) => smt::word(k, 64),
+            Index::Sym(v) => v,
         }
     }
 
-    /// The sign a bare `bool` (as the seeds and the `Indexed` store carry it)
-    /// stands for. Kept as a constructor so the conversion is in one place: a
-    /// `bool` read the wrong way round is exactly the bug this type exists to
-    /// make impossible.
-    pub fn of_bool(signed: bool) -> Sign {
-        if signed { Sign::Signed } else { Sign::Unsigned }
+    pub(crate) fn plus(self, by: Var) -> Index {
+        match (self, constant(by)) {
+            (i, Some(0)) => i,
+            (Index::At(k), Some(n)) => Index::At(k.wrapping_add(n)),
+            _ => Index::of(smt::add(self.word(), by)),
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum Val {
-    /// A bit-vector of a known width, *and* the signedness its type declares.
-    ///
-    /// The sign lives in the value rather than beside it because the bug it
-    /// prevents was precisely a signedness threaded alongside: each call site
-    /// asked `operand_signedness` and a site that forgot got `Unsigned`. `0 < a`
-    /// on an `i8` became an unsigned test (so `i8::MIN` read as positive), and
-    /// `-1i8 as i16` zero-filled to `255` -- two reachable false proofs, both
-    /// from a missing sign. Here a missing sign is a construction-site error.
-    Sym(Var, Sign),
-    Bool(Pred),
-    /// An aggregate (array or tuple). Its parts live in the environment's
-    /// `elems`/`fields` maps, keyed by the aggregate's own local.
-    Agg,
+/// What a sequence holds, as the history of how it came to hold it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Contents {
+    /// The elements written, newest last, over what the rest of them hold.
+    Base { rest: Rest, writes: Vec<(Index, Value)> },
+    /// The first when the condition holds, the second when it does not.
+    Either(Pred, Rc<Contents>, Rc<Contents>),
+    /// The elements of another sequence, from this one on.
+    From(Var, Rc<Contents>),
+}
+
+/// The elements of a sequence nothing has written.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Rest {
     Unknown,
+    /// An input's own. Every element of an origin is read from one table, so two
+    /// reads of one index agree.
+    Origin(u32),
+    /// `[value; n]`
+    Fill(Box<Value>),
+}
+
+/// A local of one call. Each call gets a number of its own, so a recursive call's
+/// `_1` is a different place from its caller's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Slot {
+    Local {
+        call: u32,
+        local: LocalIdx,
+    },
+    /// Storage the program was handed a reference to, or that lives as long as it
+    /// does: what an argument points at, a string literal, a promoted constant.
+    Outside(u32),
+}
+
+/// One step from a value to a part of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Step {
+    Field(u32),
+    /// The payload of a variant, by position. A [`Step::Field`] follows.
+    Payload(u32),
+    Elem(Index),
+    /// `len` elements from `from` on: what a subslice pattern names.
+    Window(Var, Var),
+    /// What a `Box` owns.
+    Unbox,
+    /// The same address, read as another type. Nothing can be read or written there,
+    /// but it is still an address.
+    Recast,
+}
+
+/// A place in memory.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Loc {
+    pub(crate) slot: Slot,
+    pub(crate) path: Vec<Step>,
+}
+
+impl Loc {
+    pub(crate) fn slot(slot: Slot) -> Loc {
+        Loc { slot, path: Vec::new() }
+    }
+
+    /// This place's part one step in. An element of a window is an element of the
+    /// sequence the window looks at, so a window is never followed by an element.
+    pub(crate) fn step(&self, step: Step) -> Loc {
+        let mut path = self.path.clone();
+        match (path.last().copied(), step) {
+            (Some(Step::Window(from, _)), Step::Elem(i)) => {
+                path.pop();
+                path.push(Step::Elem(i.plus(from)));
+            }
+            (Some(Step::Window(outer, _)), Step::Window(from, len)) => {
+                path.pop();
+                path.push(Step::Window(Index::of(from).plus(outer).word(), len));
+            }
+            _ => path.push(step),
+        }
+        Loc { slot: self.slot, path }
+    }
+}
+
+/// Where a reference points.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Target {
+    At(Loc),
+    Either(Pred, Rc<Target>, Rc<Target>),
+}
+
+impl Target {
+    /// The place before its address was cast to another pointee.
+    pub(crate) fn uncast(&self) -> Target {
+        match self {
+            Target::At(loc) => {
+                let mut loc = loc.clone();
+                while loc.path.last() == Some(&Step::Recast) {
+                    loc.path.pop();
+                }
+                Target::At(loc)
+            }
+            Target::Either(c, a, b) => Target::Either(*c, Rc::new(a.uncast()), Rc::new(b.uncast())),
+        }
+    }
+
+    pub(crate) fn step(&self, step: Step) -> Target {
+        match self {
+            Target::At(loc) => Target::At(loc.step(step)),
+            Target::Either(c, a, b) => {
+                Target::Either(*c, Rc::new(a.step(step)), Rc::new(b.step(step)))
+            }
+        }
+    }
+}
+
+/// An iterator from `core`, as the adapters it was built from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Iter {
+    /// `slice::Iter`, or `array::IntoIter` when `owned` holds the array itself. The
+    /// elements left are `front..len - back`.
+    Elements {
+        of: Elements,
+        len: Var,
+        front: Var,
+        back: Var,
+    },
+    /// `ops::Range` or `ops::RangeInclusive`, as the record it is.
+    Range(Value),
+    Copied(Box<Iter>),
+    Enumerate(Box<Iter>, Var),
+    Rev(Box<Iter>),
+    Skip(Box<Iter>, u64),
+    Take(Box<Iter>, u64),
+    /// The step, and whether the first element is still to come.
+    StepBy(Box<Iter>, u64, bool),
+    Map(Box<Iter>, Value),
+    Filter(Box<Iter>, Value),
+    /// The items still to come, each with the condition under which it is one.
+    Queue(Vec<(Pred, Value)>),
+    /// Stopped by a consumer that quits early, at a place that depends on the input.
+    Lost,
+}
+
+/// What an [`Iter::Elements`] walks.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Elements {
+    /// A borrowed sequence: an item is a reference to an element.
+    Borrowed(Target),
+    /// An owned array: an item is the element.
+    Owned(Seq),
+}
+
+/// An input whose value is made the first time something reads it.
+///
+/// A type can nest without end (`Option<Box<List>>`), and most of an input is never
+/// read, so an input starts as its type. The cell is shared by every copy: all of
+/// them are one value.
+#[derive(Clone, Debug)]
+pub(crate) struct Lazy {
+    pub(crate) ty: Ty,
+    /// How a counterexample names it.
+    pub(crate) label: Rc<str>,
+    pub(crate) cell: Rc<OnceCell<(Value, Vec<Pred>)>>,
+}
+
+impl PartialEq for Lazy {
+    fn eq(&self, other: &Lazy) -> bool {
+        Rc::ptr_eq(&self.cell, &other.cell)
+    }
+}
+
+/// The constant a word is, when it is one.
+pub(crate) fn constant(v: Var) -> Option<u64> {
+    smt::evaluate(v, |_| None)
+}
+
+impl Value {
+    pub(crate) fn unit() -> Value {
+        Value::tuple(Vec::new())
+    }
+
+    pub(crate) fn tuple(parts: Vec<Value>) -> Value {
+        // The component types are not needed to read a tuple built here, only their
+        // number, so they are left unnamed rather than guessed.
+        let def = RecordDef::tuple(vec![Ty::Other("_".into()); parts.len()]);
+        Value::Record(Rc::new(def), parts)
+    }
+
+    pub(crate) fn int(k: u64, ty: Int) -> Value {
+        Value::Word(smt::word(k, ty.width()), ty)
+    }
+
+    pub(crate) fn usize(v: Var) -> Value {
+        Value::Word(v, Int::Usize)
+    }
+
+    pub(crate) fn some(def: &Rc<EnumDef>, is_some: Pred, payload: Value) -> Value {
+        let tag = smt::ite(is_some, smt::word(1, 1), smt::word(0, 1));
+        let payload = BTreeMap::from([(1, vec![payload]), (0, Vec::new())]);
+        Value::Enum(EnumValue { def: def.clone(), tag: Some(tag), payload })
+    }
+
+    /// A sequence of exactly these elements.
+    pub(crate) fn array(elem: Ty, parts: Vec<Value>) -> Value {
+        let len = smt::word(parts.len() as u64, 64);
+        let writes = parts.into_iter().enumerate().map(|(i, v)| (Index::At(i as u64), v));
+        let contents = Rc::new(Contents::Base { rest: Rest::Unknown, writes: writes.collect() });
+        Value::Seq(Seq { elem, len, growable: false, text: None, contents })
+    }
+
+    /// The bytes of a literal. `text` keeps the literal for a message that quotes it.
+    pub(crate) fn bytes(bytes: &[u8], text: Option<&str>) -> Value {
+        let parts = bytes.iter().map(|b| Value::int(u64::from(*b), Int::U8)).collect();
+        match Value::array(Ty::U8, parts) {
+            Value::Seq(s) => Value::Seq(Seq { text: text.map(Rc::from), ..s }),
+            other => other,
+        }
+    }
+
+    /// A one-word reading, for an operation that only takes a word.
+    pub(crate) fn word(&self) -> Option<Var> {
+        match self {
+            Value::Word(v, _) => Some(*v),
+            _ => None,
+        }
+    }
 }

@@ -1,0 +1,235 @@
+//! What runs when a value is dropped.
+//!
+//! A dump prints `drop(_2)` whether dropping `_2` does nothing or runs a destructor
+//! that panics. The type decides: its own `Drop` runs first, then each field's in
+//! order. A type whose fields are not known is refused, since a no-op there would hide
+//! whatever its destructor does.
+
+use crate::mir::exec::layout::{Shape, std_path, ty_label, type_args, type_head};
+use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::state::{Frame, State};
+use crate::mir::exec::value::{Index, Step, Target, Value, constant};
+use crate::mir::parse::{Place, Ty};
+use std::collections::BTreeSet;
+
+/// The most elements of a sequence that are dropped one by one.
+const MAX_DROPPED: u64 = 16;
+
+/// The standard library's types that own nothing but their arguments. Dropping one
+/// drops those and does nothing else.
+const TRANSPARENT: [&str; 20] = [
+    "slice::Iter",
+    "slice::IterMut",
+    "array::IntoIter",
+    "iter::Copied",
+    "iter::Cloned",
+    "iter::Enumerate",
+    "iter::Rev",
+    "iter::Skip",
+    "iter::Take",
+    "iter::StepBy",
+    "iter::Map",
+    "iter::Filter",
+    "iter::Zip",
+    "iter::Chain",
+    "ops::RangeFrom",
+    "ops::RangeTo",
+    "num::Wrapping",
+    "marker::PhantomData",
+    "fmt::Arguments",
+    "mem::ManuallyDrop",
+];
+
+impl<'a> Machine<'a> {
+    /// Whether dropping a value of this type runs any code.
+    pub(crate) fn needs_drop(&self, ty: &Ty) -> Result<bool, Stuck> {
+        self.has_glue(ty, &mut BTreeSet::new())
+    }
+
+    fn has_glue(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> Result<bool, Stuck> {
+        // A recursive type owns nothing its first occurrence does not.
+        if !seen.insert(ty_label(ty)) {
+            return Ok(false);
+        }
+        let any = |tys: Vec<Ty>, seen: &mut BTreeSet<String>| {
+            for t in tys {
+                if self.has_glue(&t, seen)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        if matches!(ty, Ty::Other(_)) && self.destructor(ty)?.is_some() {
+            return Ok(true);
+        }
+        match self.cx.layouts.shape(ty) {
+            Shape::Int(_) | Shape::Bool | Shape::Str | Shape::String | Shape::Pointer { .. } => {
+                Ok(false)
+            }
+            Shape::Record(def) => any(def.fields.iter().map(|f| f.ty.clone()).collect(), seen),
+            Shape::Enum(def) => {
+                let fields = def.variants.iter().flat_map(|v| &v.payload.fields);
+                any(fields.map(|f| f.ty.clone()).collect(), seen)
+            }
+            Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => {
+                any(vec![t], seen)
+            }
+            Shape::Opaque(name) => match self.owned_by_std(ty) {
+                Some(args) => any(args, seen),
+                None => Err(format!("drop of `{name}` is not modelled")),
+            },
+        }
+    }
+
+    /// The arguments of a [`TRANSPARENT`] type, or `None` for any other.
+    fn owned_by_std(&self, ty: &Ty) -> Option<Vec<Ty>> {
+        match ty {
+            Ty::U128 | Ty::I128 | Ty::Never => Some(Vec::new()),
+            Ty::Other(name) => {
+                let head = type_head(name);
+                if self.cx.layouts.declares(head) {
+                    return None;
+                }
+                let path = std_path(head).unwrap_or(head);
+                // The dump leaves the module out when nothing shares the name.
+                let known = |t: &str| t == path || t.rsplit("::").next() == Some(path);
+                TRANSPARENT.iter().any(|t| known(t)).then(|| {
+                    // `array::IntoIter<u8, 2>`: the length is not a type.
+                    let args = type_args(name).into_iter();
+                    args.filter(|t| !matches!(t, Ty::Other(n) if n.parse::<u64>().is_ok()))
+                        .collect()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn destructor(&self, ty: &Ty) -> Result<Option<usize>, Stuck> {
+        self.env
+            .destructor(&self.cx.layouts, ty)
+            .map_err(|why| format!("drop of `{}` is not modelled: {why}", ty_label(ty)))
+    }
+
+    /// Whether a type implements `Drop` itself.
+    pub(crate) fn needs_drop_of_its_own(&self, name: &str) -> Result<bool, Stuck> {
+        Ok(self.destructor(&Ty::Other(name.into()))?.is_some())
+    }
+
+    pub(crate) fn drop_place(
+        &mut self,
+        frame: &Frame<'a>,
+        st: State,
+        place: &Place,
+    ) -> Result<Vec<State>, Stuck> {
+        let ty = self
+            .place_ty(frame, place)
+            .ok_or_else(|| "drop of a value whose type is not known".to_string())?;
+        if !self.needs_drop(&ty)? {
+            return Ok(vec![st]);
+        }
+        let at = self
+            .locate(frame, &st, place)
+            .ok_or_else(|| format!("drop of `{}` is not modelled", ty_label(&ty)))?;
+        self.drop_value(st, &at, &ty, frame.depth)
+    }
+
+    /// Drop the value at a place, giving the state on every path through its
+    /// destructors.
+    pub(crate) fn drop_value(
+        &mut self,
+        st: State,
+        at: &Target,
+        ty: &Ty,
+        depth: u32,
+    ) -> Result<Vec<State>, Stuck> {
+        if !self.needs_drop(ty)? {
+            return Ok(vec![st]);
+        }
+        let mut states = vec![st];
+        if let Some(i) = self.destructor(ty)? {
+            let f = &self.env.prog.fns[i];
+            let mut out = Vec::new();
+            for st in states {
+                let done = self.run_function(f, vec![Value::Ref(at.clone())], st, depth)?;
+                out.extend(done.into_iter().map(|(st, _)| st));
+            }
+            states = out;
+        }
+        let parts =
+            |fields: &[crate::mir::exec::layout::Field], at: &Target| -> Vec<(Target, Ty)> {
+                let part = |(i, f): (usize, &crate::mir::exec::layout::Field)| {
+                    (at.step(Step::Field(i as u32)), f.ty.clone())
+                };
+                fields.iter().enumerate().map(part).collect()
+            };
+        match self.cx.layouts.shape(ty) {
+            Shape::Record(def) => self.drop_all(states, &parts(&def.fields, at), depth),
+            Shape::Box(inner) => self.drop_all(states, &[(at.step(Step::Unbox), inner)], depth),
+            Shape::Enum(def) => {
+                let mut out = Vec::new();
+                for st in states {
+                    let Value::Enum(e) = st.mem.read_target(&self.cx, at) else {
+                        return Err(format!("drop of `{}` is not modelled", ty_label(ty)));
+                    };
+                    for (k, v) in def.variants.iter().enumerate() {
+                        let k = k as u32;
+                        if !e.admits(k) {
+                            continue;
+                        }
+                        let is = e.is(k).ok_or("drop of an enum whose variant is not known")?;
+                        let mut arm = st.clone();
+                        arm.assume(is);
+                        let fields = parts(&v.payload.fields, &at.step(Step::Payload(k)));
+                        out.extend(self.drop_all(vec![arm], &fields, depth)?);
+                    }
+                }
+                Ok(out)
+            }
+            Shape::Array(elem, _) | Shape::Vec(elem) | Shape::Slice(elem) => {
+                let mut out = Vec::new();
+                for st in states {
+                    let len = self.length(&st, at).and_then(|l| constant(self.cx.settled(l)));
+                    let n = len.filter(|n| *n <= MAX_DROPPED).ok_or_else(|| {
+                        format!("drop of `{}` is not modelled at this length", ty_label(ty))
+                    })?;
+                    let each = (0..n).map(|k| (at.step(Step::Elem(Index::At(k))), elem.clone()));
+                    out.extend(self.drop_all(vec![st], &each.collect::<Vec<_>>(), depth)?);
+                }
+                Ok(out)
+            }
+            Shape::Opaque(name) => Err(format!("drop of `{name}` is not modelled")),
+            _ => Ok(states),
+        }
+    }
+
+    fn drop_all(
+        &mut self,
+        mut states: Vec<State>,
+        parts: &[(Target, Ty)],
+        depth: u32,
+    ) -> Result<Vec<State>, Stuck> {
+        for (at, ty) in parts {
+            let mut out = Vec::new();
+            for st in states {
+                out.extend(self.drop_value(st, at, ty, depth)?);
+            }
+            states = out;
+        }
+        Ok(states)
+    }
+
+    /// Drop a value that is in no place of its own.
+    pub(crate) fn drop_loose(
+        &mut self,
+        st: State,
+        value: Value,
+        ty: &Ty,
+        depth: u32,
+    ) -> Result<Vec<State>, Stuck> {
+        if !self.needs_drop(ty)? {
+            return Ok(vec![st]);
+        }
+        let at = Target::At(crate::mir::exec::value::Loc::slot(self.cx.outside(value)));
+        self.drop_value(st, &at, ty, depth)
+    }
+}

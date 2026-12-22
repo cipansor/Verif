@@ -1,0 +1,374 @@
+//! The symbolic executor: run every path of a body, collecting what must hold.
+
+use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
+use crate::mir::exec::callee::CalleeEnv;
+use crate::mir::exec::cfg::Cfg;
+use crate::mir::exec::layout::Layouts;
+use crate::mir::exec::obligation::{
+    MirReport, Obligation, ObligationKind, find_obligation, prove_obligation,
+};
+use crate::mir::exec::root::Root;
+use crate::mir::exec::state::{Flow, Frame, Region, State};
+use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::value::Value;
+use crate::mir::parse::{Block, MirFn, Stmt, Term, Ty};
+use crate::smt::{self, Pred, Verdict};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// One verification run.
+pub(crate) struct Machine<'a> {
+    pub(crate) env: &'a CalleeEnv<'a>,
+    pub(crate) cx: Symbols<'a>,
+    pub(crate) report: MirReport,
+    /// The function being verified and its contract.
+    pub(crate) root: Root<'a>,
+    /// Variables the precondition fixes, for the queries that need the hint.
+    pub(crate) pins: Vec<(u32, u64)>,
+    /// False when the build being verified has its overflow checks off, so a method
+    /// of `core` that would panic in a debug build wraps instead.
+    pub(crate) overflow_checks: bool,
+    /// Constants evaluated so far. `None` while one is being evaluated.
+    pub(crate) constants: BTreeMap<String, Option<Value>>,
+    cfgs: BTreeMap<*const MirFn, Rc<Cfg>>,
+    clock: Option<TimeBudget>,
+    blocks_run: usize,
+    block_budget: usize,
+    /// Set once a budget ran out. What was not explored is reported, not assumed.
+    halted: bool,
+    next_call: u32,
+}
+
+/// A path that cannot go on, with what stopped it. The report names it, and a report
+/// that names one is not a proof.
+pub(crate) type Stuck = String;
+
+impl<'a> Machine<'a> {
+    pub(crate) fn new(
+        env: &'a CalleeEnv<'a>,
+        root: Root<'a>,
+        clock: Option<TimeBudget>,
+        overflow_checks: bool,
+    ) -> Machine<'a> {
+        let first_free = root.f.arg_locals.iter().max().map_or(1, |l| l + 1);
+        let report = MirReport { function: root.f.name.clone(), ..Default::default() };
+        Machine {
+            env,
+            cx: Symbols::new(Layouts::new(env.specs), first_free),
+            report,
+            pins: Vec::new(),
+            overflow_checks,
+            constants: BTreeMap::new(),
+            cfgs: BTreeMap::new(),
+            clock,
+            blocks_run: 0,
+            block_budget: path_budget(root.unwind),
+            root,
+            halted: false,
+            next_call: 1,
+        }
+    }
+
+    pub(crate) fn unknown(&mut self, why: impl Into<String>) {
+        self.report.unknown_paths.push(why.into());
+    }
+
+    pub(crate) fn oblige(&mut self, kind: ObligationKind, verdict: Verdict) {
+        self.report.obligations.push(Obligation { kind, verdict });
+    }
+
+    pub(crate) fn prove(&self, path: Pred, goal: Pred) -> Verdict {
+        prove_obligation(path, goal, &self.pins)
+    }
+
+    pub(crate) fn find(&self, path: Pred) -> Verdict {
+        find_obligation(path, &self.pins)
+    }
+
+    /// Report a panic reachable under `when`, and go on assuming it did not happen.
+    pub(crate) fn panic_if(&mut self, st: &mut State, when: Pred, message: impl Into<String>) {
+        st.absorb(&self.cx);
+        let verdict = self.find(smt::and(st.path, when));
+        self.oblige(ObligationKind::Panic { message: message.into() }, verdict);
+        st.assume(smt::not(when));
+    }
+
+    /// A panic `core` guards with an overflow check, which a release build leaves out.
+    pub(crate) fn overflow_if(&mut self, st: &mut State, when: Pred, message: impl Into<String>) {
+        if self.overflow_checks {
+            self.panic_if(st, when, message);
+        }
+    }
+
+    pub(crate) fn frame(&mut self, f: &'a MirFn, depth: u32) -> Frame<'a> {
+        let call = self.next_call;
+        self.next_call += 1;
+        Frame { f, call, depth, cfg: self.cfg(f) }
+    }
+
+    pub(crate) fn cfg(&mut self, f: &'a MirFn) -> Rc<Cfg> {
+        self.cfgs.entry(f).or_insert_with(|| Rc::new(Cfg::new(f))).clone()
+    }
+
+    /// Run `work` on budgets of its own, for a computation that is not one of the
+    /// function's paths.
+    pub(crate) fn aside<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> (R, MirReport) {
+        let outer = std::mem::take(&mut self.report);
+        let run = std::mem::take(&mut self.blocks_run);
+        let out = work(self);
+        self.blocks_run = run;
+        // A budget that ran out in there was reported in there. Left set, the function's
+        // own paths would stop too, with nothing in their report to say so.
+        self.halted = false;
+        (out, std::mem::replace(&mut self.report, outer))
+    }
+
+    /// Whether to stop here, saying so in the report the first time.
+    pub(crate) fn out_of_budget(&mut self) -> bool {
+        if self.halted {
+            return true;
+        }
+        if let Some(c) = self.clock.filter(TimeBudget::expired) {
+            self.unknown(c.reason(self.blocks_run));
+            self.halted = true;
+        } else if self.blocks_run >= self.block_budget {
+            self.unknown(format!(
+                "path budget exhausted after {} blocks; the remainder was not explored",
+                self.block_budget
+            ));
+            self.halted = true;
+        }
+        self.halted
+    }
+
+    /// Run a region until no path is left in it.
+    pub(crate) fn run(&mut self, frame: &Frame<'a>, region: &mut Region) {
+        while let Some(flow) = region.work.pop() {
+            if self.out_of_budget() {
+                return;
+            }
+            self.blocks_run += 1;
+            // A path whose condition cannot hold is not a path. Pruning it here keeps
+            // everything after it from being checked under a contradiction, where it
+            // would all hold.
+            if flow.unchecked && self.find(flow.state.path) == Verdict::Unsat {
+                continue;
+            }
+            let Some(block) = frame.f.block(flow.block) else {
+                self.unknown(format!("missing block bb{}", flow.block));
+                continue;
+            };
+            if let Err(why) = self.block(frame, block, Flow { unchecked: false, ..flow }, region) {
+                self.unknown(why);
+            }
+        }
+    }
+
+    fn block(
+        &mut self,
+        frame: &Frame<'a>,
+        block: &'a Block,
+        mut flow: Flow,
+        region: &mut Region,
+    ) -> Result<(), Stuck> {
+        for s in &block.stmts {
+            match s {
+                Stmt::Nop => {}
+                Stmt::Unknown(text) => return Err(format!("unmodelled statement: {text}")),
+                Stmt::Assign(dest, rv) => {
+                    let value = self.rvalue(frame, &mut flow.state, dest, rv)?;
+                    self.store(frame, &mut flow.state, dest, value)?;
+                    flow.state.absorb(&self.cx);
+                }
+            }
+        }
+        match &block.term {
+            Term::Goto(b) => self.enter(frame, block.id, *b, flow, region),
+            Term::Return => region.returned.push(flow.state),
+            Term::Unreachable => {
+                let verdict = self.find(flow.state.path);
+                self.oblige(ObligationKind::Unreachable, verdict);
+            }
+            Term::Assert { cond, negated, msg, target, .. } => {
+                let holds = match self.operand(frame, &flow.state, cond) {
+                    Value::Bool(p) => p,
+                    _ => {
+                        let what = format!("unmodelled assert condition: {msg}");
+                        return Err(self.blame_width(frame, what));
+                    }
+                };
+                let fails = if *negated { holds } else { smt::not(holds) };
+                self.panic_if(&mut flow.state, fails, msg.clone());
+                flow.unchecked = true;
+                self.enter(frame, block.id, *target, flow, region);
+            }
+            Term::SwitchInt { discr, cases, otherwise } => {
+                let d = self.operand(frame, &flow.state, discr);
+                flow.state.absorb(&self.cx);
+                let mut rest = flow.state.path;
+                for (k, target) in cases {
+                    let Some(is) = self.equals_case(&d, *k) else {
+                        let what = "unmodelled switch discriminant".into();
+                        return Err(self.blame_width(frame, what));
+                    };
+                    let mut arm = flow.clone();
+                    arm.state.assume(is);
+                    arm.unchecked = true;
+                    rest = smt::and(rest, smt::not(is));
+                    self.enter(frame, block.id, *target, arm, region);
+                }
+                flow.state.path = rest;
+                flow.unchecked = true;
+                self.enter(frame, block.id, *otherwise, flow, region);
+            }
+            Term::Drop { place, target } => {
+                let states = self.drop_place(frame, flow.state.clone(), place)?;
+                for state in states.into_iter().rev() {
+                    let next = Flow { state, unchecked: true, ..flow.clone() };
+                    self.enter(frame, block.id, *target, next, region);
+                }
+            }
+            Term::Call { callee, args, dest, diverges, target } => {
+                if *diverges {
+                    return self.diverging_call(frame, flow.state, callee, args);
+                }
+                let trips = flow.trips.clone();
+                let done = self.call(frame, flow.state, callee, args, dest)?;
+                // The path found first runs first.
+                for (mut state, value) in done.into_iter().rev() {
+                    self.store(frame, &mut state, dest, value)?;
+                    state.absorb(&self.cx);
+                    let next =
+                        Flow { block: *target, state, trips: trips.clone(), unchecked: true };
+                    self.enter(frame, block.id, *target, next, region);
+                }
+            }
+            Term::Unknown(text) => return Err(format!("unmodelled terminator: {text}")),
+        }
+        Ok(())
+    }
+
+    /// Follow the edge `from -> to`.
+    pub(crate) fn enter(
+        &mut self,
+        frame: &Frame<'a>,
+        from: usize,
+        to: usize,
+        mut flow: Flow,
+        region: &mut Region,
+    ) {
+        flow.block = to;
+        if let Some(header) = region.within {
+            if to == header {
+                region.came_back.push(flow.state);
+                return;
+            }
+            if !frame.cfg.contains(header, to) {
+                region.left.push(flow);
+                return;
+            }
+        }
+        if frame.call == 0 && self.root.cut == Some(to) && region.within.is_none() {
+            self.cut_loop(frame, to, flow, region);
+            return;
+        }
+        if frame.cfg.is_header(to) {
+            if frame.cfg.contains(to, from) {
+                let n = flow.trips.entry(to).or_insert(0);
+                *n += 1;
+                if *n > self.root.unwind.unwrap_or(DEFAULT_UNWIND) {
+                    self.unwound_past(frame, from, &flow.state);
+                    return;
+                }
+            } else {
+                // Reached from outside: this is a new run of the loop.
+                flow.trips.remove(&to);
+            }
+        }
+        region.work.push(flow);
+    }
+
+    /// Say what is behind most values nothing is known about.
+    fn blame_width(&self, frame: &Frame<'a>, mut what: String) -> String {
+        if frame.f.locals.values().any(Ty::has_unrepresentable_leaf) {
+            what += &format!(
+                " (`{}` computes with integers wider than the engine's 64 bits)",
+                frame.f.name
+            );
+        }
+        what
+    }
+
+    fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State) {
+        if self.find(st.path) == Verdict::Unsat {
+            return;
+        }
+        if let Some(bound) = self.root.unwind {
+            let verdict = self.find(st.path);
+            self.oblige(ObligationKind::UnwindBound { bound }, verdict);
+            return;
+        }
+        self.unknown(format!(
+            "loop unwound past {DEFAULT_UNWIND} at bb{block} of {}; assuming it exited would be \
+             unsound -- this is a missing loop contract, not an unmodelled construct: declare \
+             `invariant:` or `unwind:` to decide it",
+            frame.f.name
+        ));
+    }
+
+    /// The condition that a switch takes the arm printed as `k`.
+    fn equals_case(&self, d: &Value, k: u128) -> Option<Pred> {
+        Some(match d {
+            Value::Bool(p) if k == 0 => smt::not(*p),
+            Value::Bool(p) => *p,
+            // The arm prints the discriminant's bit pattern, at the width it is
+            // compared at; a pattern the word cannot hold is an arm it never takes.
+            Value::Word(v, int) => match u64::try_from(k) {
+                Ok(k) if int.width() == 64 || k < 1 << int.width() => smt::eq_const(*v, k),
+                _ => smt::truth(false),
+            },
+            Value::Tag(def, tag) => {
+                let hits = def.variants.iter().enumerate().filter(|(_, v)| {
+                    let d = v.discriminant as u128;
+                    // `-1` prints as 255 for an `i8` tag and in full for an `isize`.
+                    d == k
+                        || [8, 16, 32]
+                            .iter()
+                            .any(|w| (v.discriminant as i64) < 0 && k == d & ((1u128 << w) - 1))
+                });
+                let is: Vec<Pred> = hits.map(|(i, _)| smt::eq_const(*tag, i as u64)).collect();
+                smt::any(&is)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Run a body to its returns, giving each path's state and what it returned.
+    pub(crate) fn run_body(
+        &mut self,
+        f: &'a MirFn,
+        args: Vec<Value>,
+        mut state: State,
+        depth: u32,
+    ) -> Result<Vec<(State, Value)>, Stuck> {
+        let Some(entry) = f.blocks.first().map(|b| b.id) else {
+            return Err(format!("`{}` has no body", f.name));
+        };
+        if args.len() != f.arg_locals.len() {
+            return Err(format!("`{}` is called with a different number of arguments", f.name));
+        }
+        let frame = self.frame(f, depth);
+        for (&l, value) in f.arg_locals.iter().zip(args) {
+            let _ = state.mem.write(&self.cx, &frame.local(l), value, || Value::Unknown);
+        }
+        let mut region = Region::body(entry, state);
+        self.run(&frame, &mut region);
+        let done = region.returned.into_iter().map(|mut st| {
+            let value = st.mem.read(&self.cx, &frame.local(0));
+            st.absorb(&self.cx);
+            st.mem.release(frame.call);
+            (st, value)
+        });
+        Ok(done.collect())
+    }
+}

@@ -1,69 +1,6 @@
 //! `const` names in a contract.
 
-use crate::mir::parse::{Const, Ty};
 use crate::mir::spec::const_scope::{const_generic_params, crate_level_consts};
-use crate::mir::spec::eval::eval_requires;
-use crate::mir::spec::field_env::FieldEnv;
-use crate::smt;
-use std::collections::{BTreeMap, BTreeSet};
-
-fn field_env_with(consts: &[(&str, Const)]) -> FieldEnv {
-    let mut e = FieldEnv::default();
-    for (k, v) in consts {
-        e.consts.insert((*k).to_string(), v.clone());
-    }
-    e
-}
-
-/// A contract resolves a named `const` to its literal value, at the item's own
-/// width and sign.
-#[test]
-fn a_contract_reads_a_const_name_as_its_value() {
-    let args = BTreeMap::new();
-    let env = field_env_with(&[
-        ("LIMIT", Const::UInt(10, Some(Ty::U8))),
-        ("NEG", Const::UInt(0xff, Some(Ty::I8))),
-        ("B", Const::Bool(true)),
-    ]);
-    // `LIMIT` is `10`; a precondition demanding `<= 9` is refutable, and one
-    // demanding `<= 10` holds. This pins the value, not just that it parsed.
-    let p = eval_requires("LIMIT <= 10", &args, &BTreeSet::new(), &env).unwrap();
-    assert_eq!(smt::prove(p), smt::Verdict::Valid);
-    let p = eval_requires("LIMIT <= 9", &args, &BTreeSet::new(), &env).unwrap();
-    assert_ne!(smt::prove(p), smt::Verdict::Valid, "LIMIT is 10, so `<= 9` must not hold");
-    // A negative constant keeps its sign: `NEG <= -1` holds, `NEG >= 0` does not.
-    let p = eval_requires("NEG <= -1", &args, &BTreeSet::new(), &env).unwrap();
-    assert_eq!(smt::prove(p), smt::Verdict::Valid);
-    let p = eval_requires("NEG >= 0", &args, &BTreeSet::new(), &env).unwrap();
-    assert_ne!(smt::prove(p), smt::Verdict::Valid, "NEG is -1, so `>= 0` must not hold");
-    // A boolean constant compared against a boolean literal.
-    let p = eval_requires("B == true", &args, &BTreeSet::new(), &env).unwrap();
-    assert_eq!(smt::prove(p), smt::Verdict::Valid);
-}
-
-/// An argument shadows a constant of the same name, so a contract naming an
-/// argument keeps resolving to it. Reading the constant there would bind the
-/// wrong value -- a false proof, not a refusal.
-#[test]
-fn an_argument_shadows_a_const_of_the_same_name() {
-    let mut args = BTreeMap::new();
-    args.insert("LIMIT".to_string(), smt::var_named(1, 8));
-    let env = field_env_with(&[("LIMIT", Const::UInt(10, Some(Ty::U8)))]);
-    // The argument is symbolic, so `LIMIT <= 10` cannot be proved even though
-    // the constant would make it true -- proof that the argument won.
-    let p = eval_requires("LIMIT <= 10", &args, &BTreeSet::new(), &env).unwrap();
-    assert_ne!(smt::prove(p), smt::Verdict::Valid);
-}
-
-/// A name that is not a literal constant is refused, not guessed at.
-#[test]
-fn a_non_literal_const_name_is_refused() {
-    let args = BTreeMap::new();
-    let env = field_env_with(&[("EXPR", Const::Other("_".into()))]);
-    assert!(eval_requires("EXPR <= 1", &args, &BTreeSet::new(), &env).is_err());
-    // A misspelled name is still refused as an unknown name.
-    assert!(eval_requires("LIMITT <= 1", &args, &BTreeSet::new(), &env).is_err());
-}
 
 /// The crate-level `const` scanner reads items at brace depth zero and only
 /// those.

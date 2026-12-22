@@ -50,6 +50,7 @@ mod enums;
 mod intrinsics;
 mod loops;
 mod places;
+mod random;
 mod reviews;
 mod scanner;
 mod sequences;

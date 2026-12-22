@@ -101,7 +101,6 @@ Part of the [`verif` README](../README.md).
 │   ├── signed.rs       signed arithmetic: `slt`, `sdiv`, sign-extend, overflow
 │   ├── op_differential.rs  `evaluate` vs `blast`, per operator, both operand shapes
 │   ├── oracle.rs       the reference oracle (enumeration), checked before it is used
-│   ├── bang_literal_signedness.rs  `!x` in a contract: value vs predicate reading
 │   ├── mir/            real-Rust verification, one file per area, with
 │   │                   counterexamples replayed against the compiled functions
 │   ├── readme.rs       the README's examples, pinned so they cannot rot

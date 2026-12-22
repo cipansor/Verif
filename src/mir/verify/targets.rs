@@ -6,25 +6,6 @@ use crate::mir::{parse, spec};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// The executor's view of each enum: names in declaration order, so a
-/// `(base as Variant)` downcast resolves to the discriminant the `switchInt`
-/// compares against.
-///
-/// The spec reader carries payload types the parser has no use for, so only the
-/// names cross over. Both views are read from the same source in the same pass,
-/// which is what keeps a downcast's index and a contract's `Enum::Variant`
-/// constant in step by construction rather than by convention.
-pub(super) fn enum_layouts(specs: &Specs) -> BTreeMap<String, parse::EnumLayout> {
-    specs
-        .enums
-        .iter()
-        .map(|(name, def)| {
-            let variants = def.variants.iter().map(|(v, _, d)| (v.clone(), *d)).collect();
-            (name.clone(), parse::EnumLayout { variants })
-        })
-        .collect()
-}
-
 /// The `(report key, function)` pairs for every function the source declared a
 /// contract for, plus the contracted names the dump did not contain.
 ///
@@ -182,7 +163,7 @@ pub(super) fn resolve_targets<'a>(
         let ambiguous =
             tail_counts.get(method).copied().unwrap_or(0) > 1 || specs.by_fn.contains_key(method);
         if ambiguous {
-            match prog.impl_owners.get(&(line, col)) {
+            match specs.impl_owners.get(&(line, col)) {
                 Some(owner) => format!("{owner}::{method}"),
                 None => f.name.clone(),
             }

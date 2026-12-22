@@ -38,6 +38,8 @@ pub struct Cnf {
 const NO_VAR: u32 = u32::MAX;
 
 impl Cnf {
+    // Built by the compiler into a static, so nothing this size is ever on a stack.
+    #[allow(unknown_lints, clippy::large_unopt_stack_frames)]
     pub(super) const fn new() -> Cnf {
         Cnf {
             clauses: [0; MAX_LITS],

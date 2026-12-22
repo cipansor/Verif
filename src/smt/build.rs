@@ -9,6 +9,8 @@ use crate::smt::term::{Node, Op, TERM_GEN_MAX, TERM_SENTINEL, TERM_SLOT_BITS, Te
 use crate::smt::verdict::Cex;
 
 impl Ctx {
+    // Built by the compiler into a static, so nothing this size is ever on a stack.
+    #[allow(unknown_lints, clippy::large_unopt_stack_frames)]
     pub(super) const fn new() -> Self {
         Ctx {
             terms: [Node { op: Op::Const, a: 0, b: 0, c: 0, width: 0, hi: 0 }; CAP],

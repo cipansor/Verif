@@ -559,24 +559,12 @@ spec! {
 }
 pub fn returned_ok() -> usize { let v = mk(); v.len() }
 "#;
-    // The user `Vec`'s destructor panics, so the function must be *refused*.
-    // The assertion is `Incomplete`, not merely `!is_verified()`: a `!is_verified`
-    // check also passes on `Failed`, so it cannot tell a refusal (the honest
-    // answer, since the destructor's `panic!` has no value) from a spurious
-    // refutation of the `ensures: true` claim -- the same weakness the invariant
-    // tripwire was fixed for. Measured, the drop of a user `Vec` whose fields are
-    // not modelled is `Incomplete`; pinning it makes a regression to `Failed`
-    // visible rather than silently passing.
+    // The user `Vec`'s destructor runs, and it panics whatever the input.
     let Some(o) = verify_src("user_vec_drop_panics", src) else { return };
-    match o {
-        FnOutcome::Incomplete { .. } => {}
-        other => panic!(
-            "a user `Vec` whose `Drop` panics must be refused as `Incomplete` \
-             (the destructor's `panic!` is not modelled as a value), got: {other} -- \
-             a `verified` here is a false proof and a `Failed` would be a spurious \
-             refutation of `ensures: true`"
-        ),
-    }
+    assert!(
+        matches!(&o, FnOutcome::Failed { kind, .. } if kind.starts_with("panic")),
+        "a type named `Vec` has the destructor it declares, got: {o}"
+    );
 
     // The loop twin must be *refuted* on its postcondition, not merely refused:
     // a refusal also satisfies "not verified" and would check nothing.
@@ -668,22 +656,27 @@ pub fn iter_sum_bad(xs: &[u8]) -> u8 { let mut s = 0u8; for &x in xs.iter() { s 
     }
 }
 
-/// A `for` loop with an `invariant:` is refused, not read as an arbitrary
-/// element: the loop cut havocs the iterator cursor, so `next` finds none and the
-/// function is `Incomplete`. This is the honest answer -- the position would be
-/// symbolic, and reading "some element" would be a wrong value.
+/// A `for` loop over a slice, cut at its invariant: the iterator is somewhere in the
+/// slice, and what it gives is the element there.
 #[test]
-fn a_for_loop_with_an_invariant_refuses_the_iterator() {
+fn a_for_loop_over_a_slice_is_cut_at_its_invariant() {
     let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
 
-spec! { requires: xs.len() <= 2, invariant: s <= 255, ensures: ret <= 255, }
-pub fn sum_inv(xs: &[u8]) -> u8 { let mut s = 0u8; for &x in xs { s = s.wrapping_add(x); } s }
+spec! { requires: true, invariant: s & 1 == 0, ensures: ret & 1 == 0, }
+pub fn evens(xs: &[u8]) -> u8 { let mut s = 0u8; for &x in xs { s ^= x & 0xfe; } s }
+
+spec! { requires: true, invariant: s & 1 == 0, ensures: ret & 1 == 0, }
+pub fn not_evens(xs: &[u8]) -> u8 { let mut s = 0u8; for &x in xs { s ^= x; } s }
+
+spec! { requires: xs.len() > 0 && xs[0] == 3, invariant: s <= 255, ensures: ret == 0, }
+pub fn says_nothing(xs: &[u8]) -> u8 { let mut s = 0u8; for &x in xs { s ^= x; } s }
 "#;
-    let Some(o) = verify_src("sum_inv", src) else { return };
-    assert!(
-        matches!(o, FnOutcome::Incomplete { .. }),
-        "a `for` loop with an invariant must be refused (the cursor is havoced), got: {o}"
-    );
+    let Some(o) = verify_src("evens", src) else { return };
+    assert!(o.is_verified(), "every item keeps the invariant, got: {o}");
+    for name in ["not_evens", "says_nothing"] {
+        let Some(o) = verify_src(name, src) else { return };
+        assert!(matches!(o, FnOutcome::Failed { .. }), "`{name}` is false, got: {o}");
+    }
 }
 
 /// Iterator *consumers* on a slice/array cursor: `sum`, `count`, and the `copied`
@@ -721,6 +714,9 @@ pub fn sum_may_overflow(xs: &[u8]) -> u8 { xs.iter().sum() }
 
 spec! { requires: true, ensures: true, }
 pub fn sum_symbolic(xs: &[u8]) -> u8 { xs.iter().sum() }
+
+spec! { requires: true, ensures: true, }
+pub fn xor_symbolic(xs: &[u8]) -> u8 { xs.iter().fold(0, |a, x| a ^ x) }
 "#;
     for name in ["sum2", "arr_sum", "copied_sum", "count2"] {
         let Some(o) = verify_src(name, src) else { return };
@@ -749,12 +745,15 @@ pub fn sum_symbolic(xs: &[u8]) -> u8 { xs.iter().sum() }
              got: {other} -- a `verified` here is a hidden panic"
         ),
     }
-    // A symbolic-length sum has no fixed number of addends and is refused.
+    // Nothing bounds the length either, and two items are enough to overflow.
     let Some(o) = verify_src("sum_symbolic", src) else { return };
     assert!(
-        matches!(o, FnOutcome::Incomplete { .. }),
-        "a symbolic-length `sum` must be refused, got: {o}"
+        matches!(&o, FnOutcome::Failed { kind, .. } if kind.starts_with("panic")),
+        "a sum of any number of items can overflow, got: {o}"
     );
+    // Where it cannot, how many items there are is what is missing.
+    let Some(o) = verify_src("xor_symbolic", src) else { return };
+    assert!(matches!(o, FnOutcome::Incomplete { .. }), "a fold of any length, got: {o}");
 }
 
 /// Iterator consumers `last`, `nth`, `max` and `min` on a slice/array cursor.
@@ -1119,7 +1118,7 @@ pub fn slice_written_then_read(s: &mut [u8], v: u8) -> u8 {
 
 spec! {
     requires: s.len() > 0,
-    ensures: ret == s[0],
+    ensures: ret == old(s[0]),
 }
 pub fn slice_written_then_read_tripwire(s: &mut [u8], v: u8) -> u8 {
     s[0] = v;
@@ -1150,7 +1149,7 @@ fn a_slice_element_write_reaches_the_symbolic_chain() {
 
 spec! {
     requires: i < s.len() && s.len() <= 64 && i == 0,
-    ensures: ret == s[i],
+    ensures: ret == old(s[i]),
 }
 pub fn slice_written_then_symbolic(s: &mut [u8], i: usize) -> u8 {
     s[0] = 0;
@@ -1253,7 +1252,7 @@ spec! {
     requires: i < xs.len() && xs.len() <= 64,
     ensures: true,
 }
-pub fn get_symbolic_index_is_refused(xs: &[u8], i: usize) -> u8 {
+pub fn get_symbolic_index(xs: &[u8], i: usize) -> u8 {
     *xs.get(i).unwrap()
 }
 "#;
@@ -1306,13 +1305,8 @@ pub fn get_symbolic_index_is_refused(xs: &[u8], i: usize) -> u8 {
         o.is_verified(),
         "an empty slice takes the `None` arm, which returns the constant; got: {o}"
     );
-    // A symbolic index has no finite domain on a slice, so the read is refused
-    // rather than guessed -- a wrong value would be worse than a missing one.
-    let Some(o) = verify_src("get_symbolic_index_is_refused", src) else { return };
-    assert!(
-        !o.is_verified() && matches!(&o, FnOutcome::Incomplete { .. } | FnOutcome::Skipped { .. }),
-        "`xs.get(i)` for a symbolic `i` must be refused, not modelled; got: {o}"
-    );
+    let Some(o) = verify_src("get_symbolic_index", src) else { return };
+    assert!(o.is_verified(), "`xs.get(i)` is `xs[i]` for an `i` in range; got: {o}");
 }
 
 /// A generic `&[T]` has a *length* even though its element width is unknown.
@@ -1991,66 +1985,6 @@ fn all_any_fold_the_reversed_prefix() {
 }
 
 #[test]
-fn take_rev_and_rev_take_reverse_different_prefixes() {
-    // `take(2).rev()` reverses the *taken forward prefix* [10,20] -> [20,10]; `rev().take(2)`
-    // reverses the whole slice then takes -> [50,40]. They collapse to the same cursor state
-    // (`rev, end=Some(2)`), so `base_of` must read the take/rev order (`taken_forward`).
-    let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
-    let u8f = |name: &str, e: u64, body: &str| {
-        verify_src(
-            name,
-            &format!("{pre}/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> u8 {{ {body} }}"),
-        )
-    };
-    // take(2).rev(): [20,10] -> last 10, max 20.
-    assert!(
-        u8f("a1", 10, "xs.iter().take(2).rev().last().copied().unwrap_or(0)")
-            .is_some_and(|o| o.is_verified())
-    );
-    assert!(
-        u8f("a2", 20, "xs.iter().take(2).rev().copied().max().unwrap_or(0)")
-            .is_some_and(|o| o.is_verified())
-    );
-    // rev().take(2): [50,40] -> last 40, max 50 (the earlier fix's regression).
-    assert!(
-        u8f("a5", 40, "xs.iter().rev().take(2).last().copied().unwrap_or(0)")
-            .is_some_and(|o| o.is_verified())
-    );
-    assert!(
-        u8f("a6", 50, "xs.iter().rev().take(2).copied().max().unwrap_or(0)")
-            .is_some_and(|o| o.is_verified())
-    );
-    // Teeth: take(2).rev().max() is 20, so == 50 (the rev().take(2) answer) must be refuted.
-    assert!(
-        matches!(
-            u8f("a2f", 50, "xs.iter().take(2).rev().copied().max().unwrap_or(0)"),
-            Some(FnOutcome::Failed { .. })
-        ),
-        "take(2).rev().max() is 20, so == 50 must be refuted"
-    );
-}
-
-#[test]
-fn skip_or_take_with_rev_is_refused_not_mis_windowed() {
-    // The cursor stores one `pos` (a skipped count forward, a distance-from-end under
-    // `rev`), so `skip(n).take(k).rev()` and `skip(n).rev()` cannot be represented and
-    // are refused -- before the fix `skip(1).take(2).rev().next()` read the slice edge
-    // (a false refutation of the true 30).
-    let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
-    for (n, body) in [
-        ("sk_take_rev", "xs.iter().skip(1).take(2).rev().next().copied().unwrap_or(0)"),
-        ("sk_rev", "xs.iter().skip(1).rev().next().copied().unwrap_or(0)"),
-    ] {
-        let src = format!("{pre}/// ensures: ret == 30\npub fn {n}(xs: &[u8]) -> u8 {{ {body} }}");
-        let o = verify_src(n, &src).expect("an outcome");
-        assert!(
-            matches!(o, FnOutcome::Incomplete { .. }),
-            "`{n}` must be refused (Incomplete), got {o:?}"
-        );
-    }
-}
-
-#[test]
 fn a_rebound_slice_reads_the_callers_entry_length() {
     // `mut xs: &[u8]; xs = ys` changes which slice the *body* sees, not the caller's
     // one-element slice -- so `xs.len()` is the entry length (1), not `ys`'s (2).
@@ -2072,122 +2006,93 @@ fn a_rebound_slice_reads_the_callers_entry_length() {
 }
 
 #[test]
-fn a_rebound_mut_vec_length_is_refused_but_push_is_seen() {
-    // A `&mut Vec` the body pushes to has a final length (push is seen). A `&mut Vec`
-    // that is *rebound* (`v = w`) aliases the new target, which the model does not
-    // track, so a Vec length after a rebind is *refused* (unreadable `v.len()`), never
-    // read back from the entry value -- that fallback was a false proof for
-    // `v.push(1); v = w` (the caller's Vec has length 1, the entry value 0).
+fn a_rebound_mut_vec_parameter_keeps_its_name() {
+    // `v` in `ensures` is what the caller passed, whatever the body made its own copy of
+    // the reference point at.
     let pre = "/// requires: v.len() == 1 && w.len() == 2\n";
-    for (n, e) in [("vr_true", 1u64), ("vr_false", 2u64)] {
+    let post = [("vr_true", 1, "v = w; 0"), ("vr_false", 2, "v = w; 0")];
+    let more = [("pr_true", 2, "v.push(1); v = w; 0"), ("pr_false", 1, "v.push(1); v = w; 0")];
+    let through = [("tr_true", 1, "v = w; v.push(1); 0"), ("tr_false", 2, "v = w; v.push(1); 0")];
+    for (n, e, body) in post.into_iter().chain(more).chain(through) {
         let src = format!(
-            "{pre}/// ensures: v.len() == {e}\npub fn {n}<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) -> u8 {{ v = w; 0 }}"
+            "{pre}/// ensures: v.len() == {e}\npub fn {n}<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) -> u8 {{ {body} }}"
         );
-        assert!(
-            matches!(verify_src(n, &src), Some(FnOutcome::Incomplete { .. })),
-            "`{n}`: a rebound &mut Vec's length must be refused (Incomplete)"
-        );
+        let Some(o) = verify_src(n, &src) else { return };
+        match n.ends_with("true") {
+            true => assert!(o.is_verified(), "`{n}`: {o}"),
+            false => assert!(matches!(o, FnOutcome::Failed { .. }), "`{n}`: {o}"),
+        }
     }
-    // The push case is still seen (the entry length 0 becomes 1).
     let p = "/// requires: v.len() == 0\n/// ensures: ret == 1\npub fn vp(v: &mut Vec<u8>) -> usize { v.push(1); v.len() }";
-    assert!(
-        verify_src("vp", p).is_some_and(|o| o.is_verified()),
-        "a push must be reflected in the final length"
-    );
-    // A push *then* rebind is refused, not proved against the entry length.
-    let pr = "/// requires: v.len() == 0 && w.len() == 1\n/// ensures: v.len() == 0\npub fn pr0<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) -> u8 { v.push(1); v = w; 0 }";
-    assert!(
-        matches!(verify_src("pr0", pr), Some(FnOutcome::Incomplete { .. })),
-        "push-then-rebind must refuse the length, not prove the entry value"
-    );
+    assert!(verify_src("vp", p).is_some_and(|o| o.is_verified()), "a push is seen at once");
 }
 
+/// A `Vec` built here has the length it was built with, whatever a precondition says of
+/// an argument that has nothing to do with it.
 #[test]
-fn a_skip_on_a_reversed_prefix_cannot_be_reversed_again() {
-    // `take(k).rev().skip(1).rev()`: the `skip` advanced `pos` relative to the reversed
-    // sequence, so the second `rev` cannot map it back to a forward cursor -- it read
-    // `xs[1]` = 20 where the real next element is 10 (a false proof). Both directions are
-    // now refused (the single `take.rev.skip.next` is still correct).
-    let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
-    for (n, e) in [("trsr10", 10u64), ("trsr20", 20u64)] {
+fn a_vec_is_as_long_as_what_was_pushed() {
+    for (e, holds) in [("x", true), ("0", false)] {
         let src = format!(
-            "{pre}/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ xs.iter().take(3).rev().skip(1).rev().next().copied().unwrap_or(0) }}"
+            "/// requires: n == 0\n/// ensures: ret == {e}\npub fn f(n: u8, x: u8) -> u8 {{ let mut v = Vec::new(); v.push(x); v.iter().copied().sum() }}"
         );
-        assert!(
-            matches!(verify_src(n, &src), Some(FnOutcome::Incomplete { .. })),
-            "`{n}` must be refused"
-        );
+        let Some(o) = verify_src("f", &src) else { return };
+        assert_eq!(o.is_verified(), holds, "claiming `{e}`: {o}");
     }
 }
 
 #[test]
-fn chained_map_and_filter_are_refused() {
-    // A single `map` is modelled; a second (or mixed) adapter is refused, because
-    // `map(f).map(g)` was modelled as `g` alone (a false proof: it returned 6, not 7).
-    let single = "/// requires: xs.len() == 1 && xs[0] == 5\n/// ensures: ret == 6\npub fn single_map(xs: &[u8]) -> u8 { xs.iter().copied().map(|x| x.wrapping_add(1)).sum::<u8>() }";
-    assert!(
-        verify_src("single_map", single).is_some_and(|o| o.is_verified()),
-        "a single map is still modelled"
-    );
-    for (n, e) in [("mm_true", 7u64), ("mm_false", 6u64)] {
-        let src = format!(
-            "/// requires: xs.len() == 1 && xs[0] == 5\n/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ xs.iter().copied().map(|x| x.wrapping_add(1)).map(|x| x.wrapping_add(1)).sum::<u8>() }}"
-        );
-        let o = verify_src(n, &src).expect("an outcome");
-        assert!(
-            matches!(o, FnOutcome::Incomplete { .. }),
-            "`{n}` must be refused (Incomplete), got {o:?}"
-        );
-    }
-}
-
-#[test]
-fn take_rev_rev_cancels_to_the_forward_take() {
-    // `take(k).rev().rev()` is the forward `take(k)` again; a third `rev` is
-    // `take(k).rev()`. Refusing it (the old behaviour) lost a proof.
+fn chained_adapters_apply_in_order() {
     let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
-    let v = |n: &str, e: u64, body: &str| {
-        verify_src(
-            n,
-            &format!("{pre}/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ {body} }}"),
-        )
-    };
-    assert!(
-        v("trr2", 10, "xs.iter().take(2).rev().rev().next().copied().unwrap_or(0)")
-            .is_some_and(|o| o.is_verified()),
-        "take(2).rev().rev() is the forward take(2), first 10"
-    );
-    assert!(
-        v("trr3", 20, "xs.iter().take(2).rev().rev().rev().next().copied().unwrap_or(0)")
-            .is_some_and(|o| o.is_verified()),
-        "a third rev is take(2).rev(), first 20"
-    );
-    // Teeth: == 20 on the double-rev (which is 10) must be refuted.
-    assert!(
-        matches!(
-            v("trr2f", 20, "xs.iter().take(2).rev().rev().next().copied().unwrap_or(0)"),
-            Some(FnOutcome::Failed { .. })
+    // Each body with what it returns, worked out by hand.
+    let cases = [
+        ("one", 155, "xs.iter().copied().map(|x| x.wrapping_add(1)).sum::<u8>()"),
+        ("two", 160, "xs.iter().copied().map(|x| x + 1).map(|x| x + 1).sum::<u8>()"),
+        (
+            "mixed",
+            81,
+            "xs.iter().map(|x| x + 1).filter(|x| *x > 30 && *x < 50).fold(9, |a, x| a + x)",
         ),
-        "take(2).rev().rev() is 10, so == 20 must be refuted"
-    );
-}
-
-#[test]
-fn compound_closures_and_rev_folds_are_refused() {
-    // Pins the *stale* review findings: these shapes are already refusals, never a
-    // false proof, so the fix is the regression test, not a code change.
-    let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
-    for (n, body) in [
-        ("cm", "xs.iter().copied().map(|x| (x + 1) * 2).sum::<u8>()"),
-        ("rs", "xs.iter().rev().copied().sum::<u8>()"),
-    ] {
-        let src = format!("{pre}/// ensures: ret == 0\npub fn {n}(xs: &[u8]) -> u8 {{ {body} }}");
-        let o = verify_src(n, &src).expect("an outcome");
-        assert!(
-            matches!(o, FnOutcome::Incomplete { .. }),
-            "`{n}` must be refused (Incomplete), got {o:?}"
-        );
+        ("rev", 150, "xs.iter().rev().copied().sum::<u8>()"),
+        ("take_rev", 20, "xs.iter().take(2).rev().next().copied().unwrap_or(0)"),
+        ("rev_take", 40, "xs.iter().rev().take(2).last().copied().unwrap_or(0)"),
+        ("take_rev_max", 20, "xs.iter().take(2).rev().copied().max().unwrap_or(0)"),
+        ("thrice", 20, "xs.iter().take(2).rev().rev().rev().next().copied().unwrap_or(0)"),
+        ("skip_take_rev", 30, "xs.iter().skip(1).take(2).rev().next().copied().unwrap_or(0)"),
+        ("skip_rev", 50, "xs.iter().skip(1).rev().next().copied().unwrap_or(0)"),
+        (
+            "there_and_back",
+            10,
+            "xs.iter().take(3).rev().skip(1).rev().next().copied().unwrap_or(0)",
+        ),
+        ("next", 11, "xs.iter().copied().map(|x| x.wrapping_add(1)).next().unwrap_or(0)"),
+        (
+            "after",
+            50,
+            "let mut it = xs.iter(); let _ = it.all(|x| *x < 40); it.next().copied().unwrap_or(0)",
+        ),
+        (
+            "none",
+            0,
+            "let mut it = xs.iter(); let _ = it.all(|x| *x < 100); it.next().copied().unwrap_or(0)",
+        ),
+    ];
+    for (n, v, body) in cases {
+        for (e, holds) in [(v, true), (v + 1, false)] {
+            let src =
+                format!("{pre}/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ {body} }}");
+            let Some(o) = verify_src(n, &src) else { return };
+            match holds {
+                true => assert!(o.is_verified(), "`{n}` returns {v}: {o}"),
+                false => assert!(matches!(o, FnOutcome::Failed { .. }), "`{n}` returns {v}: {o}"),
+            }
+        }
     }
+    // Doubled, the items add up to more than a `u8` holds.
+    let src = format!(
+        "{pre}/// ensures: true\npub fn cm(xs: &[u8]) -> u8 {{ xs.iter().map(|x| (x + 1) * 2).sum::<u8>() }}"
+    );
+    let Some(o) = verify_src("cm", &src) else { return };
+    assert!(matches!(&o, FnOutcome::Failed { kind, .. } if kind.starts_with("panic")), "{o}");
 }
 
 #[test]
@@ -2199,22 +2104,6 @@ fn vec_clear_with_drop_glue_and_box_write_are_refused() {
     assert!(
         matches!(verify_src("vc", vc), Some(FnOutcome::Incomplete { .. })),
         "Vec::clear on a drop-glue element must be refused"
-    );
-}
-
-#[test]
-fn map_or_all_then_a_terminal_is_refused() {
-    // `map().next()` and `all()` followed by `next()` on the same iterator are refused
-    // (the terminal consumes or discards the cursor), never mis-modelled.
-    let mn = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n/// ensures: ret == 11\npub fn mn(xs: &[u8]) -> u8 { xs.iter().copied().map(|x| x.wrapping_add(1)).next().unwrap_or(0) }";
-    assert!(
-        matches!(verify_src("mn", mn), Some(FnOutcome::Incomplete { .. })),
-        "map().next() must be refused"
-    );
-    let an = "/// requires: xs.len() == 5\n/// ensures: ret == 10\npub fn an(xs: &[u8]) -> u8 { let mut it = xs.iter(); let _ = it.all(|x| *x < 100); it.next().copied().unwrap_or(0) }";
-    assert!(
-        matches!(verify_src("an", an), Some(FnOutcome::Incomplete { .. })),
-        "all() then next() must be refused"
     );
 }
 

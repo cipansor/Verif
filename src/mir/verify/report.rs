@@ -1,7 +1,6 @@
 //! The result vocabulary: one outcome per function, one report per file.
 
 use crate::mir::exec::MirReport;
-use crate::mir::spec::SpecError;
 use crate::mir::verify::edition::Edition;
 use std::path::PathBuf;
 
@@ -125,6 +124,3 @@ impl FileReport {
             && self.missing.is_empty()
     }
 }
-
-/// Re-exported so a caller can name the error type without reaching into `spec`.
-pub type ContractError = SpecError;

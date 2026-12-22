@@ -22,7 +22,7 @@ use verif::mir::verify::FnOutcome;
 /// a field whose type has glue this tool cannot execute -- which is the honest
 /// answer: the drop is unmodelled, not proved safe.
 #[test]
-fn a_field_with_its_own_destructor_is_refused_not_assumed_safe() {
+fn a_fields_own_destructor_runs() {
     let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
 
 pub struct Inner { pub v: u8 }
@@ -52,21 +52,14 @@ pub fn outer_guarded(x: u8) -> u8 {
     1
 }
 "#;
-    // The unguarded one must NOT be `Verified`: the field's destructor panics
-    // for `x >= 10`, and the model cannot run it, so it is a refusal.
+    // The field's destructor panics for `x >= 10`.
     let Some(u) = verify_src("outer_with_panicking_field", src) else { return };
     assert!(
-        !u.is_verified(),
-        "a struct whose field has a panicking destructor must not be `Verified`, got: {u}"
+        matches!(&u, FnOutcome::Failed { kind, .. } if kind.starts_with("panic")),
+        "a struct whose field has a panicking destructor panics with it, got: {u}"
     );
-    // The guarded companion is refused too (same shape), which is the point:
-    // the refusal is about the *shape*, not about whether the panic is
-    // reachable. It must not be a false `Verified`.
     let Some(g) = verify_src("outer_guarded", src) else { return };
-    assert!(
-        !g.is_verified(),
-        "the guarded companion is the same unmodelled shape and must not verify, got: {g}"
-    );
+    assert!(g.is_verified(), "below 10 neither destructor panics, got: {g}");
 }
 
 /// F2: `Result::unwrap_or` destroys the error value on the `Err` branch, so a
@@ -929,16 +922,14 @@ pub fn panics_on_drop() -> u8 {
 #[test]
 fn the_second_review_duplicate_and_const_len_findings_are_refused() {
     let Some(rustc) = rustc() else { return };
-    // #3: a `const out__len` must NOT hijack a *refused* Vec length. Real `out` length
-    // is 1 (one push); the postcondition is refused (Incomplete), never the constant.
+    // A `const out__len` has nothing to do with `out.len()`, which is 1 after one push.
     for (n, e) in [("sr_c3_0", 0u64), ("sr_c3_1", 1u64)] {
         let src = format!(
             "const out__len: usize = 0;\n/// requires: v.len() == 0 && w.len() == 1 && out.len() == 0\n/// ensures: out.len() == {e}\npub fn {n}<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>, out: &'a mut Vec<u8>) -> u8 {{ v.push(1); v = w; out.push(1); 0 }}"
         );
-        assert!(
-            matches!(verify_src(n, &src), Some(FnOutcome::Incomplete { .. })),
-            "`{n}`: a refused Vec length must not resolve to `const out__len`"
-        );
+        let Some(o) = verify_src(n, &src) else { return };
+        assert_eq!(o.is_verified(), e == 1, "`{n}`: {o}");
+        assert_eq!(matches!(o, FnOutcome::Failed { .. }), e == 0, "`{n}`: {o}");
     }
     // #2: two `#[cfg]`-alternative modules sharing a name. Rust compiles one; the
     // inliner reads both, so the contract is ambiguous -> refused (Skipped), never the

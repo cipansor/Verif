@@ -191,123 +191,6 @@ pub fn split_top_level(s: &str, sep: char) -> Vec<String> {
     out
 }
 
-/// Drop a trailing `: Ty` annotation from `(place: ty)`.
-pub(super) fn strip_annot(s: &str) -> &str {
-    let t = s.trim();
-    if t.starts_with('(') && t.ends_with(')') {
-        let inner = &t[1..t.len() - 1];
-        if let Some(i) = find_top_level_colon(inner) {
-            return inner[..i].trim();
-        }
-        // `(*_2)` is a bare dereference, not an annotated place. Stripping the
-        // parentheses here would leave `*_2`, which no place parser reads -- the
-        // deref arm matches the `(*` prefix and the parens are part of it -- so a
-        // whole-place deref would parse as `None` and the read become unknown.
-        // The parens are kept for that shape and stripped for every other, which
-        // is what `parse_place` expects.
-        if inner.trim_start().starts_with('*') {
-            return t;
-        }
-        return inner.trim();
-    }
-    t
-}
-
-pub(super) fn find_top_level_colon(s: &str) -> Option<usize> {
-    let mut depth = 0i32;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            ':' if depth == 0 => return Some(i),
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Drop the single closing paren that ends an rvalue's argument list.
-///
-/// `trim_end_matches(')')` is the wrong tool here: it strips *every* trailing
-/// paren, so `Len((*_1))` -- how a compiler before 1.99 prints a slice's length --
-/// loses both and leaves the unparseable `(*_1`, which makes the length `Unknown`
-/// and the bounds check above `a[i]` unmodelled. One `strip_suffix` keeps the
-/// place's own parens, so `(*_1)` survives to `parse_place`.
-pub(super) fn close_paren(s: &str) -> &str {
-    s.trim().strip_suffix(')').unwrap_or(s.trim())
-}
-
-/// Drop a leading `copy ` / `move ` from a place expression.
-///
-/// `Len(copy _1)` and `PtrMetadata(copy _1)` print the operand the same way any
-/// other rvalue does, so the marker has to be removed before the place parses.
-/// Only those two rvalues are routed through here; a plain `copy _1` is handled
-/// by `parse_operand`, which keeps the marker as part of the operand.
-pub(super) fn strip_copy(s: &str) -> &str {
-    let t = s.trim();
-    t.strip_prefix("copy ").or_else(|| t.strip_prefix("move ")).unwrap_or(t)
-}
-
-/// Drop balanced `<…>` generic arguments from a path, so `Option::<u8>::Some`
-/// reads as `Option::::Some` (empty segments are filtered by the caller).
-pub(crate) fn strip_generics(s: &str) -> String {
-    let mut out = String::new();
-    let mut depth = 0i32;
-    for c in s.chars() {
-        match c {
-            '<' => depth += 1,
-            '>' => {
-                if depth > 0 {
-                    depth -= 1;
-                } else {
-                    out.push(c);
-                }
-            }
-            _ if depth == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Given text positioned *after* an opening `(`, return `(inner, rest)` where
-/// `inner` ends at the matching `)` and `rest` is everything after it. Nested
-/// brackets are tracked, so a message containing `(…)` does not end the scan.
-pub(super) fn take_until_close(s: &str) -> Option<(&str, &str)> {
-    let mut depth = 0i32;
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' => {
-                if depth == 0 {
-                    return Some((&s[..i], &s[i + 1..]));
-                }
-                depth -= 1;
-            }
-            ']' | '}' => depth -= 1,
-            _ => {}
-        }
-    }
-    None
-}
-
-pub(super) fn matching_paren(s: &str, open: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    for (i, ch) in s.char_indices().skip(open) {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 pub(super) fn unquote(s: &str) -> String {
     let t = s.trim();
     let inner = t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(t);
@@ -333,75 +216,96 @@ pub(super) fn has_top_level_space(s: &str) -> bool {
     false
 }
 
-/// Strip a cast's trailing kind annotation (` (IntToInt)`, ` (Transmute)`,
-/// ` (BoxDerefTransmute)`, …) from its printed type.
-///
-/// The kind is a non-empty parenthesised identifier beginning with an uppercase
-/// letter, so `*const ()`'s empty `()` is kept while `*const () (PtrToPtr)` loses
-/// only the `(PtrToPtr)`.
-pub(super) fn strip_cast_kind(s: &str) -> &str {
-    let s = s.trim();
-    if s.ends_with(')') {
-        if let Some(i) = s.rfind(" (") {
-            let inner = &s[i + 2..s.len() - 1];
-            if !inner.is_empty() && inner.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                return s[..i].trim();
+/// The characters of `s` that are code, with their byte offsets: string, byte and
+/// character literals are skipped whole, so a bracket inside one is not counted.
+pub(super) fn code_chars(s: &str) -> Vec<(usize, char)> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::with_capacity(chars.len());
+    let mut offset = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        match skip_literal_or_comment(&chars, i) {
+            Some(next) => {
+                let next = next.clamp(i + 1, chars.len());
+                offset += chars[i..next].iter().map(|c| c.len_utf8()).sum::<usize>();
+                i = next;
+            }
+            None => {
+                out.push((offset, chars[i]));
+                offset += chars[i].len_utf8();
+                i += 1;
             }
         }
     }
-    s
+    out
 }
 
-/// The byte offset of the first ` as ` that is not inside `<...>` or `(...)`.
-///
-/// The cast arm needs the *cast's* ` as `, but a promoted constant's use-site
-/// spelling contains one of its own inside the `<T as Trait>` projection
-/// (`const <Self as range_shim::a::Custom>::into_iter::promoted[0]`). A plain
-/// `find(" as ")` matched that one, so the whole operand was read as a cast of the
-/// string `const <Self` and the promoted constant was never recorded -- an
-/// MSRV-only failure, because current stable prints a plain `from_str` instead.
-/// The search skips `<>` and `()` nesting, so the projection's ` as ` is invisible
-/// and a real cast (`const 3_i32 as u32 (IntToInt)`) is still found.
-pub(super) fn find_top_level_as(s: &str) -> Option<usize> {
-    let b = s.as_bytes();
-    let mut angle = 0i32;
-    let mut paren = 0i32;
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'<' => angle += 1,
-            b'>' => angle -= 1,
-            b'(' => paren += 1,
-            b')' => paren -= 1,
-            b' ' if angle <= 0 && paren <= 0 && s[i..].starts_with(" as ") => {
-                return Some(i);
-            }
+/// The byte offset of the first `:` outside every bracket.
+pub(super) fn find_top_level_colon(s: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, ch) in code_chars(s) {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ':' if depth == 0 => return Some(i),
             _ => {}
         }
-        i += 1;
     }
     None
 }
 
-/// Find the ` = ` that separates destination from rvalue, skipping `==`.
-pub(super) fn find_assign_eq(s: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
+/// Split `s`, which follows an opening `(`, at the parenthesis that closes it.
+pub(super) fn take_until_close(s: &str) -> Option<(&str, &str)> {
     let mut depth = 0i32;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'(' | b'[' => depth += 1,
-            b')' | b']' => depth -= 1,
-            b'=' if depth == 0 => {
-                let prev = if i == 0 { b' ' } else { bytes[i - 1] };
-                let next = *bytes.get(i + 1).unwrap_or(&b' ');
-                if prev != b'=' && prev != b'!' && prev != b'<' && prev != b'>' && next != b'=' {
-                    return Some(i);
-                }
+    for (i, ch) in code_chars(s) {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some((&s[..i], &s[i + 1..])),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The byte offset of the `)` that closes the `(` at byte offset `open`.
+pub(super) fn matching_paren(s: &str, open: usize) -> Option<usize> {
+    let (inner, _) = take_until_close(s.get(open + 1..)?)?;
+    Some(open + 1 + inner.len())
+}
+
+/// The byte offset of the first ` as ` outside every bracket.
+///
+/// One inside brackets belongs to a downcast place, `(_2 as Some)`, or to a trait
+/// path, `<Self as Tr>::m`, and is not the cast this looks for.
+pub(super) fn find_top_level_as(s: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut prev = ' ';
+    for (i, ch) in code_chars(s) {
+        match ch {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' if prev != '-' => depth -= 1,
+            ')' | ']' | '}' => depth -= 1,
+            ' ' if depth <= 0 && s[i..].starts_with(" as ") => return Some(i),
+            _ => {}
+        }
+        prev = ch;
+    }
+    None
+}
+
+/// The byte offset of the `=` that separates a destination from its rvalue.
+pub(super) fn find_assign_eq(s: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, ch) in code_chars(s) {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '=' if depth == 0 && s[..i].ends_with(' ') && s[i + 1..].starts_with(' ') => {
+                return Some(i);
             }
             _ => {}
         }
-        i += 1;
     }
     None
 }

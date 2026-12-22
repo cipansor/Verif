@@ -11,25 +11,25 @@ use crate::mir::verify::options::{Profile, crate_options_at, crate_options_with}
 use crate::mir::verify::replay::render_arg;
 use std::path::Path;
 
+/// A value is written as the report shows it, and only where it is one.
 #[test]
-fn render_arg_types_a_counterexample_value() {
+fn a_counterexample_value_is_an_argument_of_its_type() {
     use parse::Ty;
-    assert_eq!(render_arg("b", &Ty::Bool, "0").unwrap(), "false");
-    assert_eq!(render_arg("b", &Ty::Bool, "1").unwrap(), "true");
-    assert_eq!(render_arg("x", &Ty::I8, "255").unwrap(), "-1");
-    assert_eq!(render_arg("x", &Ty::I8, "128").unwrap(), "-128");
-    assert_eq!(render_arg("x", &Ty::U8, "255").unwrap(), "255");
-    assert_eq!(render_arg("x", &Ty::I8, "127").unwrap(), "127");
-    assert!(render_arg("x", &Ty::Other("S".into()), "0").is_err());
+    for (ty, raw) in [(Ty::Bool, "false"), (Ty::I8, "-128"), (Ty::U8, "255"), (Ty::Char, "'a'")] {
+        assert_eq!(render_arg("x", &ty, raw).as_deref(), Ok(raw));
+    }
+    for (ty, raw) in [(Ty::Other("S".into()), "0"), (Ty::Bool, "1"), (Ty::U8, "true")] {
+        assert!(render_arg("x", &ty, raw).is_err(), "`{raw}` is no {ty:?}");
+    }
 }
 
 #[test]
 fn dependency_names_reads_dotted_and_quoted_keys() {
     let toml = "[dependencies]\ndep.path = \"../dep\"\nfoo = \"1\"\n\n                    [dependencies.\"bar\"]\nversion = \"1\"\n";
     let names = dependency_names(toml);
-    assert!(names.contains(&"dep".to_string()), "dotted key -> `dep`, got {names:?}");
-    assert!(names.contains(&"foo".to_string()), "got {names:?}");
-    assert!(names.contains(&"bar".to_string()), "quoted sub-table, got {names:?}");
+    assert!(names.iter().any(|n| n == "dep"), "dotted key -> `dep`, got {names:?}");
+    assert!(names.iter().any(|n| n == "foo"), "got {names:?}");
+    assert!(names.iter().any(|n| n == "bar"), "quoted sub-table, got {names:?}");
     assert!(
         !names.iter().any(|n| n.contains('.') || n.contains('"')),
         "no dots or quotes may survive, got {names:?}"

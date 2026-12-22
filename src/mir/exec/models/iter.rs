@@ -1,1325 +1,822 @@
-//! Slice iterators as a cursor at a concrete position, with lazy adapters and consumers.
+//! `core::iter`: ranges, slice iterators, adapters and what consumes them.
+//!
+//! An iterator is kept as the adapters it was built from, and pulled one item at a
+//! time the way `next` does. A closure runs as its own MIR on the item it is given,
+//! where there is one, so its panics and its writes count and its value is what it
+//! returned.
 
-use crate::mir::exec::arith::{eval_binary, overflow_pred};
-use crate::mir::exec::element::{ElemId, LAST_INDEX};
-use crate::mir::exec::env::{Env, Indexed};
-use crate::mir::exec::obligation::{Obligation, ObligationKind, find_obligation};
-use crate::mir::exec::types::{length_of, type_of_place};
-use crate::mir::exec::value::{Sign, Val};
-use crate::mir::parse::{
-    BinOp, Callee, Const, MirFn, MirProgram, Operand, Place, Proj, Rvalue, Stmt, Term, Ty,
-};
-use crate::mir::{intrinsics, spec};
-use crate::smt;
-use crate::smt::{Pred, Var, Verdict};
+use crate::mir::exec::layout::{Shape, type_args};
+use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::models::numeric::{enum_def, one};
+use crate::mir::exec::models::seq::needs_length;
+use crate::mir::exec::models::{Model, StdCall};
+use crate::mir::exec::rvalue::usize_word;
+use crate::mir::exec::state::State;
+use crate::mir::exec::value::{Elements, Index, Iter, Step, Target, Value, constant};
+use crate::mir::parse::{BinOp, Int, Ty};
+use crate::smt::{self, Pred, Var, Verdict};
 
-/// A slice iterator's cursor: the base slice local and a concrete position.
-///
-/// `next` reads `base`'s element at `pos` and advances `pos`. The position is
-/// concrete on purpose -- it makes each iteration name a constant index, so the
-/// element is the same variable a contract's `s[k]` names, and a loop cut that
-/// would make it symbolic drops the cursor (refusing `next`) rather than reading
-/// an arbitrary element.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct IterState {
-    pub(crate) base: u32,
-    /// The next element's *base* position when not reversed; when reversed, the
-    /// distance from the end (`base index = len-1-pos`). Only `next`/`last`/`nth`
-    /// read the direction; `count`/`sum`/`max`/`min` are order-independent.
-    pos: u64,
-    /// `Iterator::rev`. Reverses which base index a sequence position names.
-    pub(crate) rev: bool,
-    /// `Iterator::step_by`'s stride (1 unless a `step_by` was applied).
-    step: u64,
-    /// `Iterator::take`'s absolute end (exclusive), or `None` for the slice's own
-    /// length. A `take` needs a constant length so the effective end is constant.
-    pub(crate) end: Option<u64>,
-    /// `Iterator::map`'s lazy element transform, or `None`.
-    pub(crate) map: Option<MapOp>,
-    /// `Iterator::filter`'s lazy element predicate, or `None`.
-    pub(crate) filter: Option<FilterOp>,
-    /// The `pos` when `Iterator::enumerate` was applied, so the yielded index is
-    /// `pos - enum_start` (0, 1, ... from the enumerate's own start) rather than the
-    /// raw slice position -- `skip(2).enumerate()` must yield index 0 first.
-    enum_start: Option<u64>,
-    /// Whether a `take` cap was applied while `rev` was *off* (`take(k).rev()`), so
-    /// the `rev` reverses the *taken forward prefix* (`hi-1-pos`) rather than the whole
-    /// slice (`len-1-pos`). `rev().take(k)` leaves this `false`.
-    taken_forward: bool,
+/// The most items one consumer pulls.
+const MAX_ITEMS: usize = 64;
+
+/// The most items pulled from an iterator whose length is not a constant. Each asks
+/// the engine whether there can be another.
+const MAX_OPEN: usize = 16;
+
+/// An item, and the condition that there was one.
+struct Pulled {
+    some: Pred,
+    item: Value,
 }
 
-impl IterState {
-    /// The base index a sequence position `p` names. Forward is `p`; a plain `rev`
-    /// (or `rev().take(k)`) is `n-1-p`; a `take(k).rev()` -- which reverses the *taken
-    /// forward prefix* -- is `hi-1-p`, where `hi` is the take cap. Without the last case
-    /// `take(k).rev()` would read the slice's suffix (a false proof).
-    fn base_of(&self, p: u64, n: u64) -> u64 {
-        if self.rev {
-            if self.taken_forward {
-                self.end.map_or(n, |e| e.min(n)).saturating_sub(1).saturating_sub(p)
-            } else {
-                n.saturating_sub(1).saturating_sub(p)
-            }
-        } else {
-            p
-        }
+impl Pulled {
+    fn none() -> Pulled {
+        Pulled { some: smt::truth(false), item: Value::Unknown }
+    }
+
+    /// Whether there is an item, when that is the same for every input.
+    fn settled(&self) -> Option<bool> {
+        smt::evaluate_pred(self.some, |_| None)
     }
 }
 
-/// A `map` closure's transform: `|x| x <op> rhs` (or `rhs <op> x`), checked or
-/// `wrapping_*`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct MapOp {
-    pub(crate) op: BinOp,
-    checked: bool,
-    rhs: u64,
-    rhs_left: bool,
+/// The type of the items an iterator of this type gives, as far as a closure's result
+/// needs one. A closure's own body knows its types; this only labels the call.
+fn untyped() -> Ty {
+    Ty::Other("_".into())
 }
 
-/// A `filter` closure's predicate: `|x| x <op> rhs` (or `rhs <op> x`).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct FilterOp {
-    pub(crate) op: BinOp,
-    rhs: u64,
-    rhs_left: bool,
-}
-
-/// Answer `slice::first`/`slice::get`, which produce `Option<&T>`.
-///
-/// The element is the executor's own `s[0]`/`s[k]` variable -- the same one a
-/// `s[0]` read names -- so the `Option`'s payload *is* that element and not a
-/// fresh value the slice never holds. The `Option`'s tag is a *predicate*
-/// (`len == 0` for `first`, `k >= len` for `get`), so the arm is decided by the
-/// caller's `switchInt` on the discriminant, and the payload is recorded under the
-/// `Some` discriminant so a `(_2 as Some).0` downcast -- or the reference's deref
-/// -- reads it. The element is also recorded in `slice_elem_ref`, so `*_2` on the
-/// returned reference reads the slice's element rather than the reference local's
-/// absent value.
-pub(crate) fn slice_element(
-    name: &str,
-    op: intrinsics::Intrinsic,
-    receiver: &Place,
-    args: &[Operand],
-    dest: &Place,
-    env: &mut Env,
-    f: &MirFn,
-) -> Result<Vec<Obligation>, String> {
-    use intrinsics::Intrinsic;
-    let recv = env.pointee(receiver);
-    let Val::Sym(len, _) = length_of(env, f, receiver) else {
-        return Err(format!("`{name}` on a receiver whose length is not modelled"));
-    };
-    let Some(s) = env.indexed.get(&recv.local) else {
-        return Err(format!("`{name}` on a receiver whose elements are not modelled"));
-    };
-    let (sl, elem_w, fixed_len) = (recv.local, s.elem_w, s.fixed_len);
-    // `first` names element 0; `get(k)` names element `k`. The index must be a
-    // *constant*: a slice's length is symbolic, so a symbolic index has no finite
-    // domain and reading "some element" would make `s[i]` a different value per
-    // read -- a wrong proof, not a missing one. A literal index is exact.
-    let (index, failure) = match op {
-        Intrinsic::SliceFirst => (0u64, smt::eq_const(len, 0)),
-        Intrinsic::SliceLast => {
-            // An array's length is its type's constant, so `last` names the exact
-            // element `N-1`. A slice's length is symbolic, so there is no index to
-            // pin; the element is a single fresh variable per slice, keyed by a
-            // sentinel so every `last()` call on the same slice reads the *same*
-            // value (a fresh variable per call would let two `last()` reads
-            // disagree -- a wrong value, not a missing one).
-            let idx = match fixed_len {
-                Some(0) => 0,
-                Some(n) => n - 1,
-                None => LAST_INDEX,
-            };
-            (idx, smt::eq_const(len, 0))
-        }
-        _ => {
-            let k = match args.get(1) {
-                Some(Operand::Const(Const::UInt(v, _))) => u64::try_from(*v).ok(),
-                Some(Operand::Copy(p) | Operand::Move(p)) => match env.locals.get(&p.local) {
-                    Some(Val::Sym(v, _)) => smt::evaluate(*v, |_| None),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let Some(k) = k else {
-                return Err(format!(
-                    "`{name}` with an index that is not a constant is not modelled"
-                ));
-            };
-            // `get(k)` is `None` exactly when `k >= len`, which is `len <= k`.
-            (k, smt::ule_const(len, k))
-        }
-    };
-    let (elem, elem_sign) = env
-        .index_elem(sl, index)
-        .ok_or_else(|| format!("`{name}` on a receiver whose elements are not modelled"))?;
-    // `Some` when the access is in range, `None` otherwise. The tag is one bit
-    // (the discriminants are `0`/`1`), and it is a predicate, not a constant.
-    let tag = smt::ite(failure, smt::word(0, 1), smt::word(intrinsics::SOME_TAG, 1));
-    env.set_discriminant(dest.local, Val::Sym(tag, Sign::Unsigned));
-    env.set_payload(dest.local, intrinsics::SOME_TAG, Val::Sym(elem, elem_sign), elem_w);
-    env.slice_elem_ref.insert(dest.local, ElemId::Leaf((sl, index)));
-    Ok(Vec::new())
-}
-
-/// The context a slice-iterator call needs beyond its receiver: the function (for
-/// the destination's type), the precondition's pins (for `sum`'s length), and the
-/// current path (for a `sum` step's overflow obligation). Bundled so the helper
-/// stays within clippy's argument limit.
-pub(crate) struct IterCall<'a> {
-    pub(crate) f: &'a MirFn,
-    pub(crate) pins: &'a [(u32, u64)],
-    pub(crate) path: Pred,
-    /// The call's full argument list, so `nth(k)` can read its constant offset.
-    pub(crate) args: &'a [Operand],
-    /// The whole program, so a `fold`'s reducer closure can be resolved to its
-    /// `MirFn` (a closure body is a separate function in the dump).
-    pub(crate) prog: &'a MirProgram,
-}
-
-/// Model `for x in xs` over a slice: `into_iter`/`iter` starts a cursor, `next`
-/// advances it and yields `Option<&T>`.
-///
-/// The cursor is a concrete position into the *base* slice local, so each
-/// iteration names the element at a constant index -- the same element variable a
-/// contract's `s[k]` names, so a contract about `xs[0] + xs[1]` and a body that
-/// sums `for &x in xs` are about the same values. `next`'s `None` guard is the
-/// slice's own length variable (`pos >= len`), so it cannot disagree with
-/// `len`/`is_empty`/`first`. A cursor whose base is not a modelled slice (a
-/// havoced iterator, a user iterator) is refused rather than read as an arbitrary
-/// element.
-///
-/// `copied` is the identity on the cursor; `count` is `len - pos`; `sum` folds the
-/// remaining elements with a checked `+` (see [`slice_sum`]).
-/// Resolve a `fold`'s reducer operand to the `MirFn` it names.
-///
-/// A non-capturing closure prints as `const ZeroSized: {closure@FILE:L:C: L:C}`,
-/// so it is matched to the `MirFn` whose first argument type is exactly that
-/// closure type (rustc prints the closure's own `&mut {closure@…}` argument with
-/// the same string). A function item prints as a bare name and is matched on its
-/// tail. An ambiguous or unrecognised operand is refused -- a wrong reducer is a
-/// wrong value.
-fn closure_fn<'a>(prog: &'a MirProgram, arg: Option<&Operand>) -> Option<&'a MirFn> {
-    let Operand::Const(Const::Other(s)) = arg? else {
-        return None;
-    };
-    if let Some(rest) = s.split("ZeroSized: {closure@").nth(1) {
-        let ty = format!("{{closure@{rest}");
-        return prog.fns.iter().find(|f| {
-            f.arg_locals.first().and_then(|&l| f.ty_of(l)).is_some_and(|t| match t {
-                Ty::Ref(inner) => matches!(**inner, Ty::Other(ref o) if *o == ty),
-                Ty::Other(o) => *o == ty,
-                _ => false,
-            })
-        });
-    }
-    let tail = s.rsplit("::").next().unwrap_or(s.as_str());
-    let mut hits =
-        prog.fns.iter().filter(|f| f.name == *s || f.name.rsplit("::").next() == Some(tail));
-    let first = hits.next()?;
-    // Refuse an ambiguous tail rather than pick one.
-    if hits.next().is_some() {
-        return None;
-    }
-    Some(first)
-}
-
-/// The reducer a `fold` closure denotes: `(op, checked)` for `|acc, x| acc <op> x`.
-/// Only a checked binary op (with its overflow `assert`) or a `wrapping_*` call on
-/// `(_2, _3)` in that order is accepted; anything else is refused.
-/// How many arithmetic operations or call terminators the closure performs. The
-/// iterator model reads *one* operation as the whole closure; a body with more
-/// (`|x| { let y = x + 1; y * 2 }`) would be modelled as its first op, so only a
-/// single-operation body is accepted.
-fn closure_op_count(f: &MirFn) -> usize {
-    let mut n = 0;
-    for b in &f.blocks {
-        for st in &b.stmts {
-            if matches!(st, Stmt::Assign(_, Rvalue::Binary(..) | Rvalue::CheckedBinary(..))) {
-                n += 1;
+impl<'a> Machine<'a> {
+    /// A `Range` or `RangeInclusive`, as an iterator over a type with a known step.
+    fn as_iter(&self, v: Value) -> Option<Iter> {
+        match v {
+            Value::Iter(it) => Some(*it),
+            Value::Record(ref def, _)
+                if matches!(def.name.as_str(), "std::ops::Range" | "std::ops::RangeInclusive") =>
+            {
+                // A `char` range steps over the surrogates.
+                let int = Int::of(&def.fields[0].ty)?;
+                (int != Int::Char).then_some(Iter::Range(v))
             }
-        }
-        if matches!(&b.term, Term::Call { .. }) {
-            n += 1;
-        }
-    }
-    n
-}
-
-fn closure_binop(f: &MirFn) -> Option<(BinOp, bool)> {
-    if f.arg_locals.len() != 3 || closure_op_count(f) != 1 {
-        return None;
-    }
-    let (acc, x) = (f.arg_locals[1], f.arg_locals[2]);
-    let is_arg = |o: &Operand, l: u32| matches!(o, Operand::Copy(p) | Operand::Move(p) if p.local == l && p.proj.is_empty());
-    for b in &f.blocks {
-        for st in &b.stmts {
-            if let Stmt::Assign(_, Rvalue::CheckedBinary(op, a, c)) = st {
-                if is_arg(a, acc) && is_arg(c, x) {
-                    return Some((*op, true));
-                }
-            }
-        }
-        if let Term::Call { callee: Callee::Name(n), args, .. } = &b.term {
-            if let (Some(a), Some(c)) = (args.first(), args.get(1)) {
-                if is_arg(a, acc) && is_arg(c, x) {
-                    let op = match n.rsplit("::").next().unwrap_or(n.as_str()) {
-                        "wrapping_add" => BinOp::Add,
-                        "wrapping_sub" => BinOp::Sub,
-                        "wrapping_mul" => BinOp::Mul,
-                        _ => continue,
-                    };
-                    return Some((op, false));
-                }
-            }
-        }
-    }
-    None
-}
-
-/// A constant operand's value, if it is a numeric literal.
-fn const_val(o: &Operand) -> Option<u64> {
-    match o {
-        Operand::Const(Const::UInt(v, _)) => Some(*v as u64),
-        _ => None,
-    }
-}
-
-/// The local a `Copy`/`Move` operand reads, treating one leading `Deref` as
-/// transparent (a reference is modelled as its referent).
-fn arg_local(o: &Operand) -> Option<u32> {
-    match o {
-        Operand::Copy(p) | Operand::Move(p)
-            if p.proj.is_empty() || (p.proj.len() == 1 && matches!(p.proj[0], Proj::Deref)) =>
-        {
-            Some(p.local)
-        }
-        _ => None,
-    }
-}
-
-/// Follow `Use` assignments so a local that is only copied from another (the
-/// `_3 = copy (*_2)` indirection a closure body introduces) resolves to its source.
-fn assign_source(f: &MirFn, local: u32) -> Option<Operand> {
-    for b in &f.blocks {
-        for st in &b.stmts {
-            if let Stmt::Assign(pl, Rvalue::Use(src)) = st {
-                if pl.local == local && pl.proj.is_empty() {
-                    return Some(src.clone());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Resolve an operand through `Use` copies (deref-transparent) to the constant or
-/// argument it ultimately reads.
-fn resolve_operand(f: &MirFn, o: &Operand) -> Operand {
-    let mut cur = o.clone();
-    for _ in 0..32 {
-        let Some(l) = arg_local(&cur) else {
-            return cur;
-        };
-        match assign_source(f, l) {
-            Some(src) => cur = src,
-            None => return cur,
-        }
-    }
-    cur
-}
-
-/// Read a `map` closure `|x| x <op> k` (or `k <op> x`), checked or `wrapping_*`.
-fn closure_map(f: &MirFn) -> Option<MapOp> {
-    if f.arg_locals.len() != 2 || closure_op_count(f) != 1 {
-        return None;
-    }
-    let x = f.arg_locals[1];
-    let op_from = |op: BinOp, a: &Operand, b: &Operand| -> Option<MapOp> {
-        let (ra, rb) = (resolve_operand(f, a), resolve_operand(f, b));
-        if arg_local(&ra) == Some(x) {
-            const_val(&rb).map(|rhs| MapOp { op, checked: true, rhs, rhs_left: false })
-        } else if arg_local(&rb) == Some(x) {
-            const_val(&ra).map(|rhs| MapOp { op, checked: true, rhs, rhs_left: true })
-        } else {
-            None
-        }
-    };
-    for b in &f.blocks {
-        for st in &b.stmts {
-            if let Stmt::Assign(_, Rvalue::CheckedBinary(op, a, c)) = st {
-                if let Some(m) = op_from(*op, a, c) {
-                    return Some(m);
-                }
-            }
-        }
-        if let Term::Call { callee: Callee::Name(n), args, .. } = &b.term {
-            if let (Some(a), Some(c)) = (args.first(), args.get(1)) {
-                let op = match n.rsplit("::").next().unwrap_or(n.as_str()) {
-                    "wrapping_add" => BinOp::Add,
-                    "wrapping_sub" => BinOp::Sub,
-                    "wrapping_mul" => BinOp::Mul,
-                    _ => continue,
-                };
-                if let Some(m) = op_from(op, a, c) {
-                    return Some(MapOp { checked: false, ..m });
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Read a `filter` closure `|x| x <op> k` (or `k <op> x`) as a predicate.
-fn closure_filter(f: &MirFn) -> Option<FilterOp> {
-    if f.arg_locals.len() != 2 || closure_op_count(f) != 1 {
-        return None;
-    }
-    let x = f.arg_locals[1];
-    for b in &f.blocks {
-        for st in &b.stmts {
-            if let Stmt::Assign(_, Rvalue::Binary(op, a, c)) = st {
-                let (ra, rb) = (resolve_operand(f, a), resolve_operand(f, c));
-                if arg_local(&ra) == Some(x) {
-                    if let Some(rhs) = const_val(&rb) {
-                        return Some(FilterOp { op: *op, rhs, rhs_left: false });
-                    }
-                } else if arg_local(&rb) == Some(x) {
-                    if let Some(rhs) = const_val(&ra) {
-                        return Some(FilterOp { op: *op, rhs, rhs_left: true });
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Refuse a terminal that reads base elements when the cursor still carries a lazy
-/// `map`/`filter` it does not apply, so `map(..).next()` is a refusal rather than the
-/// untransformed element (a wrong value).
-fn reject_adapters(it: &IterState, name: &str) -> Result<(), String> {
-    if it.map.is_some() || it.filter.is_some() {
-        return Err(format!("`{name}` after `map`/`filter` is not modelled"));
-    }
-    Ok(())
-}
-
-pub(crate) fn slice_iter(
-    name: &str,
-    op: intrinsics::Intrinsic,
-    receiver: &Place,
-    dest: &Place,
-    env: &mut Env,
-    cx: &IterCall<'_>,
-) -> Result<Vec<Obligation>, String> {
-    use intrinsics::Intrinsic;
-    let recv = env.pointee(receiver);
-    match op {
-        Intrinsic::SliceIntoIter => {
-            // `for x in xs.iter()` calls `into_iter` on the `Iter` itself, which is
-            // the identity: carry the existing cursor to the destination.
-            if let Some(it) = env.iters.get(&recv.local).copied() {
-                env.iters.insert(dest.local, it);
-                return Ok(Vec::new());
-            }
-            let Some(s) = env.indexed.get(&recv.local) else {
-                return Err(format!("`{name}` on a receiver whose elements are not modelled"));
-            };
-            if s.elem_w == 0 {
-                return Err(format!("`{name}` on a slice whose element width is not modelled"));
-            }
-            env.iters.insert(
-                dest.local,
-                IterState {
-                    base: recv.local,
-                    pos: 0,
-                    rev: false,
-                    step: 1,
-                    end: None,
-                    map: None,
-                    filter: None,
-                    enum_start: None,
-                    taken_forward: false,
-                },
-            );
-            Ok(Vec::new())
-        }
-        // `copied()` wraps the cursor in an adapter that yields `T` instead of `&T`.
-        // A reference is modelled as its referent, so the cursor is unchanged -- the
-        // adapter only carries it to the destination. A receiver with no cursor is a
-        // non-modelled iterator, refused rather than guessed.
-        Intrinsic::SliceCopied => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            // `enumerate()` rides this arm (its cursor is unchanged), but it records
-            // where its own index count starts, so `skip(2).enumerate()` yields index
-            // 0 first rather than the raw slice position 2.
-            let next = if name.contains("enumerate") {
-                IterState { enum_start: Some(it.pos), ..it }
-            } else {
-                it
-            };
-            env.iters.insert(dest.local, next);
-            Ok(Vec::new())
-        }
-        // `rev()` flips the cursor's direction. `rev().rev()` on a *plain* cursor is the
-        // identity; `take(k).rev().rev()` cancels back to the forward `take(k)`.
-        //
-        // The cursor stores one `pos`, which means a skipped count forward but a
-        // distance-from-the-end under `rev`. So two orders cannot be represented and are
-        // refused rather than mis-modelled:
-        //   * `skip(n).rev()` -- `pos` is the skipped count, which `rev` would read as a
-        //     distance from the end (so it read the wrong element, or a window edge).
-        //   * `rev().take(k).rev()` -- the take capped the *reversed* prefix, which
-        //     cancelling to a forward take would silently turn into the forward prefix.
-        Intrinsic::SliceRev => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            if it.rev {
-                // Turning `rev` off.
-                if it.end.is_some() && !it.taken_forward {
-                    return Err(format!(
-                        "`{name}` after a `take` on a reversed cursor is not modelled"
-                    ));
-                }
-                // A `skip` on the reversed cursor advanced `pos` relative to the
-                // *reversed* sequence; flipping back to forward with the same `pos`
-                // would read from the front, outside the window --
-                // `take(3).rev().skip(1).rev()` read `xs[1]` = 20 where the real next
-                // element is 10 (a false proof). Only a `rev` with no intervening skip
-                // (`pos == 0`) cancels cleanly.
-                if it.pos > 0 {
-                    return Err(format!(
-                        "`{name}` after a `skip` on a reversed cursor is not modelled"
-                    ));
-                }
-                // `take(k).rev().rev()` -> forward `take(k)` (keep `taken_forward`, so a
-                // further `rev` is `take(k).rev()` again, not `rev().take(k)`).
-                env.iters.insert(dest.local, IterState { rev: false, ..it });
-            } else {
-                // Turning `rev` on: a preceding `skip` cannot be represented.
-                if it.pos > 0 {
-                    return Err(format!(
-                        "`{name}` after a `skip` is not modelled (a skipped cursor cannot be reversed)"
-                    ));
-                }
-                env.iters.insert(dest.local, IterState { rev: true, ..it });
-            }
-            Ok(Vec::new())
-        }
-        // `skip(n)` advances the position by `n`; `step_by(n)` sets the stride.
-        // Both read a *constant* `n` and carry the cursor to the destination.
-        Intrinsic::SliceSkip | Intrinsic::SliceStepBy => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            let Some(n) = constant_operand(cx.args.get(1), env) else {
-                return Err(format!("`{name}` needs a constant argument"));
-            };
-            let next = if matches!(op, Intrinsic::SliceSkip) {
-                // `skip(n)` skips n *yielded* elements, each `step` apart in the base
-                // index -- so the base advance is `n*step`, not `n` (which under-skips
-                // after `step_by`). With `step == 1` (skip before step_by) it is `n`.
-                IterState { pos: it.pos.saturating_add(n.saturating_mul(it.step)), ..it }
-            } else {
-                if n == 0 {
-                    return Err(format!(
-                        "`{name}` with a zero step is a panic and is not modelled"
-                    ));
-                }
-                IterState { step: it.step.saturating_mul(n), ..it }
-            };
-            env.iters.insert(dest.local, next);
-            Ok(Vec::new())
-        }
-        // `take(n)` caps the effective end at `pos + n`. It needs a constant length
-        // so the end is a constant (a symbolic length would make it symbolic).
-        Intrinsic::SliceTake => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            let Some(k) = constant_operand(cx.args.get(1), env) else {
-                return Err(format!("`{name}` needs a constant argument"));
-            };
-            let const_len =
-                env.indexed.get(&it.base).is_some_and(|s| iterator_const_len(s, cx.pins).is_some());
-            if !const_len {
-                return Err(format!("`{name}` on a slice whose length is not a constant"));
-            }
-            // `take(k)` takes k *yielded* elements, each `step` apart, so the base cap is
-            // `pos + k*step` -- a bare `pos + k` under-counts after `step_by`.
-            let cap = it.pos.saturating_add(k.saturating_mul(it.step));
-            let end = Some(it.end.map_or(cap, |e| e.min(cap)));
-            // A `take` while `rev` is *off* caps the forward prefix; `rev` then reverses
-            // that prefix (`take(k).rev()`). A `take` while `rev` is *on* caps the reversed
-            // prefix (`rev().take(k)`). `base_of` reads this flag.
-            let taken_forward = !it.rev;
-            env.iters.insert(dest.local, IterState { end, taken_forward, ..it });
-            Ok(Vec::new())
-        }
-        // `fold(init, f)` folds a modelled reducer closure over the cursor:
-        // `acc = init; acc = f(acc, x)` per element. A *checked* reducer raises a
-        // reachable-panic obligation per step (exactly as `sum` does for `+`); a
-        // `wrapping_*` reducer does not. Needs a constant length (a fixed addend
-        // count) and a constant `init`.
-        Intrinsic::SliceFold => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            reject_adapters(&it, name)?;
-            if it.rev {
-                return Err(format!("`{name}` over a reversed iterator is not modelled"));
-            }
-            let Some(s) = env.indexed.get(&it.base) else {
-                return Err(format!("`{name}` on an iterator whose slice is not modelled"));
-            };
-            let (elem_w, elem_signed) = (s.elem_w, s.elem_signed);
-            let Some(n) = iterator_const_len(s, cx.pins) else {
-                return Err(format!(
-                    "`{name}` over a slice whose length is not a constant (write \
-                     `requires: <slice>.len() == N`)"
-                ));
-            };
-            if n > MAX_SUM_LEN {
-                return Err(format!(
-                    "`{name}` over {n} elements is past the {MAX_SUM_LEN}-element limit"
-                ));
-            }
-            let hi = it.end.map_or(n, |e| e.min(n));
-            let Some(init) = constant_operand(cx.args.get(1), env) else {
-                return Err(format!("`{name}` needs a constant initial accumulator"));
-            };
-            let Some(closure) = closure_fn(cx.prog, cx.args.get(2)) else {
-                return Err(format!("`{name}` over a reducer closure that is not modelled"));
-            };
-            let Some((op, checked)) = closure_binop(closure) else {
-                return Err(format!(
-                    "`{name}` over a reducer closure this frontend does not model"
-                ));
-            };
-            let sign = Sign::of_bool(elem_signed);
-            let mut acc = smt::word(init, elem_w);
-            let mut obligations = Vec::new();
-            let mut k = it.pos;
-            while k < hi {
-                let Some((elem, _)) = env.index_elem(it.base, k) else {
-                    return Err(format!("`{name}` on an iterator whose elements are not modelled"));
-                };
-                if checked {
-                    let Some(over) =
-                        overflow_pred(op, Val::Sym(acc, sign), Val::Sym(elem, sign), elem_w)
-                    else {
-                        return Err(format!("`{name}` overflow predicate is not modelled"));
-                    };
-                    obligations.push(Obligation {
-                        kind: ObligationKind::Panic {
-                            message: format!("`{name}` closure overflows"),
-                        },
-                        verdict: find_obligation(smt::and(cx.path, over), cx.pins),
-                    });
-                }
-                let Val::Sym(v, _) =
-                    eval_binary(op, Val::Sym(acc, sign), Val::Sym(elem, sign), Some(elem_w))
-                else {
-                    return Err(format!("`{name}` closure step is not modelled"));
-                };
-                acc = v;
-                k += it.step;
-            }
-            env.set(dest, Val::Sym(acc, sign));
-            env.iters.remove(&recv.local);
-            Ok(obligations)
-        }
-        // `map(f)` / `filter(f)` are lazy: they set a transform/predicate on the
-        // cursor and carry it. The value terminals apply it (`sum` the transform,
-        // `count` the predicate); anything else is a refusal.
-        Intrinsic::SliceMap => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            // A second `map` (or a `map` after `filter`) would overwrite or mix adapters
-            // the consumers read one at a time -- `map(f).map(g)` was modelled as `g`
-            // alone (a false proof), so any second/mixed adapter is refused.
-            if it.map.is_some() || it.filter.is_some() {
-                return Err(format!("`{name}` after `map`/`filter` is not modelled"));
-            }
-            let Some(closure) = closure_fn(cx.prog, cx.args.get(1)) else {
-                return Err(format!("`{name}` over a closure that is not modelled"));
-            };
-            let Some(m) = closure_map(closure) else {
-                return Err(format!("`{name}` over a transform this frontend does not model"));
-            };
-            env.iters.insert(dest.local, IterState { map: Some(m), ..it });
-            Ok(Vec::new())
-        }
-        Intrinsic::SliceFilter => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            if it.map.is_some() || it.filter.is_some() {
-                return Err(format!("`{name}` after `map`/`filter` is not modelled"));
-            }
-            let Some(closure) = closure_fn(cx.prog, cx.args.get(1)) else {
-                return Err(format!("`{name}` over a closure that is not modelled"));
-            };
-            let Some(fl) = closure_filter(closure) else {
-                return Err(format!("`{name}` over a predicate this frontend does not model"));
-            };
-            env.iters.insert(dest.local, IterState { filter: Some(fl), ..it });
-            Ok(Vec::new())
-        }
-        // `all(f)` / `any(f)`: a predicate fold to a `bool` -- `all` is the
-        // conjunction of `pred(x)` over the elements, `any` the disjunction. Reuses
-        // the `filter` predicate reader; needs a constant length.
-        Intrinsic::SliceAll | Intrinsic::SliceAny => {
-            let is_all = matches!(op, Intrinsic::SliceAll);
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            reject_adapters(&it, name)?;
-            let Some(s) = env.indexed.get(&it.base) else {
-                return Err(format!("`{name}` on an iterator whose slice is not modelled"));
-            };
-            let (elem_w, elem_signed) = (s.elem_w, s.elem_signed);
-            let Some(n) = iterator_const_len(s, cx.pins) else {
-                return Err(format!("`{name}` over a slice whose length is not a constant"));
-            };
-            let hi = it.end.map_or(n, |e| e.min(n));
-            let Some(closure) = closure_fn(cx.prog, cx.args.get(1)) else {
-                return Err(format!("`{name}` over a closure that is not modelled"));
-            };
-            let Some(fl) = closure_filter(closure) else {
-                return Err(format!("`{name}` over a predicate this frontend does not model"));
-            };
-            let sign = Sign::of_bool(elem_signed);
-            let mut acc = smt::truth(is_all);
-            // A `rev` cursor yields base `n-1-pos`, `n-1-pos-step`, ...; read the
-            // reversed base so `rev().take(k).any/all` folds the reversed prefix, not the
-            // forward one (a false proof of the wrong verdict).
-            let base_of = |p: u64| it.base_of(p, n);
-            let mut k = it.pos;
-            while k < hi {
-                let Some((elem, _)) = env.index_elem(it.base, base_of(k)) else {
-                    return Err(format!("`{name}` on an iterator whose elements are not modelled"));
-                };
-                let pred = filter_pred(fl, elem, elem_w, sign)?;
-                acc = if is_all { smt::and(acc, pred) } else { smt::or(acc, pred) };
-                k += it.step;
-            }
-            env.set(dest, Val::Bool(acc));
-            env.iters.remove(&recv.local);
-            Ok(Vec::new())
-        }
-        Intrinsic::SliceNext => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            reject_adapters(&it, name)?;
-            let (base, pos) = (it.base, it.pos);
-            let Some(s) = env.indexed.get(&base) else {
-                return Err(format!("`{name}` on an iterator whose slice is not modelled"));
-            };
-            let (len, elem_w) = (s.len, s.elem_w);
-            // The base index the sequence position `pos` names: `pos` itself, or
-            // `len-1-pos` when reversed. `rev` needs a *constant* length so the
-            // index is a constant (a symbolic one would need the ite chain), and a
-            // symbolic-length reversed cursor is refused rather than guessed.
-            let (idx, tag) = if it.rev {
-                let Some(n) = iterator_const_len(s, cx.pins) else {
-                    return Err(format!(
-                        "`{name}` with `rev` on a slice whose length is not a constant"
-                    ));
-                };
-                let hi = it.end.map_or(n, |e| e.min(n));
-                if pos < hi {
-                    (it.base_of(pos, n), smt::word(intrinsics::SOME_TAG, 1))
-                } else {
-                    (0, smt::word(0, 1))
-                }
-            } else if let Some(e) = it.end {
-                // A `take` cursor: `Some` iff `pos < min(len, end)`, which is a
-                // constant because `take` needs a constant length.
-                let Some(n) = iterator_const_len(s, cx.pins) else {
-                    return Err(format!(
-                        "`{name}` on a `take`d slice whose length is not a constant"
-                    ));
-                };
-                let hi = e.min(n);
-                let tag =
-                    if pos < hi { smt::word(intrinsics::SOME_TAG, 1) } else { smt::word(0, 1) };
-                (pos, tag)
-            } else {
-                // `None` exactly when `pos >= len` (a concrete `pos`); `Some`
-                // otherwise. The tag is one bit like `first`/`get`.
-                (
-                    pos,
-                    smt::ite(
-                        smt::ule_const(len, pos),
-                        smt::word(0, 1),
-                        smt::word(intrinsics::SOME_TAG, 1),
-                    ),
-                )
-            };
-            let (elem, sign) = env.index_elem(base, idx).ok_or_else(|| {
-                format!("`{name}` on an iterator whose elements are not modelled")
-            })?;
-            env.set_discriminant(dest.local, Val::Sym(tag, Sign::Unsigned));
-            if name.contains("Enumerate") {
-                // `Enumerate::next` yields `Option<(usize, &T)>`. The payload is a
-                // *tuple*: component 0 is the concrete index, component 1 the element.
-                // The body destructures it directly -- `((_7 as Some).0).0` and
-                // `((_7 as Some).0).1` -- so the two components go in the tuple store
-                // (`elems`, the same store a tuple literal writes and a `Field(j)`
-                // read falls back to), and the payload itself is `Val::Agg` so a
-                // whole-payload copy does not read a wrong single word. The element
-                // identity is recorded so `*((_7 as Some).0).1` resolves to `xs[pos]`.
-                env.elems.insert(
-                    (dest.local, 0),
-                    Val::Sym(
-                        smt::word(pos.saturating_sub(it.enum_start.unwrap_or(0)), 64),
-                        Sign::Unsigned,
-                    ),
-                );
-                env.elems.insert((dest.local, 1), Val::Sym(elem, sign));
-                env.set_payload(dest.local, intrinsics::SOME_TAG, Val::Agg, 0);
-            } else {
-                env.set_payload(dest.local, intrinsics::SOME_TAG, Val::Sym(elem, sign), elem_w);
-            }
-            env.slice_elem_ref.insert(dest.local, ElemId::Leaf((base, idx)));
-            if let Some(it) = env.iters.get_mut(&recv.local) {
-                it.pos = it.pos.saturating_add(it.step);
-            }
-            Ok(Vec::new())
-        }
-        Intrinsic::SliceCount => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            let Some(s) = env.indexed.get(&it.base) else {
-                return Err(format!("`{name}` on an iterator whose slice is not modelled"));
-            };
-            let len = s.len;
-            let w = smt::bits(len);
-            // `filter(pred).count()` counts the elements the predicate accepts.
-            if let Some(fl) = it.filter {
-                let (elem_w, elem_signed) = (s.elem_w, s.elem_signed);
-                let Some(n) = iterator_const_len(s, cx.pins) else {
-                    return Err(format!(
-                        "`{name}` over a filtered slice whose length is not a constant"
-                    ));
-                };
-                let hi = it.end.map_or(n, |e| e.min(n));
-                let sign = Sign::of_bool(elem_signed);
-                let mut acc = smt::word(0, w);
-                let mut k = it.pos;
-                while k < hi {
-                    let Some((elem, _)) = env.index_elem(it.base, k) else {
-                        return Err(format!(
-                            "`{name}` on an iterator whose elements are not modelled"
-                        ));
-                    };
-                    let pred = filter_pred(fl, elem, elem_w, sign)?;
-                    acc = smt::add(acc, smt::ite(pred, smt::word(1, w), smt::word(0, w)));
-                    k += it.step;
-                }
-                env.set(dest, Val::Sym(acc, Sign::Unsigned));
-                env.iters.remove(&recv.local);
-                return Ok(Vec::new());
-            }
-            let count = if it.step != 1 || it.end.is_some() {
-                // A stride or a `take` needs a *constant* length to count exactly.
-                let Some(n) = iterator_const_len(s, cx.pins) else {
-                    return Err(format!(
-                        "`{name}` with `step_by`/`take` on a slice whose length is not a constant"
-                    ));
-                };
-                let hi = it.end.map_or(n, |e| e.min(n));
-                let c = if it.pos < hi { (hi - 1 - it.pos) / it.step + 1 } else { 0 };
-                smt::word(c, w)
-            } else if it.pos == 0 {
-                // `len - pos`, guarded so a cursor already advanced past the end (a
-                // `next` that returned `None` still advances the position) counts
-                // zero rather than underflowing.
-                len
-            } else {
-                smt::ite(
-                    smt::ule_const(len, it.pos),
-                    smt::word(0, w),
-                    smt::sub(len, smt::word(it.pos, w)),
-                )
-            };
-            env.set(dest, Val::Sym(count, Sign::Unsigned));
-            // The iterator is consumed by value; its cursor has no further use.
-            env.iters.remove(&recv.local);
-            Ok(Vec::new())
-        }
-        Intrinsic::SliceSum => slice_sum(name, &recv, dest, env, cx),
-        Intrinsic::SliceIterLast => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            let Some(s) = env.indexed.get(&it.base) else {
-                return Err(format!("`{name}` on an iterator whose slice is not modelled"));
-            };
-            let (len, elem_w) = (s.len, s.elem_w);
-            // An array's length is a constant, and a slice's is modelled here when the
-            // precondition pinned it (`requires: xs.len() == N`), so in either case the
-            // last element is the exact `s[n-1]` -- the same variable a contract's
-            // `xs[n-1]` names. Only a *symbolic*-length slice falls back to the single
-            // fresh `LAST_INDEX` variable, the same over-approximation `slice::last`
-            // uses. `None` exactly when the cursor has run out (`pos >= len`).
-            let (idx, tag) = if it.rev {
-                let Some(n) = iterator_const_len(s, cx.pins) else {
-                    return Err(format!(
-                        "`{name}` with `rev` on a slice whose length is not a constant"
-                    ));
-                };
-                // The remaining reversed sequence yields bases `n-1-pos`, `n-1-pos-step`,
-                // ...; `last()` is its final element, at the largest stride position below
-                // the effective end `hi`. A bare `pos` ignored `step` and the `take` cap,
-                // so `rev().take(2).last()` named the wrong element (a false refutation).
-                let hi = it.end.map_or(n, |e| e.min(n));
-                if it.pos < hi {
-                    let last_pos = it.pos + ((hi - 1 - it.pos) / it.step) * it.step;
-                    (it.base_of(last_pos, n), smt::word(intrinsics::SOME_TAG, 1))
-                } else {
-                    (0, smt::word(0, 1))
-                }
-            } else {
-                let const_n = iterator_const_len(s, cx.pins);
-                let idx = match const_n {
-                    Some(0) => 0,
-                    Some(n) if it.pos < it.end.map_or(n, |e| e.min(n)) => {
-                        // The last index the stride reaches from `pos`, capped by a
-                        // `take` end: `pos + m*step`, `m = (hi-1-pos)/step`.
-                        let hi = it.end.map_or(n, |e| e.min(n));
-                        it.pos + ((hi - 1 - it.pos) / it.step) * it.step
-                    }
-                    Some(_) => 0,
-                    None => LAST_INDEX,
-                };
-                // `Some` iff the cursor has a remaining element: `pos < hi`, with a
-                // `take` cap folded into `hi`. A constant length decides this; a
-                // symbolic one (no take cap) stays `len <= pos -> None`. A bare
-                // `pos < len` ignored the cap, so `take(0).last()` wrongly returned `Some`.
-                let tag = match const_n {
-                    Some(n) => {
-                        let hi = it.end.map_or(n, |e| e.min(n));
-                        if it.pos < hi {
-                            smt::word(intrinsics::SOME_TAG, 1)
-                        } else {
-                            smt::word(0, 1)
-                        }
-                    }
-                    None => smt::ite(
-                        smt::ule_const(len, it.pos),
-                        smt::word(0, 1),
-                        smt::word(intrinsics::SOME_TAG, 1),
-                    ),
-                };
-                (idx, tag)
-            };
-            let (elem, sign) = env.index_elem(it.base, idx).ok_or_else(|| {
-                format!("`{name}` on an iterator whose elements are not modelled")
-            })?;
-            env.set_discriminant(dest.local, Val::Sym(tag, Sign::Unsigned));
-            env.set_payload(dest.local, intrinsics::SOME_TAG, Val::Sym(elem, sign), elem_w);
-            env.slice_elem_ref.insert(dest.local, ElemId::Leaf((it.base, idx)));
-            env.iters.remove(&recv.local);
-            Ok(Vec::new())
-        }
-        Intrinsic::SliceNth => {
-            let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!(
-                    "`{name}` on a receiver that is not a modelled slice iterator"
-                ));
-            };
-            let Some(s) = env.indexed.get(&it.base) else {
-                return Err(format!("`{name}` on an iterator whose slice is not modelled"));
-            };
-            let (len, elem_w) = (s.len, s.elem_w);
-            let Some(k) = constant_operand(cx.args.get(1), env) else {
-                return Err(format!("`{name}` with a non-constant offset is not modelled"));
-            };
-            let j = it.pos.saturating_add(k.saturating_mul(it.step));
-            let (idx, tag) = if it.rev || it.end.is_some() {
-                let Some(n) = iterator_const_len(s, cx.pins) else {
-                    return Err(format!(
-                        "`{name}` on a `rev`/`take`d slice whose length is not a constant"
-                    ));
-                };
-                let hi = it.end.map_or(n, |e| e.min(n));
-                if j < hi {
-                    let idx = it.base_of(j, n);
-                    (idx, smt::word(intrinsics::SOME_TAG, 1))
-                } else {
-                    (0, smt::word(0, 1))
-                }
-            } else {
-                (
-                    j,
-                    smt::ite(
-                        smt::ule_const(len, j),
-                        smt::word(0, 1),
-                        smt::word(intrinsics::SOME_TAG, 1),
-                    ),
-                )
-            };
-            let (elem, sign) = env.index_elem(it.base, idx).ok_or_else(|| {
-                format!("`{name}` on an iterator whose elements are not modelled")
-            })?;
-            env.set_discriminant(dest.local, Val::Sym(tag, Sign::Unsigned));
-            env.set_payload(dest.local, intrinsics::SOME_TAG, Val::Sym(elem, sign), elem_w);
-            env.slice_elem_ref.insert(dest.local, ElemId::Leaf((it.base, idx)));
-            // `nth(k)` consumes the k+1 yielded elements, each `step` apart, so the next
-            // yield is at `j + step` -- a bare `j + 1` under-advances after `step_by`.
-            if let Some(it) = env.iters.get_mut(&recv.local) {
-                it.pos = j.saturating_add(it.step);
-            }
-            Ok(Vec::new())
-        }
-        Intrinsic::SliceExtreme(kind) => slice_extreme(name, &recv, dest, env, cx, kind),
-        _ => Err(format!("`{name}` is not a slice iterator method")),
-    }
-}
-
-/// The largest slice length `sum`/`max`/`min` will unroll. Each addend (or
-/// comparison) grows the term, so a length past this is refused rather than turned
-/// into a term the solver cannot hold.
-const MAX_SUM_LEN: u64 = 256;
-
-/// The bound a *symbolic*-length sum is unrolled to. The precondition must prove
-/// `<slice>.len() <= MAX_SYMBOLIC_LEN`; past it the shape is refused.
-const MAX_SYMBOLIC_LEN: u64 = 8;
-
-/// A constant `u64` from an operand: a literal, or a local the run pinned to a
-/// constant (a `smt::evaluate` of its value). `None` for anything symbolic, which
-/// the callers refuse rather than guess.
-fn constant_operand(o: Option<&Operand>, env: &Env) -> Option<u64> {
-    match o? {
-        Operand::Const(Const::UInt(v, _)) => u64::try_from(*v).ok(),
-        Operand::Copy(p) | Operand::Move(p) => match env.locals.get(&p.local) {
-            Some(Val::Sym(v, _)) => smt::evaluate(*v, |_| None),
             _ => None,
-        },
-        _ => None,
+        }
     }
-}
 
-/// The constant length of a slice/array cursor's base: an array's type length, or a
-/// slice whose length the precondition pinned (`requires: xs.len() == N`). `None`
-/// for a symbolic slice length, which `sum`/`max`/`min` refuse.
-pub(crate) fn iterator_const_len(s: &Indexed, pins: &[(u32, u64)]) -> Option<u64> {
-    if let Some(n) = s.fixed_len {
-        return Some(n);
+    fn from_iter(it: Iter) -> Value {
+        match it {
+            Iter::Range(v) => v,
+            it => Value::Iter(Box::new(it)),
+        }
     }
-    // A *constant* length -- a `Vec` whose length folds to a literal -- is that value.
-    // `smt::index` on a constant returns its *value*, so looking a pin up by it would
-    // match an unrelated argument's pin (a one-element Vec modeled as empty). Only a
-    // *variable* length (a slice's symbolic length) can carry a pin.
-    if let Some(k) = smt::evaluate(s.len, |_| None) {
-        return Some(k);
-    }
-    if !smt::is_var(s.len) {
-        return None;
-    }
-    pins.iter().find(|(i, _)| *i == smt::index(s.len)).map(|(_, k)| *k)
-}
 
-/// `Iterator::max`/`Iterator::min` over a slice/array cursor: a fold of comparisons
-/// over the remaining elements.
-///
-/// Needs a *constant* length (the number of comparisons is the length). The payload
-/// is the extreme *value*; the element identity is a `Select` tree over the same
-/// elements, so a deref of a reference payload (`Option<&T>`) reads the same value a
-/// direct read of `Option<T>` does. `None` exactly when the cursor has run out.
-fn slice_extreme(
-    name: &str,
-    recv: &Place,
-    dest: &Place,
-    env: &mut Env,
-    cx: &IterCall<'_>,
-    kind: intrinsics::ExtremeKind,
-) -> Result<Vec<Obligation>, String> {
-    use intrinsics::ExtremeKind;
-    let Some(it) = env.iters.get(&recv.local).copied() else {
-        return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
-    };
-    let Some(s) = env.indexed.get(&it.base) else {
-        return Err(format!("`{name}` on an iterator whose slice is not modelled"));
-    };
-    let (len, elem_w, elem_signed) = (s.len, s.elem_w, s.elem_signed);
-    let Some(n) = iterator_const_len(s, cx.pins) else {
-        return Err(format!(
-            "`{name}` over a slice whose length is not a constant (write \
-             `requires: <slice>.len() == N`)"
-        ));
-    };
-    if n > MAX_SUM_LEN {
-        return Err(format!("`{name}` over {n} elements is past the {MAX_SUM_LEN}-element limit"));
+    /// `RangeInclusive::new(a, b)` and the accessors of the range types.
+    pub(crate) fn range_method(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let Shape::Record(def) = self.cx.layouts.shape(c.path.self_ty.as_ref()?) else {
+            return None;
+        };
+        let inclusive = def.name == "std::ops::RangeInclusive";
+        match c.method() {
+            "new" if inclusive => {
+                let parts = vec![c.arg(0), c.arg(1), Value::Bool(smt::truth(false))];
+                Some(one(st, Value::Record(def, parts)))
+            }
+            "start" | "end" if inclusive => {
+                let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+                let i = u32::from(c.method() == "end");
+                Some(one(st, Value::Ref(at.step(Step::Field(i)))))
+            }
+            "contains" => {
+                let Value::Record(_, ends) = self.follow(&st, &c.arg(0)) else { return None };
+                let item = c.arg(1);
+                let end = |k: usize| ends.get(k).cloned().unwrap_or(Value::Unknown);
+                let from = |m: &Self, v: &Value| m.order(&st, v, &item, BinOp::Le);
+                let p = match def.name.as_str() {
+                    "std::ops::Range" => {
+                        smt::and(from(self, &end(0))?, self.order(&st, &item, &end(1), BinOp::Lt)?)
+                    }
+                    "std::ops::RangeInclusive" => {
+                        // `contains` ignores that iteration may have used it up only
+                        // while it has not.
+                        let Value::Bool(done) = self.cx.force(&end(2)) else { return None };
+                        if smt::evaluate_pred(done, |_| None) != Some(false) {
+                            return None;
+                        }
+                        smt::and(from(self, &end(0))?, self.order(&st, &item, &end(1), BinOp::Le)?)
+                    }
+                    "std::ops::RangeFrom" => from(self, &end(0))?,
+                    "std::ops::RangeTo" => self.order(&st, &item, &end(0), BinOp::Lt)?,
+                    "std::ops::RangeToInclusive" => self.order(&st, &item, &end(0), BinOp::Le)?,
+                    _ => return None,
+                };
+                Some(one(st, Value::Bool(p)))
+            }
+            "is_empty" => {
+                let Value::Record(_, ends) = self.follow(&st, &c.arg(0)) else { return None };
+                let op = if inclusive { BinOp::Le } else { BinOp::Lt };
+                let mut some = self.order(&st, ends.first()?, ends.get(1)?, op)?;
+                if inclusive {
+                    let Value::Bool(done) = self.cx.force(ends.get(2)?) else { return None };
+                    some = smt::and(some, smt::not(done));
+                }
+                Some(one(st, Value::Bool(smt::not(some))))
+            }
+            _ => None,
+        }
     }
-    let sign = Sign::of_bool(elem_signed);
-    let hi = it.end.map_or(n, |e| e.min(n));
-    let tag = if it.end.is_some() {
-        smt::word(if it.pos < hi { intrinsics::SOME_TAG } else { 0 }, 1)
-    } else {
-        smt::ite(smt::ule_const(len, it.pos), smt::word(0, 1), smt::word(intrinsics::SOME_TAG, 1))
-    };
-    env.set_discriminant(dest.local, Val::Sym(tag, Sign::Unsigned));
-    if it.pos < hi {
-        // A `rev` cursor yields base `n-1-pos`, `n-1-pos-step`, ...; read the element at
-        // the reversed base so `rev().take(k).max()` folds the reversed prefix, not the
-        // forward one (a false refutation of the true extreme).
-        let base_of = |p: u64| it.base_of(p, n);
-        let (first, _) = env
-            .index_elem(it.base, base_of(it.pos))
-            .ok_or_else(|| format!("`{name}` on an iterator whose elements are not modelled"))?;
-        let mut acc = first;
-        let mut tree = ElemId::Leaf((it.base, base_of(it.pos)));
-        let mut k = it.pos + it.step;
-        while k < hi {
-            let idx_k = base_of(k);
-            let (elem, _) = env.index_elem(it.base, idx_k).ok_or_else(|| {
-                format!("`{name}` on an iterator whose elements are not modelled")
-            })?;
-            // `keep` is "the running extreme beats the new element", so the `ite`
-            // keeps `acc` when true and takes `elem` otherwise -- and the `Select`
-            // tree picks the same branch, so the payload and a deref of it agree.
-            let keep = match kind {
-                ExtremeKind::Max => {
-                    if elem_signed {
-                        smt::slt(elem, acc)
+
+    pub(crate) fn iterator(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let this = self.cx.force(&c.arg(0));
+        if c.method() == "into_iter" {
+            let v = self.iter_over(&st, this)?;
+            return Some(one(st, v));
+        }
+        // `next` and the short-circuiting consumers take the iterator by reference and
+        // leave the rest of it behind.
+        let (at, it) = match this {
+            Value::Ref(at) => {
+                let v = st.mem.read_target(&self.cx, &at);
+                (Some(at), self.as_iter(v))
+            }
+            v => (None, self.as_iter(v)),
+        };
+        let Some(it) = it else {
+            return Some(Err(format!("`{}` on an iterator that is not known", c.name())));
+        };
+        self.iterate(st, c, at, it).transpose()
+    }
+
+    fn iter_over(&self, st: &State, this: Value) -> Option<Value> {
+        match this {
+            Value::Iter(_) => Some(this),
+            Value::Record(..) => self.as_iter(this).map(Self::from_iter),
+            Value::Ref(at) => match st.mem.read_target(&self.cx, &at) {
+                Value::Seq(s) => {
+                    let len = self.cx.settled(s.len);
+                    Some(Value::Iter(Box::new(Self::elements(at, len))))
+                }
+                // `&mut I` is an iterator that leaves the rest behind, which a value
+                // here cannot do.
+                _ => None,
+            },
+            Value::Seq(s) => {
+                let len = self.cx.settled(s.len);
+                let (front, back) = (usize_word(0), usize_word(0));
+                let of = Elements::Owned(s);
+                Some(Value::Iter(Box::new(Iter::Elements { of, len, front, back })))
+            }
+            _ => None,
+        }
+    }
+
+    /// `Ok(None)` for a method no arm answers.
+    fn iterate(
+        &mut self,
+        mut st: State,
+        c: &StdCall<'_>,
+        at: Option<Target>,
+        mut it: Iter,
+    ) -> Result<Option<Vec<(State, Value)>>, Stuck> {
+        let depth = c.call.depth;
+        let boxed = |it: Iter| Value::Iter(Box::new(it));
+        let fixed = |m: &Self, i: usize| match m.cx.force(&c.arg(i)) {
+            Value::Word(v, _) => m.fixed(v),
+            _ => None,
+        };
+        // The adapters only wrap what they are given.
+        let adapted = match c.method() {
+            "copied" | "cloned" => {
+                // Cloning an item the crate declares runs its `clone`.
+                let ty = c.path.self_ty.as_ref().map(crate::mir::exec::layout::ty_label);
+                let args = ty.map(|t| type_args(&t)).unwrap_or_default();
+                let held = args.last().map(Ty::referent).cloned().unwrap_or(untyped());
+                if c.method() == "cloned" && Int::of(&held).is_none() && held != Ty::Bool {
+                    return Ok(None);
+                }
+                Some(boxed(Iter::Copied(Box::new(it.clone()))))
+            }
+            "enumerate" => Some(boxed(Iter::Enumerate(Box::new(it.clone()), usize_word(0)))),
+            "rev" => Some(boxed(Iter::Rev(Box::new(it.clone())))),
+            "map" => Some(boxed(Iter::Map(Box::new(it.clone()), c.arg(1)))),
+            "filter" => Some(boxed(Iter::Filter(Box::new(it.clone()), c.arg(1)))),
+            "by_ref" => return Ok(at.map(|at| vec![(st, Value::Ref(at))])),
+            "skip" | "take" | "step_by" => {
+                let n = fixed(self, 1).filter(|n| *n < 1 << 32);
+                if c.method() == "step_by" {
+                    let Value::Word(v, _) = self.cx.force(&c.arg(1)) else { return Ok(None) };
+                    let zero = smt::eq_const(v, 0);
+                    self.panic_if(&mut st, zero, "assertion failed: step != 0");
+                }
+                let n = n.ok_or_else(|| c.refuse("by a number that is not a constant"))?;
+                let inner = Box::new(it.clone());
+                Some(boxed(match c.method() {
+                    "skip" => Iter::Skip(inner, n),
+                    "take" => Iter::Take(inner, n),
+                    _ => Iter::StepBy(inner, n, true),
+                }))
+            }
+            _ => None,
+        };
+        if let Some(v) = adapted {
+            return Ok(Some(vec![(st, v)]));
+        }
+
+        let v = match c.method() {
+            "next" | "next_back" | "nth" => {
+                let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
+                if c.method() == "nth" {
+                    let n = fixed(self, 1).filter(|n| *n <= MAX_ITEMS as u64);
+                    let n = n.ok_or_else(|| c.refuse("at a position that is not a constant"))?;
+                    self.skip(&mut st, &mut it, n, depth, c.name())?;
+                }
+                let p = match c.method() {
+                    "next_back" => self.pull_back(&mut st, &mut it, depth, c.name())?,
+                    _ => self.pull(&mut st, &mut it, depth, c.name())?,
+                };
+                Value::some(&def, p.some, p.item)
+            }
+            "len" => Value::usize(self.remaining(&it).ok_or_else(|| needs_length(c.name()))?),
+            "count" if self.remaining(&it).is_some() => {
+                let n = self.remaining(&it).expect("just asked");
+                self.discards_all(&it, c.name())?;
+                // Through a `&mut` it is not consumed, only emptied.
+                it = Iter::Queue(Vec::new());
+                Value::usize(n)
+            }
+            "count" => {
+                let mut n = usize_word(0);
+                self.each(&mut st, &mut it, depth, c.name(), |m, _, p| {
+                    m.discards(&p, c.name())?;
+                    n = smt::ite(p.some, smt::add(n, usize_word(1)), n);
+                    Ok(smt::truth(false))
+                })?;
+                Value::usize(n)
+            }
+            "sum" | "product" => {
+                let Some(int) = Int::of(&c.call.ret) else { return Ok(None) };
+                let (op, unit) = match c.method() {
+                    "sum" => (BinOp::Add, 0),
+                    _ => (BinOp::Mul, 1),
+                };
+                let mut acc = smt::word(unit, int.width());
+                let name = c.name().to_string();
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    let Value::Word(x, t) = m.item(st, &p) else {
+                        return Err(format!("`{name}` over items that are not known"));
+                    };
+                    if t != int {
+                        return Err(format!("`{name}` over items that are not known"));
+                    }
+                    if let Some(over) = crate::mir::exec::arith::overflow_pred(op, acc, x, int) {
+                        let message = match op {
+                            BinOp::Add => "attempt to add with overflow",
+                            _ => "attempt to multiply with overflow",
+                        };
+                        m.overflow_if(st, smt::and(p.some, over), message);
+                    }
+                    let next = match op {
+                        BinOp::Add => smt::add(acc, x),
+                        _ => smt::mul(acc, x),
+                    };
+                    acc = match p.settled() {
+                        Some(true) => next,
+                        _ => smt::ite(p.some, next, acc),
+                    };
+                    Ok(smt::truth(false))
+                })?;
+                Value::Word(acc, int)
+            }
+            "fold" => {
+                let mut acc = c.arg(1);
+                let (f, ret) = (c.arg(2), c.call.ret.clone());
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    let args = vec![acc.clone(), p.item.clone()];
+                    let next = m.apply(st, p.some, &f, args, &ret, depth)?;
+                    acc = m.cx.select(p.some, &next, &acc);
+                    Ok(smt::truth(false))
+                })?;
+                acc
+            }
+            "for_each" => {
+                let f = c.arg(1);
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    m.apply(st, p.some, &f, vec![p.item.clone()], &Ty::Unit, depth)?;
+                    Ok(smt::truth(false))
+                })?;
+                Value::unit()
+            }
+            "all" | "any" => {
+                let all = c.method() == "all";
+                let f = c.arg(1);
+                let mut stop = smt::truth(false);
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    let live = smt::and(p.some, smt::not(stop));
+                    let yes = m.test(st, live, &f, vec![p.item.clone()], depth)?;
+                    let ends = if all { smt::and(live, smt::not(yes)) } else { yes };
+                    stop = smt::or(stop, ends);
+                    Ok(stop)
+                })?;
+                Value::Bool(if all { smt::not(stop) } else { stop })
+            }
+            "find" | "position" => {
+                let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
+                let f = c.arg(1);
+                let find = c.method() == "find";
+                let mut found = smt::truth(false);
+                let mut hit = Value::Unknown;
+                let mut at_index = usize_word(0);
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    m.discards(&p, c.name())?;
+                    let live = smt::and(p.some, smt::not(found));
+                    let arg = if find { m.borrowed(&p.item) } else { p.item.clone() };
+                    let yes = m.test(st, live, &f, vec![arg], depth)?;
+                    let item = if find { p.item.clone() } else { Value::usize(at_index) };
+                    hit = m.replaced(found, yes, item, &hit);
+                    found = smt::or(found, yes);
+                    at_index = smt::add(at_index, usize_word(1));
+                    Ok(found)
+                })?;
+                Value::some(&def, found, hit)
+            }
+            "last" if self.remaining(&it).is_some() => {
+                let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
+                self.discards_all(&it, c.name())?;
+                let p = self.pull_back(&mut st, &mut it, depth, c.name())?;
+                it = Iter::Queue(Vec::new());
+                Value::some(&def, p.some, p.item)
+            }
+            "last" | "max" | "min" => {
+                let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
+                let mut some = smt::truth(false);
+                let mut best = Value::Unknown;
+                let name = c.name().to_string();
+                let method = c.method().to_string();
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    m.discards(&p, c.name())?;
+                    let next = if some == smt::truth(false) || method == "last" {
+                        p.item.clone()
                     } else {
-                        smt::ult(elem, acc)
+                        let v = m
+                            .extreme(st, &best, &p.item, method == "max")
+                            .ok_or_else(|| format!("`{name}` over items with no known order"))?;
+                        m.cx.select(some, &v, &p.item)
+                    };
+                    best = m.replaced(some, p.some, next, &best);
+                    some = smt::or(some, p.some);
+                    Ok(smt::truth(false))
+                })?;
+                Value::some(&def, some, best)
+            }
+            "collect" => {
+                let Shape::Vec(elem) = self.cx.layouts.shape(&c.call.ret) else { return Ok(None) };
+                let Value::Seq(mut out) = Self::empty(elem) else { unreachable!("a sequence") };
+                self.each(&mut st, &mut it, depth, c.name(), |m, _, p| {
+                    let len = out.len;
+                    out = m.pushed(out.clone(), len, p.some, p.item.clone());
+                    Ok(smt::truth(false))
+                })?;
+                Value::Seq(out)
+            }
+            _ => return Ok(None),
+        };
+        if let Some(at) = at {
+            let rest = Self::from_iter(it);
+            if st.mem.write_target(&self.cx, &at, rest).is_err() {
+                return Err(c.refuse("on an iterator that could not be followed"));
+            }
+        }
+        Ok(Some(vec![(st, v)]))
+    }
+
+    /// A reference to a value that is in no place of its own.
+    fn borrowed(&self, v: &Value) -> Value {
+        self.literal(v.clone())
+    }
+
+    /// The number an item is, through a reference to it.
+    fn item(&self, st: &State, p: &Pulled) -> Value {
+        self.follow(st, &p.item)
+    }
+
+    /// Pull items until there are no more, or until `step` says it is done.
+    fn each(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        depth: u32,
+        name: &str,
+        mut step: impl FnMut(&mut Self, &mut State, Pulled) -> Result<Pred, Stuck>,
+    ) -> Result<(), Stuck> {
+        let mut stopped = smt::truth(false);
+        let mut left_open = false;
+        let mut open = 0;
+        for _ in 0..=MAX_ITEMS {
+            if self.out_of_budget() {
+                return Err(format!("`{name}` ran out of time"));
+            }
+            let mut rest = it.clone();
+            let p = self.pull(st, &mut rest, depth, name)?;
+            match p.settled() {
+                Some(false) => {
+                    *it = if left_open { Iter::Lost } else { rest };
+                    return Ok(());
+                }
+                Some(true) => {}
+                None => {
+                    open += 1;
+                    let more = smt::and(p.some, smt::not(stopped));
+                    if self.find(smt::and(st.path, more)) == Verdict::Unsat {
+                        *it = if left_open { Iter::Lost } else { rest };
+                        return Ok(());
+                    }
+                    if open > MAX_OPEN {
+                        break;
                     }
                 }
-                ExtremeKind::Min => {
-                    if elem_signed {
-                        smt::slt(acc, elem)
-                    } else {
-                        smt::ult(acc, elem)
+            }
+            st.absorb(&self.cx);
+            stopped = step(self, st, p)?;
+            st.absorb(&self.cx);
+            match smt::evaluate_pred(stopped, |_| None) {
+                Some(true) => {
+                    *it = if left_open { Iter::Lost } else { rest };
+                    return Ok(());
+                }
+                Some(false) => *it = rest,
+                // How far it got depends on the input.
+                None => {
+                    left_open = true;
+                    *it = rest;
+                }
+            }
+        }
+        Err(needs_length(name))
+    }
+
+    /// The next item.
+    fn pull(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        depth: u32,
+        name: &str,
+    ) -> Result<Pulled, Stuck> {
+        Ok(match it {
+            Iter::Elements { of, len, front, back } => {
+                let some = smt::ult(smt::add(*front, *back), *len);
+                let item = self.element_at(of, *front);
+                *front = smt::add(*front, usize_word(1));
+                Pulled { some, item }
+            }
+            Iter::Range(v) => self.range_next(v, false).ok_or_else(|| unknown(name))?,
+            Iter::Copied(inner) => {
+                let p = self.pull(st, inner, depth, name)?;
+                let item = self.behind(st, &p);
+                Pulled { item, ..p }
+            }
+            Iter::Enumerate(inner, n) => {
+                let p = self.pull(st, inner, depth, name)?;
+                let item = Value::tuple(vec![Value::usize(*n), p.item]);
+                *n = smt::add(*n, usize_word(1));
+                Pulled { item, ..p }
+            }
+            Iter::Rev(inner) => self.pull_back(st, inner, depth, name)?,
+            Iter::Skip(inner, n) => {
+                let k = std::mem::take(n);
+                self.skip(st, inner, k, depth, name)?;
+                self.pull(st, inner, depth, name)?
+            }
+            Iter::Take(_, 0) => Pulled::none(),
+            Iter::Take(inner, n) => {
+                *n -= 1;
+                self.pull(st, inner, depth, name)?
+            }
+            Iter::StepBy(inner, step, first) => {
+                if !std::mem::take(first) {
+                    let between = *step - 1;
+                    self.skip(st, inner, between, depth, name)?;
+                }
+                self.pull(st, inner, depth, name)?
+            }
+            Iter::Map(inner, f) => {
+                let p = self.pull(st, inner, depth, name)?;
+                let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
+                Pulled { some: p.some, item }
+            }
+            // Which item comes next depends on the input.
+            Iter::Filter(..) => {
+                self.queue(st, it, depth, name)?;
+                self.pull(st, it, depth, name)?
+            }
+            Iter::Queue(items) => self.take_first(items.iter_mut()),
+            Iter::Lost => return Err(stopped(name)),
+        })
+    }
+
+    /// The last item.
+    fn pull_back(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        depth: u32,
+        name: &str,
+    ) -> Result<Pulled, Stuck> {
+        Ok(match it {
+            Iter::Elements { of, len, front, back } => {
+                let some = smt::ult(smt::add(*front, *back), *len);
+                *back = smt::add(*back, usize_word(1));
+                let at = smt::sub(*len, *back);
+                Pulled { some, item: self.element_at(of, at) }
+            }
+            Iter::Range(v) => self.range_next(v, true).ok_or_else(|| unknown(name))?,
+            Iter::Copied(inner) => {
+                let p = self.pull_back(st, inner, depth, name)?;
+                let item = self.behind(st, &p);
+                Pulled { item, ..p }
+            }
+            Iter::Enumerate(inner, n) => {
+                let left = self.remaining(inner).ok_or_else(|| needs_length(name))?;
+                let at = smt::sub(smt::add(*n, left), usize_word(1));
+                let p = self.pull_back(st, inner, depth, name)?;
+                Pulled { item: Value::tuple(vec![Value::usize(at), p.item]), some: p.some }
+            }
+            Iter::Rev(inner) => self.pull(st, inner, depth, name)?,
+            Iter::Queue(items) => self.take_first(items.iter_mut().rev()),
+            Iter::Map(inner, f) => {
+                let p = self.pull_back(st, inner, depth, name)?;
+                let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
+                Pulled { some: p.some, item }
+            }
+            Iter::Skip(inner, n) => {
+                let k = std::mem::take(n);
+                self.skip(st, inner, k, depth, name)?;
+                self.pull_back(st, inner, depth, name)?
+            }
+            Iter::Take(inner, n) if self.remaining(inner).is_some() => {
+                let left = self.remaining(inner).expect("just asked");
+                let extra = less(left, usize_word(*n));
+                self.discards_all(inner, name)?;
+                *it = self.shortened(inner, extra, true);
+                self.pull_back(st, it, depth, name)?
+            }
+            Iter::Lost => return Err(stopped(name)),
+            // Which item is last depends on all of them.
+            it => {
+                self.queue(st, it, depth, name)?;
+                self.pull_back(st, it, depth, name)?
+            }
+        })
+    }
+
+    /// Work out every item now. That is only the same thing as working them out when
+    /// they are asked for if doing it early cannot be noticed.
+    fn queue(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        depth: u32,
+        name: &str,
+    ) -> Result<(), Stuck> {
+        let marks = self.report.obligations.len();
+        let before = st.mem.clone();
+        let mut kept = Vec::new();
+        match &mut *it {
+            Iter::Filter(inner, f) => {
+                let f = f.clone();
+                self.each(st, inner, depth, name, |m, st, p| {
+                    m.discards(&p, name)?;
+                    let arg = m.borrowed(&p.item);
+                    let keep = m.test(st, p.some, &f, vec![arg], depth)?;
+                    kept.push((keep, p.item));
+                    Ok(smt::truth(false))
+                })?;
+            }
+            it => self.each(st, it, depth, name, |_, _, p| {
+                kept.push((p.some, p.item));
+                Ok(smt::truth(false))
+            })?,
+        }
+        let quiet = self.report.obligations[marks..].iter().all(|o| o.is_discharged());
+        if !quiet || !st.mem.changes_since(&self.cx, &before).is_empty() {
+            return Err(format!("`{name}` over a closure that can panic or write"));
+        }
+        *it = Iter::Queue(kept);
+        Ok(())
+    }
+
+    /// Take the first item that is there; the others stay.
+    fn take_first<'i>(&self, items: impl Iterator<Item = &'i mut (Pred, Value)>) -> Pulled {
+        let mut some = smt::truth(false);
+        let mut item = Value::Unknown;
+        for (is, v) in items {
+            item = self.cx.select(some, &item, v);
+            let earlier = some;
+            some = smt::or(some, *is);
+            *is = smt::and(*is, earlier);
+        }
+        Pulled { some, item }
+    }
+
+    /// Pull and forget `n` items.
+    fn skip(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        n: u64,
+        depth: u32,
+        name: &str,
+    ) -> Result<(), Stuck> {
+        match it {
+            Iter::Elements { .. } => {
+                self.discards_all(it, name)?;
+                *it = self.shortened(it, usize_word(n), false);
+            }
+            Iter::Copied(inner) => self.skip(st, inner, n, depth, name)?,
+            Iter::Enumerate(inner, k) => {
+                *k = smt::add(*k, usize_word(n));
+                self.skip(st, inner, n, depth, name)?;
+            }
+            it => {
+                if n > MAX_ITEMS as u64 {
+                    return Err(format!("`{name}` past more items than are followed"));
+                }
+                for _ in 0..n {
+                    let p = self.pull(st, it, depth, name)?;
+                    self.discards(&p, name)?;
+                    if p.settled() == Some(false) {
+                        break;
                     }
                 }
-            };
-            acc = smt::ite(keep, acc, elem);
-            tree = ElemId::Select(keep, Box::new(tree), Box::new(ElemId::Leaf((it.base, idx_k))));
-            k += it.step;
-        }
-        env.set_payload(dest.local, intrinsics::SOME_TAG, Val::Sym(acc, sign), elem_w);
-        env.slice_elem_ref.insert(dest.local, tree);
-    } else {
-        // Empty remaining: `None`, and the payload is never read.
-        env.set_payload(
-            dest.local,
-            intrinsics::SOME_TAG,
-            Val::Sym(smt::word(0, elem_w), sign),
-            elem_w,
-        );
-    }
-    env.iters.remove(&recv.local);
-    Ok(Vec::new())
-}
-
-/// `Iterator::sum::<T>` over a slice/array cursor: `s[pos] + ... + s[len-1]`.
-///
-/// The number of addends is the length, so this is modelled only when that length
-/// is a *constant* -- an array's type length, or a slice whose length the
-/// precondition pinned (`requires: xs.len() == N`). A symbolic length has no fixed
-/// number of addends, so it is refused. Each step is a checked `+`: `sum` uses
-/// `Add::add`, which panics on overflow in a debug build, so each partial sum
-/// raises a reachable-panic obligation -- a model that summed with a silent wrap
-/// would hide a panic, which this frontend must never do.
-/// Apply a `map` transform to one element, returning the mapped value and any
-/// overflow obligation the transform itself raises.
-fn apply_map(
-    m: MapOp,
-    elem: Var,
-    w: u8,
-    sign: Sign,
-    path: Pred,
-    pins: &[(u32, u64)],
-) -> Result<(Var, Vec<Obligation>), String> {
-    let rhs = smt::word(m.rhs, w);
-    let (a, b) = if m.rhs_left {
-        (Val::Sym(rhs, sign), Val::Sym(elem, sign))
-    } else {
-        (Val::Sym(elem, sign), Val::Sym(rhs, sign))
-    };
-    let mut obs = Vec::new();
-    if m.checked {
-        let Some(over) = overflow_pred(m.op, a, b, w) else {
-            return Err("`map` overflow predicate is not modelled".into());
-        };
-        obs.push(Obligation {
-            kind: ObligationKind::Panic { message: "`map` closure overflows".into() },
-            verdict: find_obligation(smt::and(path, over), pins),
-        });
-    }
-    match eval_binary(m.op, a, b, Some(w)) {
-        Val::Sym(v, _) => Ok((v, obs)),
-        _ => Err("`map` step is not modelled".into()),
-    }
-}
-
-/// Evaluate a `filter` predicate on one element.
-fn filter_pred(fl: FilterOp, elem: Var, w: u8, sign: Sign) -> Result<Pred, String> {
-    let rhs = smt::word(fl.rhs, w);
-    let (a, b) = if fl.rhs_left {
-        (Val::Sym(rhs, sign), Val::Sym(elem, sign))
-    } else {
-        (Val::Sym(elem, sign), Val::Sym(rhs, sign))
-    };
-    match eval_binary(fl.op, a, b, Some(w)) {
-        Val::Bool(p) => Ok(p),
-        _ => Err("`filter` predicate is not modelled".into()),
-    }
-}
-
-fn slice_sum(
-    name: &str,
-    recv: &Place,
-    dest: &Place,
-    env: &mut Env,
-    cx: &IterCall<'_>,
-) -> Result<Vec<Obligation>, String> {
-    let IterCall { f, pins, path, .. } = *cx;
-    let Some(it) = env.iters.get(&recv.local).copied() else {
-        return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
-    };
-    let Some(s) = env.indexed.get(&it.base) else {
-        return Err(format!("`{name}` on an iterator whose slice is not modelled"));
-    };
-    let (elem_w, elem_signed) = (s.elem_w, s.elem_signed);
-    let Some(dest_w) = type_of_place(f, dest).and_then(|t| t.width()) else {
-        return Err(format!("`{name}` on a destination whose width is not modelled"));
-    };
-    // The element type must be the sum's own type: `Sum<&u8> for u8` sums `u8`s at
-    // `u8` width, and a mismatched width would be a different operation.
-    if elem_w != dest_w {
-        return Err(format!(
-            "`{name}` over `{elem_w}`-bit elements into a `{dest_w}`-bit sum is not modelled"
-        ));
-    }
-    if it.filter.is_some() {
-        return Err(format!("`{name}` over a filtered iterator is not modelled"));
-    }
-    if it.rev {
-        return Err(format!("`{name}` over a reversed iterator is not modelled"));
-    }
-    // The number of addends. A *constant* length is unrolled exactly. A *symbolic*
-    // length is unrolled to a bound `K` and each step is guarded by `k < len`, which
-    // is exact exactly when the length is at most `K` -- so the precondition must
-    // *prove* `len <= K`; otherwise the sum would silently miss elements, which is a
-    // wrong value, so the shape is refused.
-    let len = s.len;
-    let (hi, symbolic) = match iterator_const_len(s, pins) {
-        Some(n) => {
-            if n > MAX_SUM_LEN {
-                return Err(format!(
-                    "`{name}` over {n} elements is past the {MAX_SUM_LEN}-element limit"
-                ));
             }
-            (it.end.map_or(n, |e| e.min(n)), false)
         }
-        None => {
-            if it.step != 1 || it.end.is_some() {
-                return Err(format!(
-                    "`{name}` over a symbolic-length slice with `step_by`/`take` is not modelled"
-                ));
-            }
-            let within = smt::ule_const(len, MAX_SYMBOLIC_LEN);
-            if !matches!(find_obligation(smt::and(path, smt::not(within)), pins), Verdict::Unsat) {
-                return Err(format!(
-                    "`{name}` over a slice whose length is not bounded (write \
-                     `requires: <slice>.len() <= {MAX_SYMBOLIC_LEN}`)"
-                ));
-            }
-            (MAX_SYMBOLIC_LEN, true)
+        Ok(())
+    }
+
+    fn element_at(&self, of: &Elements, at: Var) -> Value {
+        match of {
+            Elements::Borrowed(t) => Value::Ref(t.step(Step::Elem(Index::of(at)))),
+            Elements::Owned(s) => match constant(at).zip(constant(s.len)) {
+                Some((k, n)) if k >= n => Value::Unknown,
+                _ => self.cx.element(s, Index::of(at)),
+            },
         }
-    };
-    let sign = Sign::of_bool(elem_signed);
-    let mut acc = smt::word(0, dest_w);
-    let mut obligations = Vec::new();
-    let mut k = it.pos;
-    while k < hi {
-        let Some((elem, _)) = env.index_elem(it.base, k) else {
-            return Err(format!("`{name}` on an iterator whose elements are not modelled"));
-        };
-        // The per-step guard: for a symbolic length only `k < len` is a real element;
-        // padding contributes 0. Exact because `len <= MAX_SYMBOLIC_LEN` was proved.
-        let within = if symbolic { smt::not(smt::ule_const(len, k)) } else { smt::truth(true) };
-        // A `map` transform is applied to each *real* element, then the mapped value is
-        // guarded -- the other order (`map` after the guard) applied `map(0)` to the
-        // padding, so `x + 1` added `MAX - len` extra and `x - 1` underflowed: a wrong
-        // value, and a spurious overflow. The map's overflow obligation is under
-        // `within`, so padding cannot raise a panic it does not reach.
-        let elem = if let Some(m) = it.map {
-            let (v, obs) = apply_map(m, elem, elem_w, sign, smt::and(path, within), pins)?;
-            obligations.extend(obs);
-            v
-        } else {
-            elem
-        };
-        let elem = if symbolic { smt::ite(within, elem, smt::word(0, elem_w)) } else { elem };
-        // `Add::add` panics on overflow in a debug build, so each step is a
-        // reachable-panic obligation, exactly as the `overflowing_*` family's own
-        // `assert` would be. A step whose overflow predicate cannot be built is
-        // *refused* rather than summed without a check -- a silent wrap would hide a
-        // panic.
-        let Some(over) =
-            overflow_pred(BinOp::Add, Val::Sym(acc, sign), Val::Sym(elem, sign), dest_w)
+    }
+
+    /// What an item points at, where there is an item.
+    fn behind(&self, st: &State, p: &Pulled) -> Value {
+        if p.settled() == Some(false) {
+            return Value::Unknown;
+        }
+        match self.cx.force(&p.item) {
+            Value::Ref(at) => st.mem.read_target(&self.cx, &at),
+            _ => Value::Unknown,
+        }
+    }
+
+    /// `Range::next` and `RangeInclusive::next`, or their `next_back`. An empty range
+    /// stays as it is.
+    fn range_next(&self, range: &mut Value, back: bool) -> Option<Pulled> {
+        let Value::Record(def, parts) = range else { return None };
+        let inclusive = def.name == "std::ops::RangeInclusive";
+        let (Value::Word(start, int), Value::Word(end, _)) =
+            (self.cx.force(&parts[0]), self.cx.force(&parts[1]))
         else {
-            return Err(format!("`{name}` overflow predicate is not modelled"));
+            return None;
         };
-        obligations.push(Obligation {
-            kind: ObligationKind::Panic { message: format!("`{name}` overflows") },
-            verdict: find_obligation(smt::and(path, over), pins),
-        });
-        acc = smt::add(acc, elem);
-        k += it.step;
+        let (start, end) = (self.cx.settled(start), self.cx.settled(end));
+        let one = smt::word(1, int.width());
+        let signed = int.is_signed();
+        let less = crate::mir::exec::arith::compare(BinOp::Lt, start, end, signed);
+        let (some, moves) = if inclusive {
+            let Value::Bool(done) = self.cx.force(&parts[2]) else { return None };
+            let left = smt::not(done);
+            let some = smt::and(left, smt::or(less, smt::eq(start, end)));
+            // The last item is given without stepping past it, which might not fit.
+            let last = smt::and(some, smt::eq(start, end));
+            parts[2] = Value::Bool(smt::or(done, last));
+            (some, smt::and(left, less))
+        } else {
+            (less, less)
+        };
+        let step = |v: Var, by: Var| match smt::evaluate_pred(moves, |_| None) {
+            Some(true) => by,
+            Some(false) => v,
+            None => smt::ite(moves, by, v),
+        };
+        let item = if back {
+            let before = smt::sub(end, one);
+            parts[1] = Value::Word(step(end, before), int);
+            if inclusive { end } else { before }
+        } else {
+            parts[0] = Value::Word(step(start, smt::add(start, one)), int);
+            start
+        };
+        Some(Pulled { some, item: Value::Word(item, int) })
     }
-    env.set(dest, Val::Sym(acc, sign));
-    env.iters.remove(&recv.local);
-    Ok(obligations)
+
+    /// How many items are left, where reaching them runs nothing.
+    fn remaining(&self, it: &Iter) -> Option<Var> {
+        match it {
+            Iter::Elements { len, front, back, .. } => Some(less(*len, smt::add(*front, *back))),
+            Iter::Copied(inner) | Iter::Enumerate(inner, _) | Iter::Rev(inner) => {
+                self.remaining(inner)
+            }
+            Iter::Skip(inner, n) => Some(less(self.remaining(inner)?, usize_word(*n))),
+            Iter::Take(inner, n) => {
+                let left = self.remaining(inner)?;
+                Some(smt::sub(left, less(left, usize_word(*n))))
+            }
+            _ => None,
+        }
+    }
+
+    /// What is left without `by` items at one end. Only for what [`Self::remaining`]
+    /// counts.
+    fn shortened(&self, it: &Iter, by: Var, at_back: bool) -> Iter {
+        let inner = |i: &Iter, at_back| Box::new(self.shortened(i, by, at_back));
+        match it.clone() {
+            Iter::Elements { of, len, front, back } => match at_back {
+                true => Iter::Elements { of, len, front, back: smt::add(back, by) },
+                false => Iter::Elements { of, len, front: smt::add(front, by), back },
+            },
+            Iter::Copied(i) => Iter::Copied(inner(&i, at_back)),
+            Iter::Rev(i) => Iter::Rev(inner(&i, !at_back)),
+            Iter::Enumerate(i, k) => {
+                let k = if at_back { k } else { smt::add(k, by) };
+                Iter::Enumerate(inner(&i, at_back), k)
+            }
+            Iter::Skip(i, n) if at_back => Iter::Skip(inner(&i, true), n),
+            Iter::Skip(i, n) => self.shortened(&i, smt::add(usize_word(n), by), false),
+            Iter::Take(i, n) => {
+                let left = self.remaining(&i).expect("only counted iterators are shortened");
+                let taken = self.shortened(&i, less(left, usize_word(n)), true);
+                self.shortened(&taken, by, at_back)
+            }
+            it => unreachable!("not counted: {it:?}"),
+        }
+    }
+
+    /// `new` where `now` holds and `old` elsewhere, for the payload of an option that is
+    /// `Some` once `had` or `now` holds. Before there was any, there is no old one to keep.
+    fn replaced(&self, had: Pred, now: Pred, new: Value, old: &Value) -> Value {
+        match smt::evaluate_pred(had, |_| None) {
+            Some(false) => new,
+            _ => self.cx.select(now, &new, old),
+        }
+    }
+
+    /// Refuse to throw away items whose destructors would run.
+    fn discards_all(&self, it: &Iter, name: &str) -> Result<(), Stuck> {
+        match it {
+            Iter::Elements { of: Elements::Owned(s), .. } if self.needs_drop(&s.elem)? => {
+                Err(destroys(name))
+            }
+            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) => self.discards_all(i, name),
+            Iter::Skip(i, _) | Iter::Take(i, _) => self.discards_all(i, name),
+            _ => Ok(()),
+        }
+    }
+
+    fn discards(&self, p: &Pulled, name: &str) -> Result<(), Stuck> {
+        match p.settled() == Some(false) || self.inert(&p.item) {
+            true => Ok(()),
+            false => Err(destroys(name)),
+        }
+    }
+
+    /// Whether dropping a value is known to run nothing.
+    fn inert(&self, v: &Value) -> bool {
+        let undeclared = |name: &str| self.needs_drop_of_its_own(name) == Ok(false);
+        match self.cx.force(v) {
+            Value::Word(..) | Value::Bool(_) | Value::Ref(_) | Value::Fn(_) => true,
+            Value::Record(def, vs) => undeclared(&def.name) && vs.iter().all(|v| self.inert(v)),
+            Value::Enum(e) => {
+                undeclared(&e.def.name) && e.payload.values().flatten().all(|v| self.inert(v))
+            }
+            Value::Seq(s) => self.needs_drop(&s.elem) == Ok(false),
+            Value::Boxed(v) => self.inert(&v),
+            Value::Closure(_, vs) => vs.iter().all(|v| self.inert(v)),
+            _ => false,
+        }
+    }
 }
 
-/// The `T` of a `std::array::IntoIter<T, N>` type, for the drop-glue check.
-///
-/// `for x in a` (by value) owns an `array::IntoIter<T, N>`, whose drop destroys
-/// the *remaining* elements -- so its glue is `T`'s glue. Reading `T` off the name
-/// is what lets that drop be a no-op for a glue-free `T` and still refuse a
-/// panicking one. Any other type yields `None`.
-pub(crate) fn array_into_iter_elem(name: &str) -> Option<Ty> {
-    if !name.contains("array::IntoIter") {
-        return None;
+/// `n - used`, or zero when more was used than there was.
+fn less(n: Var, used: Var) -> Var {
+    match (constant(n), constant(used)) {
+        (Some(n), Some(used)) => usize_word(n.saturating_sub(used)),
+        (_, Some(0)) => n,
+        _ => smt::ite(smt::ult(used, n), smt::sub(n, used), usize_word(0)),
     }
-    let inner = spec::angle_inner(name)?;
-    let args = crate::mir::parse::split_top_level(inner, ',');
-    args.first().map(|t| Ty::parse(t.trim()))
+}
+
+fn stopped(name: &str) -> Stuck {
+    format!("`{name}` on an iterator that stopped at a place that depends on the input")
+}
+
+fn destroys(name: &str) -> Stuck {
+    format!("`{name}` destroys items whose destructor is not modelled")
+}
+
+fn unknown(name: &str) -> Stuck {
+    format!("`{name}` on a range whose ends are not known")
 }

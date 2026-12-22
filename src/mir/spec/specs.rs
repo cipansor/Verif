@@ -6,6 +6,18 @@ use crate::mir::spec::layout::{EnumDef, StructDef, struct_lookup};
 use crate::mir::spec::scopes::{impl_file, impl_location};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// An `impl` block's header.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImplBlock {
+    /// Its own generic parameters. One of these in `ty` stands for every type; any
+    /// other name there is one type.
+    pub params: Vec<String>,
+    /// The type it is written for, as the source spells it.
+    pub ty: String,
+    /// The module it stands in, from which `ty` is spelled.
+    pub module: String,
+}
+
 /// Every function's contract, keyed by function name.
 #[derive(Clone, Debug, Default)]
 pub struct Specs {
@@ -87,6 +99,8 @@ pub struct Specs {
     /// `impl Foo::from` from an external `u16::from` (a false proof: a call to the
     /// external function is answered by the local body). See `line_scopes`.
     pub impl_owners: BTreeMap<(usize, usize), String>,
+    /// What each `impl` block is written for, keyed as [`Self::impl_owners`].
+    pub impls: BTreeMap<(usize, usize), ImplBlock>,
     /// The *trait* each `impl` block implements, keyed by the same location as
     /// [`Self::impl_owners`]. Absent for an inherent `impl`, which is the common
     /// case. The value is the trait's *path* as written (`From`,

@@ -241,8 +241,9 @@ fn an_enum_return_contract_can_name_a_payload() {
         "ret_some_payload_tripwire",
         "ret_err_payload",
         "ret_err_payload_tripwire",
-        "ret_payload_guarded_vacuous",
-        "ret_payload_guarded_vacuous_tripwire",
+        "ret_payload_guarded",
+        "ret_payload_guarded_tripwire",
+        "an_unguarded_ret_payload_cannot_prove_this",
         "ret_user_enum_payload",
         "ret_user_enum_payload_tripwire",
         "ret_payload_on_non_enum",
@@ -255,7 +256,7 @@ fn an_enum_return_contract_can_name_a_payload() {
         "ret_ok_payload",
         "ret_some_payload",
         "ret_err_payload",
-        "ret_payload_guarded_vacuous",
+        "ret_payload_guarded",
         "ret_user_enum_payload",
     ] {
         let o = outcome(&report, name);
@@ -265,7 +266,8 @@ fn an_enum_return_contract_can_name_a_payload() {
         "ret_ok_payload_tripwire",
         "ret_some_payload_tripwire",
         "ret_err_payload_tripwire",
-        "ret_payload_guarded_vacuous_tripwire",
+        "ret_payload_guarded_tripwire",
+        "an_unguarded_ret_payload_cannot_prove_this",
         "ret_user_enum_payload_tripwire",
     ] {
         assert_refuted(&report, name);
@@ -344,7 +346,8 @@ fn a_parenthesized_comparison_is_a_bool_operand() {
 fn payload_summaries_cannot_prove_a_false_claim() {
     let names = [
         "grouped_payload_conjunction_cannot_prove_this",
-        "grouped_payload_conjunction_ok",
+        "grouped_payload_disjunction_ok",
+        "a_conjunction_of_both_payloads_cannot_prove_this",
         "ungrouped_payload_conjunction_cannot_prove_this",
         "duo_pair_first_field",
         "duo_pair_second_field_cannot_prove_this",
@@ -352,42 +355,37 @@ fn payload_summaries_cannot_prove_a_false_claim() {
         "negated_payload_comparison",
         "negated_payload_comparison_inequality",
         "negated_payload_comparison_cannot_prove_this",
-        "negated_payload_mixed_variant_is_refused",
+        "a_negated_absent_payload_cannot_prove_this",
+        "an_unequal_absent_payload_cannot_prove_this",
+        "negated_payload_mixed_variant_cannot_prove_this",
     ];
     let Some(report) = verify_realistic(&names) else {
         return;
     };
-    let o = outcome(&report, "grouped_payload_conjunction_ok");
-    assert!(o.is_verified(), "`grouped_payload_conjunction_ok` must verify, got: {o}");
+    let o = outcome(&report, "grouped_payload_disjunction_ok");
+    assert!(o.is_verified(), "`grouped_payload_disjunction_ok` must verify, got: {o}");
     let o = outcome(&report, "duo_pair_first_field");
     assert!(o.is_verified(), "`duo_pair_first_field` must verify, got: {o}");
     for name in [
         "grouped_payload_conjunction_cannot_prove_this",
         "ungrouped_payload_conjunction_cannot_prove_this",
         "duo_pair_second_field_cannot_prove_this",
+        "a_conjunction_of_both_payloads_cannot_prove_this",
+        // An argument whose name looks like a name the reader might make up.
+        "payload_binding_shadow_tripwire",
+        // A comparison with a payload that is not there does not hold, and neither
+        // does its negation.
+        "a_negated_absent_payload_cannot_prove_this",
+        "an_unequal_absent_payload_cannot_prove_this",
+        "negated_payload_comparison_cannot_prove_this",
+        "negated_payload_mixed_variant_cannot_prove_this",
     ] {
         assert_refuted(&report, name);
     }
-    // The shadowing argument's contract is *unreadable* (the binding is dropped),
-    // so the function is skipped -- the refusal, not a verdict.
-    let o = outcome(&report, "payload_binding_shadow_tripwire");
-    assert!(
-        matches!(o, FnOutcome::Skipped { .. }),
-        "`payload_binding_shadow_tripwire` must be refused, got: {o}"
-    );
-    // The negation fix: the `!(…)` and `!=` spellings must agree, both verifying
-    // here (the `Err` path leaves `ret.Ok` vacuous), and both refuted on an `Ok(9)`
-    // body. The mixed-variant negation has no single scope, so it is refused.
     for name in ["negated_payload_comparison", "negated_payload_comparison_inequality"] {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "`{name}` must verify, got: {o}");
     }
-    assert_refuted(&report, "negated_payload_comparison_cannot_prove_this");
-    let o = outcome(&report, "negated_payload_mixed_variant_is_refused");
-    assert!(
-        matches!(o, FnOutcome::Skipped { .. }),
-        "`negated_payload_mixed_variant_is_refused` must be refused, got: {o}"
-    );
 }
 
 /// The `?` operator decides, on both the `Ok`/`Some` and the `Err`/`None` paths,
@@ -940,6 +938,7 @@ fn a_standard_enum_argument_is_a_switch_on_a_seeded_tag() {
         "result_arg_match_tripwire",
         "option_arg_payload_passthrough",
         "option_arg_payload_tripwire",
+        "an_unguarded_option_payload_cannot_prove_this",
     ]) else {
         return;
     };
@@ -947,9 +946,12 @@ fn a_standard_enum_argument_is_a_switch_on_a_seeded_tag() {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "`{name}` must verify, got: {o}");
     }
-    for name in
-        ["option_arg_match_tripwire", "result_arg_match_tripwire", "option_arg_payload_tripwire"]
-    {
+    for name in [
+        "option_arg_match_tripwire",
+        "result_arg_match_tripwire",
+        "option_arg_payload_tripwire",
+        "an_unguarded_option_payload_cannot_prove_this",
+    ] {
         let o = outcome(&report, name);
         let FnOutcome::Failed { kind, .. } = o else {
             panic!("`{name}` must FAIL: a `Skipped` means the shape is not modelled, got: {o}");

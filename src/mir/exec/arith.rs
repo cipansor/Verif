@@ -1,261 +1,107 @@
 //! Binary operations and their exact overflow predicates.
 
-use crate::mir::exec::value::{Sign, Val};
-use crate::mir::parse::BinOp;
-use crate::smt;
-use crate::smt::{Pred, Var};
+use crate::mir::exec::value::{Value, constant};
+use crate::mir::parse::{BinOp, Int};
+use crate::smt::{self, Pred, Var};
 
-/// Which of the engine's three shifts a MIR `Shl`/`Shr` means.
+/// Apply a binary operator the way MIR defines it: wrapping, with the panic it may
+/// owe left to the `assert` beside it.
 ///
-/// The operand's signedness decides what `Shr` means, and the engine needs it
-/// stated rather than guessed, so it is read from the type.
-fn shift_kind(op: BinOp, signed: bool) -> smt::Shift {
+/// The operands carry their type, and an operator that reads a sign takes it from
+/// there. Two operands of different types are not something rustc emits, so they are
+/// refused rather than resized, except for a shift, whose amount has a type of its
+/// own.
+pub(crate) fn binary(op: BinOp, a: &Value, b: &Value) -> Value {
+    let (x, y, int) = match (a, b) {
+        (Value::Bool(p), Value::Bool(q)) => return binary_bool(op, *p, *q),
+        (Value::Word(x, t), Value::Word(y, u))
+            if t == u || matches!(op, BinOp::Shl | BinOp::Shr) =>
+        {
+            (*x, *y, *t)
+        }
+        _ => return Value::Unknown,
+    };
+    let signed = int.is_signed();
+    let word = match op {
+        BinOp::Eq => return Value::Bool(smt::eq(x, y)),
+        BinOp::Ne => return Value::Bool(smt::not(smt::eq(x, y))),
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            return Value::Bool(compare(op, x, y, signed));
+        }
+        BinOp::Add => smt::add(x, y),
+        BinOp::Sub => smt::sub(x, y),
+        BinOp::Mul => smt::mul(x, y),
+        BinOp::BitAnd => smt::band(x, y),
+        BinOp::BitOr => smt::bor(x, y),
+        BinOp::BitXor => smt::bxor(x, y),
+        BinOp::Div => divide(x, y, int).0,
+        BinOp::Rem => divide(x, y, int).1,
+        BinOp::Shl | BinOp::Shr => shift(op, x, y, int),
+    };
+    Value::Word(word, int)
+}
+
+fn binary_bool(op: BinOp, p: Pred, q: Pred) -> Value {
+    Value::Bool(match op {
+        BinOp::Eq => smt::iff(p, q),
+        BinOp::Ne | BinOp::BitXor => smt::xor(p, q),
+        BinOp::BitAnd => smt::and(p, q),
+        BinOp::BitOr => smt::or(p, q),
+        // `false < true`
+        BinOp::Lt => smt::and(smt::not(p), q),
+        BinOp::Le => smt::or(smt::not(p), q),
+        BinOp::Gt => smt::and(p, smt::not(q)),
+        BinOp::Ge => smt::or(p, smt::not(q)),
+        _ => return Value::Unknown,
+    })
+}
+
+pub(crate) fn compare(op: BinOp, x: Var, y: Var, signed: bool) -> Pred {
     match (op, signed) {
+        (BinOp::Lt, true) => smt::slt(x, y),
+        (BinOp::Le, true) => smt::sle(x, y),
+        (BinOp::Gt, true) => smt::sgt(x, y),
+        (BinOp::Ge, true) => smt::sge(x, y),
+        (BinOp::Lt, false) => smt::ult(x, y),
+        (BinOp::Le, false) => smt::ule(x, y),
+        (BinOp::Gt, false) => smt::ult(y, x),
+        (BinOp::Ge, false) => smt::ule(y, x),
+        (BinOp::Ne, _) => smt::not(smt::eq(x, y)),
+        _ => smt::eq(x, y),
+    }
+}
+
+/// Quotient and remainder. A power of two divides by shifting, which stays small at
+/// widths where the general divider does not.
+pub(crate) fn divide(x: Var, y: Var, int: Int) -> (Var, Var) {
+    let w = int.width();
+    match (int.is_signed(), constant(y)) {
+        (true, Some(c)) => smt::sdivmod_pow2(x, as_signed(c, w), w),
+        (false, Some(d)) => smt::udivmod_pow2(x, d, w),
+        _ => None,
+    }
+    .unwrap_or_else(|| if int.is_signed() { smt::sdivmod(x, y) } else { smt::divmod(x, y) })
+}
+
+/// `x << n` or `x >> n`, with the amount reduced to the width, as the hardware and
+/// MIR both do. A larger amount is a panic the `assert` in front of this reports.
+fn shift(op: BinOp, x: Var, n: Var, int: Int) -> Var {
+    let mask = u64::from(int.width() - 1);
+    let kind = match (op, int.is_signed()) {
         (BinOp::Shl, _) => smt::Shift::Left,
         (_, true) => smt::Shift::ArithmeticRight,
         (_, false) => smt::Shift::LogicalRight,
-    }
-}
-
-/// Apply a binary operator, respecting the destination width.
-///
-/// The operand's signedness is *in* the operand -- `Val::Sym(word, sign)` -- not
-/// a parameter, which is the point of the type. It used to be a bare `bool` the
-/// caller looked up separately, and a caller that looked it up wrong (or not at
-/// all) turned `0 < a` on an `i8` into an unsigned comparison, under which
-/// `i8::MIN` is the largest value. A wrong signedness is not a missed proof but a
-/// wrong branch, so the sign has to travel with the bits it describes.
-pub(super) fn eval_binary(op: BinOp, a: Val, b: Val, width: Option<u8>) -> Val {
-    // rustc gives both operands of a binary op the same type, so one sign serves
-    // both. It is taken from the left, matching how the operand type is chosen.
-    //
-    // `Some(signed)` only when the sign was actually read. `None` is not
-    // "unsigned": the signedness-sensitive operators below refuse it rather than
-    // pick a meaning. The operators that do not read the sign (`+`, `&`, `==`)
-    // proceed, because for them the sign is genuinely irrelevant.
-    let signed = match a {
-        Val::Sym(_, sign) => sign.known(),
-        // A comparison of two `bool`s (`p == q`) has no integer sign to use, and
-        // the arms below handle it before any sign is read. Anything else here
-        // has no bit-vector at all and returns `Unknown` below.
-        _ => Some(false),
     };
-    match op {
-        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            let (x, y) = match (a, b) {
-                (Val::Sym(x, _), Val::Sym(y, _)) => (x, y),
-                (Val::Bool(x), Val::Bool(y)) => {
-                    return Val::Bool(match op {
-                        BinOp::Eq => smt::iff(x, y),
-                        BinOp::Ne => smt::xor(x, y),
-                        _ => return Val::Unknown,
-                    });
-                }
-                _ => return Val::Unknown,
-            };
-            // `==`/`!=` do not read the sign -- two bit patterns are equal or
-            // not regardless of how they are read -- so they are answered before
-            // the sign is required. The relational four do read it, and refuse
-            // when it was not printed: `<` on an `i8` is not `<` on a `u8`, and
-            // the unsigned form calls `-1` the largest value. A wrong choice is
-            // not a missed proof but a wrong branch, which is a wrong answer.
-            if matches!(op, BinOp::Eq | BinOp::Ne) {
-                return Val::Bool(match op {
-                    BinOp::Eq => smt::eq(x, y),
-                    _ => smt::not(smt::eq(x, y)),
-                });
-            }
-            let Some(signed) = signed else { return Val::Unknown };
-            Val::Bool(match op {
-                BinOp::Lt if signed => smt::slt(x, y),
-                BinOp::Le if signed => smt::sle(x, y),
-                BinOp::Gt if signed => smt::sgt(x, y),
-                BinOp::Ge if signed => smt::sge(x, y),
-                BinOp::Lt => smt::ult(x, y),
-                BinOp::Le => smt::ule(x, y),
-                BinOp::Gt => smt::ult(y, x),
-                BinOp::Ge => smt::ule(y, x),
-                _ => unreachable!(),
-            })
-        }
-        _ => {
-            let (x, y) = match (a, b) {
-                (Val::Sym(x, _), Val::Sym(y, _)) => (x, y),
-                // Bitwise operators on `bool`. rustc lowers `p && q` to
-                // `BitAnd(p, q)` and the OR/XOR forms likewise, so a contract
-                // assert whose condition was written with `&&` arrives here as a
-                // bitwise op on two booleans. Refusing it would leave the assert
-                // unmodelled and the obligation open, which is a coverage hole
-                // rather than a wrong answer -- but an avoidable one.
-                (Val::Bool(p), Val::Bool(q)) => {
-                    return Val::Bool(match op {
-                        BinOp::BitAnd => smt::and(p, q),
-                        BinOp::BitOr => smt::or(p, q),
-                        BinOp::BitXor => smt::xor(p, q),
-                        _ => return Val::Unknown,
-                    });
-                }
-                _ => return Val::Unknown,
-            };
-            if width.is_none() {
-                return Val::Unknown;
-            }
-            // Every arm below is an integer operation whose result has the
-            // operand's type, so the result carries the operand's sign. The sign
-            // is `Unknown` exactly when the dump did not print it; the arms that
-            // do not read it still compute, and the two that do (`Div`/`Rem` and
-            // the shifts) refuse below rather than guess.
-            let sign = match signed {
-                Some(true) => Sign::Signed,
-                Some(false) => Sign::Unsigned,
-                None => Sign::Unknown,
-            };
-            Val::Sym(
-                match op {
-                    BinOp::Add => smt::add(x, y),
-                    BinOp::Sub => smt::sub(x, y),
-                    BinOp::Mul => smt::mul(x, y),
-                    BinOp::BitAnd => smt::band(x, y),
-                    BinOp::BitOr => smt::bor(x, y),
-                    BinOp::BitXor => smt::bxor(x, y),
-                    // Division and remainder go through the engine's restoring
-                    // divider, which is exact. `y == 0` has a defined value there,
-                    // and rustc's own divide-by-zero assert is what turns that into
-                    // a reported panic, so the pair is consistent. A signed operand
-                    // needs the *signed* divider: the unsigned one would return a
-                    // huge positive quotient for `-7 / 2`, which is a wrong value
-                    // and not merely a weaker proof.
-                    BinOp::Div | BinOp::Rem => {
-                        // A signed operand needs the *signed* divider, and an
-                        // unprinted sign is a refusal: the unsigned divider returns a
-                        // huge positive quotient for `-7 / 2`, a wrong value rather
-                        // than a weaker proof.
-                        // A constant power-of-two divisor is a shift, not a division, and
-                        // the difference is not a micro-optimisation: the signed divider's
-                        // sign fixup is a BDD wall at 64 bits (9.3s for `sdiv(x, 2)` against
-                        // 47ms for `udiv(x, 2)`), so `a / 2` on an `i64` was reported
-                        // `incomplete`. The constant path is the shift identity and needs no
-                        // fixup. `|c| == 1` is deliberately not taken -- `x / -1` overflows at
-                        // `MIN` and the general path handles that explicitly -- and it would
-                        // be a no-op shift anyway.
-                        let Some(w) = width else { return Val::Unknown };
-                        if signed == Some(true) {
-                            if let Some((q, r)) = smt::const_of(y)
-                                .map(|v| as_signed(v, w))
-                                .and_then(|c| smt::sdivmod_pow2(x, c, w))
-                            {
-                                return Val::Sym(
-                                    match op {
-                                        BinOp::Div => q,
-                                        _ => r,
-                                    },
-                                    sign,
-                                );
-                            }
-                        }
-                        // The unsigned twin: a logical shift and a mask, with no sign to
-                        // fix up. The general unsigned divider is not the signed one's wall,
-                        // but it is still a `2 * w`-deep term, and a *symbolic* dividend
-                        // through it is refused for the diagram's size -- `n / 4` on a `u64`
-                        // with `n <= 1000` was `incomplete` in ~0.9 s. `d == 1` is left to the
-                        // general path so the guard matches the signed branch.
-                        if signed == Some(false) {
-                            if let Some((q, r)) =
-                                smt::const_of(y).and_then(|d| smt::udivmod_pow2(x, d, w))
-                            {
-                                return Val::Sym(
-                                    match op {
-                                        BinOp::Div => q,
-                                        _ => r,
-                                    },
-                                    sign,
-                                );
-                            }
-                        }
-                        match (signed, op) {
-                            (Some(true), BinOp::Div) => smt::sdiv(x, y),
-                            (Some(true), BinOp::Rem) => smt::srem(x, y),
-                            (Some(false), BinOp::Div) => smt::udiv(x, y),
-                            (Some(false), BinOp::Rem) => smt::urem(x, y),
-                            // The arm is reached only for `Div`/`Rem` (the outer
-                            // `match op` selects it), so `None` is the only other
-                            // case and it is a refusal.
-                            (None, _) => return Val::Unknown,
-                            _ => return Val::Unknown,
-                        }
-                    }
-                    // A *variable* shift amount is a barrel shifter (see
-                    // `smt::shift_var`). rustc guards it with `assert(n < w)`
-                    // immediately before, so the amount is in range on every path that
-                    // reaches here. A constant amount keeps the cheap `Op::Shl` path,
-                    // which is also what makes `x << 3` prove without any guard at all.
-                    BinOp::Shl | BinOp::Shr => {
-                        let Some(w) = width else { return Val::Unknown };
-                        // `Shr` is arithmetic on a signed operand and logical on an
-                        // unsigned one; an unprinted sign is a refusal, because the
-                        // two differ for every negative value.
-                        let Some(signed) = signed else { return Val::Unknown };
-                        // `evaluate` with no assignment is `Some(k)` for any term that
-                        // folds to a constant -- `x >> 1 + 1` reaches here as an add of
-                        // two constants -- and `None` for a symbolic amount. Using the
-                        // raw-literal `const_of` here classified a folded constant as
-                        // symbolic, so the body built a barrel shifter for an amount
-                        // rustc knows at compile time and the engine could not decide
-                        // the query. A symbolic amount still takes `shift_var` below.
-                        match smt::evaluate(y, |_| None) {
-                            // A *constant* amount is masked the same way: `x << 8` at
-                            // `u8` is `x << 0` in a release build (an out-of-range
-                            // constant is a compile error only where the check is on).
-                            Some(k) => {
-                                let k = k & u64::from(w - 1);
-                                let v = match shift_kind(op, signed) {
-                                    smt::Shift::Left => smt::shl(x, k as u32),
-                                    smt::Shift::LogicalRight => smt::lshr(x, k as u32),
-                                    smt::Shift::ArithmeticRight => smt::ashr(x, k as u32),
-                                };
-                                return Val::Sym(v, sign);
-                            }
-                            None => {
-                                // Rust masks a shift amount to the operand's bit width
-                                // when the shift is compiled *without* the overflow check
-                                // (`-Coverflow-checks=off`, Cargo's release profile):
-                                // `x << n` is `x << (n & (w - 1))`, so `1u8 << 8` is `1`,
-                                // not `0`. The check, when rustc does emit it, asserts
-                                // `n < w` on every path that reaches the shift, and there
-                                // `n & (w - 1) == n` -- so masking is the right model in
-                                // both modes, while `shift_var`'s saturating rule (zero,
-                                // or sign fill) would disagree with Rust exactly where the
-                                // compiler stops checking. Measured before the fix:
-                                // `ensures: n != 8 || ret == x` on `x << n` was refuted at
-                                // `n == 8` in release, where the compiled function returns
-                                // `x`.
-                                let mask = smt::word(u64::from(w - 1), smt::bits(y));
-                                let amount = smt::band(y, mask);
-                                return Val::Sym(
-                                    smt::shift_var(shift_kind(op, signed), x, amount),
-                                    sign,
-                                );
-                            }
-                        }
-                    }
-                    _ => return Val::Unknown,
-                },
-                sign,
-            )
-        }
+    match constant(n).map(|k| (k & mask) as u32) {
+        Some(k) => match kind {
+            smt::Shift::Left => smt::shl(x, k),
+            smt::Shift::LogicalRight => smt::lshr(x, k),
+            smt::Shift::ArithmeticRight => smt::ashr(x, k),
+        },
+        None => smt::shift_var(kind, x, smt::band(n, smt::word(mask, smt::bits(n)))),
     }
 }
 
-/// The predicate that says "this operation wraps at width `w`", or `None` when no
-/// sound predicate is available.
-///
-/// This is the load-bearing part of the whole frontend, so it is worth being
-/// precise about. rustc lowers `a + b` to `AddWithOverflow` plus an
-/// `assert(!overflow)`, and it is that assert which makes the check meaningful.
-/// If `overflow_pred` returned something too weak, the assert would look
-/// dischargeable and an overflowing program would be reported panic-free — the
-/// exact failure mode the README calls out, where an unsound engine reports a
-/// *better-looking* result than the truth.
 /// The signed range of a `w`-bit two's complement value, in `i128` so that the
 /// `w == 64` case fits without a special case.
 fn signed_range(w: u8) -> (i128, i128) {
@@ -345,14 +191,17 @@ fn signed_mul_wraps_at(v: Var, c: i128, w: u8) -> Pred {
     wraps
 }
 
-pub(super) fn overflow_pred(op: BinOp, a: Val, b: Val, w: u8) -> Option<Pred> {
+/// The condition under which `x op y` does not fit its type, or `None` for an
+/// operator that has none.
+///
+/// It is exact. rustc lowers `a + b` to the wrapped sum and an `assert` on this
+/// condition, so one that missed an overflow would report a function that panics as
+/// one that does not.
+pub(super) fn overflow_pred(op: BinOp, x: Var, y: Var, int: Int) -> Option<Pred> {
     // The sign is the operand's, read from the operand, for the same reason
     // `eval_binary` does: a wrong sign here is a wrong overflow predicate, and an
     // overflow predicate that is too weak is an overflow the tool calls safe.
-    let (x, y, signed) = match (a, b) {
-        (Val::Sym(x, sx), Val::Sym(y, _)) => (x, y, sx.known()?),
-        _ => return None,
-    };
+    let (w, signed) = (int.width(), int.is_signed());
     Some(match op {
         // Unsigned `x + y` wraps exactly when the sum is below `x`: that is the
         // carry out of the top bit, and the unsigned order tracks it.
@@ -403,7 +252,7 @@ pub(super) fn overflow_pred(op: BinOp, a: Val, b: Val, w: u8) -> Option<Pred> {
             // this arm the pair fell through to the general path below, which has
             // no sound predicate at `w == 64` and returned `None`, so a query whose
             // every input was known came back `incomplete`.
-            let both = match (smt::evaluate(x, |_| None), smt::evaluate(y, |_| None)) {
+            let both = match (constant(x), constant(y)) {
                 (Some(xr), Some(yr)) => Some((xr, yr)),
                 _ => None,
             };
@@ -429,14 +278,14 @@ pub(super) fn overflow_pred(op: BinOp, a: Val, b: Val, w: u8) -> Option<Pred> {
             // three signs, and a predicate that is too weak there is a false proof
             // rather than a refusal, so it takes `signed_mul_wraps_at` rather than
             // this comparison.
-            let const_side = match (smt::evaluate(x, |_| None), smt::evaluate(y, |_| None)) {
+            let const_side = match (constant(x), constant(y)) {
                 // `(v, k)`: the non-constant operand and the constant one.
                 (Some(_), None) => Some((y, x)),
                 (None, Some(_)) => Some((x, y)),
                 _ => None,
             };
             if let Some((v, k)) = const_side {
-                let raw = smt::evaluate(k, |_| None).expect("the constant side, just matched");
+                let raw = constant(k).expect("the constant side, just matched");
                 if !signed {
                     let max = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
                     // `c <= 1` is both cases where `MAX / c + 1` would not fit in

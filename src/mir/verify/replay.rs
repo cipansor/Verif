@@ -86,42 +86,24 @@ pub fn emit_test_source(
     ))
 }
 
-/// Render one counterexample value as a Rust argument for a parameter of type `ty`.
+/// Write one value of a counterexample as an argument for a parameter of type `ty`.
 ///
-/// The counterexample stores *bit patterns* -- a `bool` `false` is `0`, an `i8` `-1`
-/// is `255` -- so the value is typed back before it is passed: `false`/`true` for a
-/// `bool`, sign-extended for a signed integer, the unsigned value otherwise. Emitting
-/// the raw decimal would give `bad(0)` for a `bool` and `bad(255)` for an `i8`: an
-/// uncompilable call, or one that does not reproduce the counterexample. The literal
-/// is emitted unsuffixed so it takes the parameter's own type by inference.
+/// The report prints a value the way the source would, so all this decides is whether it
+/// is one: a parameter that is not a number, a `bool` or a `char` is shown part by part.
+/// The literal has no suffix and takes the parameter's type.
 pub(super) fn render_arg(
     pname: &str,
     ty: &crate::mir::parse::Ty,
     raw: &str,
 ) -> Result<String, String> {
-    let v: i128 = raw
-        .trim()
-        .parse()
-        .map_err(|_| format!("the counterexample value `{raw}` for `{pname}` is not an integer"))?;
-    if matches!(ty, crate::mir::parse::Ty::Bool) {
-        return Ok(if v != 0 { "true".into() } else { "false".into() });
-    }
-    let Some(w) = ty.width() else {
-        return Err(format!(
-            "`{pname}` is not a scalar type the emitter can synthesise a value for"
-        ));
+    let raw = raw.trim();
+    let ok = match ty {
+        crate::mir::parse::Ty::Bool => matches!(raw, "true" | "false"),
+        crate::mir::parse::Ty::Char => raw.starts_with('\''),
+        ty => ty.width().is_some_and(|w| w <= 64) && raw.parse::<i128>().is_ok(),
     };
-    let w = u32::from(w);
-    if w == 0 || w > 64 {
-        return Err(format!("`{pname}` has an unsupported width {w}"));
-    }
-    let mask: u128 = if w == 64 { u128::MAX } else { (1u128 << w) - 1 };
-    let bits = (v as u128) & mask;
-    if ty.is_signed() {
-        let signed =
-            if (bits >> (w - 1)) & 1 == 1 { bits as i128 - (1i128 << w) } else { bits as i128 };
-        Ok(format!("{signed}"))
-    } else {
-        Ok(format!("{bits}"))
+    match ok {
+        true => Ok(raw.to_string()),
+        false => Err(format!("`{pname}` is not of a type the emitter can write a value for")),
     }
 }

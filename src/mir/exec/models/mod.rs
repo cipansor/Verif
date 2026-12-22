@@ -1,11 +1,222 @@
-//! Models of the `core`/`alloc` calls the executor answers without a body.
+//! What the standard library's functions do, for the ones modelled here.
 //!
-//! Each submodule owns one family. A model either writes the call's exact effect
-//! into the environment or returns a reason, and the reason makes the path
-//! incomplete -- never a guess.
+//! Their bodies are not in the dump. Each model is the function's documented
+//! behaviour, its panics included, and a call without one is refused. A model
+//! answers by what the call names, never by the last word of its path alone: a
+//! crate's own `Vec` or `max` has a body, and that is what runs.
 
-pub(crate) mod container;
-pub(crate) mod enums;
-pub(crate) mod intrinsic;
-pub(crate) mod iter;
-pub(crate) mod range;
+mod enums;
+mod fmt;
+mod iter;
+mod numeric;
+mod ops;
+mod seq;
+
+use crate::mir::exec::call::{Call, Returns};
+use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::layout::{Shape, std_path};
+use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::memory::Memory;
+use crate::mir::exec::state::State;
+use crate::mir::exec::value::Value;
+use crate::mir::parse::Ty;
+use crate::smt::{self, Pred, Var, Verdict};
+
+/// `None` for a call no model answers.
+pub(crate) type Model = Option<Result<Returns, Stuck>>;
+
+/// A call's name, taken apart, and what it is called with.
+pub(crate) struct StdCall<'c> {
+    pub(crate) call: &'c Call,
+    pub(crate) path: CalleeName,
+}
+
+impl StdCall<'_> {
+    pub(crate) fn method(&self) -> &str {
+        &self.path.method
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.call.name
+    }
+
+    pub(crate) fn arg(&self, i: usize) -> Value {
+        self.call.args.get(i).cloned().unwrap_or(Value::Unknown)
+    }
+
+    /// What the model does not cover, said of this call.
+    pub(crate) fn refuse(&self, why: &str) -> Stuck {
+        format!("`{}` {why}", self.call.name)
+    }
+}
+
+impl<'a> Machine<'a> {
+    /// Answer a call to the standard library.
+    pub(crate) fn model(&mut self, st: State, call: &Call) -> Model {
+        let c = StdCall { call, path: CalleeName::parse(&call.name) };
+        if c.path.trait_path.is_some() {
+            return self.trait_call(st, &c);
+        }
+        if let Some(done) = self.format_call(&st, &c) {
+            return Some(done.map(|v| vec![(st, v)]));
+        }
+        let Some(ty) = &c.path.self_ty else { return None };
+        match self.cx.layouts.shape(ty) {
+            Shape::Int(_) | Shape::Bool => {
+                // An inherent method of a primitive can only be `core`'s, and the dump
+                // says it is one by printing the `impl` it stands in.
+                c.path.impl_in.as_deref()?;
+                self.numeric_method(st, &c)
+            }
+            Shape::Slice(_) | Shape::Str | Shape::Vec(_) | Shape::String | Shape::Array(..) => {
+                self.seq_method(st, &c)
+            }
+            Shape::Box(_) => self.box_method(st, &c),
+            Shape::Enum(def) if def.is_std() => self.enum_method(st, &c),
+            Shape::Record(def) if def.is_std() => self.range_method(st, &c),
+            _ => self.free_function(st, &c),
+        }
+    }
+
+    /// `std::mem::swap` and the like. Their module parses as a type.
+    fn free_function(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+        let module = std_path(&c.path.qualifier)?;
+        let one = |st: State, v: Value| Some(Ok(vec![(st, v)]));
+        match (module, c.method()) {
+            ("mem", "drop") => {
+                let ty = c.path.generics.first()?.clone();
+                let done = self.drop_loose(st, c.arg(0), &ty, c.call.depth);
+                Some(done.map(|sts| sts.into_iter().map(|st| (st, Value::unit())).collect()))
+            }
+            ("mem", "forget") => one(st, Value::unit()),
+            ("mem", "replace") => {
+                let Value::Ref(at) = c.arg(0) else {
+                    return Some(Err(c.refuse("of an unknown place")));
+                };
+                let old = st.mem.read_target(&self.cx, &at);
+                if st.mem.write_target(&self.cx, &at, c.arg(1)).is_err() {
+                    return Some(Err(c.refuse("of a place that could not be followed")));
+                }
+                one(st, old)
+            }
+            ("mem", "swap") => {
+                let (Value::Ref(a), Value::Ref(b)) = (c.arg(0), c.arg(1)) else {
+                    return Some(Err(c.refuse("of an unknown place")));
+                };
+                let x = st.mem.read_target(&self.cx, &a);
+                let y = st.mem.read_target(&self.cx, &b);
+                if st.mem.write_target(&self.cx, &a, y).is_err()
+                    || st.mem.write_target(&self.cx, &b, x).is_err()
+                {
+                    return Some(Err(c.refuse("of a place that could not be followed")));
+                }
+                one(st, Value::unit())
+            }
+            ("convert", "identity") | ("hint", "black_box") => one(st, c.arg(0)),
+            ("cmp", m @ ("min" | "max")) => {
+                let v = self.extreme(&st, &c.arg(0), &c.arg(1), m == "max");
+                Some(
+                    v.ok_or_else(|| c.refuse("of values with no known order"))
+                        .map(|v| vec![(st, v)]),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// The value behind any number of references.
+    pub(crate) fn follow(&self, st: &State, v: &Value) -> Value {
+        let mut v = self.cx.force(v);
+        while let Value::Ref(at) = &v {
+            v = st.mem.read_target(&self.cx, at);
+        }
+        v
+    }
+
+    /// Do something only where `cond` holds, and come back with one state for both
+    /// ways: the value is meaningful where `cond` holds, and the state is unchanged
+    /// where it does not.
+    pub(crate) fn guarded(
+        &mut self,
+        st: &mut State,
+        cond: Pred,
+        run: impl FnOnce(&mut Self, State) -> Result<Returns, Stuck>,
+    ) -> Result<Value, Stuck> {
+        let always = smt::evaluate_pred(cond, |_| None);
+        if always == Some(false) {
+            return Ok(Value::Unknown);
+        }
+        let mut inside = st.clone();
+        inside.assume(cond);
+        if always.is_none() && self.find(inside.path) == Verdict::Unsat {
+            st.assume(smt::not(cond));
+            return Ok(Value::Unknown);
+        }
+        let before = inside.path;
+        let mut done = run(self, inside)?.into_iter();
+        let Some((mut one, mut value)) = done.next() else {
+            // Every way through panicked, which is reported already.
+            st.assume(smt::not(cond));
+            return Ok(Value::Unknown);
+        };
+        for (other, v) in done {
+            value = self.cx.select(other.path, &v, &value);
+            let mem = Memory::select(&self.cx, other.path, &other.mem, &one.mem);
+            one = State::either(other, one, mem);
+        }
+        if always == Some(true) {
+            *st = one;
+            return Ok(value);
+        }
+        if one.path == before && one.mem.changes_since(&self.cx, &st.mem).is_empty() {
+            return Ok(value);
+        }
+        let mut outside = st.clone();
+        outside.assume(smt::not(cond));
+        let mem = Memory::select(&self.cx, cond, &one.mem, &outside.mem);
+        *st = State::either(one, outside, mem);
+        Ok(value)
+    }
+
+    /// Call a function value where `cond` holds.
+    pub(crate) fn apply(
+        &mut self,
+        st: &mut State,
+        cond: Pred,
+        f: &Value,
+        args: Vec<Value>,
+        ret: &Ty,
+        depth: u32,
+    ) -> Result<Value, Stuck> {
+        let f = f.clone();
+        let ret = ret.clone();
+        self.guarded(st, cond, move |m, st| m.invoke(st, f, args, ret, depth))
+    }
+
+    /// Call a predicate where `cond` holds: where it returned `true`.
+    pub(crate) fn test(
+        &mut self,
+        st: &mut State,
+        cond: Pred,
+        f: &Value,
+        args: Vec<Value>,
+        depth: u32,
+    ) -> Result<Pred, Stuck> {
+        if smt::evaluate_pred(cond, |_| None) == Some(false) {
+            return Ok(cond);
+        }
+        match self.apply(st, cond, f, args, &Ty::Bool, depth)? {
+            Value::Bool(p) => Ok(smt::and(cond, p)),
+            // The call was found to be unreachable, or never to return.
+            Value::Unknown if self.find(smt::and(st.path, cond)) == Verdict::Unsat => {
+                Ok(smt::truth(false))
+            }
+            _ => Err("a closure's result is not known".into()),
+        }
+    }
+
+    /// The constant a word is on every input of this run.
+    pub(crate) fn fixed(&self, v: Var) -> Option<u64> {
+        crate::mir::exec::value::constant(self.cx.settled(v))
+    }
+}

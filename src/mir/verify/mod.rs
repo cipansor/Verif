@@ -42,7 +42,7 @@ pub use options::{
     extern_options_with,
 };
 pub use replay::emit_test_source;
-pub use report::{ContractError, FileReport, FnOutcome};
+pub use report::{FileReport, FnOutcome};
 pub use targets::function_names;
 // The report types are part of the public verdict surface -- `FnOutcome`
 // carries a `MirReport` -- so they are re-exported here rather than leaving a

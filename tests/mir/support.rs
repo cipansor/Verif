@@ -1,8 +1,8 @@
 //! Shared drivers: which compiler, which corpus, and how a verdict is asserted.
 
 use crate::driver::probe_opts;
-use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
+use verif::mir::{spec, verify};
 
 pub(super) const TARGET: &str = "examples/mir_targets/actuator.rs";
 
@@ -102,63 +102,36 @@ pub(super) fn report_source_hint() -> &'static str {
      run examples/mir_demo.rs to see the per-function report"
 }
 
-/// Pull the values of a function's two arguments out of a rendered counterexample.
-///
-/// A witness is rendered with the source names the MIR `debug` bindings recorded
-/// (`a = 128, b = 128`), so the argument names are passed in. A variable with no
-/// source name keeps its `v{index}:u{width}` spelling, and the arguments here are
-/// always locals `_1` and `_2`, so the fallback keys `v1:` / `v2:` are accepted
-/// too -- the helper reads a named or an unnamed witness alike.
+/// The values a rendered counterexample gives two arguments, as bit patterns.
 pub(super) fn parse_cex_args(detail: &str, names: (&str, &str)) -> (Option<u64>, Option<u64>) {
-    let mut first = None;
-    let mut second = None;
-    for part in detail.split(',') {
-        let part = part.trim();
-        let Some((lhs, rhs)) = part.split_once('=') else {
-            continue;
-        };
-        let lhs = lhs.trim();
-        let val: u64 = rhs.trim().parse().unwrap_or(0);
-        if lhs == names.0 || lhs.starts_with("v1:") {
-            first = Some(val);
-        } else if lhs == names.1 || lhs.starts_with("v2:") {
-            second = Some(val);
-        }
-    }
-    (first, second)
+    let of = |name: &str| {
+        let value = detail.split(", ").find_map(|p| p.split_once(" = ").filter(|p| p.0 == name))?.1;
+        Some(value.parse::<i64>().map_or_else(|_| value.parse().unwrap(), |v| v as u64))
+    };
+    (of(names.0), of(names.1))
 }
 
 const REALISTIC: &str = "examples/mir_targets/realistic.rs";
 
-/// Deliberately runs on the *default* test-thread stack (2 MiB), not a worker with
-/// a larger one.
+/// Verify functions of the corpus.
 ///
-/// The corpus contains a nested shift amount (`x >> ((2 << 7) + 1)`), and the
-/// parser recurses once per nesting level, so this call is sensitive to the size of
-/// a parser frame. It used to abort here: `smt::evaluate` owns a 12 KiB memo as a
-/// stack local, the optimiser inlined it into the recursive parser, and every level
-/// of nesting then cost 12 KiB of stack. The fix is `#[inline(never)]` on
-/// `evaluate` (see its doc comment), which brings the parse depth to ~15 KiB. This
-/// test is the *gate* on that: reverting the attribute re-inflates the frames and
-/// this aborts, so the fix cannot be quietly undone. A 64 MiB worker thread here
-/// would have hidden the bug instead of catching it.
+/// The compiler runs once for the whole suite. The rest is done anew in every test, on
+/// the 2 MiB stack a test thread gets by default: a contract nested deeply enough to
+/// overflow it would take down a user's build the same way.
 pub(super) fn verify_realistic(only: &[&str]) -> Option<verify::FileReport> {
-    let rustc = rustc()?;
+    static DUMP: std::sync::OnceLock<Option<(String, spec::Specs)>> = std::sync::OnceLock::new();
+    let (mir, specs) = DUMP
+        .get_or_init(|| {
+            let source = std::path::Path::new(REALISTIC);
+            let mir = verify::emit_mir_with(&rustc()?, source).expect("the corpus compiles");
+            let text = std::fs::read_to_string(source).expect("the corpus is there");
+            Some((mir, spec::extract_crate(source, &text)))
+        })
+        .as_ref()?;
     let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
-    match verify::verify_file_with(&rustc, std::path::Path::new(REALISTIC), &only) {
-        Ok(r) => Some(r),
-        Err(e) => panic!("frontend failed: {e}"),
-    }
+    Some(verify::verify_mir_text(mir, specs, &only).expect("a report"))
 }
 
-/// The chain is really evaluated: a false postcondition about `a[i]` produces a
-/// counterexample that pins the index to an in-range value.
-///
-/// Without this, "verified" above would be consistent with the chain being a
-/// constant the postcondition happened to accept. `body_only` claims `ret <= 9`
-/// for an arbitrary `u8` element, which is false, so it must FAIL -- and the
-/// counterexample must show the element's value, which only exists if the chain
-/// selected a real element variable.
 /// Verify one function from an inline source and return its outcome.
 ///
 /// Each test below needs its own file, because the property under test is about

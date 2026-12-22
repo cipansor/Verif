@@ -1,133 +1,58 @@
 //! Value models: rotations, Euclidean division, logs, byte orders, predicates.
 
-use crate::mir::intrinsics::eval::is_modelled;
 use crate::mir::intrinsics::kinds::{
-    AsciiCaseKind, AsciiKind, BitKind, BoolKind, ByteOrderKind, Intrinsic, LogKind, MinMaxKind,
-    Outcome, PartialCmpKind, RotateKind, ShiftKind, UnOp,
+    AsciiCaseKind, AsciiKind, BitKind, BoolKind, ByteOrderKind, Dir, LogKind, UnOp,
 };
 use crate::mir::intrinsics::overflow::min_value;
 use crate::smt;
 use crate::smt::{Pred, Var};
 
-/// `x.rotate_left(n)` / `x.rotate_right(n)` at width `w`.
+/// The amount of a rotation or a wrapping shift: `n` modulo the width.
 ///
-/// `n` is the amount as a term (a `u32` in the dump), read modulo `w` the way
-/// `core` does: a rotation by the full width is the identity, and a rotation by
-/// more than the width wraps. The amount is a symbolic barrel shift, so the two
-/// half-shifts are `shift_var` calls rather than a loop over `w` cases; the
-/// `and`/`or` combine them, and an amount of `0` leaves `x` unchanged.
-pub fn rotate(x: Var, n: Var, w: u8, kind: RotateKind) -> Var {
-    // `n` is a `u32` and `core` reduces it modulo `w`; `shift_var` saturates an
-    // out-of-range amount to the defined out-of-range value (zero, or the sign
-    // fill) rather than reducing it, so the *amount* is reduced here. A rotation
-    // by the full width is the identity, and one by `w + k` is a rotation by `k`,
-    // which is what a modulo does.
-    //
-    // `n % w` is the exact reduction, but `smt::urem` on a symbolic amount is a
-    // divider -- the expensive circuit the engine already declines past a budget.
-    // A modelled integer width is a power of two (`8/16/32/64`), so `n mod w` is
-    // exactly the low `log2(w)` bits of `n`, which is one `and` and no divider.
-    // That is the amount the two half-shifts use.
-    let bits = (w as u32).trailing_zeros();
-    let low_mask = if bits >= 32 { u32::MAX } else { (1u32 << bits) - 1 };
-    let low = smt::band(n, smt::word(low_mask as u64, smt::bits(n)));
-    match kind {
-        // `(x << n) | (x >> (w - n))`, with the right shift logical so the bits
-        // that wrap in are zeros, not the sign.
-        RotateKind::Left => {
-            let hi = smt::shift_var(smt::Shift::Left, x, low);
-            let lo = smt::shift_var(
-                smt::Shift::LogicalRight,
-                x,
-                smt::sub(smt::word(w as u64, smt::bits(n)), low),
-            );
-            smt::bor(hi, lo)
-        }
-        // The mirror image: `(x >> n) | (x << (w - n))`.
-        RotateKind::Right => {
-            let lo = smt::shift_var(smt::Shift::LogicalRight, x, low);
-            let hi = smt::shift_var(
-                smt::Shift::Left,
-                x,
-                smt::sub(smt::word(w as u64, smt::bits(n)), low),
-            );
-            smt::bor(lo, hi)
-        }
-    }
+/// Every width this is asked about is a power of two, so the remainder is the low bits,
+/// which is one `and` where a division would be a circuit.
+fn reduced(n: Var, w: u8) -> Var {
+    smt::band(n, smt::word(u64::from(w) - 1, smt::bits(n)))
 }
 
-/// `x.wrapping_shl(n)` / `x.wrapping_shr(n)` at width `w`.
+/// `x.rotate_left(n)` and `x.rotate_right(n)`.
 ///
-/// `core` reduces the amount modulo the width (`1u8.wrapping_shl(8)` is `1`), the
-/// same reduction a rotation does, so the amount is the low `log2(w)` bits -- one
-/// `and`, no divider. The shift itself is the engine's variable shift: `shl` is
-/// zeros in, and `shr` fills from the sign bit on a signed receiver (arithmetic)
-/// and with zeros on an unsigned one (logical). The reduced amount is always
-/// below the width, so the engine's saturation-at-the-width case is never reached
-/// -- the reduction is exactly what keeps the shift well-defined.
-pub fn wrapping_shift(x: Var, n: Var, w: u8, signed: bool, kind: ShiftKind) -> Var {
-    let bits = (w as u32).trailing_zeros();
-    let low_mask = if bits >= 32 { u32::MAX } else { (1u32 << bits) - 1 };
-    let low = smt::band(n, smt::word(low_mask as u64, smt::bits(n)));
-    match kind {
-        ShiftKind::Left => smt::shift_var(smt::Shift::Left, x, low),
-        ShiftKind::Right => {
-            let dir = if signed { smt::Shift::ArithmeticRight } else { smt::Shift::LogicalRight };
-            smt::shift_var(dir, x, low)
-        }
-    }
-}
-
-/// The value and panic condition of `Ord::clamp`: `x.clamp(lo, hi)`.
-///
-/// `core`'s body is one assert and the value: `assert!(lo <= hi)` (rustc's
-/// "min > max" panic), then `if x < lo { lo } else if x > hi { hi } else { x }`.
-/// The panic is therefore `lo > hi` and *only* that -- an `x` outside `[lo, hi]`
-/// is the whole point of a clamp, not an error. (The first version of this model
-/// treated an out-of-range `x` as a panic too, which made `clamp_builtin` in the
-/// probe corpus `FAILED`; the corpus is what caught it.)
-///
-/// When `lo > hi` the clamp expression is still well-defined (it returns `lo`),
-/// which is why the value needs no special case: a path where `lo > hi` is
-/// already reported as a panic by the caller, so the value it carries is never
-/// used on a live path.
-///
-/// The comparisons are the type's own, selected by `signed`, so a signed clamp
-/// reads `i8::MIN` as below `0` -- an unsigned reading would return the wrong
-/// operand for every negative pair, a wrong *value* rather than a weaker proof.
-///
-/// Returns `None` only for a width the engine cannot hold; the caller reports the
-/// path as unknown rather than guessing.
-pub fn clamp(x: Var, lo: Var, hi: Var, w: u8, signed: bool) -> Option<Outcome> {
-    if !is_modelled(Intrinsic::Clamp, w, signed) {
-        return None;
-    }
-    // `x > hi` is `hi < x`; there is no dedicated `ugt`, and writing the greater
-    // comparison as the reversed lesser one keeps the sign selection in one place.
-    let (below, above) = if signed {
-        (smt::slt(x, lo), smt::slt(hi, x))
-    } else {
-        (smt::ult(x, lo), smt::ult(hi, x))
+/// The bits that leave at one end come back at the other: `(x << n) | (x >> (w - n))`.
+/// At `n == 0` the second half shifts by the whole width, which the engine defines as
+/// zero, so `x` is unchanged.
+pub(super) fn rotate(x: Var, n: Var, w: u8, dir: Dir) -> Var {
+    let n = reduced(n, w);
+    let back = smt::sub(smt::word(u64::from(w), smt::bits(n)), n);
+    let (there, here) = match dir {
+        Dir::Left => (smt::Shift::Left, smt::Shift::LogicalRight),
+        Dir::Right => (smt::Shift::LogicalRight, smt::Shift::Left),
     };
-    // The one panic: `assert!(lo <= hi)`, written as its negation.
-    let too_high = if signed { smt::slt(hi, lo) } else { smt::ult(hi, lo) };
-    let value = smt::ite(below, lo, smt::ite(above, hi, x));
-    Some(Outcome::ValueOrPanic { value, fails: too_high })
+    smt::bor(smt::shift_var(there, x, n), smt::shift_var(here, x, back))
 }
 
-/// The smaller or larger of two operands, under the type's ordering.
-///
-/// Both results are one ite over the same operands; only the comparison differs,
-/// so the two cannot drift about which operand wins a tie (`min` returns the
-/// first on `<=`, `max` the first on `>=`, and both are the value either way).
-pub(super) fn min_max_result(kind: MinMaxKind, x: Var, y: Var, signed: bool) -> Var {
-    let take_x = match (kind, signed) {
-        (MinMaxKind::Min, true) => smt::sle(x, y),
-        (MinMaxKind::Min, false) => smt::ule(x, y),
-        (MinMaxKind::Max, true) => smt::sge(x, y),
-        (MinMaxKind::Max, false) => smt::ule(y, x),
+/// `x.wrapping_shl(n)` and `x.wrapping_shr(n)`: the amount is taken modulo the width.
+pub(super) fn wrapping_shift(x: Var, n: Var, w: u8, signed: bool, dir: Dir) -> Var {
+    let shift = match dir {
+        Dir::Left => smt::Shift::Left,
+        Dir::Right if signed => smt::Shift::ArithmeticRight,
+        Dir::Right => smt::Shift::LogicalRight,
     };
-    smt::ite(take_x, x, y)
+    smt::shift_var(shift, x, reduced(n, w))
+}
+
+/// `x.abs_diff(y)`: the larger less the smaller.
+///
+/// The true difference always fits the unsigned type of this width, so the subtraction
+/// is exact read that way even where it wraps read signed.
+pub(super) fn abs_diff(x: Var, y: Var, signed: bool) -> Var {
+    let less = if signed { smt::slt(x, y) } else { smt::ult(x, y) };
+    smt::ite(less, smt::sub(y, x), smt::sub(x, y))
+}
+
+/// `x.signum()`: `-1`, `0` or `1`.
+pub(super) fn signum(x: Var, w: u8) -> Var {
+    let nonzero = smt::ite(smt::negative(x), smt::all_ones(w), smt::word(1, w));
+    smt::ite(smt::eq_const(x, 0), x, nonzero)
 }
 
 /// `iN::div_euclid`: the quotient `q` with `a == q*b + r` and `0 <= r < |b|`.
@@ -392,22 +317,14 @@ pub(super) fn bit_reverse(x: Var) -> Var {
 
 /// `iN::swap_bytes`: the operand's bytes in reversed order.
 ///
-/// That is exactly a rotation by half the width in *bits* (`w/2 * 8`), because a
-/// rotation moves each byte to the position the byte-swap would. A `u8` (one
-/// byte) rotates by `4` bits, which is not the identity, so the rotation is only
-/// taken when there is more than one byte; a single-byte type is unchanged.
+/// Byte `k` from the bottom moves to byte `n - 1 - k`. This used to be a rotation by
+/// half the width, which is the same thing only for two bytes.
 pub(super) fn byte_swap(x: Var, w: u8) -> Var {
-    if w <= 8 {
-        return x;
-    }
-    // Swapping the bytes of a `w`-bit value is a bit rotation by `w/2` bits: the
-    // `w/8` bytes reverse, so each byte travels half the width. `rotate` takes the
-    // amount as a term, and the amount is a constant here, so it is a word at the
-    // operand's own width (a `u16` amount in an 8-bit field would be ill-formed).
-    let half = smt::word(u64::from(w) / 2, w);
-    // `rotate` reads the amount modulo the width; the amount is exact here, so
-    // the low-bit reduction is the identity.
-    rotate(x, half, w, RotateKind::Left)
+    let byte = smt::word(0xff, w);
+    (0..w / 8).fold(smt::word(0, w), |acc, k| {
+        let (from, to) = (u32::from(k) * 8, u32::from(w / 8 - 1 - k) * 8);
+        smt::bor(acc, smt::shl(smt::band(smt::lshr(x, from), byte), to))
+    })
 }
 
 /// `iN::to_be`/`to_le`/`to_ne`: a byte-order conversion.
@@ -565,48 +482,6 @@ fn not_bits(x: Var) -> Var {
     smt::bxor(x, smt::all_ones(w))
 }
 
-/// The comparison a `PartialEq`/`PartialOrd` method denotes.
-///
-/// `eq`/`ne` are `==`/`!=` and do not read the sign; `lt`/`le`/`gt`/`ge` are the
-/// orderings and pick the signed or unsigned comparison from the operand type, the
-/// same choice the operators make. So a method call and its operator spelling build
-/// one term and cannot disagree about a negative operand (`i8::MIN` is the largest
-/// unsigned byte).
-pub(super) fn cmp_pred(kind: PartialCmpKind, x: Var, y: Var, signed: bool) -> Pred {
-    match kind {
-        PartialCmpKind::Eq => smt::eq(x, y),
-        PartialCmpKind::Ne => smt::not(smt::eq(x, y)),
-        PartialCmpKind::Lt => {
-            if signed {
-                smt::slt(x, y)
-            } else {
-                smt::ult(x, y)
-            }
-        }
-        PartialCmpKind::Le => {
-            if signed {
-                smt::sle(x, y)
-            } else {
-                smt::ule(x, y)
-            }
-        }
-        PartialCmpKind::Gt => {
-            if signed {
-                smt::sgt(x, y)
-            } else {
-                smt::ult(y, x)
-            }
-        }
-        PartialCmpKind::Ge => {
-            if signed {
-                smt::sge(x, y)
-            } else {
-                smt::ule(y, x)
-            }
-        }
-    }
-}
-
 /// The truth value of a `bool`-valued predicate.
 ///
 /// `is_power_of_two` is `x != 0 && x & (x - 1) == 0`, which is the standard
@@ -689,6 +564,8 @@ fn ascii_pred(kind: AsciiKind, x: Var) -> Pred {
             in_range(b'!', b'/'),
             smt::or(in_range(b':', b'@'), smt::or(in_range(b'[', b'`'), in_range(b'{', b'~'))),
         ),
+        // Everything printable but the space.
+        AsciiKind::Graphic => in_range(b'!', b'~'),
         // The C0 controls and DEL: `0..=0x1f` or `0x7f`.
         AsciiKind::Control => smt::or(in_range(0, 0x1f), smt::eq_const(x, 0x7f)),
         AsciiKind::Ascii => {

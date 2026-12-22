@@ -12,9 +12,7 @@
 //!
 //! `PROBE_CFGS` mirrors the `--cfg`s the crate was compiled with, so the reader's
 //! `#[cfg]` answers are the compiler's. `PROBE_ONLY=<substr>` filters by function
-//! name, `PROBE_LIMIT` caps the count, and `PROBE_ENUMS=1` dumps each function's
-//! structs, arguments and seeded field paths -- the fastest way to see *why* a
-//! `length_of`/field read came back unknown.
+//! name and `PROBE_LIMIT` caps the count.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -41,27 +39,8 @@ fn main() {
         }
     }
     let specs = spec::extract_crate_with_cfgs(Path::new(&src), &text, &cfgs);
-    if std::env::var_os("PROBE_ENUMS").is_some() {
-        eprintln!("enums: {:?}", specs.enums.keys().collect::<Vec<_>>());
-        eprintln!("structs: {:?}", specs.structs.keys().collect::<Vec<_>>());
-        eprintln!("by_fn: {:?}", specs.by_fn.keys().take(5).collect::<Vec<_>>());
-        for (k, v) in &specs.enums {
-            eprintln!("enum {k}: {:?}", v.variants);
-        }
-    }
     let mir = std::fs::read_to_string(&mir_path).unwrap();
     let names = verify::function_names(&mir);
-    if std::env::var_os("PROBE_ENUMS").is_some() {
-        for (k, v) in &specs.structs {
-            eprintln!("struct {k}: {:?}", v.fields);
-        }
-        let fns = verify::functions(&mir);
-        for (name, f) in fns.iter() {
-            let tys: Vec<_> = f.arg_locals.iter().map(|l| f.ty_of(*l).cloned()).collect();
-            let fe = spec::field_env_named(f, None, &specs.structs, &specs.enums);
-            eprintln!("fn {name}: args={tys:?} fields={:?} lens={:?}", fe.seeds, fe.path_len_seeds);
-        }
-    }
     eprintln!("parsed {} functions", names.len());
     let mut tally: BTreeMap<String, usize> = BTreeMap::new();
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();

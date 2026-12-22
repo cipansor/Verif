@@ -1,12 +1,8 @@
 //! One test per printed shape: assertions, tuples, switches, calls, drops, downcasts.
 
-use crate::mir::parse::ir::{
-    BinOp, Callee, Const, EnumLayout, Operand, Place, Proj, Rvalue, Stmt, Term, Ty,
-};
-use crate::mir::parse::place::variant_index;
+use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Proj, Rvalue, Stmt, Term, Ty};
 use crate::mir::parse::program::parse_program;
 use crate::mir::parse::statement::parse_rvalue;
-use std::collections::BTreeMap;
 
 pub(crate) const DUMP: &str = r#"
 fn add(_1: u32, _2: u32) -> u32 {
@@ -247,7 +243,7 @@ fn an_unrecognized_line_becomes_unknown_not_a_guess() {
     // The parser must fail closed. A line it does not understand is
     // `Unknown`, which the executor turns into "path not modelled", never
     // into a proof.
-    let dump = "fn f(_1: u32) -> u32 {\n    debug a => _1;\n    let mut _0: u32;\n\n    bb0: {\n        _0 = SomeFutureRvalue(copy _1);\n        return;\n    }\n}\n";
+    let dump = "fn f(_1: u32) -> u32 {\n    debug a => _1;\n    let mut _0: u32;\n\n    bb0: {\n        _0 = SomeFutureRvalue of copy _1;\n        return;\n    }\n}\n";
     let prog = parse_program(dump);
     match &prog.fns[0].blocks[0].stmts.first() {
         Some(Stmt::Assign(_, Rvalue::Unknown(_))) => {}
@@ -310,45 +306,6 @@ fn an_alias_of_a_written_argument_is_withheld_even_when_it_names_the_argument() 
     );
 }
 
-fn layout(variants: &[(&str, u64)]) -> BTreeMap<String, EnumLayout> {
-    let mut m = BTreeMap::new();
-    m.insert(
-        "E".to_string(),
-        EnumLayout { variants: variants.iter().map(|(n, d)| (n.to_string(), *d)).collect() },
-    );
-    m
-}
-
-/// An explicit discriminant is the variant's tag, not its position.
-#[test]
-fn a_variant_after_an_explicit_discriminant_keeps_its_value() {
-    let enums = layout(&[("A", 0), ("B", 3), ("C", 4)]);
-    assert_eq!(variant_index("E::C", &enums), Some(4));
-    assert_eq!(variant_index("E::B", &enums), Some(3));
-    assert_eq!(variant_index("E::A", &enums), Some(0));
-}
-
-/// A declared layout wins over the built-in `Option`/`Result` numbering.
-///
-/// A user enum with a variant named `None` or `Some` is not `Option`; taking
-/// the built-in tag for a qualified name would select the wrong arm.
-#[test]
-fn a_declared_variant_shadows_the_option_default() {
-    let enums = layout(&[("None", 0), ("Some", 5)]);
-    assert_eq!(variant_index("E::Some", &enums), Some(5));
-    // An *unqualified* `Some` still resolves to the built-in numbering, since
-    // it names no enum.
-    assert_eq!(variant_index("Some", &enums), Some(1));
-}
-
-/// A qualified name whose enum is unknown is refused, not answered by another
-/// layout that happens to share the variant name.
-#[test]
-fn an_unknown_qualifier_is_refused() {
-    let enums = layout(&[("A", 0), ("B", 3), ("C", 4)]);
-    assert_eq!(variant_index("Other::C", &enums), None);
-}
-
 /// The `&raw const (fake) (*_1)` reborrow a `&mut [T]` bounds check lowers to
 /// is a `Ref` on the place it names, not an unknown.
 ///
@@ -360,12 +317,11 @@ fn an_unknown_qualifier_is_refused() {
 /// left the bounds check unmodelled.
 #[test]
 fn a_raw_fake_reborrow_parses_as_a_reference() {
-    let enums = BTreeMap::new();
-    let rv = parse_rvalue("&raw const (fake) (*_1)", &enums);
+    let rv = parse_rvalue("&raw const (fake) (*_1)");
     let Rvalue::Ref(place) = rv else { panic!("expected a Ref, got {rv:?}") };
     assert_eq!(place, Place { local: 1, proj: vec![Proj::Deref] });
     // The `&raw mut` spelling is the same shape.
-    let rv = parse_rvalue("&raw mut (fake) (*_2)", &enums);
+    let rv = parse_rvalue("&raw mut (fake) (*_2)");
     let Rvalue::Ref(place) = rv else { panic!("expected a Ref, got {rv:?}") };
     assert_eq!(place, Place { local: 2, proj: vec![Proj::Deref] });
 }
@@ -382,23 +338,28 @@ fn a_raw_fake_reborrow_parses_as_a_reference() {
 /// so the recursion reaches the real downcast.
 #[test]
 fn a_nested_downcast_with_a_tail_parses_whole() {
-    let enums = BTreeMap::new();
-    let rv = parse_rvalue("copy (((_2 as Some).0: (usize, &u8)).0: usize)", &enums);
+    let rv = parse_rvalue("copy (((_2 as Some).0: (usize, &u8)).0: usize)");
     let Rvalue::Use(Operand::Copy(place) | Operand::Move(place)) = rv else {
         panic!("expected a Use of a place, got {rv:?}")
     };
     assert_eq!(
         place,
-        Place { local: 2, proj: vec![Proj::Downcast(1), Proj::Field(0), Proj::Field(0)] }
+        Place {
+            local: 2,
+            proj: vec![Proj::Downcast("Some".into()), Proj::Field(0), Proj::Field(0)]
+        }
     );
     // The sibling component (`.1`) parses to the same downcast, field 1.
-    let rv = parse_rvalue("copy (((_2 as Some).0: (usize, &u8)).1: &u8)", &enums);
+    let rv = parse_rvalue("copy (((_2 as Some).0: (usize, &u8)).1: &u8)");
     let Rvalue::Use(Operand::Copy(place) | Operand::Move(place)) = rv else {
         panic!("expected a Use of a place, got {rv:?}")
     };
     assert_eq!(
         place,
-        Place { local: 2, proj: vec![Proj::Downcast(1), Proj::Field(0), Proj::Field(1)] }
+        Place {
+            local: 2,
+            proj: vec![Proj::Downcast("Some".into()), Proj::Field(0), Proj::Field(1)]
+        }
     );
 }
 
@@ -413,64 +374,25 @@ fn a_nested_downcast_with_a_tail_parses_whole() {
 /// parses whole and the `Ref` is produced.
 #[test]
 fn a_borrow_of_an_enum_payload_is_a_ref_not_a_cast() {
-    let mut enums = BTreeMap::new();
-    enums.insert(
-        "Msg".to_string(),
-        EnumLayout {
-            variants: vec![
-                ("Ping".to_string(), 0),
-                ("Data".to_string(), 1),
-                ("Stop".to_string(), 2),
-            ],
-        },
-    );
-    let rv = parse_rvalue("&((_1 as Data).0: u8)", &enums);
+    let rv = parse_rvalue("&((_1 as Data).0: u8)");
     let Rvalue::Ref(place) = rv else { panic!("expected a Ref, got {rv:?}") };
-    assert_eq!(place, Place { local: 1, proj: vec![Proj::Downcast(1), Proj::Field(0)] });
+    assert_eq!(
+        place,
+        Place { local: 1, proj: vec![Proj::Downcast("Data".into()), Proj::Field(0)] }
+    );
     // A real cast still parses as a cast: `_1 as u32` is not a place.
-    let rv = parse_rvalue("move _1 as u32 (IntToInt)", &enums);
+    let rv = parse_rvalue("move _1 as u32 (IntToInt)");
     assert!(matches!(rv, Rvalue::Cast(..)), "a cast must stay a cast, got {rv:?}");
     // A promoted constant's use-site spelling carries an ` as ` of its own,
     // inside the `<T as Trait>` projection. It must stay a `Use` of the
     // constant, not become a cast of the string `const <Self` -- the MSRV
     // prints a trait default body's `panic!` this way, and misreading it made
     // the `Arguments::new_const` call unmodelled.
-    let rv = parse_rvalue("const <Self as range_shim::a::Custom>::into_iter::promoted[0]", &enums);
+    let rv = parse_rvalue("const <Self as range_shim::a::Custom>::into_iter::promoted[0]");
     let Rvalue::Use(Operand::Const(Const::Other(n))) = rv else {
         panic!("a promoted constant must stay a Use, got {rv:?}")
     };
     assert_eq!(n, "<Self as range_shim::a::Custom>::into_iter::promoted[0]");
-}
-
-/// A *qualified* spelling of `Option`/`Result` resolves to the same numbering
-/// as the unqualified one.
-///
-/// rustc prints a standard construction with its generic arguments:
-/// `Option::<u8>::Some(9)` is `_1 = Option::<u8>::Some(const 9_u8)`, and the
-/// match's `switchInt` compares the tag against `Option`'s numbering. No
-/// source file declares a layout for `Option`, so before this the qualifier
-/// branch found no layout and refused the construction -- losing the tag and
-/// the payload of a shape the unqualified form handles. The `::<u8>` is part
-/// of the spelling, not the variant, so it is dropped before splitting.
-#[test]
-fn a_qualified_standard_variant_resolves() {
-    let enums = layout(&[("A", 0), ("B", 3), ("C", 4)]);
-    assert_eq!(variant_index("Option::<u8>::Some", &enums), Some(1));
-    assert_eq!(variant_index("Option::<u8>::None", &enums), Some(0));
-    assert_eq!(variant_index("Result::<u8, u8>::Ok", &enums), Some(0));
-    assert_eq!(variant_index("Result::<u8, u8>::Err", &enums), Some(1));
-    // The unqualified spellings still resolve to the same values.
-    assert_eq!(variant_index("Some", &enums), Some(1));
-    assert_eq!(variant_index("Ok", &enums), Some(0));
-}
-
-/// A *declared* enum still wins over the standard numbering when the spelling
-/// carries generics, so the qualifier branch cannot mistake a user enum for
-/// `Option`.
-#[test]
-fn a_declared_enum_still_wins_over_the_standard_numbering() {
-    let enums = layout(&[("Some", 0), ("None", 5)]);
-    assert_eq!(variant_index("E::Some", &enums), Some(0));
 }
 
 /// A 128-bit type is, or contains, one the engine cannot model, and the guard
@@ -483,7 +405,7 @@ fn an_unrepresentable_leaf_is_seen_through_an_aggregate() {
     assert!(wide(&Ty::I128));
     assert!(wide(&Ty::Array(Box::new(Ty::U128), 4)));
     assert!(wide(&Ty::Tuple(vec![Ty::U8, Ty::I128])));
-    assert!(wide(&Ty::Ref(Box::new(Ty::U128))));
+    assert!(wide(&Ty::Ref { to: Box::new(Ty::U128), mutable: false }));
     assert!(wide(&Ty::Slice(Box::new(Ty::U128))));
     // The ordinary widths are modelled and must *not* trip the guard, or
     // every function would be refused.
@@ -493,4 +415,45 @@ fn an_unrepresentable_leaf_is_seen_through_an_aggregate() {
     assert!(!wide(&Ty::Array(Box::new(Ty::U64), 8)));
     assert!(!wide(&Ty::Tuple(vec![Ty::U8, Ty::I32])));
     assert!(!wide(&Ty::Other("MyStruct".into())));
+}
+
+/// The shapes of an aggregate, each under its own variant.
+///
+/// They write different things: an array's elements, a tuple's components, a struct's
+/// fields in declaration order, and a variant's payload.
+#[test]
+fn every_aggregate_spelling_is_told_apart() {
+    let copy = |l| Operand::Copy(Place::new(l));
+    assert_eq!(parse_rvalue("[copy _1, copy _2]"), Rvalue::Array(vec![copy(1), copy(2)]));
+    assert_eq!(parse_rvalue("[copy _1; 4]"), Rvalue::Repeat(copy(1), 4));
+    assert_eq!(parse_rvalue("(copy _1, copy _2)"), Rvalue::Tuple(vec![copy(1), copy(2)]));
+    for (text, name) in [
+        ("Config { lo: copy _1, hi: copy _2 }", "Config"),
+        ("Pair(copy _1, copy _2)", "Pair"),
+        ("Msg::Move { x: copy _1, y: copy _2 }", "Msg::Move"),
+    ] {
+        match parse_rvalue(text) {
+            Rvalue::Adt(n, args) => assert_eq!((n.as_str(), args.len()), (name, 2), "{text}"),
+            other => panic!("`{text}` parsed as {other:?}"),
+        }
+    }
+}
+
+/// The projections only a pattern prints: an element counted from either end, and the
+/// rest of a slice.
+#[test]
+fn slice_patterns_have_projections_of_their_own() {
+    let place = |s: &str| match parse_rvalue(s) {
+        Rvalue::Use(Operand::Copy(p)) | Rvalue::Ref(p) => p.proj,
+        other => panic!("`{s}` parsed as {other:?}"),
+    };
+    let first = place("copy (*_5)[0 of 3]");
+    assert!(matches!(first[..], [Proj::Deref, Proj::ConstIndex { .. }]), "{first:?}");
+    let last = place("copy (*_5)[-1 of 2]");
+    assert!(matches!(last[..], [Proj::Deref, Proj::ConstIndex { .. }]), "{last:?}");
+    assert_ne!(first, last);
+    for rest in ["&(*_1)[1:]", "&(*_1)[1:-1]", "&(*_1)[1..3]"] {
+        let p = place(rest);
+        assert!(matches!(p[..], [Proj::Deref, Proj::Subslice { .. }]), "`{rest}` is {p:?}");
+    }
 }

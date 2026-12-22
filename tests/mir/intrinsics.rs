@@ -841,14 +841,13 @@ fn the_unary_neg_and_abs_families_disagree_at_min() {
         };
         assert_eq!(kind, "postcondition", "`{name}` got: {o}");
     }
-    // The `abs`-at-`MIN` tripwire must name `x == 128`, which is `i8::MIN` read
-    // unsigned -- the one input where the magnitude is unrepresentable. Naming
-    // any other witness would mean the model disagrees with `core` elsewhere.
+    // `i8::MIN` is the one input whose magnitude does not fit. Naming any other
+    // would mean the model disagrees with `core` elsewhere.
     let o = outcome(&report, "wrapping_abs_is_never_negative_tripwire");
     let FnOutcome::Failed { detail, .. } = o else { panic!("got: {o}") };
     assert!(
-        detail.contains("= 128"),
-        "the `wrapping_abs` witness should be x == i8::MIN (bits 128), got: {detail}"
+        detail.contains("x = -128"),
+        "the `wrapping_abs` witness should be x == i8::MIN, got: {detail}"
     );
 }
 

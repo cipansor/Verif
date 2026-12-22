@@ -1,504 +1,425 @@
-//! Evaluating operands and right-hand sides.
+//! Places, operands and the right-hand sides of assignments.
 
-use crate::mir::exec::arith::{eval_binary, overflow_pred};
-use crate::mir::exec::env::Env;
-use crate::mir::exec::models::intrinsic::operand_width;
-use crate::mir::exec::types::{
-    align_of_type_name, enum_tag_width, length_of, size_of_type_name, type_of_place, width_of,
-};
-use crate::mir::exec::value::{Sign, Val};
-use crate::mir::parse::{Const, MirFn, Operand, Place, Proj, Rvalue, Ty, UnOp};
-use crate::smt;
+use crate::mir::exec::arith::{binary, overflow_pred};
+use crate::mir::exec::layout::{RecordDef, Shape, type_head};
+use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::state::{Frame, State};
+use crate::mir::exec::value::{Contents, EnumValue, Index, Loc, Rest, Seq, Step, Target, Value};
+use crate::mir::parse::{Const, Int, Operand, Place, Proj, Rvalue, Ty, USIZE_WIDTH, UnOp};
+use crate::smt::{self, Var};
+use std::rc::Rc;
 
-/// Resolve an operand to a symbolic value.
-pub(super) fn operand(env: &mut Env, o: &Operand) -> Val {
-    match o {
-        Operand::Copy(p) | Operand::Move(p) => {
-            // A dereference of an addressed local names the place it addresses,
-            // so `_2 = &_1; *_2` reads `_1` -- including through a subscript,
-            // which is why the rewrite comes before `read_indexed`.
-            let p = &env.resolve(p);
-            // A slice element is created on first read, so it goes through the
-            // mutable path before the ordinary one.
-            if let Some(v) = env.read_indexed(p) {
-                return v;
-            }
-            env.get(p)
+/// The longest `[value; n]` or byte literal kept element by element.
+const MAX_LITERAL: u64 = 4096;
+
+impl<'a> Machine<'a> {
+    /// The type of a place, or `None` when a step goes into a type whose parts the
+    /// source reader could not read.
+    pub(crate) fn place_ty(&self, frame: &Frame<'a>, p: &Place) -> Option<Ty> {
+        let mut ty = frame.f.ty_of(p.local)?.clone();
+        let mut variant = None;
+        for step in &p.proj {
+            let shape = self.cx.layouts.shape(&ty);
+            ty = match (step, shape) {
+                (Proj::Downcast(name), Shape::Enum(def)) => {
+                    variant = Some(def.variants.get(def.position(name)? as usize)?.payload.clone());
+                    continue;
+                }
+                (Proj::Field(i), shape) => {
+                    let fields: Rc<RecordDef> = match (variant.take(), shape) {
+                        (Some(payload), _) => payload,
+                        (None, Shape::Record(def)) => def,
+                        _ => return None,
+                    };
+                    fields.fields.get(*i as usize)?.ty.clone()
+                }
+                (Proj::Deref, Shape::Pointer { to, .. } | Shape::Box(to)) => to,
+                (
+                    Proj::Index(_) | Proj::ConstIndex { .. },
+                    Shape::Array(elem, _) | Shape::Slice(elem),
+                ) => elem,
+                (Proj::Subslice { .. }, Shape::Array(elem, _) | Shape::Slice(elem)) => {
+                    Ty::Slice(Box::new(elem))
+                }
+                _ => return None,
+            };
         }
-        Operand::Const(c) => match c {
-            Const::UInt(v, ty) => match ty.as_ref().and_then(|t| t.width()) {
-                Some(1) => Val::Bool(smt::truth(*v == 1)),
-                // A constant's type suffix is the only place its signedness
-                // appears -- `const 0_i8` versus `const 0_u8` -- so the sign is
-                // read here, once, and travels with the value.
-                Some(w) => {
-                    // No suffix means the dump printed no type, so there is no
-                    // sign to read. It is `Unknown`, not `Unsigned`: defaulting to
-                    // unsigned here is exactly the false proof this type exists to
-                    // prevent, and the callers refuse an `Unknown` sign.
-                    let sign = ty.as_ref().map(Sign::of).unwrap_or(Sign::Unknown);
-                    Val::Sym(smt::word(*v as u64, w), sign)
+        Some(ty)
+    }
+
+    /// Where a place is, or `None` when it goes through a pointer nothing is known
+    /// about, or into the raw parts of a `Box`.
+    pub(crate) fn locate(&self, frame: &Frame<'a>, st: &State, p: &Place) -> Option<Target> {
+        let mut at = Target::At(frame.local(p.local));
+        let mut ty = frame.f.ty_of(p.local).cloned();
+        for (n, step) in p.proj.iter().enumerate() {
+            let boxed =
+                ty.as_ref().is_some_and(|t| matches!(self.cx.layouts.shape(t), Shape::Box(_)));
+            at = match step {
+                Proj::Field(_) if boxed => return None,
+                Proj::Field(i) => at.step(Step::Field(*i)),
+                Proj::Downcast(name) => {
+                    let Value::Enum(e) = st.mem.read_target(&self.cx, &at) else { return None };
+                    at.step(Step::Payload(e.def.position(name)?))
                 }
-                None => Val::Unknown,
-            },
-            Const::Bool(b) => Val::Bool(smt::truth(*b)),
-            // A string or byte-string literal has no bit-vector, so it is not a
-            // `Val`; the `core::fmt` model reads it through the env's string store
-            // instead.
-            Const::Str(_) | Const::Bytes(_) => Val::Unknown,
-            // An enum variant *construction*: `Mode::Idle`. The dump prints it as
-            // a path constant, and it is the one place a tag is a *known* value
-            // rather than an input -- a locally built enum then has a constant
-            // discriminant, which is what lets `let m = Mode::Idle; match m`
-            // decide instead of leaving the switch unmodelled. The variant's index
-            // is read from the program's enum layouts, the same table a downcast
-            // resolves against, so the construction and the match agree by
-            // construction.
-            // A variant construction whose destination `eval_rvalue` could not
-            // resolve (it has no enum layout) stays unknown; the well-typed path
-            // is in `eval_rvalue::Use`, where the destination's width is known.
-            // A named `const` item: `_0 = const K`, where the item's own body is
-            // printed separately as `const K: u8 = const 5_u8;`. The value is
-            // inlined from the table rather than left unknown, so the use site
-            // folds. rustc const-evaluates the item, so its body is already a
-            // literal with a type suffix -- which is where the width and sign
-            // come from, exactly as for an inline literal.
-            //
-            // A path constant that is *not* a known `const` -- an enum variant
-            // construction (`Mode::Idle`), or a constant whose body is an
-            // expression rather than a literal -- stays unknown; the enum case is
-            // resolved by the caller in `eval_rvalue`, which knows the
-            // destination's width.
-            Const::Other(name) => {
-                // `<T as std::mem::SizedTypeProperties>::SIZE` is the compiler's
-                // `size_of` in the null check before a `Box` deref. Only `!= 0` is
-                // used, so the primitive sizes are exact and anything else is a
-                // nonzero placeholder.
-                if name.contains("SizedTypeProperties>::SIZE") {
-                    return Val::Sym(smt::word(size_of_type_name(name), 64), Sign::Unsigned);
+                Proj::Index(l) => {
+                    let i = st.mem.read(&self.cx, &frame.local(*l)).word()?;
+                    at.step(Step::Elem(Index::of(i)))
                 }
-                // The alignment the deref's mask is built from (`ALIGN - 1`).
-                if name.contains("SizedTypeProperties>::ALIGN") {
-                    return Val::Sym(smt::word(align_of_type_name(name), 64), Sign::Unsigned);
+                Proj::ConstIndex { offset, from_end: false } => {
+                    at.step(Step::Elem(Index::At(*offset)))
                 }
-                match env.consts.get(name) {
-                    Some(Const::UInt(v, ty)) => match ty.as_ref().and_then(|t| t.width()) {
-                        Some(1) => Val::Bool(smt::truth(*v == 1)),
-                        Some(w) => {
-                            let sign = ty.as_ref().map(Sign::of).unwrap_or(Sign::Unknown);
-                            Val::Sym(smt::word(*v as u64, w), sign)
-                        }
-                        None => Val::Unknown,
-                    },
-                    Some(Const::Bool(b)) => Val::Bool(smt::truth(*b)),
-                    _ => Val::Unknown,
+                Proj::ConstIndex { offset, from_end: true } => {
+                    let len = self.length(st, &at)?;
+                    at.step(Step::Elem(Index::of(smt::sub(len, usize_word(*offset)))))
+                }
+                Proj::Subslice { from, to, from_end } => {
+                    let len = match from_end {
+                        true => smt::sub(self.length(st, &at)?, usize_word(from + to)),
+                        false => usize_word(to.checked_sub(*from)?),
+                    };
+                    at.step(Step::Window(usize_word(*from), len))
+                }
+                Proj::Deref => match st.mem.read_target(&self.cx, &at) {
+                    Value::Ref(to) => to,
+                    Value::Boxed(_) => at.step(Step::Unbox),
+                    _ => return None,
+                },
+            };
+            ty = self.place_ty(frame, &Place { local: p.local, proj: p.proj[..=n].to_vec() });
+        }
+        Some(at)
+    }
+
+    /// The length of the sequence at a place.
+    pub(crate) fn length(&self, st: &State, at: &Target) -> Option<Var> {
+        match at {
+            Target::At(loc) => {
+                if let Some(Step::Window(_, len)) = loc.path.last() {
+                    return Some(*len);
+                }
+                match st.mem.read(&self.cx, loc) {
+                    Value::Seq(s) => Some(s.len),
+                    _ => None,
                 }
             }
-            Const::Unit => Val::Unknown,
-        },
+            Target::Either(c, a, b) => Some(smt::ite(*c, self.length(st, a)?, self.length(st, b)?)),
+        }
+    }
+
+    pub(crate) fn read_place(&self, frame: &Frame<'a>, st: &State, p: &Place) -> Value {
+        if let Some(at) = self.locate(frame, st, p) {
+            return st.mem.read_target(&self.cx, &at);
+        }
+        self.box_pointer(frame, st, p).map_or(Value::Unknown, Value::Ref)
+    }
+
+    /// The pointer inside a `Box`.
+    ///
+    /// rustc takes a box apart to reach what it owns: `((_2.0: Unique<u8>).0:
+    /// NonNull<u8>)` names its raw pointer, through as many private wrappers as the
+    /// release has. Whatever their number, a run of fields into a box is the address
+    /// of the value it owns.
+    fn box_pointer(&self, frame: &Frame<'a>, st: &State, p: &Place) -> Option<Target> {
+        let fields = p.proj.iter().rev().take_while(|s| matches!(s, Proj::Field(_))).count();
+        for n in p.proj.len() - fields..p.proj.len() {
+            let head = Place { local: p.local, proj: p.proj[..n].to_vec() };
+            let ty = self.place_ty(frame, &head);
+            if ty.is_some_and(|t| matches!(self.cx.layouts.shape(&t), Shape::Box(_))) {
+                let at = self.locate(frame, st, &head)?;
+                return Some(match st.mem.read_target(&self.cx, &at) {
+                    Value::Ref(owned) => owned,
+                    _ => at.step(Step::Unbox),
+                });
+            }
+        }
+        None
+    }
+
+    /// Write a value to the place an assignment or a call names.
+    pub(crate) fn store(
+        &mut self,
+        frame: &Frame<'a>,
+        st: &mut State,
+        dest: &Place,
+        value: Value,
+    ) -> Result<(), Stuck> {
+        let lost = || format!("a write to `{}` could not be followed", frame.f.name_of(dest.local));
+        let at = self.locate(frame, st, dest).ok_or_else(lost)?;
+        let ty = frame.f.ty_of(dest.local);
+        let written = match &at {
+            Target::At(loc) => st.mem.write(&self.cx, loc, value, || {
+                ty.map_or(Value::Unknown, |t| self.cx.unwritten(t))
+            }),
+            _ => st.mem.write_target(&self.cx, &at, value),
+        };
+        written.map_err(|_| lost())
+    }
+
+    pub(crate) fn operand(&mut self, frame: &Frame<'a>, st: &State, o: &Operand) -> Value {
+        match o {
+            Operand::Copy(p) if self.is_box(frame, p) => {
+                // A `Box` is not `Copy`. Copying one is how rustc gets at the address
+                // inside it, so the copy owns nothing and points at the same value.
+                let at = self.locate(frame, st, p).map(|at| at.step(Step::Unbox));
+                at.map_or(Value::Unknown, Value::Ref)
+            }
+            Operand::Copy(p) | Operand::Move(p) => self.read_place(frame, st, p),
+            Operand::Const(c) => self.constant(c),
+        }
+    }
+
+    fn is_box(&self, frame: &Frame<'a>, p: &Place) -> bool {
+        let ty = self.place_ty(frame, p);
+        ty.is_some_and(|t| matches!(self.cx.layouts.shape(&t), Shape::Box(_)))
+    }
+
+    pub(crate) fn constant(&mut self, c: &Const) -> Value {
+        match c {
+            Const::UInt(v, Some(ty)) => match Int::of(ty) {
+                Some(int) => {
+                    let mask = if int.width() == 64 { u64::MAX } else { (1 << int.width()) - 1 };
+                    Value::int(*v as u64 & mask, int)
+                }
+                None => Value::Unknown,
+            },
+            // rustc prints a type on every integer it emits.
+            Const::UInt(_, None) => Value::Unknown,
+            Const::Bool(b) => Value::Bool(smt::truth(*b)),
+            Const::Unit => Value::unit(),
+            Const::Str(s) => self.literal(Value::bytes(s.as_bytes(), Some(s))),
+            Const::Bytes(b) if b.len() as u64 <= MAX_LITERAL => self.literal(Value::bytes(b, None)),
+            Const::Bytes(_) => Value::Unknown,
+            Const::Other(name) => self.named_constant(name),
+        }
+    }
+
+    /// A reference to a value that outlives every call.
+    pub(crate) fn literal(&self, value: Value) -> Value {
+        let slot = self.cx.outside(value);
+        Value::Ref(Target::At(Loc::slot(slot)))
+    }
+
+    /// The operands of an aggregate, each read before any part of it is written.
+    fn operands(&mut self, frame: &Frame<'a>, st: &State, ops: &[Operand]) -> Vec<Value> {
+        ops.iter().map(|o| self.operand(frame, st, o)).collect()
+    }
+
+    pub(crate) fn rvalue(
+        &mut self,
+        frame: &Frame<'a>,
+        st: &mut State,
+        dest: &Place,
+        rv: &Rvalue,
+    ) -> Result<Value, Stuck> {
+        Ok(match rv {
+            Rvalue::Use(o) => self.operand(frame, st, o),
+            Rvalue::Binary(op, a, b) => {
+                let (a, b) = (self.operand(frame, st, a), self.operand(frame, st, b));
+                binary(*op, &self.untagged(a, None), &self.untagged(b, None))
+            }
+            Rvalue::CheckedBinary(op, a, b) => {
+                let (a, b) = (self.operand(frame, st, a), self.operand(frame, st, b));
+                let overflow = match (&a, &b) {
+                    (Value::Word(x, t), Value::Word(y, u)) if t == u => {
+                        overflow_pred(*op, *x, *y, *t).map_or(Value::Unknown, Value::Bool)
+                    }
+                    _ => Value::Unknown,
+                };
+                Value::tuple(vec![binary(*op, &a, &b), overflow])
+            }
+            Rvalue::Unary(op, a) => match (op, self.operand(frame, st, a)) {
+                (UnOp::Not, Value::Bool(p)) => Value::Bool(smt::not(p)),
+                (UnOp::Not, Value::Word(v, int)) => {
+                    Value::Word(smt::bxor(v, smt::all_ones(int.width())), int)
+                }
+                (UnOp::Neg, Value::Word(v, int)) => {
+                    Value::Word(smt::sub(smt::word(0, int.width()), v), int)
+                }
+                _ => Value::Unknown,
+            },
+            Rvalue::Cast(o, ty, kind) => {
+                let through_box = match o {
+                    Operand::Copy(p) | Operand::Move(p) => self.box_pointer(frame, st, p).is_some(),
+                    Operand::Const(_) => false,
+                };
+                let v = self.operand(frame, st, o);
+                self.cast(st, v, ty, kind, through_box)
+            }
+            Rvalue::Array(ops) => {
+                let elem = match self.place_ty(frame, dest).map(|t| self.cx.layouts.shape(&t)) {
+                    Some(Shape::Array(elem, _)) => elem,
+                    _ => Ty::Other("_".into()),
+                };
+                Value::array(elem, self.operands(frame, st, ops))
+            }
+            Rvalue::Repeat(o, n) => {
+                let elem = match self.place_ty(frame, dest).map(|t| self.cx.layouts.shape(&t)) {
+                    Some(Shape::Array(elem, _)) => elem,
+                    _ => Ty::Other("_".into()),
+                };
+                let rest = Rest::Fill(Box::new(self.operand(frame, st, o)));
+                Value::Seq(Seq {
+                    elem,
+                    len: usize_word(*n),
+                    growable: false,
+                    text: None,
+                    contents: Rc::new(Contents::Base { rest, writes: Vec::new() }),
+                })
+            }
+            Rvalue::Tuple(ops) => Value::tuple(self.operands(frame, st, ops)),
+            Rvalue::Adt(name, ops) => {
+                let parts = self.operands(frame, st, ops);
+                let ty = self.place_ty(frame, dest);
+                self.construct(name, parts, ty.as_ref())
+                    .ok_or_else(|| format!("unmodelled operation `{name}`"))?
+            }
+            Rvalue::Ref(p) => self.locate(frame, st, p).map_or(Value::Unknown, Value::Ref),
+            Rvalue::Len(p) => match self.locate(frame, st, p).and_then(|at| self.length(st, &at)) {
+                Some(len) => Value::usize(len),
+                None => Value::Unknown,
+            },
+            Rvalue::Discriminant(p) => match self.read_place(frame, st, p) {
+                Value::Enum(EnumValue { def, tag: Some(tag), .. }) => Value::Tag(def, tag),
+                _ => Value::Unknown,
+            },
+            Rvalue::Unknown(text) => return Err(format!("unmodelled operation: {text}")),
+        })
+    }
+
+    /// Build a struct, a variant or a closure from its printed path and its fields.
+    ///
+    /// `ty` is the type of the place it is assigned to. A path nothing declares is
+    /// accepted only when it is that type's own name; anything else may be an
+    /// operation a newer compiler prints, whose result is not its operands.
+    pub(crate) fn construct(
+        &self,
+        name: &str,
+        parts: Vec<Value>,
+        ty: Option<&Ty>,
+    ) -> Option<Value> {
+        if name.starts_with("{closure@") {
+            return Some(Value::Closure(name.into(), parts));
+        }
+        // Where the place it goes to says which enum it is, an older rustc prints a variant
+        // by its name alone.
+        if let (false, Some(Shape::Enum(def))) =
+            (name.contains("::"), ty.map(|t| self.cx.layouts.shape(t)))
+        {
+            if let Some(k) = def.position(name) {
+                let fits = def.variants[k as usize].payload.fields.len() == parts.len();
+                return fits.then(|| Value::Enum(EnumValue::new(def, k, parts)));
+            }
+        }
+        if let Shape::Record(def) = self.cx.layouts.shape(&Ty::Other(name.replace("::<", "<"))) {
+            return (def.fields.len() == parts.len()).then_some(Value::Record(def, parts));
+        }
+        if let Some((owner, variant)) = name.rsplit_once("::") {
+            // The value's own type knows its arguments; the path may leave them out.
+            let owner = owner.replace("::<", "<");
+            let shape = match ty.map(|t| (t, self.cx.layouts.shape(t))) {
+                Some((Ty::Other(n), Shape::Enum(def)))
+                    if self.cx.layouts.same_head(type_head(n), type_head(&owner)) =>
+                {
+                    Shape::Enum(def)
+                }
+                _ => self.cx.layouts.shape(&Ty::Other(owner)),
+            };
+            if let Shape::Enum(def) = shape {
+                let k = def.position(variant)?;
+                let fits = def.variants[k as usize].payload.fields.len() == parts.len();
+                return fits.then(|| Value::Enum(EnumValue::new(def, k, parts)));
+            }
+        }
+        let named_so = |t: &Ty| matches!(t, Ty::Other(n) if type_head(n) == type_head(name));
+        ty.is_some_and(named_so).then(|| {
+            let def = RecordDef::tuple(vec![Ty::Other("_".into()); parts.len()]);
+            Value::Record(Rc::new(RecordDef { name: name.to_string(), ..def }), parts)
+        })
+    }
+
+    /// An enum's tag as the integer it is read as, for an operation that takes one.
+    pub(crate) fn untagged(&self, v: Value, int: Option<Int>) -> Value {
+        let Value::Tag(def, tag) = v else { return v };
+        let int = int.unwrap_or(Int::Isize);
+        let w = int.width();
+        let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+        let plain = def.variants.iter().enumerate().all(|(i, v)| v.discriminant == i as u64);
+        let word = if plain {
+            smt::truncate(tag, w)
+        } else {
+            let mut all = def.variants.iter().enumerate().rev();
+            let last = all.next().map_or(0, |(_, v)| v.discriminant);
+            all.fold(smt::word(last & mask, w), |rest, (i, v)| {
+                let is = smt::eq_const(tag, i as u64);
+                smt::ite(is, smt::word(v.discriminant & mask, w), rest)
+            })
+        };
+        Value::Word(word, int)
+    }
+
+    /// `value as ty`.
+    fn cast(&mut self, st: &mut State, v: Value, ty: &Ty, kind: &str, through_box: bool) -> Value {
+        if let Some(int) = Int::of(ty) {
+            return match self.untagged(v, Some(int)) {
+                Value::Word(x, from) if kind == "Transmute" => {
+                    let same = from.width() == int.width() && int != Int::Char;
+                    if same { Value::Word(x, int) } else { Value::Unknown }
+                }
+                Value::Word(x, from) => Value::Word(convert(x, from, int), int),
+                Value::Bool(p) if kind != "Transmute" => {
+                    let w = int.width();
+                    Value::Word(smt::ite(p, smt::word(1, w), smt::word(0, w)), int)
+                }
+                Value::Ref(at) if int == Int::Usize => Value::usize(self.address(st, &at)),
+                _ => Value::Unknown,
+            };
+        }
+        match (v, ty) {
+            (Value::Bool(p), Ty::Bool) => Value::Bool(p),
+            (Value::Ref(at), Ty::Ref { to, .. } | Ty::Ptr(to)) => {
+                // A pointer cast to another pointee would read one type's bits as
+                // another's. Dropping an array's length is the one such cast that
+                // reads the same elements.
+                let at = at.uncast();
+                let sound = through_box || kind.contains("Unsize") || {
+                    match (st.mem.read_target(&self.cx, &at), self.cx.layouts.shape(to)) {
+                        (Value::Word(_, have), Shape::Int(want)) => have == want,
+                        (Value::Bool(_), Shape::Bool) => true,
+                        (Value::Record(have, _), Shape::Record(want)) => have.name == want.name,
+                        (Value::Seq(_), Shape::Slice(_) | Shape::Array(..) | Shape::Str) => true,
+                        _ => false,
+                    }
+                };
+                Value::Ref(if sound { at } else { at.step(Step::Recast) })
+            }
+            (v @ (Value::Fn(_) | Value::Closure(..)), _) if kind.contains("FnPointer") => v,
+            _ => Value::Unknown,
+        }
+    }
+
+    /// The number a pointer is, which is only ever nonzero and a multiple of the
+    /// pointee's alignment. That is what the checks rustc puts before a raw
+    /// dereference ask of it.
+    fn address(&self, st: &mut State, at: &Target) -> Var {
+        let align = match st.mem.read_target(&self.cx, &at.uncast()) {
+            Value::Word(_, int) => u64::from(int.width() / 8),
+            _ => 1,
+        };
+        let v = self.cx.hidden(USIZE_WIDTH);
+        st.assume(smt::not(smt::eq_const(v, 0)));
+        if align > 1 {
+            st.assume(smt::eq_const(smt::band(v, usize_word(align - 1)), 0));
+        }
+        v
     }
 }
 
-/// Evaluate an rvalue into a symbolic value.
-pub(super) fn eval_rvalue(f: &MirFn, env: &mut Env, dest: &Place, rv: &Rvalue) -> Val {
-    let dest_w = width_of(f, dest);
-    match rv {
-        Rvalue::Use(o) => {
-            // A literal assigned to a typed place takes the place's width when
-            // the dump did not print a suffix.
-            if let Operand::Const(Const::UInt(v, None)) = o {
-                if let Some(w) = dest_w {
-                    // The literal has no suffix, so it takes the place's type --
-                    // and therefore the place's signedness. A place whose type
-                    // the dump did not print leaves the sign unknown, which the
-                    // consumers refuse rather than read as unsigned.
-                    let sign =
-                        type_of_place(f, dest).map(|t| Sign::of(&t)).unwrap_or(Sign::Unknown);
-                    return Val::Sym(smt::word(*v as u64, w), sign);
-                }
-            }
-            let v = operand(env, o);
-            // An enum variant *construction*: `_1 = Mode::Idle`. It is a
-            // constant with no width of its own -- the enum's tag width is the
-            // discriminants', which only the destination's enum layout knows --
-            // so it is resolved here, against the destination, rather than in
-            // `operand`. Getting the width right is what lets the tag be
-            // `discriminant`-ed and compared against the arm constants.
-            if let Operand::Const(Const::Other(name)) = o {
-                if let Some(i) = crate::mir::parse::variant_index(name, &env.enums) {
-                    // The discriminants' width wins over `dest_w`: the dump
-                    // declares an enum local as `isize`, so `dest_w` is 64 and
-                    // would put a locally built tag in a different width from a
-                    // seeded one. The discriminants' width is the tag's real
-                    // domain.
-                    let w = enum_tag_width(f, dest, &env.enums).or(dest_w).unwrap_or(64);
-                    env.set_discriminant(dest.local, Val::Sym(smt::word(i, w), Sign::Unsigned));
-                    return Val::Agg;
-                }
-            }
-            // A whole-struct copy (`c = d`) carries the value's *parts* across, so
-            // `c.lo` afterwards reads `d.lo`. `Val::Agg` is returned when parts
-            // moved, which is what tells `set` not to clear the parts just copied
-            // -- the same convention an aggregate literal uses.
-            if dest.proj.is_empty() {
-                if let Operand::Copy(q) | Operand::Move(q) = o {
-                    if env.copy_parts(q, dest.local) {
-                        return Val::Agg;
-                    }
-                    // Reading an *element* of an array of aggregates (`_5 = copy
-                    // _3[_6]`, the first half of `a[0] = b[0]`) hands over the
-                    // element's leaf *scalar*, not its parts, so the leaves under
-                    // that element have to be carried onto the temp explicitly.
-                    // Without this they died at the temp: the assignment's re-root
-                    // then found a scalar and the destination leaf read `Unknown`,
-                    // leaving the contract `incomplete` in both directions.
-                    if env.carry_elem_leaf_onto_local(q, dest.local) {
-                        return Val::Agg;
-                    }
-                }
-            }
-            // A `&T` read out of a `first`/`get` Option's payload -- the `match`
-            // desugaring's `_4 = copy ((_2 as Some).0)`, as opposed to `unwrap`'s
-            // dedicated arm -- names the same slice element, so the reference's
-            // later deref (`*_4`) must resolve. Propagating the entry onto the
-            // destination is what lets the `match` form decide; without it the
-            // deref finds no entry and the postcondition is unreadable.
-            if dest.proj.is_empty() {
-                if let Operand::Copy(q) | Operand::Move(q) = o {
-                    if q.proj.iter().any(|p| matches!(p, Proj::Downcast(_))) {
-                        if let Some(e) = env.slice_elem_ref.get(&q.local).cloned() {
-                            env.slice_elem_ref.insert(dest.local, e);
-                        }
-                    }
-                }
-            }
-            v
-        }
-        Rvalue::Binary(op, a, b) => {
-            // The signedness of the *left* operand decides what `Shr` means and
-            // what `<`/`<=`/`>`/`>=` mean; the amount's type is irrelevant and
-            // rustc keeps it a distinct `u32`. That sign is now *in* the value
-            // (`Val::Sym(word, sign)`), so there is no separate lookup that a
-            // later caller could forget: an operand whose type cannot be resolved
-            // is `Val::Unknown` here, and `eval_binary` refuses it rather than
-            // reading it as unsigned.
-            let (x, y) = (operand(env, a), operand(env, b));
-            eval_binary(*op, x, y, dest_w)
-        }
-        Rvalue::CheckedBinary(op, a, b) => {
-            // The tuple is `(result, overflowed)`. Field 0 gets the wrapped
-            // result and field 1 the overflow predicate, so the `assert(!(_3.1))`
-            // that follows has a real condition to check.
-            // `_3` is `(uN, bool)`, which has no width; the operand width is
-            // field 0's. Reading the width from the tuple instead gives 64 for
-            // every type, which silently mis-sizes the overflow test.
-            let w = width_of(f, &Place { local: dest.local, proj: vec![Proj::Field(0)] })
-                .or(dest_w)
-                .unwrap_or(64);
-            let x = operand(env, a);
-            let y = operand(env, b);
-            let res = eval_binary(*op, x, y, Some(w));
-            env.set(&Place { local: dest.local, proj: vec![Proj::Field(0)] }, res);
-            match overflow_pred(*op, x, y, w) {
-                Some(p) => {
-                    env.set(&Place { local: dest.local, proj: vec![Proj::Field(1)] }, Val::Bool(p));
-                }
-                None => {
-                    // No sound predicate is available for this operator at this
-                    // width, so the overflow bit is unknown and the `assert` that
-                    // reads it will report the path as unmodelled.
-                    env.set(&Place { local: dest.local, proj: vec![Proj::Field(1)] }, Val::Unknown);
-                }
-            }
-            Val::Agg
-        }
-        Rvalue::Unary(op, a) => {
-            let v = operand(env, a);
-            match (op, v) {
-                (_, Val::Unknown) => Val::Unknown,
-                (UnOp::Not, Val::Bool(p)) => Val::Bool(smt::not(p)),
-                // `!x` is a bitwise complement, so the result has the operand's
-                // type and keeps its sign. The mask must therefore be the
-                // *operand's* width, which the value carries; `dest_w` is only a
-                // cross-check. Deriving the mask from `dest_w` is right exactly
-                // when the two agree, so a disagreement -- the dump and the value
-                // disagreeing about the type -- is refused rather than masked at
-                // a width the value does not have.
-                (UnOp::Not, Val::Sym(s, sign)) => {
-                    let w = smt::bits(s);
-                    if dest_w.is_some_and(|dw| dw != w) {
-                        return Val::Unknown;
-                    }
-                    Val::Sym(smt::bxor(s, smt::all_ones(w)), sign)
-                }
-                // `-x` is `0 - x`, which is the right bit pattern for every input
-                // including `MIN` (it wraps back to `MIN`, which is what rustc's
-                // own `assert(x != MIN)` guards and then computes anyway). The
-                // result has the operand's type, so it keeps the operand's sign.
-                (UnOp::Neg, Val::Sym(s, sign)) => match dest_w {
-                    Some(w) => Val::Sym(smt::sub(smt::word(0, w), s), sign),
-                    None => Val::Unknown,
-                },
-                _ => Val::Unknown,
-            }
-        }
-        Rvalue::Cast(o, ty) => {
-            // A cast between reference types (`&[u8; 4]` to `&[u8]`) does not
-            // change *what* is addressed, only how it is described. The address
-            // mapping is therefore carried across, which is what makes
-            // `let r = &a; r.len()` on an array read the array's own length: the
-            // `PtrMetadata` after the cast names the slice local, and only the
-            // carried mapping gets it back to the array. A cast whose target is
-            // not a reference is a numeric cast and carries nothing.
-            if matches!(ty, Ty::Ref(_)) {
-                if let Operand::Copy(q) | Operand::Move(q) = o {
-                    let target = env.resolve(q);
-                    // A reference cast preserves the *address*, which is what the
-                    // source points at. When the source is itself an `addressed`
-                    // reference the target is recorded; otherwise the source is a
-                    // reference *argument* (modelled as its referent, so `pointee`
-                    // is the argument itself), and the destination must point at it
-                    // too. Without this, `let s = xs as &[u8]` (an unsize coercion)
-                    // left `s` with no address, so `xs.iter()`/`s.len()` on the
-                    // array argument could not reach the array's elements.
-                    let p = env
-                        .addressed
-                        .get(&target.local)
-                        .cloned()
-                        .unwrap_or_else(|| env.pointee(&target));
-                    env.addressed.insert(dest.local, p);
-                }
-            }
-            let v = operand(env, o);
-            // A cast to a raw pointer (`*const T`/`*mut T`) is a reinterpretation
-            // of a 64-bit word: the `Box` deref's `(_2.0) as *const u8` and the
-            // `as *const ()` / `as usize` chain that follows the null check all
-            // carry one token. `Ty::width` has no width for a pointer type, so the
-            // numeric arms below would refuse it; the pointer value is a `u64`.
-            if let Ty::Other(s) = ty {
-                if s.starts_with("*const ") || s.starts_with("*mut ") {
-                    return match v {
-                        Val::Sym(x, _) => Val::Sym(smt::truncate(x, 64), Sign::Unsigned),
-                        _ => Val::Unknown,
-                    };
-                }
-            }
-            // The cast's *result* has the target type, so its sign is the
-            // target's. The source's sign comes out of the value, which is what
-            // decides whether a widening sign-extends or zero-fills.
-            let out_sign = Sign::of(ty);
-            match (v, ty.width()) {
-                // Widening a *signed* value sign-extends: `-1i8 as i16` is `-1`,
-                // not `255`. `truncate` zero-fills, so using it for every cast
-                // modelled `-1i8 as i16` as `255` and proved
-                // `requires: a == -1; ensures: ret == 255` -- a reachable false
-                // proof. `sign_extend` truncates first when the target is no
-                // wider, so a narrowing cast is unaffected. An *unsigned* source
-                // zero-fills, which is what `truncate` does.
-                (Val::Sym(s, src), Some(w)) => {
-                    // A source sign the dump did not print is a refusal: zero
-                    // -filling a signed value is the `-1i8 as i16` false proof,
-                    // and sign-extending an unsigned one turns `255u8 as u16`
-                    // into `65535`. Neither reading is safe to guess.
-                    let bits = match src.known() {
-                        Some(true) => smt::sign_extend(s, w),
-                        Some(false) => smt::truncate(s, w),
-                        None => return Val::Unknown,
-                    };
-                    Val::Sym(bits, out_sign)
-                }
-                (Val::Bool(p), Some(1)) => Val::Bool(p),
-                (Val::Bool(p), Some(w)) => {
-                    Val::Sym(smt::ite(p, smt::word(1, w), smt::word(0, w)), out_sign)
-                }
-                _ => Val::Unknown,
-            }
-        }
-        Rvalue::Variant(name, ops) => {
-            // An enum variant construction with a payload. The tag is the
-            // variant's discriminant -- resolved against the program's enum
-            // layouts, the same table a `match`'s downcast reads -- and the
-            // operands are written as the variant's fields, so the downcast read
-            // finds what the construction wrote.
-            let Some(variant) = crate::mir::parse::variant_index(name, &env.enums) else {
-                return Val::Unknown;
-            };
-            let w = enum_tag_width(f, dest, &env.enums).or(dest_w).unwrap_or(64);
-            env.set_discriminant(dest.local, Val::Sym(smt::word(variant, w), Sign::Unsigned));
-            for (i, o) in ops.iter().enumerate() {
-                let v = operand(env, o);
-                let pw = operand_width(f, o).unwrap_or(0);
-                // The payload store holds *one* value per variant -- the field a
-                // contract names as `ret.Variant` / `m.Variant`, which the binder
-                // reads as `payload.first()` (field 0). Writing every operand here
-                // left the *last* field, so `E::Pair(1, 2)` made `ret.Pair` denote
-                // field 1 and `ensures: ret.Pair == 2` was *verified* against a
-                // field-0 value of 1. Each field keeps its own identity in
-                // `fields` (below), so a downcast read of `.1` is unaffected; only
-                // the single-valued payload summary is pinned to field 0.
-                if i == 0 {
-                    env.set_payload(dest.local, variant, v, pw);
-                }
-                env.set(&Place { local: dest.local, proj: vec![Proj::Field(i as u32)] }, v);
-            }
-            Val::Agg
-        }
-        Rvalue::Aggregate(ops) => {
-            for (i, o) in ops.iter().enumerate() {
-                let v = operand(env, o);
-                env.set(&Place { local: dest.local, proj: vec![Proj::Index(i as u64)] }, v);
-                // An aggregate *operand* keeps its value in its parts, so
-                // `[o.i, o.j]` stores the element's value but not the leaves under
-                // it, and a later `a[0].v` reads `Unknown` -- the index-first
-                // mirror of the `Rvalue::Struct` hole below. The parts are re-rooted
-                // onto the element after the `set`, which forgets the paths beneath
-                // the element. Gated on the operand's *type* for the same reason the
-                // struct case is: a by-value aggregate operand reads `Unknown` as a
-                // whole, so a value test would miss it.
-                if let Operand::Copy(q) | Operand::Move(q) = o {
-                    if matches!(v, Val::Agg) || matches!(type_of_place(f, q), Some(Ty::Other(_))) {
-                        env.rebase_elem_parts(q, dest.local, i as u64);
-                    }
-                }
-            }
-            Val::Agg
-        }
-        Rvalue::Struct(ops) => {
-            // A struct literal writes *fields*, not elements. The two are
-            // different stores on purpose: a contract names a struct field
-            // (`c.lo`) and never a tuple component by name, and a field read
-            // (`_1.0`) consults `fields` first. Storing these under `Index` would
-            // leave the read looking in a store the literal never wrote, which is
-            // how `let c = Config { lo: 7, .. }; c.lo` stayed unknown.
-            //
-            // The printed order is declaration order, which is the order the
-            // `Field(N)` projections index, so position `i` here is field `i`.
-            for (i, o) in ops.iter().enumerate() {
-                let v = operand(env, o);
-                let dst = Place { local: dest.local, proj: vec![Proj::Field(i as u32)] };
-                env.set(&dst, v);
-                // An *aggregate operand* keeps its value in its parts, so `Outer { i: x, .. }`
-                // stores the field's value but not `x`'s own `v`. A later read of the returned
-                // `mk_outer(o.i).i.v` walks the nested chain and finds nothing. The parts are
-                // re-rooted onto the field *after* the `set` above, because a field write
-                // forgets the paths beneath it; the operand's own parts are untouched, so this
-                // is a copy of what it holds rather than an assumption about it. The gate is the
-                // operand's *type*, not its value: a by-value struct argument's parts live in
-                // `fields`, so it reads `Unknown` as a whole and would be missed by a value
-                // test.
-                if let Operand::Copy(q) | Operand::Move(q) = o {
-                    if matches!(v, Val::Agg) || matches!(type_of_place(f, q), Some(Ty::Other(_))) {
-                        env.rebase_parts(q, &dst);
-                    }
-                }
-            }
-            Val::Agg
-        }
-        Rvalue::Ref(p) => {
-            // `&place` addresses `place`. The local itself is not a modelled
-            // value -- a pointer has no bit-vector meaning here -- so it reads
-            // `Unknown`; what the reference *is* for this frontend is the mapping
-            // `resolve` consults, and that is recorded here, at the one place a
-            // reference is created.
-            //
-            // The place is stored as written, so `&_1.0` keeps its projection and
-            // `(*_2)` later reads `_1.0` rather than the whole of `_1`.
-            env.addressed.insert(dest.local, p.clone());
-            // The *origin* of the reference, as the place it was built from -- in
-            // this frame's terms. `_3 = &mut _1` records `_1`, and `_0 = &mut
-            // (*_1).0` records `_1.0`. It is what lets a reference the callee
-            // returns be re-based onto the caller's storage: without the projection
-            // `*c.lo_mut() = 5` lost the write (the returned reference named
-            // nothing), and the false `ret == 0` was **proved** while the true
-            // `ret == 5` was refuted.
-            env.ref_origin.insert(dest.local, p.clone());
-            Val::Unknown
-        }
-        // `Len(p)` -- the length of a slice or array. `PtrMetadata` is how 1.99
-        // and later lower the same query for a `&[T]`; older compilers (1.85, the
-        // MSRV) lower it as `Len((*_1))` instead. The two mean the same number, so
-        // they are modelled by the same code: refusing `Len` on a slice leaves the
-        // bounds check above `a[i]` unmodelled on 1.85 and turns an otherwise
-        // decidable corpus entry into an incomplete one.
-        Rvalue::Len(p) => length_of(env, f, p),
-        Rvalue::Unknown(_) => Val::Unknown,
-        // `PtrMetadata(_1)` -- for a `&[T]` this is the slice's length. Modelled
-        // only when the local is a slice the frontend bound a length for; any
-        // other pointer has metadata this model cannot express, and answering
-        // `Unknown` there is what keeps an invented length out of a proof.
-        Rvalue::PtrMetadata(p) => length_of(env, f, p),
-        Rvalue::Discriminant(raw) => {
-            // The tag lives on the *local*, so only a place that denotes that local
-            // whole can be answered. A nested enum's place is projected --
-            // `discriminant(((_1 as A).0))` -- and reading the outer local's tag
-            // there sent the `match` down the wrong arm: `Outer::A(Inner::X)` and
-            // `Outer::A(Inner::Y)` share the outer tag `0`, so the inner match
-            // collapsed to one arm and a contract about the other was *proved*. A
-            // projected place is refused, which is what the nested shape did before
-            // the parser learned to read a parenthesised place at all; `resolve`
-            // collapses the one transparent case (`(*_1)`, a reference argument
-            // modelled as its referent).
-            let mut p = env.resolve(raw);
-            // A reference *argument* is modelled as its referent, so one leading
-            // `Deref` on such a local is transparent -- the same rule `length_of`,
-            // `get` and `set` apply. `discriminant((*_1))` is how every `match` on
-            // an enum *reference* lowers, and it must keep deciding.
-            if matches!(p.proj.first(), Some(Proj::Deref)) && env.deref_ok.contains_key(&p.local) {
-                p.proj.remove(0);
-            }
-            // A *single field* of a local whose tag was seeded: `match c.op` lowers
-            // to `_2 = discriminant(((*_1).0: Op))` -- a direct discriminant of a
-            // projected place, with no temp copy. The field's tag is an input, so
-            // reading it is exact. A *longer* projection is still refused: the outer
-            // tag of `((_1 as A).0)` is not the inner enum's, and answering with it
-            // is the wrong-arm bug the guard below documents.
-            if let [Proj::Field(i)] = p.proj.as_slice() {
-                if let Some(&(tag, w)) = env.field_tags.get(&(p.local, *i)) {
-                    return Val::Sym(smt::truncate(tag, w), Sign::Unsigned);
-                }
-                // No *seeded* tag: the field was built in this frame (`let c = C {
-                // op: Op::A }; c.op = Op::B`), and a unit-only enum's value *is* its
-                // tag, so the field's own value answers. This is not a guess about a
-                // `u8` field: rustc emits `Discriminant` only for an enum-typed
-                // place, and a variant with a payload is refused below rather than
-                // read as a word.
-                return match env.fields.get(&(p.local, *i)) {
-                    Some(Val::Sym(v, _)) => {
-                        Val::Sym(smt::truncate(*v, smt::bits(*v)), Sign::Unsigned)
-                    }
-                    _ => Val::Unknown,
-                };
-            }
-            if !p.proj.is_empty() {
-                Val::Unknown
-            } else {
-                match env.discriminants.get(&p.local) {
-                    // The tag's width is the payload's, not the dump's `isize`. The
-                    // `switchInt` compares it against the small variant constants, so
-                    // the width only has to be wide enough to hold them; taking it from
-                    // the payload keeps `discriminant` and the payload in one width.
-                    Some(Val::Sym(tag, _)) => {
-                        // A seeded enum tag carries its own width; a synthesised
-                        // `Option` tag takes the payload's. Reading a seeded tag at the
-                        // dump's `isize` width would truncate nothing but would also
-                        // widen a 2-bit tag to 64, and `eq_const` then compares a
-                        // 64-bit word against the `u8`-typed place's expectations --
-                        // keeping the tag's own width is what the contract's `m ==
-                        // Mode::Run` was checked at.
-                        let w = env
-                            .tag_width(p.local)
-                            .or_else(|| env.option_width(p.local))
-                            .unwrap_or(64);
-                        // A discriminant is an unsigned integer.
-                        Val::Sym(smt::truncate(*tag, w), Sign::Unsigned)
-                    }
-                    Some(v) => *v,
-                    // No modelled call wrote a tag here. An enum this frontend did not
-                    // build has an unknown tag, not tag zero -- guessing `None` would
-                    // send every path down the wrong arm.
-                    None => Val::Unknown,
-                }
-            }
-        }
-    }
+/// `x as int`: the source's sign decides what fills the new bits.
+pub(crate) fn convert(x: Var, from: Int, to: Int) -> Var {
+    if from.is_signed() { smt::sign_extend(x, to.width()) } else { smt::truncate(x, to.width()) }
+}
+
+pub(crate) fn usize_word(k: u64) -> Var {
+    smt::word(k, USIZE_WIDTH)
 }

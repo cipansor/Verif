@@ -8,34 +8,17 @@ pub const DEFAULT_UNWIND: u32 = 9;
 /// How deep same-dump calls are inlined.
 pub const DEFAULT_INLINE_DEPTH: u32 = 4;
 
-/// How many paths one function may explore before the search is abandoned.
+/// How many blocks one function may run before the search is abandoned.
 ///
-/// `DEFAULT_UNWIND` bounds each *loop*, but a function can still generate an
-/// unbounded number of paths without any single loop exceeding its bound: every
-/// branch inside an unwound loop multiplies the path count, and the engine's
-/// BDD cost per path grows with the path condition. Measured on
-/// `while i < n { if i % 2 == 0 { c += 1; } i += 1; }` the search was still
-/// running after 170 seconds with only two paths reported unknown -- it was not
-/// looping forever, but it had no way to stop either.
+/// [`DEFAULT_UNWIND`] bounds each loop, but a branch inside an unwound loop doubles the
+/// number of paths each time round, so without a bound on the whole a function can take
+/// practically forever without any loop passing its own. Running out is reported, and
+/// what was not explored is never assumed to hold.
 ///
-/// That matters because the frontend's contract, stated in `mir/mod.rs`, is
-/// that a cutoff is reported as a cutoff and a path is never assumed to exit.
-/// A search that never returns cannot report anything, so the promise needs a
-/// bound on *paths*, not just on loop iterations. Reaching this budget marks
-/// the function incomplete, exactly like an unwound loop: the obligations found
-/// so far stand, and the un-explored remainder is named rather than guessed at.
-///
-/// The value is calibrated against cost, not against a round number. The same
-/// function above took 16s at 200 paths and was still running after 90s at
-/// 2000, because each path's BDD is larger than the last -- so a larger budget
-/// buys no extra coverage, only latency. Sixty-four keeps the worst case in the
-/// low seconds while still deciding everything the shipped corpora decide: the
-/// corpus scoreboard is unchanged with this bound and with none.
-///
-/// Loops carrying an `invariant:` no longer reach this budget at all -- they are
-/// cut rather than unwound -- so this bound now governs only the loops that have
-/// no invariant to prove them with.
-pub const DEFAULT_PATH_BUDGET: usize = 64;
+/// The number is a count and not a time so that a verdict does not depend on the
+/// machine. Loops with an `invariant:` run once whatever they contain, so in practice
+/// only loops without one reach it.
+pub const DEFAULT_PATH_BUDGET: usize = 1024;
 
 /// How long one function may be *explored* before the run gives up and reports
 /// `Incomplete`.
@@ -113,30 +96,14 @@ pub fn time_budget_from_env() -> Option<std::time::Duration> {
     }
 }
 
-/// The largest path budget a declared `unwind:` may buy.
-///
-/// The budget grows with the declared bound (see [`path_budget`]) because a
-/// caller who asks for more iterations is asking for more paths. The cap keeps
-/// that growth from becoming a hang: measured, a two-branch loop body explores
-/// its paths in under half a second at this budget, so a bound large enough to
-/// reach it is still bounded in time, and a caller who needs more than this is
-/// told the budget was exhausted rather than waited out.
-pub const MAX_PATH_BUDGET: usize = 4096;
+/// The most blocks a declared `unwind:` may buy. See [`path_budget`].
+pub const MAX_PATH_BUDGET: usize = 16384;
 
 /// The path budget for a function whose loops are unwound to `unwind`, or the
 /// default when the source declared no bound.
 ///
-/// A declared bound says "unwind each loop up to `n` iterations", and a loop body
-/// with a branch yields a path per branch per iteration, so the number of paths
-/// grows with the bound. The default budget is calibrated for [`DEFAULT_UNWIND`];
-/// a caller who asks for more iterations is asking for more paths, and the budget
-/// has to grow with the request or the clause is unusable. Measured: `max_of` (a
-/// four-iteration loop over a `[u8; 4]` with one `if`) explores 199 paths -- above
-/// the default 64 -- so `unwind: 5`, the very clause that should decide it, would
-/// otherwise still hit the budget. `unwind: 5` buys 320 paths, which covers it.
-///
-/// The growth is linear in the bound and capped at [`MAX_PATH_BUDGET`], so a large
-/// bound cannot turn into a hang.
+/// Asking for more iterations is asking for more paths, so the budget grows with the
+/// bound, up to [`MAX_PATH_BUDGET`].
 pub fn path_budget(unwind: Option<u32>) -> usize {
     match unwind {
         Some(n) => DEFAULT_PATH_BUDGET

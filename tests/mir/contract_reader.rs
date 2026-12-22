@@ -1,6 +1,6 @@
 //! Reading a contract: literals, widths, signs, precedence, casts.
 
-use crate::support::{assert_refuted, outcome, verify_realistic, verify_src};
+use crate::support::{assert_refuted, outcome, pick, verify_all_src, verify_realistic, verify_src};
 use verif::mir::spec;
 use verif::mir::verify::FnOutcome;
 
@@ -44,206 +44,6 @@ fn scanner_finds_a_pub_crate_fn() {
     assert!(specs.get("f").is_some(), "`pub(crate) fn` must be recognized");
 }
 
-#[test]
-fn contract_expressions_evaluate() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let mut args = std::collections::BTreeMap::new();
-        args.insert("b".to_string(), smt::var_named(2, 32));
-        let p = spec::eval_requires(
-            "b != 0",
-            &args,
-            &std::collections::BTreeSet::new(),
-            &spec::FieldEnv::default(),
-        )
-        .expect("should parse");
-        // `b != 0` is satisfiable but not valid: some b violates it.
-        assert!(!smt::prove(p).is_proved());
-    });
-}
-
-#[test]
-fn a_contradictory_contract_is_refused_or_vacuous() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let mut args = std::collections::BTreeMap::new();
-        args.insert("b".to_string(), smt::var_named(2, 32));
-        // `b < 3 && b > 10` describes no input. The parser should read it, and
-        // the engine should say the precondition is unsatisfiable.
-        let p = spec::eval_requires(
-            "b < 3 && b > 10",
-            &args,
-            &std::collections::BTreeSet::new(),
-            &spec::FieldEnv::default(),
-        )
-        .expect("should parse");
-        assert_eq!(smt::find_model(p), smt::Verdict::Unsat);
-    });
-}
-
-#[test]
-fn refuses_a_contract_it_cannot_read() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let args = std::collections::BTreeMap::new();
-        // A function call is not in the grammar, so it must be refused rather
-        // than approximated.
-        assert!(
-            spec::eval_requires(
-                "foo(b) < 3",
-                &args,
-                &std::collections::BTreeSet::new(),
-                &spec::FieldEnv::default()
-            )
-            .is_err()
-        );
-        // A cast is not in the grammar either.
-        assert!(
-            spec::eval_requires(
-                "b as u64 < 3",
-                &args,
-                &std::collections::BTreeSet::new(),
-                &spec::FieldEnv::default()
-            )
-            .is_err()
-        );
-        // An unknown name is not an argument.
-        assert!(
-            spec::eval_requires(
-                "zzz < 3",
-                &args,
-                &std::collections::BTreeSet::new(),
-                &spec::FieldEnv::default()
-            )
-            .is_err()
-        );
-    });
-}
-
-/// A literal takes its width from the operand it meets, not from the widest
-/// name in scope.
-///
-/// This is the bug that array support exposed. A slice or array length is a
-/// `usize`, so once such an argument is in scope it becomes the widest name, and
-/// a contract literal was sized from that maximum. `ret <= 255` for a `u8` return
-/// then became an 8-bit value compared against a 64-bit constant, which the
-/// engine reports as ill-formed -- and an ill-formed term makes *every*
-/// obligation in the run `Unknown`, so the whole function was `incomplete` for a
-/// reason that had nothing to do with its body.
-///
-/// The check is on the evaluator, so it does not depend on a corpus function
-/// happening to be skipped for another reason. `n` stands in for the wide
-/// length, `ret` for the narrow return: the literal must end up 8 bits wide.
-#[test]
-fn a_literal_is_sized_from_the_operand_it_meets() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let mut args = std::collections::BTreeMap::new();
-        // A 64-bit "length", in scope but not mentioned by the contract.
-        args.insert("xs__len".to_string(), smt::var(64));
-        let ret = smt::var(8);
-        let p = spec::eval_ensures(
-            "ret <= 255",
-            &args,
-            Some(ret),
-            spec::RET_IS_UNKNOWN,
-            &std::collections::BTreeSet::new(),
-            false,
-            &spec::FieldEnv::default(),
-            &std::collections::BTreeMap::new(),
-        )
-        .expect("a narrow literal against a wide name must still parse");
-        assert!(
-            !smt::is_ill_formed(),
-            "the literal must be resized to `ret`'s 8 bits, not left at 64"
-        );
-        assert!(smt::prove(p).is_proved(), "`ret <= 255` must hold for every u8");
-    });
-}
-
-/// A literal too large for the operand's width is refused, not truncated.
-///
-/// `a <= 300` for a `u8` cannot hold, so the honest answers are "refused" or
-/// "unsatisfiable". What it must *not* be is silently narrowed to `a <= 44`,
-/// which is what a truncating resize would do -- and that is a weaker claim that
-/// could pass. The refusal is the error, and it names the width so the message is
-/// actionable.
-#[test]
-fn a_literal_that_does_not_fit_is_refused_not_truncated() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let mut args = std::collections::BTreeMap::new();
-        args.insert("a".to_string(), smt::var(8));
-        let err = spec::eval_requires(
-            "a <= 300",
-            &args,
-            &std::collections::BTreeSet::new(),
-            &spec::FieldEnv::default(),
-        )
-        .expect_err("300 does not fit a u8, so the contract must be refused");
-        assert!(
-            err.to_string().contains("300") && err.to_string().contains("8-bit"),
-            "the refusal must name the value and the width, got: {err}"
-        );
-    });
-}
-
-/// An aggregate return refuses a bare `ret` with the aggregate message.
-///
-/// `ret <= 5` on a `(u8, u8)` return is refused because there is no single word.
-/// The message must say *that*, so the reader knows to name a component.
-#[test]
-fn a_bare_ret_on_an_aggregate_names_the_aggregate_reason() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let args = std::collections::BTreeMap::new();
-        let err = spec::eval_ensures(
-            "ret <= 5",
-            &args,
-            None,
-            spec::RET_IS_AGGREGATE,
-            &std::collections::BTreeSet::new(),
-            false,
-            &spec::FieldEnv::default(),
-            &std::collections::BTreeMap::new(),
-        )
-        .expect_err("a bare `ret` on an aggregate must be refused");
-        assert!(
-            err.to_string().contains(spec::RET_IS_AGGREGATE),
-            "the message must name the aggregate cause and the fix, got: {err}"
-        );
-    });
-}
-
-/// A scalar return whose value is unknown is refused with *that* reason.
-///
-/// The value can be unbound on a path where a read was unmodelled, even though
-/// the return type is a plain `u8`. Reporting "the return type is an aggregate"
-/// here would be false, and would send the reader looking for a tuple that does
-/// not exist. The two causes have to be two messages.
-#[test]
-fn a_bare_ret_with_an_unknown_value_names_the_unknown_reason() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let args = std::collections::BTreeMap::new();
-        let err = spec::eval_ensures(
-            "ret <= 5",
-            &args,
-            None,
-            spec::RET_IS_UNKNOWN,
-            &std::collections::BTreeSet::new(),
-            false,
-            &spec::FieldEnv::default(),
-            &std::collections::BTreeMap::new(),
-        )
-        .expect_err("a bare `ret` with no value must be refused");
-        assert!(
-            err.to_string().contains(spec::RET_IS_UNKNOWN),
-            "a scalar return must not be reported as an aggregate, got: {err}"
-        );
-    });
-}
-
 /// A literal in *arithmetic* is sized to the operand it meets, like one in a
 /// comparison.
 ///
@@ -256,141 +56,6 @@ fn a_literal_in_arithmetic_is_sized_to_its_operand() {
     let Some(report) = verify_realistic(&["add_literal_wide_scope"]) else { return };
     let o = outcome(&report, "add_literal_wide_scope");
     assert!(o.is_verified(), "`add_literal_wide_scope` must verify, got: {o}");
-}
-
-/// A named type bound carries the width of the type it names.
-///
-/// `i8::MIN` is the bit pattern `0x80`, exactly 8 bits. Building it at the
-/// widest name in scope and narrowing it back would compare a 64-bit `128`
-/// against the signed 8-bit range and refuse it -- a refusal of a bound that is
-/// in range by construction. The width has to come from `i8`, not from the
-/// contract's other operands.
-#[test]
-fn a_named_type_bound_keeps_its_own_width() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let mut args = std::collections::BTreeMap::new();
-        args.insert("a".to_string(), smt::var(8));
-        // A 64-bit name in scope, which is what used to widen the bound.
-        args.insert("xs__len".to_string(), smt::var(64));
-        let mut signed = std::collections::BTreeSet::new();
-        signed.insert("a".to_string());
-        let p = spec::eval_requires("a >= i8::MIN", &args, &signed, &spec::FieldEnv::default())
-            .expect("`a >= i8::MIN` must parse even with a wide name in scope");
-        assert!(!smt::is_ill_formed(), "the bound must be built at 8 bits");
-        // Every `i8` is `>= i8::MIN`, so the precondition holds on all inputs.
-        assert!(smt::prove(p).is_proved(), "`a >= i8::MIN` must hold for every i8");
-    });
-}
-
-/// A negative literal keeps its value when it is widened to a signed operand.
-///
-/// `a >= -10` for an `i8` is the shape that makes sign extension matter: the
-/// literal is parsed as `0 - 10` at some width and then has to reach `a`'s width
-/// with the *value* preserved. Zero-extending it would turn `-10` into a large
-/// positive number and the comparison would mean something else entirely.
-#[test]
-fn a_negative_literal_is_sign_extended_to_the_operand() {
-    use verif::smt;
-    smt::with_fresh(|| {
-        let mut args = std::collections::BTreeMap::new();
-        args.insert("a".to_string(), smt::var(8));
-        let mut signed = std::collections::BTreeSet::new();
-        signed.insert("a".to_string());
-        let p = spec::eval_requires("a >= -10", &args, &signed, &spec::FieldEnv::default())
-            .expect("`a >= -10` must parse");
-        assert!(!smt::is_ill_formed(), "the literal must be resized to 8 bits");
-        // `a >= -10` is the negation of `a < -10`, and for an `i8` the only such
-        // `a` are -128..=-11. So the contract must *fail* on those inputs.
-        // `-10` as an `i8` is the bit pattern `0xF6`; building it from a `u64`
-        // would itself be ill-formed, since `2^64 - 10` does not fit 8 bits.
-        let minus_ten = smt::word(0xF6, 8);
-        let bad = smt::and(p, smt::slt(args["a"], minus_ten));
-        assert_eq!(
-            smt::find_model(bad),
-            smt::Verdict::Unsat,
-            "`a >= -10` must exclude exactly `a < -10`"
-        );
-    });
-    smt::with_fresh(|| {
-        // The same contract with a 64-bit name also in scope. `-10` is built at
-        // 64 bits as `2^64 - 10`, and narrowing that to 8 bits must take the low
-        // byte (`0xF6`) rather than rebuild a word from the 64-bit value, which
-        // would not fit and would set the ill-formed flag.
-        let mut args = std::collections::BTreeMap::new();
-        args.insert("a".to_string(), smt::var(8));
-        args.insert("xs__len".to_string(), smt::var(64));
-        let mut signed = std::collections::BTreeSet::new();
-        signed.insert("a".to_string());
-        let p = spec::eval_requires("a >= -10", &args, &signed, &spec::FieldEnv::default())
-            .expect("`a >= -10` must parse with a wide name in scope");
-        assert!(
-            !smt::is_ill_formed(),
-            "narrowing a negative literal must take the low bits, not rebuild a wide word"
-        );
-        // And it must still mean what it says: satisfiable (an `i8` of `-10`
-        // satisfies it), but not valid (every `i8` below `-10` violates it).
-        assert!(
-            !matches!(smt::find_model(p), smt::Verdict::Unsat),
-            "`a >= -10` must be satisfiable"
-        );
-        assert!(!smt::prove(p).is_proved(), "`a >= -10` must not hold for every i8");
-    });
-}
-
-/// A contract naming a field the struct does not have is refused, not dropped.
-///
-/// This is the failure mode that matters: if the projection were ignored, the
-/// conjunct would vanish and the function would verify against a weaker contract
-/// than the source states. The refusal is asserted on the *evaluator* rather than
-/// on a corpus function, so it cannot pass by the function being skipped for some
-/// unrelated reason.
-#[test]
-fn a_contract_naming_an_unknown_field_is_refused() {
-    let mut args = std::collections::BTreeMap::new();
-    args.insert("c".to_string(), verif::smt::var(8));
-    // `c` is a known aggregate with no bindings, so the refusal names the field.
-    let mut env = spec::FieldEnv::default();
-    env.declare_arg("c");
-    let err = spec::eval_requires("c.lo <= 3", &args, &std::collections::BTreeSet::new(), &env)
-        .expect_err("an unbound field must be refused");
-    assert!(
-        err.to_string().contains("unknown field `lo`"),
-        "the refusal must name the field, got: {err}"
-    );
-}
-
-/// The field rewrite is token-aware: it must not fire inside a longer name.
-///
-/// `myc.lo` is a different path from `c.lo`. A naive `str::replace` would rewrite
-/// the tail of `myc.lo` into `myc__f0` (or rewrite `c.lo` inside it), binding the
-/// contract to a variable the caller never declared — a wrong proof. The rewrite
-/// only fires on a whole `ident.ident` run that matches a *bound* path.
-#[test]
-fn the_field_rewrite_does_not_fire_inside_a_longer_name() {
-    let mut fields = spec::FieldEnv::default();
-    let c = verif::smt::var(8);
-    fields.bind_bits(1, "c", "lo", 0, 8, false).unwrap();
-    let mut args = std::collections::BTreeMap::new();
-    args.insert("myc".to_string(), c);
-    // `myc` is *not* a declared aggregate, so its `.lo` is left alone and the
-    // parser refuses the unknown name `myc`. The point is that it was not
-    // rewritten into the binding that belongs to `c`.
-    let err =
-        spec::eval_requires("myc.lo <= 3", &args, &std::collections::BTreeSet::new(), &fields)
-            .expect_err("`myc.lo` must not be rewritten to the binding for `c.lo`");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("unknown name") || msg.contains("expected a comparison"),
-        "`myc.lo` must be refused, got: {msg}"
-    );
-    assert!(
-        !msg.contains("unknown field"),
-        "`myc` is not a known aggregate, so the message must not claim a bad field: {msg}"
-    );
-    // And the bound path itself *is* rewritten and resolves.
-    let ok = spec::eval_requires("c.lo <= 3", &args, &std::collections::BTreeSet::new(), &fields);
-    assert!(ok.is_ok(), "the bound path must resolve, got: {ok:?}");
 }
 
 /// `char` is a 32-bit unsigned value, its literals and the `is_ascii_*` predicates.
@@ -492,8 +157,8 @@ fn a_cast_in_a_contract_extends_like_rust() {
     let o = outcome(&report, "contract_cast_signed_to_unsigned_tripwire");
     let FnOutcome::Failed { detail, .. } = o else { panic!("got: {o}") };
     assert!(
-        detail.contains("= 255"),
-        "the sign-extension witness should be x == -1 (bits 255), got: {detail}"
+        detail.contains("x = -1"),
+        "the sign-extension witness should be x == -1, got: {detail}"
     );
 }
 
@@ -704,11 +369,10 @@ fn contract_operators_and_their_precedence() {
         assert_eq!(kind, "postcondition", "`{name}` got: {o}");
     }
     // `-8 >> 1` is `-4`, so a *logical* reading (a large positive) is what the
-    // tripwire refutes; the witness `248` is the `-8` bit pattern, which pins
-    // that the parser read the sign, not merely the value.
+    // tripwire refutes.
     let o = outcome(&report, "contract_shr_signed_is_arithmetic_tripwire");
     let FnOutcome::Failed { detail, .. } = o else { panic!("got: {o}") };
-    assert!(detail.contains("= 248"), "the witness should be the `-8` pattern, got: {detail}");
+    assert!(detail.contains("x = -8"), "the witness should be `-8`, got: {detail}");
     // The `&`/`+` precedence tripwire must be refuted at `x == 1`, the input
     // where `x & (1 + 1)` and `(x & 1) + 1` differ.
     let o = outcome(&report, "contract_precedence_and_over_add_tripwire");
@@ -1130,7 +794,7 @@ fn a_radix_literal_is_read_at_its_radix() {
         "contract_hex_shift_amount",
         "contract_hex_mask_keeps_low_nibble",
         "contract_negative_hex_literal",
-        "contract_uppercase_hex_prefix",
+        "contract_hex_digits_of_either_case",
     ];
     let Some(report) = verify_realistic(&verified) else { return };
     for name in verified {
@@ -1254,9 +918,8 @@ fn a_signed_element_is_read_as_signed_in_the_contract() {
             );
         };
         assert_eq!(kind, "postcondition", "`{name}` got: {o}");
-        // The witness is `128`, the bit pattern of `i8::MIN`. Under the unsigned
-        // reading the comparison is trivially true and there is no witness at all.
-        assert!(detail.contains("= 128"), "the witness should be `128` (`i8::MIN`), got: {detail}");
+        // Read unsigned, the comparison is always true and there is no witness at all.
+        assert!(detail.contains("= -128"), "the witness should be `i8::MIN`, got: {detail}");
     }
 }
 
@@ -1336,16 +999,13 @@ fn a_mixed_signedness_comparison_is_refused_and_the_same_signedness_pair_reads()
 /// readings are different *values* (`-1` vs `255`), so the shape is refused. The
 /// control fixes the reading with a typed operand and must still verify.
 #[test]
-fn an_untyped_complement_equality_is_refused_and_a_typed_partner_reads() {
-    let Some(report) = verify_realistic(&["contract_untyped_complement_equality_is_refused"])
+fn an_untyped_complement_is_an_i32_and_a_typed_partner_changes_that() {
+    let Some(report) =
+        verify_realistic(&["contract_untyped_complement_equality_cannot_prove_this"])
     else {
         return;
     };
-    let o = outcome(&report, "contract_untyped_complement_equality_is_refused");
-    assert!(
-        matches!(o, FnOutcome::Skipped { .. }),
-        "`!0 == 255` is `false` in Rust; it must be refused, never given a verdict, got: {o}"
-    );
+    assert_refuted(&report, "contract_untyped_complement_equality_cannot_prove_this");
     let Some(report) =
         verify_realistic(&["contract_complement_of_literal_with_typed_partner_reads"])
     else {
@@ -1882,5 +1542,30 @@ fn a_typed_constant_mask_keeps_its_type() {
     ] {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "{name} is well-typed and must verify, got: {o}");
+    }
+}
+
+/// The complement of a literal takes its type, and with it its sign, from what it meets.
+/// For an `i8`, `!0 >> 1` is `-1`; read as unsigned it would be `127`, which bounds every
+/// `i8`, and the first contract here would be proved of any function at all.
+#[test]
+fn the_complement_of_a_literal_takes_its_partners_sign() {
+    let src = r#"
+/// ensures: ret <= (!0 >> 1)
+pub fn unbounded_cannot_prove_this(x: i8) -> i8 { x }
+
+/// requires: x < 0
+/// ensures: ret <= (!0 >> 1)
+pub fn negative(x: i8) -> i8 { x }
+
+/// ensures: ret == (!x >> 1)
+pub fn halved(x: i8) -> i8 { (-1 - x) >> 1 }
+"#;
+    let Some(all) = verify_all_src(src) else { return };
+    let o = pick(&all, "unbounded_cannot_prove_this");
+    assert!(matches!(o, FnOutcome::Failed { .. }), "`ret <= -1` is false at 0, got: {o}");
+    for name in ["negative", "halved"] {
+        let o = pick(&all, name);
+        assert!(o.is_verified(), "`{name}`: {o}");
     }
 }

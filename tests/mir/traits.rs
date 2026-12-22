@@ -934,7 +934,7 @@ fn a_cfg_excluded_contract_does_not_steal_a_compiled_body() {
     );
     for name in ["a::f", "b::a::f"] {
         assert!(
-            report.missing.contains(&name.to_string()),
+            report.missing.iter().any(|m| m == name),
             "`{name}` must be reported missing rather than silently verified, got: {:?}",
             report.missing
         );

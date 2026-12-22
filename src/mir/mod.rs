@@ -8,67 +8,31 @@
 //! discharges the resulting obligations with the same engine (`smt`) that the
 //! rest of the crate uses.
 //!
-//! The pipeline has three stages, and they are separable on purpose:
-//!
 //! ```text
-//!   rustc --emit=mir          src/mir/parse/        src/mir/exec/
-//!   ─────────────────► MIR text ─────────► MirFn ─────────► obligations ──► Verdict
-//!                    (parse)              (IR)          (symbolic execution)
+//!   source ──► spec ─────► contracts ──► contract ─┐
+//!     │                                            ▼
+//!     └─ rustc --emit=mir ──► parse ──► IR ──► exec ──► obligations ──► smt ──► verdict
 //! ```
 //!
+//! * [`spec`] finds the contracts in the *source*. MIR carries neither attributes nor
+//!   comments, so they have to come from there.
 //! * `parse` turns the textual MIR dump into an IR.
-//! * `exec` walks that IR path by path, building one obligation per path.
-//! * [`spec`] reads the `requires:` / `ensures:` doc comments from the *source*,
-//!   because MIR carries neither attributes nor doc comments. The contract names
-//!   the function; the MIR supplies the meaning. Neither can be fooled by the
-//!   other. Doc comments rather than attributes because an unknown attribute
-//!   needs a proc-macro to consume it, and a proc-macro is a dependency.
+//! * `contract` gives a clause its meaning: Rust's, down to the type of a literal.
+//! * `exec` runs the body on symbolic inputs, one path at a time, and collects what has to
+//!   hold: no panic is reachable, `ensures` is true at each `return`, an `invariant` is
+//!   true at the start of a loop and again after an iteration, a call satisfies what the
+//!   callee requires.
+//! * [`verify`] runs all of it on a file and answers per function.
 //!
-//! The IR and the executor are crate-internal on purpose: they are an
-//! implementation of a frontend, not a thing to build on. What is public is
-//! [`verify`], which answers "is this file's code safe" in terms of outcomes
-//! rather than IR nodes, plus [`spec`] for callers that want the contracts on
-//! their own.
+//! Only [`spec`] and [`verify`] are public. The rest is how they work.
 //!
-//! # What is checked
+//! # What `verified` means
 //!
-//! Four families of obligation, all on the real MIR:
-//!
-//! 1. **Panic freedom.** Every `assert` rustc emits — overflow on `+`, division
-//!    by zero, shift past the width, index out of bounds — is a reachable
-//!    failure if the negated condition is satisfiable under the path condition.
-//!    A violation comes back as a counterexample, not as a vague failure.
-//! 2. **Postcondition.** At each `return`, `requires ∧ path ⇒ ensures`.
-//! 3. **Loop invariant.** An `invariant:` clause is proved by induction: it must
-//!    hold on entry to the loop head, and one iteration must leave it true. A
-//!    loop with an invariant is *not* unwound, which is what lets a loop with a
-//!    symbolic trip count be decided rather than cut off. The head havocs the
-//!    locals the loop can write before assuming the invariant, so the exit edge
-//!    carries `invariant ∧ ¬guard` over every state the loop can leave — see
-//!    `exec::Cut`, and the section in `AGENTS.md` on why omitting that havoc
-//!    proves false postconditions.
-//! 4. **Reachability.** An `unreachable` that is reachable, and a `requires`
-//!    that no input can satisfy, are both reported rather than silently passed.
-//!
-//! # Bounded, and honest about it
-//!
-//! This is a *bounded* model checker, like Kani. A loop with no declared
-//! invariant is unwound to a bound (`exec::DEFAULT_UNWIND`); a path that needs
-//! more is reported `Unknown`, never `Valid`. Calls into the same dump are
-//! inlined to a depth
-//! (`exec::DEFAULT_INLINE_DEPTH`). A call to something the frontend does not
-//! model — an unknown intrinsic, a trait method, anything outside this dump —
-//! makes the *path* unknown rather than assuming a convenient result. An
-//! unmodelled call is not evidence, in either direction.
-//!
-//! Arithmetic is modelled exactly where the engine allows. Overflow, underflow
-//! and division by zero are predicates, not approximations: a widened product is
-//! compared against the width, and division goes through an exact restoring
-//! divider. Where a shape is past what the engine can decide — a widened product
-//! wider than 16 bits, a shift by a symbolic amount — no predicate is produced
-//! and the path is reported unmodelled. Declining is the intended answer there; a
-//! weaker predicate would be worse than either, because it could make an
-//! overflowing function look panic-free.
+//! That every input the precondition allows was covered, by a proof and not by sampling.
+//! Two things are bounded, and reaching a bound is reported and never passed over: a loop
+//! without an `invariant` is run a fixed number of times, and calls are followed to a fixed
+//! depth. An operation or a call the frontend does not model leaves the function
+//! *incomplete*, with the reason. It is not evidence either way.
 //!
 //! # Why `std`
 //!
@@ -80,6 +44,7 @@
 //! front door is a host program.
 
 pub mod cache;
+pub(crate) mod contract;
 pub(crate) mod exec;
 pub(crate) mod intrinsics;
 pub(crate) mod parse;

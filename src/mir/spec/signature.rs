@@ -219,7 +219,9 @@ pub(super) fn fn_signature_full(line: &str) -> SourceSignature {
     // the same discipline the parameter list already follows.
     let after = &line[close..];
     let ret = match after.find("->") {
-        None => None,
+        None if after.contains(['{', ';']) => Some(Ty::Unit),
+        // The header goes on, and what it returns may be on the next line.
+        None => return (Vec::new(), None, None),
         Some(i) => {
             let rest = &after[i + 2..];
             match rest.find(['{', ';']) {
