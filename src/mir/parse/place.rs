@@ -1,10 +1,11 @@
 //! Places and operands.
 
 use crate::mir::parse::constant::parse_const;
-use crate::mir::parse::ir::{Const, LocalIdx, Operand, Place, Proj, Ty};
+use crate::mir::parse::ir::{Const, LocalIdx, Operand, Place, Proj};
 use crate::mir::parse::text::{
     find_top_level_as, find_top_level_colon, matching_paren, split_top_level,
 };
+use crate::mir::parse::ty::Ty;
 
 /// Parse a local reference like `_3`, returning its index.
 pub(super) fn parse_local(s: &str) -> Option<LocalIdx> {
@@ -43,6 +44,18 @@ pub(super) fn parse_place(s: &str) -> Option<Place> {
         }
     }
     Some(place)
+}
+
+/// Every field a line goes through, with the type printed beside it.
+pub(super) fn field_types(line: &str) -> Vec<(Place, Ty)> {
+    let one = |(open, _): (usize, &str)| {
+        let inner = &line[open + 1..matching_paren(line, open)?];
+        let colon = find_top_level_colon(inner)?;
+        let place = parse_place(&inner[..colon])?;
+        let field = matches!(place.proj.last(), Some(Proj::Field(_)));
+        field.then(|| (place, Ty::parse(inner[colon + 1..].trim())))
+    };
+    line.match_indices('(').filter_map(one).collect()
 }
 
 /// The inside of a parenthesised group: `*P`, `P as Variant`, `P.0: Ty`, or `P`.

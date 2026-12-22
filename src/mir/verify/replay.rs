@@ -1,22 +1,18 @@
 //! Turning a counterexample into a `#[test]`.
 
-use crate::mir::spec;
+use crate::mir::parse::Ty;
+use crate::mir::spec::krate::{Owner, Param};
+use crate::mir::spec::{Build, Specs};
 use crate::mir::verify::options::Profile;
 use crate::mir::verify::report::{FileReport, FnOutcome};
 
-/// Emit a `#[test]` that reproduces a **panic** counterexample (U3).
+/// Emit a `#[test]` that calls a function on the input that makes it panic.
 ///
-/// A counterexample is the verifier's evidence; a test makes it executable. The
-/// *values* come from the counterexample, the argument *order* from the source's
-/// parameter list ([`spec::function_params`]), so the emitted call is the one the
-/// verifier refuted. While the bug exists the call panics and the test fails;
-/// fixing the function makes it pass -- the "failing-then-fixed" shape U3's exit
-/// criterion asks for.
+/// The test fails for as long as the function panics there, and passes once it is fixed.
+/// The values are the counterexample's, in the order of the parameters in the source.
 ///
-/// Only a *panic* with a concrete witness is emitted. A postcondition failure has
-/// no panic to reproduce, and emitting a test for it would need the postcondition
-/// re-stated in Rust, which the frontend does not model; the refusal is the honest
-/// answer rather than a guessed test.
+/// Only a panic becomes a test. A postcondition that fails would have to be written again
+/// in Rust.
 pub fn emit_test_source(
     file: &std::path::Path,
     report: &FileReport,
@@ -38,12 +34,7 @@ pub fn emit_test_source(
     }
     let src = std::fs::read_to_string(file)
         .map_err(|e| format!("could not read {}: {e}", file.display()))?;
-    let params = spec::function_params(&src, name).ok_or_else(|| {
-        format!(
-            "could not read `{name}`'s parameter list (a method, or a signature the \
-             scanner cannot read whole); refusing to guess the call order"
-        )
-    })?;
+    let params = parameters(&Specs::read(Some(file), &src, &Build::default()), name)?;
     // `a = 1, b = 2` -> (a, 1), (b, 2). The value is emitted verbatim: an integer
     // literal infers the parameter's type, and one that does not fit fails to
     // compile rather than silently changing the input.
@@ -84,6 +75,20 @@ pub fn emit_test_source(
          let _ = {name}({});\n}}\n",
         args.join(", ")
     ))
+}
+
+/// The names and types of a free function's parameters.
+fn parameters(specs: &Specs, name: &str) -> Result<Vec<(String, Ty)>, String> {
+    let fns = &specs.krate.fns;
+    let mut hits = fns.iter().filter(|f| f.owner == Owner::Free && f.path == name);
+    let (Some(f), None) = (hits.next(), hits.next()) else {
+        return Err(format!(
+            "`{name}` is not one free function of this crate, so how to call it is not known"
+        ));
+    };
+    let named = |p: &Param| Some((p.name.clone()?, p.ty.clone()));
+    let params = f.params.as_ref().and_then(|ps| ps.iter().map(named).collect());
+    params.ok_or_else(|| format!("the parameters of `{name}` do not all have names to assign"))
 }
 
 /// Write one value of a counterexample as an argument for a parameter of type `ty`.

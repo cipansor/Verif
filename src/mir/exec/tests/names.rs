@@ -1,7 +1,8 @@
 //! Taking a printed callee apart, and finding the body it goes to.
 
-use crate::mir::exec::callee::{CalleeEnv, CalleeName, Resolved};
+use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::layout::Layouts;
+use crate::mir::link::Linked;
 use crate::mir::parse::{Ty, parse_program};
 use crate::mir::spec::extract;
 
@@ -45,7 +46,8 @@ fn a_printed_callee_is_taken_apart() {
         let c = CalleeName::parse(name);
         assert_eq!(c.self_ty, ty.map(Ty::parse), "the type of `{name}`");
         assert_eq!(c.trait_path.as_deref(), tr, "the trait of `{name}`");
-        assert_eq!(c.trait_args.as_deref(), args, "the trait's arguments in `{name}`");
+        let args: Vec<Ty> = args.into_iter().map(Ty::parse).collect();
+        assert_eq!(c.trait_args, args, "the trait's arguments in `{name}`");
         assert_eq!((c.method.as_str(), c.generics.len()), (method, generics), "`{name}`");
     }
 }
@@ -56,17 +58,14 @@ fn goes(src: &str, bodies: &[&str], calls: &[(&str, Option<usize>)]) {
         .iter()
         .map(|b| format!("fn {b} -> u8 {{\n    let mut _0: u8;\n\n    bb0: {{\n        return;\n    }}\n}}\n\n"))
         .collect();
-    let (mut prog, specs) = (parse_program(&dump), extract(src));
+    let (prog, specs) = (parse_program(&dump), extract(src));
     assert_eq!(prog.fns.len(), bodies.len());
-    for f in &mut prog.fns {
-        f.impl_snap = specs.snapshot_impl_loc(&f.name);
-    }
-    let env = CalleeEnv::new(&prog, &specs);
-    let layouts = Layouts::new(&specs);
+    let env = Linked::new(&prog, &specs);
+    let layouts = Layouts::new(&specs.krate);
     for (call, want) in calls {
         let got = match env.resolve(&layouts, call) {
-            Resolved::Body(k) => Some(k),
-            Resolved::Ambiguous | Resolved::Elsewhere => None,
+            Resolved::Body(k, _) => Some(k),
+            Resolved::Unsure(_) | Resolved::Elsewhere => None,
         };
         assert_eq!(got, *want, "`{call}`");
     }

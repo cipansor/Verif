@@ -71,7 +71,7 @@ fn every_element_reads_back_what_was_written_last() {
     for round in 0..150 {
         smt::with_fresh(|| {
             let specs = Specs::default();
-            let cx = Symbols::new(Layouts::new(&specs), 0);
+            let cx = Symbols::new(Layouts::new(&specs.krate), 0);
             // An array, whose length is known, or a slice, whose length is an input.
             let array = round % 2 == 0;
             let ty = Ty::parse(if array { "[u8; 4]" } else { "[u8]" });

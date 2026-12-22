@@ -220,7 +220,7 @@ fn verify(rustc: &OsString, src: &Path, args: &[OsString]) -> Result<(), ExitCod
                 }
             }
             for m in &report.missing {
-                eprintln!("  {m}: MISSING (contract carried, no MIR body)");
+                eprintln!("  line {}: not checked: {m}", m.line);
             }
             Err(ExitCode::from(1))
         }

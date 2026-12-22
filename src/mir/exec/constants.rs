@@ -1,13 +1,14 @@
 //! Constants a dump names by path.
 
-use crate::mir::exec::callee::{Resolved, tail};
+use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::{Region, State};
 use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value, constant};
+use crate::mir::link::{Bindings, Definition};
+use crate::mir::parse::path::{tail, type_head};
 use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
-use crate::mir::spec::is_path_suffix;
 use crate::smt;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -16,6 +17,9 @@ impl<'a> Machine<'a> {
     /// The value of a constant that is not a literal: an item, a promoted temporary,
     /// a function, a unit struct or variant.
     pub(crate) fn named_constant(&mut self, name: &str) -> Value {
+        if let Some(v) = self.root.params.get(name) {
+            return self.cx.force(v);
+        }
         if let Some(done) = self.constants.get(name) {
             // Still being evaluated: a constant defined through itself.
             return done.clone().unwrap_or(Value::Unknown);
@@ -37,21 +41,22 @@ impl<'a> Machine<'a> {
         if let Some(v) = self.size_constant(name) {
             return v;
         }
-        let prog = self.env.prog;
-        if prog.ambiguous_consts.contains(name) {
-            return Value::Unknown;
-        }
-        let item = prog.consts.get(name).or_else(|| self.promoted(name));
+        let item = match name.rsplit_once("::") {
+            Some((owner, number)) if number.starts_with("promoted[") => {
+                self.promoted(owner, number).map(Some).ok_or(())
+            }
+            _ => self.env.constant(&self.cx.layouts, name),
+        };
         match item {
-            Some(ConstItem::Value(c)) => return self.constant(c),
-            Some(ConstItem::Body(f)) => return self.run_constant(f).unwrap_or(Value::Unknown),
-            None => {}
+            Ok(Some(c)) => return self.defined(c),
+            Ok(None) => {}
+            Err(()) => return Value::Unknown,
         }
         if let Some(v) = self.construct(name, Vec::new(), None) {
             return v;
         }
         match self.env.resolve(&self.cx.layouts, name) {
-            Resolved::Ambiguous => Value::Unknown,
+            Resolved::Unsure(_) => Value::Unknown,
             // A function by its path. A constant this dump does not define ends here
             // too, and a function value has no number to read.
             _ => Value::Fn(name.into()),
@@ -71,36 +76,42 @@ impl<'a> Machine<'a> {
         matches!(item, "SIZE" | "ALIGN").then(|| Value::usize(usize_word(bytes)))
     }
 
-    /// The definition a promoted constant's use names.
+    /// The value a definition gives.
+    pub(crate) fn defined(&mut self, c: Definition<'a>) -> Value {
+        match c.item {
+            ConstItem::Value(v) => self.constant(v),
+            ConstItem::Body(_) => match self.env.const_body(c) {
+                Some(f) => self.run_constant(f).unwrap_or(Value::Unknown),
+                None => Value::Unknown,
+            },
+        }
+    }
+
+    /// The definition of a constant rustc lifted out of the function printed as `owner`.
     ///
-    /// An older rustc prints the two differently for a trait's provided method: the
-    /// definition is `m::Tr::f::promoted[0]` and the use is
-    /// `<Self as m::Tr>::f::promoted[0]`. The number and the method have to agree and
-    /// the owner has to be the end of the other's, for exactly one definition.
-    fn promoted(&self, name: &str) -> Option<&'a ConstItem> {
-        let (owner, number) = name.rsplit_once("::")?;
-        if !number.starts_with("promoted[") {
-            return None;
-        }
-        let (owner, method) = owner.rsplit_once("::")?;
-        let owner = match owner.strip_prefix('<').and_then(|o| o.strip_suffix('>')) {
-            Some(inner) => inner.rsplit_once(" as ")?.1,
-            None => owner,
+    /// The definition stands under the function's own name, and a use of it under the
+    /// name a call would have: `<Self as Tr>::m::promoted[0]` is `Tr::m::promoted[0]`.
+    fn promoted(&self, owner: &str, number: &str) -> Option<Definition<'a>> {
+        let env = self.env;
+        let (body, bindings) = match env.resolve(&self.cx.layouts, owner) {
+            Resolved::Body(i, bound) => (i, bound),
+            Resolved::Unsure(_) => return None,
+            // In a trait's own body the type is still `Self`.
+            Resolved::Elsewhere => match env.provided(&self.cx.layouts, owner) {
+                Some(i) => (i, Bindings::new()),
+                None => {
+                    let item = env.loose_const(&format!("{owner}::{number}"))?;
+                    return Some(Definition {
+                        item,
+                        bindings: Bindings::new(),
+                        consts: Vec::new(),
+                    });
+                }
+            },
         };
-        let prog = self.env.prog;
-        let mut hits = prog.consts.iter().filter(|(def, _)| {
-            let Some((def, n)) = def.rsplit_once("::") else { return false };
-            let (def_owner, def_method) = def.rsplit_once("::").unwrap_or(("", def));
-            n == number
-                && def_method == method
-                && (def_owner == owner
-                    || is_path_suffix(owner, def_owner)
-                    || is_path_suffix(def_owner, owner))
-        });
-        match (hits.next(), hits.next()) {
-            (Some((_, item)), None) => Some(item),
-            _ => None,
-        }
+        let name = format!("{}::{number}", env.prog.fns[body].name);
+        let consts = env.const_params(body);
+        Some(Definition { item: env.loose_const(&name)?, bindings, consts })
     }
 
     /// Evaluate a constant's body. rustc has done so already, so it has one way
@@ -171,6 +182,6 @@ impl<'a> Machine<'a> {
 
     /// The name to report for a function that panicked.
     pub(crate) fn short_name(name: &str) -> &str {
-        tail(crate::mir::exec::layout::type_head(name))
+        tail(type_head(name))
     }
 }

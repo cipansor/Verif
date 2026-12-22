@@ -1,152 +1,267 @@
-//! One clause: its keyword, its body, and the near misses that must be refused.
+//! Reading clauses, from a `spec!` block or from documentation.
 
 use crate::mir::spec::contract::FnContract;
-use crate::mir::spec::extract::body_after;
+use crate::mir::spec::token::Tokens;
 
-/// Apply one clause's text to `pending`, whichever spelling produced it.
-///
-/// `lineno` is 1-based and used only for a diagnostic, so a refusal names the
-/// line a reader can find. Both the `///` path and the in-code block go through
-/// here; a second copy of this match is a second chance for the two spellings to
-/// disagree about what `variant:` or an unknown clause does.
-///
-/// The keyword and its colon are split apart, so `requires : true` -- what a comment
-/// before the colon becomes -- reads as a precondition. Rust's matcher is
-/// `$clause:ident : $body:expr`, which allows that spacing.
-pub(super) fn take_clause(pending: &mut FnContract, text: &str, lineno: usize, from_block: bool) {
-    let t = text.trim();
-    if t.is_empty() {
+const KEYWORDS: [&str; 6] = ["requires", "ensures", "invariant", "decreases", "variant", "unwind"];
+
+/// Add the clause `keyword: body` to a contract.
+fn add(c: &mut FnContract, keyword: &str, body: &str, line: usize) {
+    let body = body.trim().to_string();
+    if body.is_empty() {
+        c.refuse(line, format!("{keyword}: — says nothing"));
         return;
     }
-    // Split the keyword from its body at the first colon, allowing whitespace
-    // between them: Rust's matcher is `$clause:ident : $body:expr`, which accepts a
-    // comment (now a space) or plain spacing before the colon. Matching the literal
-    // `requires:` refused `requires : true` -- valid syntax -- so a comment before
-    // the colon silently dropped the clause and skipped the function.
-    let (keyword, rest) = match t.split_once(':') {
-        Some((k, r)) => (k.trim(), Some(r)),
-        None => (t, None),
-    };
-    if let Some(r) = body_after(keyword, rest, "requires") {
-        pending.requires.push(r.trim().to_string());
-    } else if let Some(r) = body_after(keyword, rest, "ensures") {
-        pending.ensures.push(r.trim().to_string());
-    } else if let Some(r) = body_after(keyword, rest, "invariant") {
-        pending.invariants.push(r.trim().to_string());
-    } else if let Some(r) = body_after(keyword, rest, "decreases") {
-        pending.decreases.push(r.trim().to_string());
-    } else if let Some(r) = body_after(keyword, rest, "variant") {
-        // A loop termination measure. Two would disagree, so a second is
-        // recorded as an unknown clause and the function is refused -- the same
-        // discipline as several `invariant:`.
-        if pending.variant.is_some() {
-            pending
-                .unknown
-                .push((lineno, format!("{t} — a second `variant:`; the first is the measure")));
-        } else {
-            pending.variant = Some(r.trim().to_string());
+    c.note(line);
+    match keyword {
+        "requires" => c.requires.push(body),
+        "ensures" => c.ensures.push(body),
+        "invariant" => c.invariants.push(body),
+        "decreases" => c.decreases.push(body),
+        "variant" if c.variant.is_none() => c.variant = Some(body),
+        "variant" => {
+            c.refuse(line, format!("variant: {body} — a second `variant:`; a loop has one measure"))
         }
-    } else if let Some(r) = body_after(keyword, rest, "unwind") {
-        // A loop-unwinding bound. It has to be a positive integer: a non-numeric
-        // or zero value is refused rather than defaulted, so a typo cannot
-        // silently fall back to `DEFAULT_UNWIND`.
-        match r.trim().parse::<u32>() {
-            Ok(n) if n > 0 => pending.unwind = Some(n),
+        // A bound that is not a number must not become the default one.
+        "unwind" => match body.parse::<u32>() {
+            Ok(n) if n > 0 && c.unwind.is_none() => c.unwind = Some(n),
+            Ok(n) if n > 0 => c.refuse(line, format!("unwind: {body} — a second `unwind:`")),
+            _ => c.refuse(line, format!("unwind: {body} — `unwind:` needs a positive integer")),
+        },
+        _ => c.refuse(line, not_a_clause(keyword, &body)),
+    }
+}
+
+fn not_a_clause(word: &str, body: &str) -> String {
+    let hint = match nearest(word) {
+        Some(k) => format!("did you mean `{k}:`?"),
+        None => format!("a clause is one of `{}:`", KEYWORDS.join(":`, `")),
+    };
+    format!("{word}: {body} — {hint}")
+}
+
+/// Read the block between the brackets at `open`: `keyword: expression,` over and over.
+///
+/// The macro's own matcher has every piece in that form or the crate does not compile, so
+/// a piece without a keyword is the rest of the one before it, cut at a comma inside
+/// `::<A, B>`.
+pub(super) fn read_block(c: &mut FnContract, t: &Tokens<'_>, open: usize) {
+    let mut clauses: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in t.split(open + 1, t.close(open), ",", false) {
+        match (is_clause_head(t, from), clauses.last_mut()) {
+            (false, Some(last)) => last.1 = to,
+            _ => clauses.push((from, to)),
+        }
+    }
+    for (from, to) in clauses {
+        let line = t.at(from).line;
+        match is_clause_head(t, from) {
+            true => add(c, t.text(from), &t.source(from + 2, to), line),
+            false => c.refuse(line, format!("{} — not a clause", t.source(from, to))),
+        }
+    }
+}
+
+fn is_clause_head(t: &Tokens<'_>, i: usize) -> bool {
+    t.ident(i).is_some() && t.text(i + 1) == ":"
+}
+
+/// Whether the group at `open` starts like a contract, whatever macro it belongs to.
+pub(super) fn looks_like_block(t: &Tokens<'_>, open: usize) -> bool {
+    is_clause_head(t, open + 1) && KEYWORDS.contains(&t.text(open + 1))
+}
+
+/// Read the clauses in a run of documentation lines, given with their line numbers.
+///
+/// Documentation is prose, so only a line that begins with a keyword is a clause. One
+/// that nearly does is refused: `ensuers: ret == 1` is a claim that would never be
+/// checked. A clause goes on over the lines after it for as long as it is unfinished, or
+/// they are indented under it, or they begin with an operator.
+pub(super) fn read_docs(c: &mut FnContract, lines: &[(usize, String)]) {
+    let mut clause: Option<(usize, &str, String, usize)> = None;
+    let flush = |c: &mut FnContract, clause: &mut Option<(usize, &str, String, usize)>| {
+        if let Some((line, keyword, body, _)) = clause.take() {
+            add(c, keyword, &body, line);
+        }
+    };
+    for (line, text) in lines {
+        let indent = text.len() - text.trim_start().len();
+        let words = unmarked(text.trim());
+        if words.is_empty() {
+            flush(c, &mut clause);
+            continue;
+        }
+        let (word, rest) = match words.split_once(':') {
+            Some((w, r)) if !r.starts_with(':') => (w.trim_end(), Some(r)),
+            _ => (words, None),
+        };
+        if let (Some(k), Some(body)) = (KEYWORDS.iter().find(|k| **k == word), rest) {
+            flush(c, &mut clause);
+            clause = Some((*line, k, body.trim().to_string(), indent));
+            continue;
+        }
+        if let Some((_, _, body, from)) = &mut clause {
+            if unfinished(body) || indent > *from || begins_with_operator(words) {
+                body.push(' ');
+                body.push_str(words);
+                continue;
+            }
+            flush(c, &mut clause);
+        }
+        let name = |w: &str| w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        match rest {
+            Some(body) if name(word) && nearest(word).is_some() => {
+                c.refuse(*line, not_a_clause(word, body.trim()));
+            }
             _ => {
-                pending.unknown.push((lineno, format!("{t} — `unwind:` needs a positive integer")))
+                if let Some(k) = missing_colon(words) {
+                    c.refuse(*line, format!("{words} — a clause is written `{k}: …`"));
+                }
             }
         }
-    } else if let Some(note) = clause_shaped_word(t) {
-        // A line that reads like a clause but is not one this frontend takes. A
-        // typo (`ensuers:`) would otherwise be dropped and the function verified
-        // with no postcondition at all; a `variant:` would be ignored although
-        // the reader expects it honoured. Recorded and refused, never dropped.
-        pending.unknown.push((lineno, format!("{t} — {note}")));
-    } else if from_block && looks_like_clause(t) {
-        // Inside a `spec! { … }` block every piece is *guaranteed* by the matcher
-        // (`$($clause:ident : $body:expr,)*`) to be `ident : expr`, so an unknown
-        // keyword here is not prose -- it is a clause the author wrote and this
-        // frontend does not take. `postcondition: ret == 1` is nine edits from
-        // every keyword, so the typo heuristic above does not fire, and the clause
-        // was dropped silently: a function returning 0 was reported `Verified`
-        // against a postcondition nobody read. A doc comment may be prose; a block
-        // may not, so the block is strict.
-        pending.unknown.push((
-            lineno,
-            format!("{t} — not a clause this frontend takes (`requires:`, `ensures:`, `invariant:`, `decreases:`, `variant:`, `unwind:`); a `spec!` block may not contain prose"),
-        ));
+    }
+    flush(c, &mut clause);
+}
+
+/// A documentation line without a list marker or the backquotes around all of it.
+fn unmarked(line: &str) -> &str {
+    let item = ["- ", "* ", "+ "].iter().find_map(|m| line.strip_prefix(m)).unwrap_or(line);
+    let item = item.trim();
+    // `* x` that is no clause may be a product going on from the line before.
+    if item != line && !KEYWORDS.iter().any(|k| item.trim_start_matches('`').starts_with(k)) {
+        return line;
+    }
+    match item.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
+        Some(code) if !code.contains('`') => code.trim(),
+        _ => item,
     }
 }
 
-/// True when `t` is shaped `ident: …` -- an identifier, a colon, then a body.
-///
-/// This is the shape `spec!`'s matcher requires, so it distinguishes a clause the
-/// author wrote from a fragment of a malformed block. It is deliberately narrower
-/// than [`clause_shaped_word`]: that one guesses at typos, and this one does not
-/// guess at all, because inside a block the shape is a promise rustc has kept.
-fn looks_like_clause(t: &str) -> bool {
-    let Some((word, body)) = t.split_once(':') else {
-        return false;
+/// Whether an expression cannot end where this text does.
+fn unfinished(body: &str) -> bool {
+    let depth = |open: char, close: char| {
+        body.matches(open).count() as i64 - body.matches(close).count() as i64
     };
-    let word = word.trim();
-    !word.is_empty()
-        && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && !body.trim().is_empty()
+    body.is_empty()
+        || depth('(', ')') + depth('[', ']') > 0
+        || body.ends_with(['+', '-', '*', '/', '%', '&', '|', '^', '=', '<', '>', '!', ','])
 }
 
-/// A note explaining why a clause-shaped doc-comment line was not taken, when
-/// the line reads like a clause but is not one of the five the frontend accepts
-/// (`requires:`, `ensures:`, `invariant:`, `decreases:`, `variant:`).
-///
-/// The shape that reaches here is a *typo*: `ensuers:` and `requiers:` are one
-/// transposition from a real keyword. That is the dangerous case, because the
-/// clause would otherwise be dropped and the function verified without it -- a
-/// postcondition that is never checked reads as a green report. The note names
-/// the keyword the line looks like.
-///
-/// Ordinary prose (`direction:`, `type:`) is more than two edits from every
-/// keyword and is left as documentation, so a sentence that merely contains a
-/// colon does not fire this.
-fn clause_shaped_word(t: &str) -> Option<String> {
-    const KEYWORDS: [&str; 6] =
-        ["requires", "ensures", "invariant", "decreases", "variant", "unwind"];
-    let word = t.split(':').next()?.trim();
-    // A clause keyword is a bare identifier; anything else is prose or a value.
-    if word.is_empty() || !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return None;
-    }
-    KEYWORDS
-        .into_iter()
-        .filter(|k| edit_distance_at_most_two(word, k))
-        .min_by_key(|k| edit_distance(word, k))
-        .map(|k| format!("did you mean `{k}:`?"))
+fn begins_with_operator(line: &str) -> bool {
+    let two = ["&&", "||", "==", "!=", "<=", ">=", "<<", ">>"];
+    let one = ["+ ", "- ", "* ", "/ ", "% ", "& ", "| ", "^ ", "< ", "> ", ")"];
+    two.iter().chain(&one).any(|op| line.starts_with(op))
 }
 
-/// True when `a` and `b` are within two single-character edits of each other.
-///
-/// A bounded Levenshtein: the band is two, so a word that differs by a typo
-/// (`ensuers` vs `ensures`) is caught and a different word (`direction`) is not.
-/// The bound is what keeps this from firing on prose.
-fn edit_distance_at_most_two(a: &str, b: &str) -> bool {
-    edit_distance(a, b) <= 2
+/// The keyword a line like `ensures ret == a` leaves the colon out of.
+fn missing_colon(line: &str) -> Option<&'static str> {
+    let (word, rest) = line.split_once(char::is_whitespace)?;
+    let keyword = KEYWORDS.iter().find(|k| **k == word)?;
+    let compares = ["==", "!=", "<", ">"].iter().any(|op| rest.contains(op));
+    (compares && crate::mir::contract::parse(rest).is_ok()).then_some(keyword)
 }
 
-/// The Levenshtein distance between two short words, saturating at 3.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
+/// The keyword a word is a typo of: at most two single-character edits away.
+fn nearest(word: &str) -> Option<&'static str> {
+    KEYWORDS.into_iter().map(|k| (edits(word, k), k)).filter(|(d, _)| *d <= 2).min().map(|(_, k)| k)
+}
+
+/// The Levenshtein distance between two words.
+fn edits(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
-    if a.len().abs_diff(b.len()) > 2 {
-        return 3;
-    }
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur = vec![0usize; b.len() + 1];
-    for (i, ca) in a.iter().enumerate() {
-        cur[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let sub = prev[j] + usize::from(ca != cb);
-            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let cost = (corner + usize::from(x != *y)).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = std::mem::replace(&mut row[j + 1], cost);
         }
-        std::mem::swap(&mut prev, &mut cur);
     }
-    prev[b.len()]
+    row[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn docs(lines: &[&str]) -> FnContract {
+        let lines: Vec<_> = lines.iter().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect();
+        let mut c = FnContract::default();
+        read_docs(&mut c, &lines);
+        c
+    }
+
+    fn block(text: &str) -> FnContract {
+        let t = Tokens::read(text).unwrap();
+        let mut c = FnContract::default();
+        read_block(&mut c, &t, 0);
+        c
+    }
+
+    #[test]
+    fn every_keyword_is_read_from_both_spellings() {
+        let d = docs(&[
+            " Adds.",
+            " requires: a < 5",
+            " ensures : ret == a",
+            " - invariant: i <= n",
+            " `variant: n - i`",
+            " decreases: n",
+            " unwind: 7",
+        ]);
+        let mut b = block(
+            "{ requires: a < 5, ensures: ret == a, invariant: i <= n, variant: n - i, \
+             decreases: n, unwind: 7 }",
+        );
+        assert!(d.unknown.is_empty(), "{:?}", d.unknown);
+        assert_eq!((d.line, b.line), (2, 1));
+        b.line = d.line;
+        assert_eq!(d, b);
+    }
+
+    #[test]
+    fn a_clause_goes_on_while_it_is_unfinished() {
+        let c = docs(&[
+            " ensures: ret == a",
+            "     + b",
+            " requires: (a < 5 ||",
+            " b < 5)",
+            " requires: a > 0",
+            " && b > 0",
+            " And this is prose: the end.",
+        ]);
+        assert_eq!(c.ensures, ["ret == a + b"]);
+        assert_eq!(c.requires, ["(a < 5 || b < 5)", "a > 0 && b > 0"]);
+        assert!(c.unknown.is_empty(), "{:?}", c.unknown);
+    }
+
+    #[test]
+    fn a_near_miss_is_refused_and_prose_is_not() {
+        for line in ["ensuers: ret == 1", "Requires: a > 0", "ensure: ret == 1"] {
+            assert_eq!(docs(&[line]).unknown.len(), 1, "{line}");
+        }
+        for line in ["requires a > 0", "ensures ret == a && b"] {
+            assert_eq!(docs(&[line]).unknown.len(), 1, "{line}");
+        }
+        for line in ["direction: up", "requires nightly", "See `std::ops`.", "type: x < y", "a::b"]
+        {
+            assert!(docs(&[line]).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_block_may_hold_nothing_but_clauses() {
+        assert_eq!(block("{ postcondition: ret == 1 }").unknown.len(), 1);
+        assert_eq!(block("{ ensures: }").unknown.len(), 1);
+        assert_eq!(block("{ unwind: many, }").unknown.len(), 1);
+        assert_eq!(block("{ variant: a, variant: b }").unknown.len(), 1);
+        assert_eq!(block("{ ret == 1 }").unknown.len(), 1);
+    }
+
+    #[test]
+    fn a_comma_inside_an_expression_does_not_end_it() {
+        let c = block("{ requires: f::<A, B>(a, b) == 1, ensures: ret == '}' /* , */ }");
+        assert_eq!(c.requires, ["f::<A, B>(a, b) == 1"]);
+        assert_eq!(c.ensures, ["ret == '}'"]);
+    }
 }

@@ -28,8 +28,8 @@ fn main() {
     let mir_path = args.next().expect("mir dump path");
     let limit: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
     let text = std::fs::read_to_string(&src).unwrap();
-    // `PROBE_CFGS='feature="std",feature="default"'` mirrors what `crate_options`
-    // passes to rustc, so the reader sees the same `#[cfg]` answers the compiler did.
+    // `PROBE_CFGS='feature="std",feature="default"'` is what the dump was made with, so the
+    // source is read as the compiler read it.
     let mut cfgs: Vec<String> = Vec::new();
     for c in std::env::var("PROBE_CFGS").unwrap_or_default().split(',') {
         let c = c.trim();
@@ -38,7 +38,10 @@ fn main() {
             cfgs.push(c.to_string());
         }
     }
-    let specs = spec::extract_crate_with_cfgs(Path::new(&src), &text, &cfgs);
+    let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
+    let cfg = spec::CfgSet::of_compiler(&rustc, &cfgs).expect("the compiler's configuration");
+    let build = spec::Build { cfg, edition_2015: false };
+    let specs = spec::Specs::read(Some(Path::new(&src)), &text, &build);
     let mir = std::fs::read_to_string(&mir_path).unwrap();
     let names = verify::function_names(&mir);
     eprintln!("parsed {} functions", names.len());

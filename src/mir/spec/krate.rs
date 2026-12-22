@@ -1,0 +1,236 @@
+//! What a crate declares, as far as its contracts and its layouts need.
+
+use crate::mir::parse::Ty;
+use crate::mir::spec::cfg::Presence;
+use crate::mir::spec::contract::FnContract;
+use crate::mir::spec::token::Pos;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+pub(crate) type ScopeId = usize;
+
+/// A crate's items.
+///
+/// A path here is the one the item is written at: `m::f`, `outer::inner`, `Trait::m`, and
+/// `m::<impl#3>::f` for a function in the crate's fourth `impl`. rustc prints the same
+/// path, or the end of it that is unique, with the place of the `impl` for its number.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Crate {
+    pub(crate) scopes: Vec<Scope>,
+    pub(crate) fns: Vec<SourceFn>,
+    pub(crate) structs: Vec<StructDef>,
+    pub(crate) enums: Vec<EnumDef>,
+    /// The path of each `union`, which this reader does not look inside.
+    pub(crate) unions: Vec<String>,
+    pub(crate) traits: Vec<TraitDef>,
+    pub(crate) impls: Vec<ImplDef>,
+    pub(crate) aliases: Vec<AliasDef>,
+    pub(crate) consts: Vec<ConstDef>,
+    /// The files read, in order. The first is the root, and has no path when only its
+    /// text was given.
+    pub(crate) files: Vec<Option<PathBuf>>,
+    /// Contracts that belong to no function this reader found, and files it did not find.
+    pub(crate) strays: Vec<Stray>,
+    /// Functions with a contract that a `cfg` leaves out of this build.
+    pub(crate) left_out: Vec<Stray>,
+    /// True before the 2018 edition, whose paths start elsewhere.
+    pub(crate) edition_2015: bool,
+    /// True once the types in it are resolved.
+    pub(crate) settled: bool,
+    /// The text of every file.
+    pub(crate) text: String,
+}
+
+/// Somewhere in the source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Place {
+    pub(crate) file: usize,
+    pub(crate) pos: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Stray {
+    pub(crate) at: Place,
+    pub(crate) what: String,
+}
+
+/// Where names are looked up: a module, or the body of a function, `impl` or trait.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Scope {
+    pub(crate) parent: Option<ScopeId>,
+    /// The module this is, or is in.
+    pub(crate) module: ScopeId,
+    pub(crate) path: String,
+    pub(crate) names: BTreeMap<String, Vec<Named>>,
+    pub(crate) uses: Vec<Use>,
+    /// The type and const parameters declared here.
+    pub(crate) params: Vec<Generic>,
+    /// What `Self` is, inside an `impl` or a trait.
+    pub(crate) owner: Owner,
+}
+
+/// A type parameter, or a const parameter with its type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Generic {
+    pub(crate) name: String,
+    pub(crate) constant: Option<Ty>,
+}
+
+/// One item a name stands for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Named {
+    pub(crate) item: Item,
+    pub(crate) presence: Presence,
+    /// True without a `pub` of any kind, so a glob import elsewhere does not see it.
+    pub(crate) private: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    Module(ScopeId),
+    Struct(usize),
+    Enum(usize),
+    Union(usize),
+    Trait(usize),
+    Alias(usize),
+    Fn(usize),
+    Const(usize),
+    Static,
+}
+
+/// `use path as name;`, or `use path::*;` with no name.
+#[derive(Clone, Debug)]
+pub(crate) struct Use {
+    pub(crate) path: Vec<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) presence: Presence,
+    pub(crate) private: bool,
+}
+
+/// What a function or constant belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Owner {
+    #[default]
+    Free,
+    Impl(usize),
+    Trait(usize),
+}
+
+/// One function, with or without a contract.
+#[derive(Clone, Debug)]
+pub(crate) struct SourceFn {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) owner: Owner,
+    /// Where the names in its contract are looked up.
+    pub(crate) scope: ScopeId,
+    pub(crate) at: Place,
+    pub(crate) presence: Presence,
+    pub(crate) contract: Option<FnContract>,
+    pub(crate) has_body: bool,
+    /// Its own type and const parameters, in order.
+    pub(crate) generics: Vec<Generic>,
+    /// `None` when the parameter list has something in it this reader does not know.
+    pub(crate) params: Option<Vec<Param>>,
+    pub(crate) ret: Ty,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Param {
+    /// `None` for a pattern that takes the argument apart.
+    pub(crate) name: Option<String>,
+    pub(crate) ty: Ty,
+}
+
+/// The fields of a struct or an enum's variant, in the order written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Fields {
+    /// True for `(A, B)`, whose fields have no names.
+    pub(crate) tuple: bool,
+    pub(crate) list: Vec<(String, Ty)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StructDef {
+    pub(crate) path: String,
+    pub(crate) scope: ScopeId,
+    pub(crate) params: Vec<Generic>,
+    /// `None` when which fields it has is not known.
+    pub(crate) fields: Option<Fields>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EnumDef {
+    pub(crate) path: String,
+    pub(crate) scope: ScopeId,
+    pub(crate) params: Vec<Generic>,
+    /// `None` when which variants it has is not known.
+    pub(crate) variants: Option<Vec<VariantDef>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct VariantDef {
+    pub(crate) name: String,
+    pub(crate) fields: Fields,
+    /// The expression after `=`.
+    pub(crate) explicit: Option<String>,
+    /// The discriminant, once every expression before it is evaluated.
+    pub(crate) discriminant: Option<i128>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TraitDef {
+    pub(crate) path: String,
+    pub(crate) params: Vec<Generic>,
+}
+
+/// An `impl` block, or the one a `#[derive]` stands for.
+#[derive(Clone, Debug)]
+pub(crate) struct ImplDef {
+    /// Where rustc says it is: its first word, or the derived trait's name.
+    pub(crate) at: Place,
+    pub(crate) scope: ScopeId,
+    /// The path of what it is written in.
+    pub(crate) within: String,
+    pub(crate) params: Vec<Generic>,
+    pub(crate) ty: Ty,
+    /// The type's name as the source has it, for a report.
+    pub(crate) label: String,
+    pub(crate) of: Option<TraitRef>,
+    /// `type Name = T;`
+    pub(crate) types: BTreeMap<String, Ty>,
+}
+
+/// The trait an `impl` is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TraitRef {
+    /// As written, then as resolved.
+    pub(crate) path: String,
+    pub(crate) args: Vec<Ty>,
+    pub(crate) id: TraitId,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TraitId {
+    Local(usize),
+    External(String),
+    /// Not found, or not certainly.
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AliasDef {
+    pub(crate) scope: ScopeId,
+    pub(crate) params: Vec<Generic>,
+    pub(crate) ty: Ty,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConstDef {
+    pub(crate) path: String,
+    pub(crate) owner: Owner,
+    pub(crate) scope: ScopeId,
+    /// The expression it is set to.
+    pub(crate) init: Option<String>,
+}

@@ -510,7 +510,7 @@ fn two_trait_impls_of_one_method_get_distinct_cached_verdicts() {
     let tally = |r: &verify::FileReport| {
         let (mut v, mut f) = (0, 0);
         for (k, o) in &r.outcomes {
-            if k == "S::check" {
+            if k.ends_with("::check") {
                 match o {
                     FnOutcome::Verified { .. } => v += 1,
                     FnOutcome::Failed { .. } => f += 1,

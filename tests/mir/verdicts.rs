@@ -398,7 +398,12 @@ fn a_report_with_an_unknown_path_is_never_clean() {
 #[test]
 fn a_missing_contract_is_not_clean() {
     let mut report = verify::FileReport::default();
-    report.missing.push("ghost".to_string());
+    report.missing.push(verify::Unchecked {
+        name: "ghost".into(),
+        why: String::new(),
+        file: None,
+        line: 1,
+    });
     assert!(!report.is_clean());
 }
 

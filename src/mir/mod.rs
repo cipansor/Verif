@@ -11,12 +11,13 @@
 //! ```text
 //!   source ──► spec ─────► contracts ──► contract ─┐
 //!     │                                            ▼
-//!     └─ rustc --emit=mir ──► parse ──► IR ──► exec ──► obligations ──► smt ──► verdict
+//!     └─ rustc --emit=mir ──► parse ──► link ──► exec ──► obligations ──► smt ──► verdict
 //! ```
 //!
-//! * [`spec`] finds the contracts in the *source*. MIR carries neither attributes nor
-//!   comments, so they have to come from there.
+//! * [`spec`] reads the *source*: the contracts, and the types, constants and `impl`s they
+//!   and the dump refer to. MIR carries neither attributes nor comments nor layouts.
 //! * `parse` turns the textual MIR dump into an IR.
+//! * `link` pairs each function of the dump with the one of the source it is.
 //! * `contract` gives a clause its meaning: Rust's, down to the type of a literal.
 //! * `exec` runs the body on symbolic inputs, one path at a time, and collects what has to
 //!   hold: no panic is reachable, `ensures` is true at each `return`, an `invariant` is
@@ -47,6 +48,7 @@ pub mod cache;
 pub(crate) mod contract;
 pub(crate) mod exec;
 pub(crate) mod intrinsics;
+pub(crate) mod link;
 pub(crate) mod parse;
 pub mod shape;
 pub mod spec;

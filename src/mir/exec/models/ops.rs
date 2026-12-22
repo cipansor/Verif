@@ -15,9 +15,8 @@ use std::rc::Rc;
 
 impl<'a> Machine<'a> {
     pub(crate) fn trait_call(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
-        let specs = self.env.specs;
         let name = c.path.trait_path.as_deref()?.rsplit("::").next()?.to_string();
-        if !c.path.is_std_trait(specs, &name) {
+        if !c.path.is_std_trait(self.env, &name) {
             return None;
         }
         match (name.as_str(), c.method()) {
@@ -78,7 +77,7 @@ impl<'a> Machine<'a> {
 
     fn conversion(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let arg = self.cx.force(&c.arg(0));
-        let source = c.path.trait_args.as_deref().map(Ty::parse);
+        let source = c.path.trait_args.first().cloned();
         let same = match c.method() {
             "from" => source == c.path.self_ty,
             _ => c.path.self_ty.as_ref() == Some(&c.call.ret),
@@ -177,7 +176,7 @@ impl<'a> Machine<'a> {
             _ => self.holds_only(ty, &mut BTreeSet::new(), &library),
         };
         let std_iter = type_name(ty).is_some_and(|n| {
-            crate::mir::exec::layout::std_path(n).is_some() || n.starts_with("std::slice::Iter")
+            crate::mir::parse::path::std_path(n).is_some() || n.starts_with("std::slice::Iter")
         });
         let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
         let v = st.mem.read_target(&self.cx, &at);

@@ -11,8 +11,17 @@ use crate::smt;
 /// harness gives a test less than a program's main thread has.
 fn verify(mir: &str, name: &str, clauses: &[&str]) -> FnOutcome {
     let doc: String = clauses.iter().map(|c| format!("/// {c}\n")).collect();
-    let specs = extract(&format!("{doc}pub fn {name}() {{}}\n"));
     let prog = parse_program(mir);
+    let f = prog.get(name).expect("the dump holds the function");
+    let params = f.arg_locals.iter().map(|l| format!("{}: {}", f.name_of(*l), f.locals[l].label()));
+    let params: Vec<String> = params.collect();
+    let head = format!("fn {name}({}) -> {}", params.join(", "), f.ret_ty.label());
+    verify_in(&format!("{doc}{head} {{}}\n"), mir, name)
+}
+
+/// Verify a function of a dump, with the contracts of a source.
+fn verify_in(src: &str, mir: &str, name: &str) -> FnOutcome {
+    let (specs, prog) = (extract(src), parse_program(mir));
     let name = name.to_string();
     let run = move || {
         let f = prog.get(&name).expect("the dump holds the function");
@@ -315,7 +324,8 @@ fn a_const_is_what_its_body_computes() {
         verified(&with_const(&item), "reads", &["ensures: ret == 7"]);
         fails(&with_const(&item), "reads", &["ensures: ret == 9"], "postcondition");
         // The contract names the same value the body reads.
-        verified(&with_const(&item), "reads", &["ensures: ret == C"]);
+        let src = "const C: u8 = 7;\n/// ensures: ret == C\nfn reads() -> u8 { C }\n";
+        assert!(verify_in(src, &with_const(&item), "reads").is_verified());
     }
 }
 
@@ -357,18 +367,27 @@ fn a_panic_s_text_is_the_one_its_own_method_promoted() {
              continue;\n    }}\n}}\n"
         )
     };
-    let items: String =
-        [("a::T::m", "from a"), ("b::T::m", "from b"), ("a::T::n", "from n"), ("g", "from g")]
-            .iter()
-            .map(|(n, t)| promoted(n, t))
-            .collect();
+    let methods =
+        [("a::T::m", "from a"), ("b::T::m", "from b"), ("a::T::n", "from n"), ("g", "from g")];
+    let items: String = methods
+        .iter()
+        .map(|(n, t)| {
+            let body = "    let mut _0: ();\n\n    bb0: {\n        return;\n    }\n}\n\n";
+            format!("fn {n}() -> () {{\n{body}{}", promoted(n, t))
+        })
+        .collect();
+    let src = "mod x {\n    mod a { trait T { fn m() {} fn n() {} } }\n    mod b { trait T { fn m() \
+               {} } }\n}\nfn g() {}\n/// ensures: true\nfn f() -> u8 { 0 }\n";
     for (used, text) in [
         ("g", "from g"),
         ("<Self as x::a::T>::m", "from a"),
         ("<Self as x::b::T>::m", "from b"),
         ("<Self as x::a::T>::n", "from n"),
     ] {
-        fails(&format!("{items}{}", user(used)), "f", &["ensures: true"], text);
+        match verify_in(src, &format!("{items}{}", user(used)), "f") {
+            FnOutcome::Failed { kind, .. } if kind.contains(text) => {}
+            out => panic!("`{used}` must name `{text}`: {out}"),
+        }
     }
 }
 

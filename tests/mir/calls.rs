@@ -480,29 +480,19 @@ fn a_callee_with_no_postcondition_is_not_assumed_to_promise_everything() {
     }
 }
 
-/// A callee whose signature the scanner cannot read is refused rather than bound
-/// positionally to the wrong parameter.
-///
-/// rustc enforces a call's arity, so a *real* mismatch cannot come from valid
-/// Rust. It comes from the scanner: a parameter written as a pattern (`_: u32`)
-/// has no name for a contract to mention, so [`spec`]'s signature reader stops
-/// and reports no parameters at all. The call still has an argument, the two
-/// counts disagree, and the contract's `requires: n <= 10` has no parameter to
-/// attach to. Binding it to the first argument anyway would prove a precondition
-/// nobody stated, so the call is refused.
+/// A parameter without a name is one no clause can mention. `requires: n <= 10` of a
+/// function whose only parameter is `_` says something about nothing, and reading it as
+/// being about that parameter would prove a precondition nobody stated.
 #[test]
-fn a_signature_the_scanner_cannot_read_refuses_the_call() {
+fn a_parameter_without_a_name_is_not_what_a_clause_means() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nunsafe extern \"C\" {\n    spec! {\n        requires: n <= 10,\n        ensures: ret <= n + 1,\n    }\n    fn ext_bump(_: u32) -> u32;\n}\n\nspec! {\n    requires: x <= 10,\n    ensures: ret <= 11,\n}\npub fn caller_unnamed(x: u32) -> u32 { unsafe { ext_bump(x) } }\n";
     let Some(all) = verify_all_src(src) else { return };
     let o = pick(&all, "caller_unnamed");
-    assert!(
-        !o.is_verified(),
-        "a parameter the scanner could not name must not be bound positionally, got: {o}"
-    );
+    assert!(!o.is_verified(), "`n` is no parameter of `ext_bump`, got: {o}");
     match o {
         FnOutcome::Incomplete { reasons, .. } => assert!(
-            reasons.iter().any(|r| r.contains("parameter(s)") || r.contains("signature")),
-            "the reason must name the arity or the unreadable signature, got: {reasons:?}"
+            reasons.iter().any(|r| r.contains("unknown name `n`")),
+            "the reason must name what is not a parameter, got: {reasons:?}"
         ),
         _ => panic!("expected Incomplete, got: {o}"),
     }
@@ -619,63 +609,41 @@ fn an_inherited_contract_binds_a_field_to_the_declarations_parameter() {
     );
 }
 
-/// An inherited contract that cannot be aligned is refused, not bound by guess.
-///
-/// A declaration whose parameter list the scanner cannot read whole -- here a
-/// pattern (`_: u8`) with no name for a contract to mention -- leaves the positions
-/// unknown, so "the Nth name means the Nth local" stops being true. Binding by
-/// position anyway would attach the contract to an argument it may not mean, which
-/// is the failure the alignment exists to prevent. The implementation is *skipped*
-/// with a reason that names the unreadable signature, rather than verified against a
-/// guess or silently dropped.
+/// A trait's contract that mentions a name the trait gives no parameter is refused, even
+/// when the implementation has a parameter called that.
 #[test]
-fn an_inherited_contract_that_cannot_be_aligned_is_refused() {
-    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait T {\nspec! {\n    ensures: ret == 1,\n}\nfn f(&self, _: u8) -> u8;\n}\npub struct S;\nimpl T for S { fn f(&self, a: u8) -> u8 { let _ = a; 2 } }\n";
-    let (outcomes, missing) = verify_all_outcomes(src);
-    assert!(missing.is_empty(), "the impl is present, so nothing is missing: {missing:?}");
-    let o = pick(&outcomes, "f");
-    assert!(
-        !o.is_verified(),
-        "a contract whose declaration cannot be aligned must not be bound by guess, got: {o}"
-    );
-    match o {
-        FnOutcome::Skipped { reason } => assert!(
-            reason.contains("signature"),
-            "the refusal must name the unreadable declaration signature, got: {reason}"
-        ),
-        _ => panic!("expected Skipped, got: {o}"),
+fn an_inherited_contract_uses_only_the_traits_own_names() {
+    let of = |clause: &str| {
+        let src = format!(
+            "macro_rules! spec {{ ($($c:ident : $b:expr,)*) => {{}}; }}\npub trait T {{\n    \
+             spec! {{ ensures: {clause}, }}\n    fn f(&self, _: u8) -> u8;\n}}\npub struct \
+             S;\nimpl T for S {{ fn f(&self, a: u8) -> u8 {{ a }} }}\n"
+        );
+        let (outcomes, missing) = verify_all_outcomes(&src);
+        assert_eq!(missing, Vec::<String>::new());
+        pick(&outcomes, "f").clone()
+    };
+    match of("ret == a") {
+        FnOutcome::Skipped { reason } => assert!(reason.contains("unknown name `a`"), "{reason}"),
+        o => panic!("`a` is the implementation's name, not the trait's, got: {o}"),
     }
+    // One that mentions no parameter is about the result alone, and is checked.
+    assert!(of("ret <= 255").is_verified());
+    assert!(matches!(of("ret == 1"), FnOutcome::Failed { .. }));
 }
 
-/// A return type that wraps to the next line leaves the signature unreadable, and
-/// an unreadable signature refuses the call.
-///
-/// The reader used to take everything between `->` and the end of the line, so
-/// `fn ext() ->` followed by `i8;` produced an empty type, which reads as unsigned.
-/// A caller testing `ext() < 0` then took the unsigned branch and a postcondition
-/// that does not hold was reported proved. The whole signature is refused instead,
-/// which is the same discipline the parameter list already followed.
+/// A signature may take several lines. Read as ending at the first, `fn ext() ->` followed
+/// by `i8;` has no return type, `ext() < 0` is an unsigned comparison, and the caller's
+/// false claim is proved.
 #[test]
-fn a_return_type_that_wraps_to_the_next_line_refuses_the_call() {
+fn a_return_type_on_the_next_line_is_read() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nunsafe extern \"C\" {\nspec! {\n    ensures: ret == i8::MIN,\n}\nfn ext() ->\ni8;\n}\nspec! {\n    ensures: ret == 0,\n}\npub fn caller() -> u8 { if unsafe { ext() } < 0 { 1u8 } else { 0u8 } }\n";
     let (outcomes, _) = verify_all_outcomes(src);
     let o = pick(&outcomes, "caller");
-    assert!(
-        !o.is_verified(),
-        "the return type was not read whole, so the call must be refused rather than \
-         checked against an unsigned reading, got: {o}"
-    );
-    match o {
-        FnOutcome::Incomplete { reasons, .. } => assert!(
-            reasons.iter().any(|r| r.contains("signature")),
-            "the reason must name the unreadable signature, got: {reasons:?}"
-        ),
-        _ => panic!("expected Incomplete, got: {o}"),
-    }
+    assert!(matches!(o, FnOutcome::Failed { .. }), "`ext()` is negative, got: {o}");
 }
 
-/// The control: the same signature on one line *is* read, and the caller's false
-/// postcondition is refuted rather than verified.
+/// The same signature on one line.
 #[test]
 fn a_return_type_on_one_line_is_read_and_refutes_the_false_claim() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nunsafe extern \"C\" {\nspec! {\n    ensures: ret == i8::MIN,\n}\nfn ext() -> i8;\n}\nspec! {\n    ensures: ret == 0,\n}\npub fn caller() -> u8 { if unsafe { ext() } < 0 { 1u8 } else { 0u8 } }\n";

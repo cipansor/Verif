@@ -2,7 +2,7 @@
 
 use crate::mir::contract::Clause;
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
-use crate::mir::exec::callee::{CalleeName, Resolved};
+use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::layout::{Shape, ty_label, type_name};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
@@ -11,6 +11,7 @@ use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Loc, Target, Value};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
+use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,24 +62,21 @@ impl<'a> Machine<'a> {
     /// Make a call by name.
     pub(crate) fn dispatch(&mut self, st: State, c: &Call) -> Result<Returns, Stuck> {
         match self.env.resolve(&self.cx.layouts, &c.name) {
-            Resolved::Body(i) => {
-                let f = &self.env.prog.fns[i];
+            Resolved::Body(i, bound) => {
+                let f = self.env.instance(i, bound);
                 return self.run_function(f, c.args.clone(), st, c.depth);
             }
-            Resolved::Ambiguous => {
-                return Err(format!(
-                    "`{}` names more than one function of this crate, so which one runs is not \
-                     known",
-                    c.name
-                ));
+            Resolved::Unsure(why) => {
+                return Err(format!("`{}` {why}, so what runs is not known", c.name));
             }
             Resolved::Elsewhere => {}
         }
         if let Some(done) = self.model(st.clone(), c) {
             return done;
         }
-        match self.env.contract(&c.name) {
-            Some(contract) => self.call_by_contract(st, c, contract),
+        let declared = self.env.declared(&self.cx.layouts, &c.name);
+        match declared.and_then(|f| Some((f, f.contract.as_ref()?))) {
+            Some((f, contract)) => self.call_by_contract(st, c, f, contract),
             None => Err(format!("call to unmodelled function `{}`", c.name)),
         }
     }
@@ -120,13 +118,16 @@ impl<'a> Machine<'a> {
                 self.dispatch(st, &Call { name: name.to_string(), args, ret, depth })
             }
             Value::Closure(ref ty, _) => {
-                let mut bodies = self.env.prog.fns.iter().filter(|g| {
+                // A closure's parameters are those of the function it is written in.
+                let (written, bound) = self.env.closure(ty);
+                let mut bodies = self.env.prog.fns.iter().enumerate().filter(|(_, g)| {
                     let own = g.arg_locals.first().and_then(|l| g.ty_of(*l));
-                    own.is_some_and(|t| type_name(t.referent()) == Some(ty))
+                    own.is_some_and(|t| type_name(t.referent()) == Some(written))
                 });
-                let (Some(body), None) = (bodies.next(), bodies.next()) else {
-                    return Err(format!("the body of `{ty}` is not in the dump"));
+                let (Some((body, _)), None) = (bodies.next(), bodies.next()) else {
+                    return Err(format!("the body of `{written}` is not in the dump"));
                 };
+                let body = self.env.instance(body, bound);
                 let by_ref = body.ty_of(body.arg_locals[0]).is_some_and(Ty::is_ref);
                 let this =
                     match by_ref {
@@ -172,7 +173,7 @@ impl<'a> Machine<'a> {
             return None;
         }
         match self.env.resolve(&self.cx.layouts, &c.name) {
-            Resolved::Body(i) if std::ptr::eq(&self.env.prog.fns[i], self.root.f) => {}
+            Resolved::Body(i, b) if std::ptr::eq(self.env.instance(i, b.clone()), self.root.f) => {}
             _ => return None,
         }
         let f = self.root.f;
@@ -195,23 +196,25 @@ impl<'a> Machine<'a> {
         &mut self,
         st: State,
         c: &Call,
+        f: &'a SourceFn,
         contract: &FnContract,
     ) -> Result<Returns, Stuck> {
         let name = &c.name;
-        if contract.slots.is_none() || contract.ret.is_none() {
-            return Err(format!(
-                "call to `{name}`: the callee's signature was not read whole, so the contract's \
-                 parameters and return type cannot be bound to the call"
-            ));
+        if let Some((line, text)) = contract.unknown.first() {
+            return Err(format!("call to `{name}`: line {line} of its contract, `{text}`"));
         }
-        if contract.params.len() != c.args.len() {
-            return Err(format!(
-                "call to `{name}`: the callee's contract names {} parameter(s) but the call has \
-                 {} argument(s), so the precondition cannot be attached to them",
-                contract.params.len(),
-                c.args.len()
-            ));
-        }
+        let params = f.params.as_ref().filter(|p| p.len() == c.args.len()).ok_or_else(|| {
+            format!(
+                "call to `{name}`: the callee's parameters could not be read, so its contract \
+                 cannot be bound to the call"
+            )
+        })?;
+        // A pattern has no name for the contract to use, and needs none.
+        let params: Vec<(String, Ty)> = params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.name.clone().unwrap_or(format!("argument {i}")), p.ty.clone()))
+            .collect();
         let promises = Promises::read(contract)
             .map_err(|e| format!("call to `{name}`: the callee's contract has an {e}"))?;
         if promises.ensures.is_empty() {
@@ -220,16 +223,14 @@ impl<'a> Machine<'a> {
                  about its result and no body in the dump to execute"
             ));
         }
-        let module = CalleeName::parse(name).qualifier;
         let clauses: Vec<&Clause> = promises.requires.iter().chain(&promises.ensures).collect();
-        let known: BTreeSet<String> = contract
-            .params
+        let known: BTreeSet<String> = params
             .iter()
             .map(|(n, _)| n.clone())
             .chain(["ret".to_string(), "result".to_string()])
             .collect();
-        let consts = self.contract_consts(&clauses, &known, &module)?;
-        self.assume_contract(st, c, &promises, &consts, &contract.params, None)
+        let consts = self.contract_consts(&clauses, &known, f)?;
+        self.assume_contract(st, c, &promises, &consts, &params, None)
     }
 
     /// Whether everything a callee can write through this type is what one `&mut` in

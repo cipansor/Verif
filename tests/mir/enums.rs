@@ -1068,16 +1068,9 @@ fn a_cfg_gated_variant_is_not_part_of_the_tag_domain() {
         matches!(ok, FnOutcome::Verified { .. }),
         "a disabled variant must not widen the tag domain, got {ok}"
     );
-    // With nothing known about the cfgs the variant's tag may not be rustc's, so the
-    // layout is *refused* rather than guessed: the switch's discriminant is unmodelled
-    // and the function is `Incomplete`. The old rule kept the variant, which made the
-    // `unreachable` arm look reachable and reported a panic that cannot happen -- a
-    // false refutation. A refusal loses the proof; it never invents a failure.
-    let Some(guarded) = verify_src_with("f", src, &probe_opts()) else { return };
-    assert!(
-        matches!(guarded, FnOutcome::Incomplete { .. }),
-        "without a cfg set the tag is unknown, so the layout is refused, got {guarded}"
-    );
+    // Nobody has to name the features: the compiler is asked which options are on.
+    let Some(plain) = verify_src_with("f", src, &probe_opts()) else { return };
+    assert!(plain.is_verified(), "a feature nobody turned on is off, got {plain}");
 }
 
 /// A `discriminant` of a **projected** place is refused, not answered with the base

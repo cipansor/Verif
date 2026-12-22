@@ -1,11 +1,12 @@
 //! From a whole dump to its functions and constants.
 
-use crate::mir::parse::const_items::{ConstNames, parse_const_header};
 use crate::mir::parse::constant::parse_const;
-use crate::mir::parse::ir::{Block, ConstItem, LocalIdx, MirFn, MirProgram, Stmt, Term, Ty};
+use crate::mir::parse::ir::{Block, ConstDef, ConstItem, LocalIdx, MirFn, MirProgram, Stmt, Term};
+use crate::mir::parse::place::field_types;
 use crate::mir::parse::place::parse_local;
 use crate::mir::parse::statement::parse_stmt_or_term;
 use crate::mir::parse::text::{find_top_level_colon, matching_paren, split_top_level};
+use crate::mir::parse::ty::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `fn NAME(_1: T, …) -> R {`
@@ -33,27 +34,24 @@ fn parse_fn_header(line: &str) -> Option<MirFn> {
     Some(f)
 }
 
-/// What the source says about constant names a dump alone cannot settle.
+/// Split `const NAME: TYPE = BODY` into its three parts.
 ///
-/// The dump prints a crate-level `const K` and one declared inside a function the
-/// same way. The source reader knows which is which.
-#[derive(Clone, Debug, Default)]
-pub struct ConstScope {
-    /// Constants declared at the crate root.
-    pub crate_level: BTreeSet<String>,
-    /// Names of `const` generic parameters, whose uses print like a constant's.
-    pub generics: BTreeSet<String>,
+/// `NAME` may hold an `<impl at f.rs:1:2: 1:9>`, so the type starts at the last `: `
+/// before a `=` that is outside it. An array length's `{constant#0}` is left out: nothing
+/// refers to it by name, and the length is in the array's type already.
+fn parse_const_header(line: &str) -> Option<(&str, Ty, &str)> {
+    let rest = line.trim_end().strip_prefix("const ")?;
+    let (head, body) = rest.split_once(" = ")?;
+    let from = head.rfind("<impl at ").map_or(0, |i| i + head[i..].find('>').unwrap_or(0));
+    let colon = from + head[from..].find(": ")?;
+    let name = &head[..colon];
+    let kept = name.contains("::promoted[") || !name.contains('{');
+    kept.then(|| (name, Ty::parse(&head[colon + 2..]), body.trim()))
 }
 
 /// Parse every function and constant in a dump.
 pub fn parse_program(text: &str) -> MirProgram {
-    parse_program_scoped(text, &ConstScope::default())
-}
-
-/// [`parse_program`], told which bare constant names are the crate's own.
-pub fn parse_program_scoped(text: &str, scope: &ConstScope) -> MirProgram {
     let lines: Vec<&str> = text.lines().collect();
-    let names = ConstNames::read(text, scope);
     let mut prog = MirProgram::default();
     let mut i = 0;
     // rustc prints a second body for a function it also evaluates at compile time,
@@ -69,7 +67,6 @@ pub fn parse_program_scoped(text: &str, scope: &ConstScope) -> MirProgram {
         if let Some(mut f) = parse_fn_header(line) {
             i = parse_fn_body(&lines, i, &mut f);
             if !std::mem::take(&mut ctfe_copy) {
-                f.impl_loc = crate::mir::spec::impl_location(&f.name);
                 prog.fns.push(f);
             }
             continue;
@@ -84,19 +81,7 @@ pub fn parse_program_scoped(text: &str, scope: &ConstScope) -> MirProgram {
             }
             None => continue,
         };
-        let Some(key) = names.key(name) else { continue };
-        match prog.consts.get(&key) {
-            // Two definitions one use site cannot tell apart.
-            Some(other) if *other != item => {
-                prog.ambiguous_consts.insert(key);
-            }
-            _ => {
-                prog.consts.insert(key, item);
-            }
-        }
-    }
-    for name in &prog.ambiguous_consts {
-        prog.consts.remove(name);
+        prog.consts.push(ConstDef { name: name.to_string(), item });
     }
     prog
 }
@@ -147,6 +132,11 @@ fn parse_fn_body(lines: &[&str], start: usize, f: &mut MirFn) -> usize {
             continue;
         }
         if let Some(b) = cur.as_mut() {
+            for field in field_types(t) {
+                if !f.field_types.contains(&field) {
+                    f.field_types.push(field);
+                }
+            }
             match parse_stmt_or_term(t) {
                 Ok(s) => b.stmts.push(s),
                 Err(term) => {

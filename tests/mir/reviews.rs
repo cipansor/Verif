@@ -931,9 +931,8 @@ fn the_second_review_duplicate_and_const_len_findings_are_refused() {
         assert_eq!(o.is_verified(), e == 1, "`{n}`: {o}");
         assert_eq!(matches!(o, FnOutcome::Failed { .. }), e == 0, "`{n}`: {o}");
     }
-    // #2: two `#[cfg]`-alternative modules sharing a name. Rust compiles one; the
-    // inliner reads both, so the contract is ambiguous -> refused (Skipped), never the
-    // inactive module's claim.
+    // #2: two `#[cfg]`-alternative modules sharing a name. Rust compiles one, and that
+    // one's contract is the one to check.
     let dir = std::env::temp_dir().join(format!("verif-sr-cfg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -948,10 +947,8 @@ fn the_second_review_duplicate_and_const_len_findings_are_refused() {
     std::fs::write(&lib, "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n#[cfg(unix)]\n#[path = \"a_unix.rs\"]\npub mod platform;\n#[cfg(not(unix))]\n#[path = \"a_other.rs\"]\npub mod platform;\n").unwrap();
     let rep = verify::verify_file_with_opts(&rustc, &lib, &[], &probe_opts()).expect("verify");
     let o = rep.outcomes.iter().find(|(n, _)| n == "platform::f").map(|(_, o)| o);
-    assert!(
-        matches!(o, Some(FnOutcome::Skipped { .. })),
-        "a cfg-alternative duplicate contract must be refused (Skipped), got {o:?}"
-    );
+    assert!(matches!(o, Some(FnOutcome::Verified { .. })), "got {o:?}");
+    assert_eq!(rep.outcomes.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]

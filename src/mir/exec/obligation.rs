@@ -1,8 +1,7 @@
 //! Proof obligations, how each kind is discharged, and the report that collects them.
 
-use crate::mir::exec::callee::tail;
-use crate::mir::exec::layout::type_head;
 use crate::mir::exec::symbols::Witness;
+use crate::mir::parse::path::{tail, type_head};
 use crate::smt;
 use crate::smt::{Pred, Var, Verdict};
 

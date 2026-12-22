@@ -927,18 +927,13 @@ fn a_cfg_excluded_contract_does_not_steal_a_compiled_body() {
     let report =
         verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        report.outcomes.is_empty(),
-        "no body may be paired with the excluded `b::a::f`'s contract, got: {:?}",
-        report.outcomes
-    );
-    for name in ["a::f", "b::a::f"] {
-        assert!(
-            report.missing.iter().any(|m| m == name),
-            "`{name}` must be reported missing rather than silently verified, got: {:?}",
-            report.missing
-        );
-    }
+    let outcomes: Vec<&str> = report.outcomes.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(outcomes, ["a::f"], "the function that was compiled is the one to check");
+    assert!(report.outcomes[0].1.is_verified());
+    // The other one is not in this build. That is said, and it is not a pass.
+    let left_out: Vec<&str> = report.left_out.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(left_out, ["b::a::f"]);
+    assert_eq!(report.missing, []);
 }
 
 /// The `cfg` case's neighbour: a genuine nested free function is still resolved

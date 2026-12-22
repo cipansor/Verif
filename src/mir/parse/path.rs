@@ -1,0 +1,216 @@
+//! Paths, as a dump prints them: `a::b`, `Vec::<u8>::push`, `<S as Tr<u8>>::m::<T>`.
+
+use crate::mir::parse::text::split_top_level;
+use crate::mir::parse::ty::Ty;
+
+/// What stands between the first `<` and the `>` that closes it.
+pub(crate) fn angle_inner(s: &str) -> Option<&str> {
+    let open = s.find('<')?;
+    let mut depth = 0usize;
+    for (i, c) in s[open..].char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if s[..open + i].ends_with('-') => {}
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(s[open + 1..open + i].trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The type arguments of a path, by position. Lifetimes are left out.
+pub(crate) fn type_args(name: &str) -> Vec<Ty> {
+    let inner = angle_inner(name).unwrap_or("");
+    let args = split_top_level(inner, ',');
+    args.iter().filter(|a| !a.starts_with('\'')).map(|a| Ty::parse(a)).collect()
+}
+
+/// A path without its arguments: `std::vec::Vec::<u8>` is `std::vec::Vec`.
+pub(crate) fn type_head(name: &str) -> &str {
+    let head = name.split('<').next().unwrap_or(name).trim();
+    head.strip_suffix("::").unwrap_or(head)
+}
+
+/// The path of a standard library item below its crate: `std::vec::Vec` is
+/// `vec::Vec`. `None` for a path that does not start in the standard library.
+pub(crate) fn std_path(head: &str) -> Option<&str> {
+    ["std::", "core::", "alloc::"].iter().find_map(|c| head.strip_prefix(c))
+}
+
+/// Whether `path` ends with the whole segments of `suffix`, and is longer.
+pub(crate) fn is_path_suffix(path: &str, suffix: &str) -> bool {
+    let rest = path.strip_suffix(suffix);
+    !suffix.is_empty() && rest.is_some_and(|r| r.ends_with("::"))
+}
+
+/// The last segment of a plain path.
+pub(crate) fn tail(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// Split a path at its last `::` outside brackets. A turbofish stays with the segment
+/// it belongs to: `Vec::<u8>::push` splits before `push`.
+pub(crate) fn split_last(path: &str) -> (&str, &str) {
+    let b = path.as_bytes();
+    let (mut depth, mut at, mut i) = (0i32, None, 0);
+    while i < b.len() {
+        match b[i] {
+            b'<' | b'(' | b'[' | b'{' => depth += 1,
+            b'>' if i > 0 && b[i - 1] == b'-' => {}
+            b'>' | b')' | b']' | b'}' => depth -= 1,
+            b':' if depth == 0 && b.get(i + 1) == Some(&b':') => {
+                // `::<impl u8>` is a segment of its own; `::<u8>` is arguments.
+                if !path[i..].starts_with("::<") || path[i..].starts_with("::<impl ") {
+                    at = Some(i);
+                }
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    match at {
+        Some(i) => (&path[..i], &path[i + 2..]),
+        None => ("", path),
+    }
+}
+
+/// Split `T as Trait` at the ` as ` outside every bracket.
+pub(crate) fn split_as(s: &str) -> (&str, Option<&str>) {
+    let mut depth = 0i32;
+    let b = s.as_bytes();
+    for i in 0..b.len() {
+        match b[i] {
+            b'<' | b'(' | b'[' | b'{' => depth += 1,
+            b'>' if i > 0 && b[i - 1] == b'-' => {}
+            b'>' | b')' | b']' | b'}' => depth -= 1,
+            b' ' if depth == 0 && s[i..].starts_with(" as ") => {
+                return (&s[..i], Some(&s[i + 4..]));
+            }
+            _ => {}
+        }
+    }
+    (s, None)
+}
+
+/// A printed path or type with each parameter in it replaced by what `known` says it is.
+///
+/// A parameter stands alone: `T` in `m::T`, in `T::<u8>` after `as `, and inside a
+/// closure's `{…}` is some other name. `impl Tr`, the type of an argument written so, is
+/// a parameter spelt with two words. What `known` gives for `{}` is put after a closure's
+/// type, so that the closures of two instances of one function are two types.
+pub(crate) fn substitute_text(text: &str, known: &dyn Fn(&str) -> Option<Ty>) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '{' {
+            let end = rest.find('}').map_or(rest.len(), |i| i + 1);
+            out.push_str(&rest[..end]);
+            if let (true, Some(tag)) = (rest.starts_with("{closure@"), known("{}")) {
+                out.push_str(&tag.label());
+            }
+            rest = &rest[end..];
+            continue;
+        }
+        if !word(c) {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        if rest.starts_with("impl ") && !out.ends_with("::<") {
+            // It runs to the bracket or ` as ` that ends the type.
+            let len = impl_type_len(rest);
+            if let Some(ty) = known(&rest[..len]) {
+                out.push_str(&ty.label());
+                rest = &rest[len..];
+                continue;
+            }
+        }
+        let len = rest.find(|c| !word(c)).unwrap_or(rest.len());
+        let name = &rest[..len];
+        let alone = !out.ends_with("::") && !out.ends_with(" as ") && !out.ends_with('\'');
+        match known(name).filter(|_| alone) {
+            Some(ty) => out.push_str(&ty.label()),
+            None => out.push_str(name),
+        }
+        rest = &rest[len..];
+    }
+    out
+}
+
+/// Every `impl Tr` a type is made of, outermost first.
+pub(crate) fn impl_types(ty: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = ty[from..].find("impl ").map(|i| from + i) {
+        let whole = ty[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let len = if whole { impl_type_len(&ty[i..]) } else { "impl ".len() };
+        if whole {
+            out.push(&ty[i..i + len]);
+        }
+        from = i + len;
+    }
+    out
+}
+
+/// How much of `s`, which starts with `impl `, is the type.
+fn impl_type_len(s: &str) -> usize {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if s[..i].ends_with('-') => {}
+            '>' | ')' | ']' | ',' | ';' if depth == 0 => return i,
+            '>' | ')' | ']' => depth -= 1,
+            ' ' if depth == 0 && s[i..].starts_with(" as ") => return i,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_parameter_is_replaced_where_it_stands_alone() {
+        let known = |n: &str| match n {
+            "T" => Some(Ty::Other("m::S<u8>".into())),
+            "N" => Some(Ty::Other("4".into())),
+            "Self" => Some(Ty::U8),
+            "impl Tr<T>" => Some(Ty::U16),
+            _ => None,
+        };
+        for (from, to) in [
+            ("<T as Tr>::m::<N>", "<m::S<u8> as Tr>::m::<4>"),
+            ("<T as T>::m", "<m::S<u8> as T>::m"),
+            ("m::T::new", "m::T::new"),
+            ("Vec::<T>::push", "Vec::<m::S<u8>>::push"),
+            ("<Self as Tr<T>>::a", "<u8 as Tr<m::S<u8>>>::a"),
+            ("{closure@T.rs:1:2: 3:4}", "{closure@T.rs:1:2: 3:4}"),
+            ("<impl Tr<T> as Tr<T>>::b", "<u16 as Tr<m::S<u8>>>::b"),
+            ("core::num::<impl u8>::pow", "core::num::<impl u8>::pow"),
+            ("TT", "TT"),
+        ] {
+            assert_eq!(substitute_text(from, &known), to);
+        }
+        assert_eq!(Ty::parse("&mut [T; N]").substitute(&known), Ty::parse("&mut [m::S<u8>; 4]"));
+    }
+
+    #[test]
+    fn a_path_splits_at_its_last_segment() {
+        assert_eq!(split_last("Vec::<u8>::push"), ("Vec::<u8>", "push"));
+        assert_eq!(split_last("a::f::<u8>"), ("a", "f::<u8>"));
+        assert_eq!(split_last("core::num::<impl u8>::pow"), ("core::num::<impl u8>", "pow"));
+        assert_eq!(split_last("f"), ("", "f"));
+        assert!(is_path_suffix("a::b::c", "b::c") && !is_path_suffix("a::bc", "c"));
+        assert!(!is_path_suffix("a", "a"));
+    }
+}

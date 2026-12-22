@@ -9,21 +9,24 @@
 //! [`Term::Unknown`] — which the executor turns into `Unknown`, never into a
 //! proof. A parse failure is a gap in coverage, not a silent assumption.
 
-mod const_items;
 mod constant;
 mod ir;
+pub(crate) mod path;
 mod place;
 mod program;
 mod statement;
 #[cfg(test)]
 mod tests;
 mod text;
+mod ty;
 
+pub(crate) use constant::parse_const;
 pub use constant::{decode_format_template, join_format_pieces};
 pub use ir::{
-    BinOp, Block, Callee, Const, ConstItem, Int, LocalIdx, MirFn, MirProgram, Operand, Place, Proj,
-    Rvalue, Stmt, Term, Ty, USIZE_WIDTH, UnOp,
+    BinOp, Block, Callee, Const, ConstItem, LocalIdx, MirFn, MirProgram, Operand, Place, Proj,
+    Rvalue, Stmt, Term, UnOp,
 };
-pub use program::{ConstScope, parse_program, parse_program_scoped};
-pub(crate) use text::skip_literal_or_comment;
+pub use program::parse_program;
+pub(crate) use statement::parse_rvalue;
 pub use text::split_top_level;
+pub use ty::{Int, Ty, USIZE_WIDTH};

@@ -1,0 +1,1062 @@
+//! From files to items.
+//!
+//! The reader knows Rust's items and nothing of its expressions: a body is searched for
+//! the items declared in it and otherwise passed over. What it does not know it says: a
+//! contract over something that is not a function, or inside a macro's definition, ends
+//! up in [`Crate::strays`] rather than nowhere.
+
+use crate::mir::parse::Ty;
+use crate::mir::parse::path::type_args;
+use crate::mir::spec::Build;
+use crate::mir::spec::cfg::{Attr, CfgSet, Presence, attr_value, expand};
+use crate::mir::spec::clause::{looks_like_block, read_block, read_docs};
+use crate::mir::spec::contract::FnContract;
+use crate::mir::spec::krate::*;
+use crate::mir::spec::token::{Kind, Pos, Token, Tokens, plain};
+use std::path::{Path, PathBuf};
+
+/// Read a crate from its root file, following `mod name;`.
+///
+/// Without a path there is no directory to look for other files in, and each such
+/// module is a stray.
+pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
+    let krate = Crate { edition_2015: build.edition_2015, ..Crate::default() };
+    let mut r = Reader { krate, cfg: &build.cfg, open: Vec::new() };
+    r.krate.scopes.push(Scope::default());
+    let dir = path.map(|p| p.parent().unwrap_or(Path::new("")).to_path_buf());
+    let file = Source { file: 0, dir: dir.clone(), children: dir };
+    r.file(path.map(Path::to_path_buf), text, file, 0);
+    r.krate
+}
+
+struct Reader<'c> {
+    krate: Crate,
+    cfg: &'c CfgSet,
+    /// The files being read, outermost first, so that one that includes itself ends.
+    open: Vec<PathBuf>,
+}
+
+/// The file an item is in, and where the modules it declares are.
+#[derive(Clone, Debug)]
+struct Source {
+    file: usize,
+    /// The file's own directory, where a `#[path]` starts.
+    dir: Option<PathBuf>,
+    /// The directory of the current module's own modules.
+    children: Option<PathBuf>,
+}
+
+/// The items of one file being read.
+struct Items<'r, 'c, 's> {
+    r: &'r mut Reader<'c>,
+    t: &'s Tokens<'s>,
+    src: Source,
+    /// True inside a `mod name { … }`, where a `#[path]` starts elsewhere.
+    inline: bool,
+}
+
+/// What stands before an item: its documentation, contract and attributes.
+#[derive(Default)]
+struct Front {
+    contract: FnContract,
+    docs: Vec<(usize, String)>,
+    attrs: Vec<Attr>,
+}
+
+impl Front {
+    fn presence(&self, cfg: &CfgSet, t: &Tokens<'_>) -> Presence {
+        let mut p = Presence::Yes;
+        for a in self.attrs.iter().filter(|a| t.ident(a.from) == Some("cfg")) {
+            let open = a.from + 1;
+            let here = match t.text(open) == "(" && t.close(open) + 1 == a.to {
+                true => cfg.eval(t, open + 1, t.close(open)),
+                false => Presence::Unknown,
+            };
+            p = p.and(match (a.present, here) {
+                // The attribute may not be there at all.
+                (Presence::Unknown, _) => Presence::Unknown,
+                (_, p) => p,
+            });
+        }
+        p
+    }
+}
+
+impl Reader<'_> {
+    fn stray(&mut self, file: usize, pos: Pos, what: impl Into<String>) {
+        self.krate.strays.push(Stray { at: Place { file, pos }, what: what.into() });
+    }
+
+    /// Read a file's items into a scope.
+    fn file(&mut self, path: Option<PathBuf>, text: &str, src: Source, scope: ScopeId) {
+        self.krate.files.push(path);
+        self.krate.text.push_str(text);
+        match Tokens::read(text) {
+            Ok(t) => {
+                let end = t.list.len();
+                Items { r: self, t: &t, src, inline: false }.items(scope, 0, end, Owner::Free);
+            }
+            Err(e) => self.stray(src.file, Pos::default(), format!("the file cannot be read: {e}")),
+        }
+    }
+
+    fn scope(
+        &mut self,
+        parent: ScopeId,
+        path: String,
+        params: Vec<Generic>,
+        owner: Owner,
+    ) -> ScopeId {
+        let module = self.krate.scopes[parent].module;
+        let scope =
+            Scope { parent: Some(parent), module, path, params, owner, ..Default::default() };
+        self.krate.scopes.push(scope);
+        self.krate.scopes.len() - 1
+    }
+}
+
+/// The names of some parameters.
+pub(super) fn names(params: &[Generic]) -> Vec<&str> {
+    params.iter().map(|p| p.name.as_str()).collect()
+}
+
+pub(super) fn join(path: &str, name: &str) -> String {
+    match path {
+        "" => name.to_string(),
+        path => format!("{path}::{name}"),
+    }
+}
+
+const NOT_MACROS: [&str; 8] = ["if", "while", "match", "return", "in", "else", "break", "yield"];
+
+impl<'s> Items<'_, '_, 's> {
+    /// Read every item in a range of tokens that holds nothing else.
+    fn items(&mut self, scope: ScopeId, from: usize, end: usize, owner: Owner) {
+        let mut i = from;
+        let mut front = Front::default();
+        while i < end {
+            i = match self.front(&mut front, i, end) {
+                next if next != i => next,
+                _ => self.item(scope, i, end, owner, std::mem::take(&mut front)),
+            };
+        }
+        self.abandon(front, "at the end of its block, with no function after it", end);
+    }
+
+    /// Read the items declared among the statements of a body.
+    fn body(&mut self, scope: ScopeId, from: usize, end: usize) {
+        let mut i = from;
+        let mut front = Front::default();
+        let mut statement = true;
+        while i < end {
+            if statement {
+                let next = self.front(&mut front, i, end);
+                if next != i {
+                    i = next;
+                    continue;
+                }
+                if self.starts_item(i, end) {
+                    i = self.item(scope, i, end, Owner::Free, std::mem::take(&mut front));
+                    continue;
+                }
+                self.abandon(std::mem::take(&mut front), "over a statement, not a function", i);
+            }
+            (i, statement) = match self.t.text(i) {
+                "{" | "}" | ";" => (i + 1, true),
+                "!" if self.macro_at(i) => {
+                    self.search_macro(i + 1);
+                    (self.t.after(i + 1), self.t.text(i + 1) == "{")
+                }
+                _ => (i + 1, false),
+            };
+        }
+        self.abandon(front, "at the end of its block, with no function after it", end);
+    }
+
+    /// Whether the `!` at `i` calls a macro on the group after it.
+    fn macro_at(&self, i: usize) -> bool {
+        self.t.kind(i + 1) == Some(Kind::Open)
+            && i > 0
+            && self.t.ident(i - 1).is_some_and(|n| !NOT_MACROS.contains(&n))
+    }
+
+    /// Report a contract inside a macro's tokens, which nothing here expands.
+    fn search_macro(&mut self, open: usize) {
+        if let Some(line) = self.contract_in(open, self.t.close(open)) {
+            let what = "a contract inside a macro, whose functions this reader does not see";
+            self.r.stray(self.src.file, Pos { line, col: 1 }, what);
+        }
+    }
+
+    /// The line of the first contract among some tokens, in either spelling.
+    fn contract_in(&self, from: usize, to: usize) -> Option<usize> {
+        let t = self.t;
+        let mut docs = Vec::new();
+        for i in from..to {
+            if t.kind(i) == Some(Kind::Doc) {
+                docs.extend(doc_lines(&t.list[i]));
+            }
+            if is_spec(t, i) || (t.text(i) == "!" && looks_like_block(t, i + 1)) {
+                return Some(t.at(i).line);
+            }
+        }
+        let mut c = FnContract::default();
+        read_docs(&mut c, &docs);
+        (!c.is_empty()).then_some(c.line)
+    }
+
+    /// Take in the documentation, attribute or `spec!` block at `i`, and return the
+    /// index after it. `i` itself when there is none.
+    fn front(&mut self, front: &mut Front, i: usize, end: usize) -> usize {
+        let t = self.t;
+        if t.kind(i) == Some(Kind::Doc) {
+            front.docs.extend(doc_lines(&t.list[i]));
+            return i + 1;
+        }
+        if t.text(i) == "#" {
+            let open = if t.text(i + 1) == "!" { i + 2 } else { i + 1 };
+            if t.text(open) == "[" {
+                let whole = Attr { from: open + 1, to: t.close(open), present: Presence::Yes };
+                // `#![…]` is about what it stands in, not what follows.
+                if open == i + 1 {
+                    let first = front.attrs.len();
+                    expand(self.r.cfg, t, whole, &mut front.attrs);
+                    for a in &front.attrs[first..] {
+                        if t.ident(a.from) == Some("doc") {
+                            let line = t.at(a.from).line;
+                            let text = attr_value(t, a).unwrap_or_default();
+                            front.docs.extend(text.lines().map(|l| (line, l.to_string())));
+                        }
+                    }
+                }
+                return t.after(open);
+            }
+        }
+        // A block that holds a contract, by whatever name it is called.
+        let Some(bang) = macro_bang(t, i, end) else { return i };
+        let open = bang + 1;
+        let name = t.source(i, bang);
+        let known =
+            matches!(name.as_str(), "spec" | "verif::spec" | "::verif::spec" | "crate::spec");
+        let named = known || t.ident(bang - 1) == Some("spec");
+        if t.kind(open) != Some(Kind::Open) || !(named || looks_like_block(t, open)) {
+            return i;
+        }
+        let line = t.at(i).line;
+        // The attributes so far are the block's, not the function's.
+        let own = Front { attrs: std::mem::take(&mut front.attrs), ..Default::default() };
+        match (own.presence(self.r.cfg, t), known) {
+            (Presence::No, _) => {}
+            (Presence::Yes, true) => {
+                front.contract.note(line);
+                read_block(&mut front.contract, t, open);
+            }
+            (Presence::Yes, false) => {
+                let why =
+                    format!("`{name}!` is not this crate's `spec!`, so what it says is not read");
+                front.contract.refuse(line, why);
+            }
+            (Presence::Unknown, _) => {
+                let why =
+                    "whether this contract is in the build depends on a `cfg` nothing here decides";
+                front.contract.refuse(line, why);
+            }
+        }
+        let next = t.after(open);
+        if t.text(next) == ";" { next + 1 } else { next }
+    }
+
+    /// Finish a contract: its blocks and its documentation are one.
+    fn contract(&mut self, front: &mut Front) -> Option<FnContract> {
+        let mut c = std::mem::take(&mut front.contract);
+        read_docs(&mut c, &front.docs);
+        (!c.is_empty()).then_some(c)
+    }
+
+    fn abandon(&mut self, mut front: Front, whose: &str, i: usize) {
+        if front.presence(self.r.cfg, self.t) == Presence::No {
+            return;
+        }
+        if let Some(c) = self.contract(&mut front) {
+            let line = if c.line == 0 { self.t.at(i).line } else { c.line };
+            self.r.stray(self.src.file, Pos { line, col: 1 }, format!("a contract {whose}"));
+        }
+    }
+
+    /// Whether an item starts at `i`, where a statement could.
+    fn starts_item(&self, i: usize, end: usize) -> bool {
+        let t = self.t;
+        let i = self.visibility(i).1;
+        let word = |j: usize| t.ident(j).is_some_and(|n| !n.is_empty());
+        if i >= end {
+            return false;
+        }
+        match t.text(i) {
+            "struct" | "enum" | "trait" | "mod" | "use" | "type" | "impl" => true,
+            "fn" => word(i + 1),
+            "const" => {
+                matches!(t.text(i + 1), "fn" | "unsafe" | "async" | "extern")
+                    || (word(i + 1) && t.text(i + 2) == ":")
+            }
+            "static" => word(i + 1) && t.text(i + 1) != "move",
+            "unsafe" | "async" | "safe" | "default" => {
+                matches!(t.text(i + 1), "fn" | "impl" | "trait" | "extern" | "mod" | "unsafe")
+            }
+            "extern" => true,
+            "union" => word(i + 1) && matches!(t.text(i + 2), "{" | "<" | "where"),
+            "macro_rules" => t.text(i + 1) == "!",
+            _ => false,
+        }
+    }
+
+    /// Whether something at `i` is private, and the index after a `pub(…)`.
+    fn visibility(&self, i: usize) -> (bool, usize) {
+        let t = self.t;
+        if t.text(i) != "pub" {
+            return (true, i);
+        }
+        let limited = t.text(i + 1) == "("
+            && matches!(t.text(i + 2), "crate" | "self" | "super" | "in")
+            && (t.text(i + 2) == "in" || t.close(i + 1) == i + 3);
+        (false, if limited { t.after(i + 1) } else { i + 1 })
+    }
+
+    fn declare(
+        &mut self,
+        scope: ScopeId,
+        name: &str,
+        item: Item,
+        presence: Presence,
+        private: bool,
+    ) {
+        let named = Named { item, presence, private };
+        self.r.krate.scopes[scope].names.entry(plain(name).to_string()).or_default().push(named);
+    }
+
+    /// Read the item at `i` and return the index after it.
+    fn item(
+        &mut self,
+        scope: ScopeId,
+        i: usize,
+        end: usize,
+        owner: Owner,
+        mut front: Front,
+    ) -> usize {
+        let t = self.t;
+        let presence = front.presence(self.r.cfg, t);
+        let (private, start) = self.visibility(i);
+        // `unsafe`, `const`, `extern "C"` and the like come before the word that says
+        // what the item is.
+        let mut k = start;
+        while k < end {
+            let next = t.text(k + 1);
+            let skip = match t.text(k) {
+                "unsafe" | "async" | "safe" | "default" | "auto" | "gen" => true,
+                "const" => matches!(next, "fn" | "unsafe" | "async" | "extern" | "impl" | "trait"),
+                "extern" if t.kind(k + 1) == Some(Kind::Literal) && t.text(k + 2) != "{" => {
+                    k += 1;
+                    true
+                }
+                "extern" => next == "fn",
+                _ => false,
+            };
+            if !skip {
+                break;
+            }
+            k += 1;
+        }
+        let word = t.text(k);
+        let name = t.ident(k + 1).unwrap_or("");
+        let after = self.item_end(k, end);
+        if word == "fn" {
+            let contract = self.contract(&mut front);
+            if presence == Presence::No {
+                if let Some(c) = contract {
+                    self.left_out(scope, name, c.line);
+                }
+                return after;
+            }
+            return self.function(scope, start, k, end, owner, presence, contract);
+        }
+        if presence == Presence::No {
+            if self.contract_in(k, after).is_some() {
+                self.left_out(scope, name, t.at(k).line);
+            }
+            return after;
+        }
+        let attrs = std::mem::take(&mut front.attrs);
+        let what = match word {
+            "macro_rules" | "macro" => "a macro's definition".to_string(),
+            _ if macro_bang(t, k, end).is_some() => format!("`{}!`", t.source(k, k + 1)),
+            _ => format!("`{word} {name}`"),
+        };
+        self.abandon(front, &format!("over {what}, which is not a function"), k);
+        let (body, brace) = (after.saturating_sub(1), "{");
+        match word {
+            "mod" => self.module(scope, k, name, presence, private, &attrs),
+            "struct" | "union" => self.structure(scope, k, after, name, presence, private, &attrs),
+            "enum" => self.enumeration(scope, k, body, name, presence, private, &attrs),
+            "trait" if t.text(body) == "}" => {
+                let id = self.r.krate.traits.len();
+                let path = join(&self.r.krate.scopes[scope].path, plain(name));
+                let (params, _) = self.generics(k + 2, body);
+                self.r.krate.traits.push(TraitDef { path: path.clone(), params: params.clone() });
+                self.declare(scope, name, Item::Trait(id), presence, private);
+                let inner = self.r.scope(scope, path, params, Owner::Trait(id));
+                self.items(inner, self.open_of(body) + 1, body, Owner::Trait(id));
+            }
+            "impl" => self.implementation(scope, start, k, body),
+            "type" => self.alias(scope, k, after, owner, name, presence, private),
+            "const" | "static" => self.constant(scope, k, after, owner, presence, private),
+            "use" => {
+                let mut path = Vec::new();
+                if t.text(k + 1) == "::" {
+                    path.push(String::new());
+                }
+                self.imports(scope, k + 1, body, path, presence, private);
+            }
+            "extern" if t.text(k + 1) == "crate" => {
+                let krate = t.ident(k + 2).unwrap_or("").to_string();
+                let alias = if t.text(k + 3) == "as" { t.text(k + 4) } else { &krate };
+                let path = vec![String::new(), krate.clone()];
+                let u = Use { path, name: Some(alias.to_string()), presence, private };
+                self.r.krate.scopes[scope].uses.push(u);
+            }
+            "extern" if t.text(body) == "}" && t.text(self.open_of(body)) == brace => {
+                self.items(scope, self.open_of(body) + 1, body, owner);
+            }
+            _ => {
+                if let Some(bang) = macro_bang(t, k, end) {
+                    // `macro_rules! name { … }` has its name in between.
+                    let open =
+                        if t.kind(bang + 1) == Some(Kind::Open) { bang + 1 } else { bang + 2 };
+                    if t.kind(open) == Some(Kind::Open) {
+                        self.search_macro(open);
+                    }
+                }
+            }
+        }
+        after
+    }
+
+    /// The bracket that the one at `close` closes.
+    fn open_of(&self, close: usize) -> usize {
+        (0..close).rev().find(|&i| self.t.close(i) == close).unwrap_or(close)
+    }
+
+    /// The index after an item that starts at `k`: after its body, or after its `;`.
+    fn item_end(&self, k: usize, end: usize) -> usize {
+        let t = self.t;
+        // Only these end at a brace; the brace in `const X: T = { … };` is a value's.
+        let value = matches!(t.text(k), "const" | "static" | "type" | "use");
+        let mut i = k;
+        let mut angles = 0usize;
+        while i < end {
+            match t.text(i) {
+                ";" => return i + 1,
+                // The braces of `Ring<{ N }>` are not a body.
+                "{" if !value && angles == 0 => return t.after(i),
+                "<" if !value => angles += 1,
+                ">" => angles = angles.saturating_sub(1),
+                _ => {}
+            }
+            // `name!(…);` and `struct S(…);` go on to the semicolon.
+            i = t.after(i);
+        }
+        end
+    }
+
+    /// Note a function that is not in this build, when it has a contract.
+    fn left_out(&mut self, scope: ScopeId, name: &str, line: usize) {
+        let path = join(&self.r.krate.scopes[scope].path, plain(name));
+        let at = Place { file: self.src.file, pos: Pos { line, col: 1 } };
+        self.r.krate.left_out.push(Stray { at, what: path });
+    }
+
+    /// The type and const parameters in the `<…>` at `i`, and the index after it.
+    fn generics(&self, i: usize, end: usize) -> (Vec<Generic>, usize) {
+        let t = self.t;
+        if t.text(i) != "<" {
+            return (Vec::new(), i);
+        }
+        let after = t.after_angles(i, end);
+        let mut out = Vec::new();
+        for (from, to) in t.split(i + 1, after - 1, ",", true) {
+            let from = self.past_attributes(from);
+            let constant = t.text(from) == "const";
+            let name = if constant { from + 1 } else { from };
+            if let Some(n) = t.ident(name).filter(|_| name < to) {
+                let stop = t.find(name, to, "=").unwrap_or(to);
+                let constant = constant.then(|| self.ty(name + 2, stop));
+                out.push(Generic { name: n.to_string(), constant });
+            }
+        }
+        (out, after)
+    }
+
+    fn past_attributes(&self, mut i: usize) -> usize {
+        loop {
+            match (self.t.kind(i), self.t.text(i)) {
+                (Some(Kind::Doc), _) => i += 1,
+                (_, "#") => i = self.t.after(i + 1),
+                _ => return i,
+            }
+        }
+    }
+
+    /// The type in a range of tokens, by the names the source uses.
+    fn ty(&self, from: usize, to: usize) -> Ty {
+        Ty::parse(&type_text(self.t, from, to))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn function(
+        &mut self,
+        scope: ScopeId,
+        start: usize,
+        k: usize,
+        end: usize,
+        owner: Owner,
+        presence: Presence,
+        contract: Option<FnContract>,
+    ) -> usize {
+        let t = self.t;
+        let name = t.text(k + 1);
+        let (generics, open) = self.generics(k + 2, end);
+        let path = join(&self.r.krate.scopes[scope].path, plain(name));
+        let (params, close) = match t.text(open) {
+            "(" => (self.params(open), t.close(open)),
+            _ => (None, open),
+        };
+        // The return type ends where the bounds or the body start.
+        let mut stop = close + 1;
+        let mut angles = 0usize;
+        while stop < end {
+            match t.text(stop) {
+                "<" => angles += 1,
+                ">" => angles = angles.saturating_sub(1),
+                "where" | "{" | ";" if angles == 0 => break,
+                _ => {}
+            }
+            stop = t.after(stop);
+        }
+        let ret = match t.text(close + 1) {
+            "->" => self.ty(close + 2, stop),
+            _ => Ty::Unit,
+        };
+        while stop < end && !matches!(t.text(stop), "{" | ";") {
+            stop = t.after(stop);
+        }
+        let has_body = t.text(stop) == "{";
+        let id = self.r.krate.fns.len();
+        self.declare(scope, name, Item::Fn(id), presence, false);
+        self.r.krate.fns.push(SourceFn {
+            name: plain(name).to_string(),
+            path: path.clone(),
+            owner,
+            scope,
+            at: Place { file: self.src.file, pos: t.at(start) },
+            presence,
+            contract,
+            has_body,
+            generics: generics.clone(),
+            params,
+            ret,
+        });
+        if has_body {
+            let inner = self.r.scope(scope, path, generics, self.r.krate.scopes[scope].owner);
+            self.body(inner, stop + 1, t.close(stop));
+        }
+        (t.after(stop)).min(end)
+    }
+
+    /// The parameters between the parentheses at `open`.
+    fn params(&self, open: usize) -> Option<Vec<Param>> {
+        let t = self.t;
+        let mut out = Vec::new();
+        for (from, to) in t.split(open + 1, t.close(open), ",", true) {
+            let start = self.past_attributes(from);
+            if (from..start).any(|i| matches!(t.ident(i), Some("cfg" | "cfg_attr"))) {
+                return None;
+            }
+            // `self`, `&'a mut self`, `mut self`, `self: Box<Self>`
+            let mut i = start;
+            while t.kind(i) == Some(Kind::Lifetime) || matches!(t.text(i), "&" | "mut") {
+                i += 1;
+            }
+            let colon = t.find(start, to, ":");
+            if t.text(i) == "self" {
+                let ty = match colon {
+                    Some(c) => self.ty(c + 1, to),
+                    None => match t.text(start) {
+                        "&" => {
+                            let mutable = t.text(i - 1) == "mut";
+                            Ty::Ref { to: Box::new(Ty::Other("Self".into())), mutable }
+                        }
+                        _ => Ty::Other("Self".into()),
+                    },
+                };
+                out.push(Param { name: Some("self".into()), ty });
+                continue;
+            }
+            // `...` of a C function has no type.
+            let colon = colon?;
+            let first = if t.text(start) == "mut" { start + 1 } else { start };
+            let plain_name = t.ident(first).filter(|n| first + 1 == colon && *n != "_");
+            out.push(Param { name: plain_name.map(str::to_string), ty: self.ty(colon + 1, to) });
+        }
+        Some(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn structure(
+        &mut self,
+        scope: ScopeId,
+        k: usize,
+        after: usize,
+        name: &str,
+        presence: Presence,
+        private: bool,
+        attrs: &[Attr],
+    ) {
+        let t = self.t;
+        if t.text(k) == "union" {
+            let path = join(&self.r.krate.scopes[scope].path, plain(name));
+            self.declare(scope, name, Item::Union(self.r.krate.unions.len()), presence, private);
+            self.r.krate.unions.push(path);
+            return;
+        }
+        let (params, open) = self.generics(k + 2, after);
+        // Past the bounds of a braced struct; a tuple struct has them after its fields.
+        let open = match t.text(open) {
+            "where" => (open..after).find(|&i| t.text(i) == "{").unwrap_or(after),
+            _ => open,
+        };
+        let path = join(&self.r.krate.scopes[scope].path, plain(name));
+        let fields = self.fields(open);
+        self.declare(scope, name, Item::Struct(self.r.krate.structs.len()), presence, private);
+        let def = StructDef { path: path.clone(), scope, params: params.clone(), fields };
+        self.r.krate.structs.push(def);
+        self.derives(scope, name, &params, attrs);
+    }
+
+    /// The fields in the brackets at `open`. `None` when a `cfg` nothing here decides
+    /// makes it unknown which there are.
+    fn fields(&self, open: usize) -> Option<Fields> {
+        let t = self.t;
+        let tuple = t.text(open) == "(";
+        let mut out = Fields { tuple, list: Vec::new() };
+        if !tuple && t.text(open) != "{" {
+            return Some(Fields { tuple: true, ..out });
+        }
+        for (from, to) in t.split(open + 1, t.close(open), ",", true) {
+            match self.member_presence(from) {
+                Presence::Yes => {}
+                Presence::No => continue,
+                Presence::Unknown => return None,
+            }
+            let (_, i) = self.visibility(self.past_attributes(from));
+            if i >= to {
+                continue;
+            }
+            let (name, ty) = match tuple {
+                true => (out.list.len().to_string(), i),
+                false => (t.ident(i)?.to_string(), i + 2),
+            };
+            if !tuple && t.text(i + 1) != ":" {
+                return None;
+            }
+            out.list.push((name, self.ty(ty, to)));
+        }
+        Some(out)
+    }
+
+    /// Whether a field or variant is in the build, from the attributes at its front.
+    fn member_presence(&self, from: usize) -> Presence {
+        let t = self.t;
+        let mut front = Front::default();
+        let mut i = from;
+        while i < self.past_attributes(from) {
+            if t.text(i) == "#" {
+                let whole = Attr { from: i + 2, to: t.close(i + 1), present: Presence::Yes };
+                expand(self.r.cfg, t, whole, &mut front.attrs);
+                i += 1;
+            }
+            i = t.after(i);
+        }
+        front.presence(self.r.cfg, t)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enumeration(
+        &mut self,
+        scope: ScopeId,
+        k: usize,
+        close: usize,
+        name: &str,
+        presence: Presence,
+        private: bool,
+        attrs: &[Attr],
+    ) {
+        let (params, _) = self.generics(k + 2, close);
+        let path = join(&self.r.krate.scopes[scope].path, plain(name));
+        let variants = self.variants(self.open_of(close));
+        self.declare(scope, name, Item::Enum(self.r.krate.enums.len()), presence, private);
+        let def = EnumDef { path: path.clone(), scope, params: params.clone(), variants };
+        self.r.krate.enums.push(def);
+        self.derives(scope, name, &params, attrs);
+    }
+
+    fn variants(&self, open: usize) -> Option<Vec<VariantDef>> {
+        let t = self.t;
+        let mut out = Vec::new();
+        for (from, to) in t.split(open + 1, t.close(open), ",", false) {
+            match self.member_presence(from) {
+                Presence::Yes => {}
+                Presence::No => continue,
+                Presence::Unknown => return None,
+            }
+            let (_, i) = self.visibility(self.past_attributes(from));
+            if i >= to {
+                continue;
+            }
+            let name = t.ident(i)?.to_string();
+            let grouped = t.kind(i + 1) == Some(Kind::Open) && i + 1 < to;
+            let fields = match grouped {
+                true => self.fields(i + 1)?,
+                false => Fields { tuple: true, list: Vec::new() },
+            };
+            let rest = if grouped { t.after(i + 1) } else { i + 1 };
+            let explicit = match rest < to {
+                true if t.text(rest) == "=" => Some(t.source(rest + 1, to)),
+                true => return None,
+                false => None,
+            };
+            out.push(VariantDef { name, fields, explicit, discriminant: None });
+        }
+        Some(out)
+    }
+
+    /// The `impl`s the traits in `#[derive(…)]` stand for. rustc says such an `impl` is
+    /// where the trait is named.
+    fn derives(&mut self, scope: ScopeId, name: &str, params: &[Generic], attrs: &[Attr]) {
+        let t = self.t;
+        let ty = match params {
+            [] => name.to_string(),
+            params => format!("{name}<{}>", names(params).join(", ")),
+        };
+        for a in attrs.iter().filter(|a| t.ident(a.from) == Some("derive")) {
+            if t.text(a.from + 1) != "(" {
+                continue;
+            }
+            for (from, to) in t.split(a.from + 2, t.close(a.from + 1), ",", false) {
+                let of =
+                    TraitRef { path: type_text(t, from, to), args: vec![], id: TraitId::Unknown };
+                let within = self.r.krate.scopes[scope].path.clone();
+                self.r.krate.impls.push(ImplDef {
+                    at: Place { file: self.src.file, pos: t.at(from) },
+                    scope,
+                    within,
+                    params: params.to_vec(),
+                    ty: Ty::parse(&ty),
+                    label: plain(name).to_string(),
+                    of: Some(of),
+                    types: Default::default(),
+                });
+            }
+        }
+    }
+
+    fn implementation(&mut self, scope: ScopeId, start: usize, k: usize, close: usize) {
+        let t = self.t;
+        let open = self.open_of(close);
+        let (params, mut i) = self.generics(k + 1, open);
+        if t.text(i) == "const" {
+            i += 1;
+        }
+        let negative = t.text(i) == "!";
+        let stop = t.find(i, open, "where").unwrap_or(open);
+        let divide = (i..stop).find(|&j| {
+            t.text(j) == "for" && t.text(j + 1) != "<" && t.find(i, j + 1, "for") == Some(j)
+        });
+        let ty_at = divide.map_or(i, |d| d + 1);
+        let of = divide.filter(|_| !negative).map(|d| {
+            let text = type_text(t, i, d);
+            TraitRef {
+                path: text.split('<').next().unwrap_or("").to_string(),
+                args: type_args(&text),
+                id: TraitId::Unknown,
+            }
+        });
+        let ty = type_text(t, ty_at, stop);
+        let id = self.r.krate.impls.len();
+        let within = self.r.krate.scopes[scope].path.clone();
+        let inner = join(&within, &format!("<impl#{id}>"));
+        let inner = self.r.scope(scope, inner, params.clone(), Owner::Impl(id));
+        self.r.krate.impls.push(ImplDef {
+            at: Place { file: self.src.file, pos: t.at(start) },
+            scope: inner,
+            within,
+            params,
+            ty: Ty::parse(&ty),
+            label: ty
+                .split('<')
+                .next()
+                .unwrap_or(&ty)
+                .rsplit("::")
+                .next()
+                .unwrap_or("")
+                .to_string(),
+            of,
+            types: Default::default(),
+        });
+        self.items(inner, open + 1, close, Owner::Impl(id));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn alias(
+        &mut self,
+        scope: ScopeId,
+        k: usize,
+        after: usize,
+        owner: Owner,
+        name: &str,
+        presence: Presence,
+        private: bool,
+    ) {
+        let t = self.t;
+        let (params, i) = self.generics(k + 2, after);
+        let Some(eq) = t.find(i, after, "=") else { return };
+        let ty = self.ty(eq + 1, t.find(eq, after, "where").unwrap_or(after - 1));
+        match owner {
+            Owner::Free => {
+                self.declare(
+                    scope,
+                    name,
+                    Item::Alias(self.r.krate.aliases.len()),
+                    presence,
+                    private,
+                );
+                self.r.krate.aliases.push(AliasDef { scope, params, ty });
+            }
+            // One that depends on a `cfg` stays unknown, and so does a generic one.
+            Owner::Impl(id) if presence == Presence::Yes && params.is_empty() => {
+                self.r.krate.impls[id].types.insert(name.to_string(), ty);
+            }
+            _ => {}
+        }
+    }
+
+    fn constant(
+        &mut self,
+        scope: ScopeId,
+        k: usize,
+        after: usize,
+        owner: Owner,
+        presence: Presence,
+        private: bool,
+    ) {
+        let t = self.t;
+        let at = if t.text(k + 1) == "mut" { k + 2 } else { k + 1 };
+        let name = t.text(at);
+        let path = join(&self.r.krate.scopes[scope].path, plain(name));
+        let eq = t.find(at, after, "=");
+        if t.text(k) == "static" {
+            self.declare(scope, name, Item::Static, presence, private);
+        } else {
+            self.declare(scope, name, Item::Const(self.r.krate.consts.len()), presence, private);
+            let init = eq.map(|e| t.source(e + 1, after - 1));
+            self.r.krate.consts.push(ConstDef { path: path.clone(), owner, scope, init });
+        }
+        if let Some(e) = eq {
+            let inner = self.r.scope(scope, path, Vec::new(), self.r.krate.scopes[scope].owner);
+            self.body(inner, e + 1, after - 1);
+        }
+    }
+
+    /// Read what a `use` names: a path, a list or a glob.
+    fn imports(
+        &mut self,
+        scope: ScopeId,
+        from: usize,
+        to: usize,
+        mut path: Vec<String>,
+        presence: Presence,
+        private: bool,
+    ) {
+        let t = self.t;
+        let mut i = from;
+        while i < to {
+            match t.text(i) {
+                "::" => i += 1,
+                "{" => {
+                    for (a, b) in t.split(i + 1, t.close(i), ",", false) {
+                        self.imports(scope, a, b, path.clone(), presence, private);
+                    }
+                    return;
+                }
+                "*" => {
+                    self.r.krate.scopes[scope].uses.push(Use {
+                        path,
+                        name: None,
+                        presence,
+                        private,
+                    });
+                    return;
+                }
+                "as" => break,
+                // `a::{self}` is `a`.
+                "self" if !path.is_empty() => i += 1,
+                word => {
+                    path.push(plain(word).to_string());
+                    i += 1;
+                }
+            }
+        }
+        let name = match t.text(i) == "as" && i < to {
+            true => t.text(i + 1).to_string(),
+            false => path.last().cloned().unwrap_or_default(),
+        };
+        let name = Some(plain(&name).to_string());
+        self.r.krate.scopes[scope].uses.push(Use { path, name, presence, private });
+    }
+
+    fn module(
+        &mut self,
+        scope: ScopeId,
+        k: usize,
+        name: &str,
+        presence: Presence,
+        private: bool,
+        attrs: &[Attr],
+    ) {
+        let t = self.t;
+        let path = join(&self.r.krate.scopes[scope].path, plain(name));
+        let inner = self.r.scope(scope, path.clone(), Vec::new(), Owner::Free);
+        self.r.krate.scopes[inner].module = inner;
+        self.declare(scope, name, Item::Module(inner), presence, private);
+        let given = attrs.iter().find(|a| t.ident(a.from) == Some("path"));
+        let directory = plain(name);
+        if t.text(k + 2) == "{" {
+            let below = given.and_then(|a| attr_value(t, a)).unwrap_or(directory.to_string());
+            let children = self.src.children.as_ref().map(|d| d.join(below));
+            let src = Source { children, ..self.src.clone() };
+            let (from, to) = (k + 3, t.close(k + 2));
+            Items { r: self.r, t, src, inline: true }.items(inner, from, to, Owner::Free);
+            return;
+        }
+        let at = t.at(k);
+        let file = self.src.file;
+        let unread = |r: &mut Reader<'_>, why: &str| {
+            r.stray(file, at, format!("the module `{path}`, whose contracts were not read: {why}"));
+        };
+        let (Some(dir), Some(children)) = (&self.src.dir, &self.src.children) else {
+            return unread(self.r, "it is in a file of its own");
+        };
+        let (file_path, children) = match given {
+            Some(a) if a.present != Presence::Yes => {
+                return unread(self.r, "its `path` depends on a `cfg` nothing here decides");
+            }
+            Some(a) => {
+                let Some(p) = attr_value(t, a) else {
+                    return unread(self.r, "its `path` is not a string");
+                };
+                // A module that names its file has its own modules beside that file.
+                let p = if self.inline { children.join(p) } else { dir.join(p) };
+                let beside = p.parent().map(Path::to_path_buf).unwrap_or_default();
+                (p, beside)
+            }
+            None => {
+                let below = children.join(directory);
+                let own = children.join(format!("{directory}.rs"));
+                match own.exists() {
+                    true => (own, below),
+                    false => (below.join("mod.rs"), below),
+                }
+            }
+        };
+        let text = match std::fs::read_to_string(&file_path) {
+            Ok(text) => text,
+            Err(e) => return unread(self.r, &format!("{}: {e}", file_path.display())),
+        };
+        let real = file_path.canonicalize().unwrap_or(file_path.clone());
+        if self.r.open.contains(&real) {
+            return unread(self.r, "its file includes itself");
+        }
+        let src = Source {
+            file: self.r.krate.files.len(),
+            dir: file_path.parent().map(Path::to_path_buf),
+            children: Some(children),
+        };
+        self.r.open.push(real);
+        self.r.file(Some(file_path), &text, src, inner);
+        self.r.open.pop();
+    }
+}
+
+/// The lines of a documentation comment, with their numbers.
+fn doc_lines(t: &Token<'_>) -> Vec<(usize, String)> {
+    if let Some(line) = t.text.strip_prefix("///") {
+        return vec![(t.at.line, line.to_string())];
+    }
+    let inner = t.text.trim_start_matches("/**").trim_end_matches("*/");
+    let lines = inner.lines().enumerate().map(|(i, l)| {
+        let l = l.trim_start().strip_prefix('*').unwrap_or(l);
+        (t.at.line + i, l.to_string())
+    });
+    lines.collect()
+}
+
+/// The `!` of the macro call that starts at `i`: `name!`, `a::name!`.
+fn macro_bang(t: &Tokens<'_>, i: usize, end: usize) -> Option<usize> {
+    let mut j = i;
+    if t.text(j) == "::" {
+        j += 1;
+    }
+    while j < end && t.ident(j).is_some() {
+        match t.text(j + 1) {
+            "::" => j += 2,
+            "!" if t.text(j + 2) != "=" => return Some(j + 1),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Whether a `spec!` block starts at `i`.
+fn is_spec(t: &Tokens<'_>, i: usize) -> bool {
+    t.text(i) == "spec" && t.text(i + 1) == "!" && t.kind(i + 2) == Some(Kind::Open)
+}
+
+/// A type as rustc prints it: no space but between two words and after a comma.
+fn type_text(t: &Tokens<'_>, from: usize, to: usize) -> String {
+    let mut out = String::new();
+    let word = |i: usize| matches!(t.kind(i), Some(Kind::Ident | Kind::Lifetime | Kind::Literal));
+    // `&'a [T]`, `&mut (A, B)`
+    let keyword = |i: usize| {
+        t.kind(i) == Some(Kind::Lifetime) || matches!(t.text(i), "mut" | "const" | "dyn" | "impl")
+    };
+    let mut last: Option<usize> = None;
+    for i in from..to.min(t.list.len()) {
+        if t.kind(i) == Some(Kind::Doc) {
+            continue;
+        }
+        // `Vec::<u8>` in a type is `Vec<u8>`.
+        if t.text(i) == "::" && t.text(i + 1) == "<" {
+            continue;
+        }
+        let spaced = matches!(t.text(i), "+" | "=" | "->");
+        let after = last.is_some_and(|l| {
+            matches!(t.text(l), "," | ";" | ":" | "+" | "=" | "->")
+                || (word(l) && word(i))
+                || (word(i) && matches!(t.text(l), ")" | "]" | ">"))
+                || (keyword(l) && !matches!(t.text(i), "," | ">" | ")" | "]" | ";"))
+        });
+        if last.is_some() && (spaced || after) {
+            out.push(' ');
+        }
+        out.push_str(if t.kind(i) == Some(Kind::Ident) { plain(t.text(i)) } else { t.text(i) });
+        last = Some(i);
+    }
+    out
+}

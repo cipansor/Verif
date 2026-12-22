@@ -1,0 +1,257 @@
+//! Joining a dump to the source it was made from.
+//!
+//! A dump names each function by the end of its path that is unique in the crate, and a
+//! method by the place of its `impl`. The source reader has every function of the crate
+//! under its whole path, so the two meet here once, and everything after asks for a
+//! function by its number.
+//!
+//! A pairing that is not certain is not made. A contract checked against another
+//! function's body, or a call run into it, is a wrong verdict; a contract that found no
+//! body is reported.
+
+mod instances;
+mod pairing;
+#[cfg(test)]
+mod tests;
+
+use crate::mir::link::instances::{Instances, fill};
+use crate::mir::link::pairing::{Places, Printed, invert, pair};
+use crate::mir::parse::path::split_last;
+use crate::mir::parse::{ConstItem, MirFn, MirProgram, Ty};
+use crate::mir::spec::krate::{Owner, SourceFn, TraitId};
+use crate::mir::spec::{FnContract, Specs};
+use std::collections::BTreeMap;
+
+/// What each type and const parameter of a function stands for in one call.
+pub(crate) type Bindings = BTreeMap<String, Ty>;
+
+/// A function's contract, and the names its clauses give the parameters.
+#[derive(Clone, Debug)]
+pub(crate) struct Claim<'a> {
+    pub(crate) contract: &'a FnContract,
+    /// The function the contract is written on.
+    pub(crate) source: &'a SourceFn,
+    /// True when that is a trait's declaration of the method, and the body is an `impl`'s.
+    pub(crate) inherited: bool,
+}
+
+/// A constant's definition, and what the parameters in it stand for.
+#[derive(Clone, Debug)]
+pub(crate) struct Definition<'a> {
+    pub(crate) item: &'a ConstItem,
+    pub(crate) bindings: Bindings,
+    /// The const parameters it can mention.
+    pub(crate) consts: Vec<(&'a str, &'a Ty)>,
+}
+
+/// A dump, the source behind it, and which item of one is which of the other.
+#[derive(Debug)]
+pub(crate) struct Linked<'a> {
+    pub(crate) prog: &'a MirProgram,
+    pub(crate) specs: &'a Specs,
+    /// For each function of the dump, the source function it is.
+    source_of: Vec<Option<usize>>,
+    /// For each function of the source, the dump's body of it.
+    body_of: Vec<Option<usize>>,
+    /// For each function of the dump, the `impl` its name says it is in.
+    impl_of: Vec<Option<usize>>,
+    /// For each constant of the source, the dump's definition of it.
+    const_of: Vec<Option<usize>>,
+    /// The definitions no constant of the source was found for.
+    loose_consts: Vec<usize>,
+    /// Functions of the dump by the name it prints.
+    by_name: BTreeMap<&'a str, Vec<usize>>,
+    /// Copies of generic bodies with their parameters filled in.
+    instances: Instances,
+}
+
+impl<'a> Linked<'a> {
+    pub(crate) fn new(prog: &'a MirProgram, specs: &'a Specs) -> Linked<'a> {
+        let krate = &specs.krate;
+        let mut places = Places::new(specs);
+        let printed: Vec<Printed> = prog.fns.iter().map(|f| places.read(&f.name)).collect();
+
+        let paths: Vec<&str> = krate.fns.iter().map(|f| f.path.as_str()).collect();
+        let usable = |i: usize| krate.fns[i].has_body && krate.fns[i].sure();
+        let mut source_of = pair(&printed, &paths, &usable);
+        for (i, s) in source_of.iter_mut().enumerate() {
+            let f = &prog.fns[i];
+            let args: Vec<&Ty> = f.arg_locals.iter().filter_map(|l| f.ty_of(*l)).collect();
+            *s = s.filter(|s| krate.fns[*s].agrees(&args, &f.ret_ty));
+        }
+        let consts: Vec<Printed> = prog.consts.iter().map(|c| places.read(&c.name)).collect();
+        let paths: Vec<&str> = krate.consts.iter().map(|c| c.path.as_str()).collect();
+        let pairs = pair(&consts, &paths, &|_| true);
+
+        let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, f) in prog.fns.iter().enumerate() {
+            by_name.entry(&f.name).or_default().push(i);
+        }
+        Linked {
+            prog,
+            specs,
+            body_of: invert(&source_of, krate.fns.len()),
+            source_of,
+            impl_of: printed.iter().map(|p| p.block).collect(),
+            const_of: invert(&pairs, krate.consts.len()),
+            loose_consts: (0..pairs.len()).filter(|i| pairs[*i].is_none()).collect(),
+            by_name,
+            instances: Instances::default(),
+        }
+    }
+
+    /// The source of a function of the dump.
+    pub(crate) fn source(&self, body: usize) -> Option<&'a SourceFn> {
+        self.source_of[body].map(|s| &self.specs.krate.fns[s])
+    }
+
+    /// The dump's body of a function of the source.
+    pub(crate) fn body(&self, source: usize) -> Option<usize> {
+        self.body_of[source]
+    }
+
+    /// The `impl` a body of the dump stands in.
+    pub(crate) fn block(&self, body: usize) -> Option<usize> {
+        self.impl_of[body]
+    }
+
+    /// The functions the dump prints under exactly this name.
+    pub(crate) fn printed(&self, name: &str) -> &[usize] {
+        self.by_name.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The number of a function of the dump.
+    pub(crate) fn number(&self, f: &MirFn) -> Option<usize> {
+        self.printed(&f.name).iter().copied().find(|&i| std::ptr::eq(&self.prog.fns[i], f))
+    }
+
+    /// The dump's definition of a constant of the source.
+    pub(crate) fn const_item(&self, id: usize) -> Option<&'a ConstItem> {
+        self.const_of[id].map(|i| &self.prog.consts[i].item)
+    }
+
+    /// The definition printed as `name`, among those that are no constant the source
+    /// reader knows: promoted ones, and what a macro declares.
+    pub(crate) fn loose_const(&self, name: &str) -> Option<&'a ConstItem> {
+        let mut hits = self.loose_consts.iter().map(|&i| &self.prog.consts[i]);
+        let mut hits = hits.by_ref().filter(|c| c.name == name);
+        let first = hits.next()?;
+        hits.next().is_none().then_some(&first.item)
+    }
+
+    /// The const parameters in effect in a body.
+    pub(crate) fn const_params(&self, body: usize) -> Vec<(&'a str, &'a Ty)> {
+        let Some(f) = self.source(body) else { return Vec::new() };
+        let own = f.generics.iter().filter_map(|g| Some((g.name.as_str(), g.constant.as_ref()?)));
+        own.chain(self.specs.krate.const_params(f.scope)).collect()
+    }
+
+    /// Whether a const parameter prints like a constant of the crate: `const K` is either
+    /// one where both are called `K`.
+    pub(crate) fn is_constant_too(&self, param: &str) -> bool {
+        self.specs.krate.consts.iter().any(|c| c.path == param)
+            || self.loose_consts.iter().any(|&i| self.prog.consts[i].name == param)
+    }
+
+    fn fill(&self, f: &MirFn, tag: usize, bindings: &Bindings, consts: &[(&str, &Ty)]) -> MirFn {
+        fill(f, tag, bindings, consts, &|n| self.is_constant_too(n))
+    }
+
+    /// A body with its parameters filled in, or the body itself when it has none to fill.
+    pub(crate) fn instance(&'a self, body: usize, bindings: Bindings) -> &'a MirFn {
+        let f = &self.prog.fns[body];
+        let consts = self.const_params(body);
+        // A parameter bound to itself is a generic function calling itself.
+        let itself = |name: &str, ty: &Ty| matches!(ty, Ty::Other(n) if n == name);
+        let same = bindings.iter().all(|(n, t)| itself(n, t))
+            && consts.iter().all(|(n, _)| bindings.contains_key(*n));
+        if same {
+            return f;
+        }
+        self.instances.get(body, bindings, |tag, bindings| self.fill(f, tag, bindings, &consts))
+    }
+
+    /// The body that computes a constant, with its parameters filled in.
+    pub(crate) fn const_body(&'a self, c: Definition<'a>) -> Option<&'a MirFn> {
+        let ConstItem::Body(f) = c.item else { return None };
+        if c.bindings.is_empty() && c.consts.is_empty() {
+            return Some(f);
+        }
+        let n = self.prog.consts.iter().position(|d| std::ptr::eq(&d.item, c.item))?;
+        let fill = |tag, bindings: &_| self.fill(f, tag, bindings, &c.consts);
+        Some(self.instances.get(self.prog.fns.len() + n, c.bindings, fill))
+    }
+
+    /// The bindings of the instance a closure's type is tagged with.
+    pub(crate) fn closure<'t>(&self, ty: &'t str) -> (&'t str, Bindings) {
+        match ty.split_once("}#") {
+            Some((_, tag)) => {
+                let made = tag.parse().ok().and_then(|n| self.instances.bindings(n));
+                (&ty[..ty.len() - tag.len() - 1], made.unwrap_or_default())
+            }
+            None => (ty, Bindings::new()),
+        }
+    }
+
+    /// Why a function of the source has no body here.
+    pub(crate) fn unpaired(&self, source: usize) -> String {
+        let f = &self.specs.krate.fns[source];
+        let alike = self.specs.krate.fns.iter().filter(|g| g.path == f.path && g.has_body);
+        if !f.sure() {
+            return "whether it is in the build depends on a `cfg` nothing here decides".into();
+        }
+        if alike.count() > 1 {
+            return "the crate has two functions of that path".into();
+        }
+        "no function in the dump is certainly this one".into()
+    }
+
+    /// What a body of the dump is to be checked against. `Err` when two contracts say so.
+    pub(crate) fn claim(&self, body: usize) -> Result<Option<Claim<'a>>, String> {
+        let Some(source) = self.source(body) else {
+            return match self.lookalike(body) {
+                Some(path) => Err(format!(
+                    "`{path}` has a contract, and whether this is that function is not certain"
+                )),
+                None => Ok(None),
+            };
+        };
+        let own = source.contract.as_ref();
+        let of_trait = self.declaration(source).and_then(|d| Some((d, d.contract.as_ref()?)));
+        match (own, of_trait) {
+            (Some(_), Some((d, _))) => Err(format!(
+                "both this function and `{}`, which it implements, have a contract; which one it \
+                 answers to is not for this tool to choose",
+                d.path
+            )),
+            (Some(contract), None) => Ok(Some(Claim { contract, source, inherited: false })),
+            (None, Some((source, contract))) => {
+                Ok(Some(Claim { contract, source, inherited: true }))
+            }
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// A function with a contract that found no body, and that a body with no source could
+    /// be.
+    fn lookalike(&self, body: usize) -> Option<&'a str> {
+        let name = split_last(&self.prog.fns[body].name).1;
+        let fns = self.specs.krate.fns.iter().enumerate();
+        let mut alike = fns.filter(|(s, f)| {
+            let owes =
+                f.contract.is_some() || self.declaration(f).is_some_and(|d| d.contract.is_some());
+            f.has_body && owes && f.name == name && self.body(*s).is_none()
+        });
+        alike.next().map(|(_, f)| f.path.as_str())
+    }
+
+    /// The method of a trait of this crate that a method of an `impl` implements.
+    pub(crate) fn declaration(&self, f: &SourceFn) -> Option<&'a SourceFn> {
+        let Owner::Impl(i) = f.owner else { return None };
+        let krate = &self.specs.krate;
+        let TraitId::Local(t) = krate.impls[i].of.as_ref()?.id else {
+            return None;
+        };
+        krate.fns.iter().find(|d| d.owner == Owner::Trait(t) && d.name == f.name)
+    }
+}

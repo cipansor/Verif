@@ -246,7 +246,7 @@ fn check_verified(
     // `requires`-only contract; a count alone passes a weakened one; and each kind
     // can be weakened on its own, so all three are checked.
     for (name, want) in expected {
-        let Some(found) = resolve_contract(&specs, name) else {
+        let Some(found) = specs.get(name) else {
             return Err(format!(
                 "`{name}` carries no contract in the fixture, so the positive claim would go \
                  unchecked"
@@ -281,8 +281,7 @@ fn check_verified(
         ));
     }
     for (want, _) in expected {
-        let Some((name, outcome)) = report.outcomes.iter().find(|(n, _)| names_match(n, want))
-        else {
+        let Some((name, outcome)) = report.outcomes.iter().find(|(n, _)| n == want) else {
             return Err(format!("`{want}` has no outcome in the report"));
         };
         match outcome {
@@ -375,23 +374,6 @@ fn compare_clauses(name: &str, kind: &str, want: &[&str], found: &[String]) -> R
         "`{name}` states a different `{kind}:` than the one claimed:\n    \
          expected: {want:?}\n    found:    {found:?}"
     ))
-}
-
-/// The contract for `name`, by an exact key or a bare `::`-tail.
-///
-/// Mirrors the lookup `verify::select` uses, so the clause the driver pins is the
-/// clause the engine was handed.
-fn resolve_contract<'a>(specs: &'a spec::Specs, name: &str) -> Option<&'a spec::FnContract> {
-    if let Some(c) = specs.by_fn.get(name) {
-        return Some(c);
-    }
-    specs.by_fn.iter().find(|(k, _)| names_match(k, name)).map(|(_, c)| c)
-}
-
-/// Whether a report key names `want`, by the same rules `verify::select` uses: an
-/// exact key, or a bare `::`-tail.
-fn names_match(key: &str, want: &str) -> bool {
-    key == want || key.rsplit("::").next() == Some(want)
 }
 
 /// The degenerate implementations the whole-function contracts must refuse.

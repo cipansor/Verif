@@ -1,0 +1,562 @@
+//! What a name in the source stands for.
+//!
+//! This follows Rust's rules for paths, imports and scopes closely enough that a wrong
+//! answer is a bug. What it cannot follow (a glob over another crate, a macro's items, a
+//! `cfg` nothing decides) is [`Res::Unknown`], which every caller refuses.
+
+use crate::mir::parse::path::{type_args, type_head};
+use crate::mir::parse::{Int, Ty, split_top_level};
+use crate::mir::spec::cfg::Presence;
+use crate::mir::spec::krate::*;
+use crate::mir::spec::token::Tokens;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Res {
+    Item(Item),
+    /// A path that starts at another crate's root.
+    External(String),
+    /// A type or const parameter.
+    Param,
+    /// `Self`
+    Owner(Owner),
+    /// No item, or not certainly one.
+    Unknown,
+}
+
+/// Types and values have names of their own: `struct S;` and `const S` can coexist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Space {
+    Types,
+    Values,
+}
+
+impl Item {
+    fn is_in(self, space: Space) -> bool {
+        let value = matches!(self, Item::Fn(_) | Item::Const(_) | Item::Static);
+        value == (space == Space::Values)
+    }
+}
+
+/// How deep imports and aliases may lead to one another.
+const MAX_DEPTH: usize = 24;
+
+/// Names every Rust module has without importing them, with where they come from.
+const PRELUDE: [(&str, &str); 38] = [
+    ("AsMut", "convert"),
+    ("AsRef", "convert"),
+    ("Box", "boxed"),
+    ("Clone", "clone"),
+    ("Copy", "marker"),
+    ("Debug", "fmt"),
+    ("Default", "default"),
+    ("DoubleEndedIterator", "iter"),
+    ("Drop", "ops"),
+    ("Eq", "cmp"),
+    ("ExactSizeIterator", "iter"),
+    ("Extend", "iter"),
+    ("Fn", "ops"),
+    ("FnMut", "ops"),
+    ("FnOnce", "ops"),
+    ("From", "convert"),
+    ("FromIterator", "iter"),
+    ("Hash", "hash"),
+    ("Into", "convert"),
+    ("IntoIterator", "iter"),
+    ("Iterator", "iter"),
+    ("Option", "option"),
+    ("Ord", "cmp"),
+    ("PartialEq", "cmp"),
+    ("PartialOrd", "cmp"),
+    ("Result", "result"),
+    ("Send", "marker"),
+    ("Sized", "marker"),
+    ("String", "string"),
+    ("Sync", "marker"),
+    ("ToOwned", "borrow"),
+    ("ToString", "string"),
+    ("TryFrom", "convert"),
+    ("TryInto", "convert"),
+    ("Unpin", "marker"),
+    ("Vec", "vec"),
+    ("char", ""),
+    ("str", ""),
+];
+
+fn prelude(name: &str) -> Option<String> {
+    let i = PRELUDE.binary_search_by_key(&name, |(n, _)| n).ok()?;
+    Some(match PRELUDE[i].1 {
+        "" => name.to_string(),
+        module => format!("std::{module}::{name}"),
+    })
+}
+
+fn is_std(path: &str) -> bool {
+    matches!(path.split("::").next(), Some("std" | "core" | "alloc"))
+}
+
+impl Crate {
+    /// What a path written in `scope` names.
+    pub(crate) fn resolve(&self, scope: ScopeId, path: &str, space: Space) -> Res {
+        let path = path.strip_prefix("$crate").map_or(path.to_string(), |p| format!("crate{p}"));
+        let segments: Vec<&str> = path.split("::").map(str::trim).collect();
+        self.path(scope, &segments, space, false, 0)
+    }
+
+    fn path(&self, scope: ScopeId, path: &[&str], space: Space, import: bool, depth: usize) -> Res {
+        if depth > MAX_DEPTH {
+            return Res::Unknown;
+        }
+        let Some((&first, mut rest)) = path.split_first() else { return Res::Unknown };
+        let here = self.scopes[scope].module;
+        let mut at = match first {
+            "crate" => Res::Item(Item::Module(0)),
+            "self" => Res::Item(Item::Module(here)),
+            "super" => {
+                let mut module = here;
+                let up = |m: usize| self.scopes[m].parent.map(|p| self.scopes[p].module);
+                let Some(m) = up(module) else { return Res::Unknown };
+                module = m;
+                while let Some((&"super", more)) = rest.split_first() {
+                    let Some(m) = up(module) else { return Res::Unknown };
+                    (module, rest) = (m, more);
+                }
+                Res::Item(Item::Module(module))
+            }
+            // `::a::b` starts at a crate, or before 2018 at this one's root.
+            "" if self.edition_2015 => Res::Item(Item::Module(0)),
+            "" => match rest.split_first() {
+                Some((krate, more)) => {
+                    rest = more;
+                    Res::External(krate.to_string())
+                }
+                None => return Res::Unknown,
+            },
+            "Self" => self.owner(scope),
+            name => {
+                let space = if rest.is_empty() { space } else { Space::Types };
+                // Before 2018 an import's path starts at the crate's root.
+                let from = if import && self.edition_2015 { 0 } else { scope };
+                match self.lookup(from, name, space, import, depth) {
+                    Some(r) => r,
+                    None if !rest.is_empty() || import => Res::External(name.to_string()),
+                    None => return Res::Unknown,
+                }
+            }
+        };
+        for (i, name) in rest.iter().enumerate() {
+            let space = if i + 1 == rest.len() { space } else { Space::Types };
+            at = match at {
+                Res::Item(Item::Module(m)) => {
+                    self.member(m, scope, name, space, false, depth).unwrap_or(Res::Unknown)
+                }
+                Res::External(p) => Res::External(format!("{p}::{name}")),
+                _ => Res::Unknown,
+            };
+        }
+        at
+    }
+
+    /// The `impl` or trait whose `Self` a scope is in.
+    fn owner(&self, scope: ScopeId) -> Res {
+        Res::Owner(self.scopes[scope].owner)
+    }
+
+    /// Look a single name up from a scope outwards. `None` when nothing declares it.
+    fn lookup(
+        &self,
+        scope: ScopeId,
+        name: &str,
+        space: Space,
+        import: bool,
+        depth: usize,
+    ) -> Option<Res> {
+        let mut at = scope;
+        loop {
+            let s = &self.scopes[at];
+            if s.params.iter().any(|p| p.name == name) {
+                return Some(Res::Param);
+            }
+            // An import does not find itself.
+            if let Some(r) = self.member(at, scope, name, space, import, depth) {
+                return Some(r);
+            }
+            if s.module == at {
+                break;
+            }
+            at = s.parent?;
+        }
+        if matches!(name, "std" | "core" | "alloc") {
+            return Some(Res::External(name.to_string()));
+        }
+        (space == Space::Types).then(|| prelude(name).map(Res::External))?
+    }
+
+    /// What `name` is inside one scope: declared, imported, or seen through a glob.
+    fn member(
+        &self,
+        at: ScopeId,
+        from: ScopeId,
+        name: &str,
+        space: Space,
+        import: bool,
+        depth: usize,
+    ) -> Option<Res> {
+        if depth > MAX_DEPTH {
+            return Some(Res::Unknown);
+        }
+        let s = &self.scopes[at];
+        let one = |found: Vec<(Res, Presence)>| -> Option<Res> {
+            let (first, _) = found.first()?.clone();
+            let sure = found.iter().all(|(r, p)| *r == first && *p == Presence::Yes);
+            Some(if sure { first } else { Res::Unknown })
+        };
+        let mut found: Vec<(Res, Presence)> = Vec::new();
+        for n in s.names.get(name).into_iter().flatten().filter(|n| n.item.is_in(space)) {
+            found.push((Res::Item(n.item), n.presence));
+        }
+        for u in s.uses.iter().filter(|u| u.name.as_deref() == Some(name)) {
+            let path: Vec<&str> = u.path.iter().map(String::as_str).collect();
+            // `use name;` alone, or an import looking for its own first word.
+            if import && path[0] == name {
+                continue;
+            }
+            match self.path(at, &path, space, true, depth + 1) {
+                // An import brings in whichever spaces its path has. Where it has none
+                // here, the name may still be another item's.
+                Res::Unknown
+                    if self.path(at, &path, other(space), true, depth + 1) != Res::Unknown => {}
+                r => found.push((r, u.presence)),
+            }
+        }
+        if !found.is_empty() {
+            return one(found);
+        }
+        let mut open = false;
+        for u in s.uses.iter().filter(|u| u.name.is_none()) {
+            let path: Vec<&str> = u.path.iter().map(String::as_str).collect();
+            match self.path(at, &path, Space::Types, true, depth + 1) {
+                Res::Item(Item::Module(m)) if m == at => {}
+                Res::Item(Item::Module(m)) => {
+                    let hidden = self.hides(m, from, name, space);
+                    if let Some(r) = self.member(m, from, name, space, false, depth + 1) {
+                        if !hidden {
+                            found.push((r, u.presence));
+                        }
+                    }
+                }
+                Res::Item(Item::Enum(_)) => {}
+                Res::External(p) => open |= !harmless(&p, name),
+                _ => open = true,
+            }
+        }
+        match found.is_empty() {
+            false => one(found),
+            true => open.then_some(Res::Unknown),
+        }
+    }
+
+    /// Whether everything called `name` in a module is private to it, and `from` is
+    /// outside.
+    fn hides(&self, module: ScopeId, from: ScopeId, name: &str, space: Space) -> bool {
+        let mut at = Some(from);
+        while let Some(s) = at {
+            if s == module {
+                return false;
+            }
+            at = self.scopes[s].parent;
+        }
+        let s = &self.scopes[module];
+        let mut named = s.names.get(name).into_iter().flatten().filter(|n| n.item.is_in(space));
+        let mut used = s.uses.iter().filter(|u| u.name.as_deref().is_none_or(|n| n == name));
+        named.all(|n| n.private) && used.all(|u| u.private)
+    }
+
+    /// The crate's own path of a type, trait or constant.
+    pub(crate) fn item_path(&self, item: Item) -> Option<&str> {
+        Some(match item {
+            Item::Struct(i) => &self.structs[i].path,
+            Item::Enum(i) => &self.enums[i].path,
+            Item::Union(i) => &self.unions[i],
+            Item::Trait(i) => &self.traits[i].path,
+            Item::Const(i) => &self.consts[i].path,
+            Item::Fn(i) => &self.fns[i].path,
+            _ => return None,
+        })
+    }
+
+    /// A type as the source writes it, with every name in it replaced by the path of
+    /// what it names. A name that is not known gets a `?` in front, which nothing prints
+    /// and so nothing matches.
+    ///
+    /// `params` are the type parameters in effect besides the scope's own, and stay as
+    /// they are.
+    pub(crate) fn ty(&self, ty: &Ty, scope: ScopeId, params: &[Generic]) -> Ty {
+        self.ty_at(ty, scope, params, 0)
+    }
+
+    fn ty_at(&self, ty: &Ty, scope: ScopeId, params: &[Generic], depth: usize) -> Ty {
+        let go = |t: &Ty| self.ty_at(t, scope, params, depth);
+        let boxed = |t: &Ty| Box::new(go(t));
+        match ty {
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(go).collect()),
+            Ty::Array(t, n) => Ty::Array(boxed(t), *n),
+            Ty::Slice(t) => Ty::Slice(boxed(t)),
+            Ty::Ref { to, mutable } => Ty::Ref { to: boxed(to), mutable: *mutable },
+            Ty::Ptr(t) => Ty::Ptr(boxed(t)),
+            Ty::Other(name) => self.named_ty(name, scope, params, depth),
+            other => other.clone(),
+        }
+    }
+
+    fn named_ty(&self, name: &str, scope: ScopeId, params: &[Generic], depth: usize) -> Ty {
+        let unknown = || Ty::Other(format!("?{name}"));
+        if depth > MAX_DEPTH {
+            return unknown();
+        }
+        if let Some(p) = params.iter().find(|p| p.name == name) {
+            // A const parameter hides no type: `mode: Mode` in a `C<const Mode: usize>`.
+            let ty = || self.resolve(scope, name, Space::Types);
+            if p.constant.is_none() || !matches!(ty(), Res::Item(_)) {
+                return Ty::Other(name.to_string());
+            }
+        }
+        if let Some(inner) = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+            let parts = split_top_level(inner, ';');
+            let [elem, len] = parts.as_slice() else { return unknown() };
+            let elem = self.ty_at(&Ty::parse(elem), scope, params, depth);
+            return match self.evaluate(len, scope, params).and_then(|n| u64::try_from(n).ok()) {
+                Some(n) => Ty::Array(Box::new(elem), n),
+                None => Ty::Other(format!("[{}; {len}]", elem.label())),
+            };
+        }
+        let word = name.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+        if !name.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == ':')
+            || matches!(word, "dyn" | "impl" | "fn" | "unsafe" | "extern" | "for" | "_")
+        {
+            return Ty::Other(name.to_string());
+        }
+        let args: Vec<Ty> =
+            type_args(name).iter().map(|a| self.ty_at(a, scope, params, depth)).collect();
+        let head = type_head(name);
+        let with = |head: &str| {
+            // A type at the root of the crate that is called like a parameter is no use of
+            // the parameter.
+            let hidden = params.iter().any(|p| p.name == head);
+            let head = if hidden { &format!("crate::{head}") } else { head };
+            Ty::Other(match args.is_empty() {
+                true => head.to_string(),
+                false => {
+                    format!("{head}<{}>", args.iter().map(Ty::label).collect::<Vec<_>>().join(", "))
+                }
+            })
+        };
+        if let Some(rest) = head.strip_prefix("Self::") {
+            // `Self::Out` in an `impl` is the type the `impl` sets, in a trait whichever
+            // one the type has.
+            return match self.scopes[scope].owner {
+                Owner::Impl(i) => match self.impls[i].types.get(rest) {
+                    Some(t) if self.settled => t.clone(),
+                    Some(t) => self.ty_at(t, self.impls[i].scope, params, depth + 1),
+                    None => unknown(),
+                },
+                Owner::Trait(i) => Ty::Other(format!("<Self as {}>::{rest}", self.traits[i].path)),
+                Owner::Free => unknown(),
+            };
+        }
+        match self.resolve(scope, head, Space::Types) {
+            Res::Param => Ty::Other(name.to_string()),
+            Res::External(path) => with(&path),
+            Res::Item(Item::Alias(i)) => {
+                let alias = &self.aliases[i];
+                let ty = self.ty_at(&alias.ty, alias.scope, &alias.params, depth + 1);
+                match alias.params.len() == args.len() {
+                    true => ty.substitute(&|n| {
+                        alias.params.iter().position(|p| p.name == n).map(|i| args[i].clone())
+                    }),
+                    false => unknown(),
+                }
+            }
+            Res::Item(item) => self.item_path(item).map_or_else(unknown, with),
+            Res::Owner(Owner::Impl(i)) if self.settled => self.impls[i].ty.clone(),
+            Res::Owner(Owner::Impl(i)) if head == name => {
+                self.ty_at(&self.impls[i].ty, self.impls[i].scope, params, depth + 1)
+            }
+            Res::Owner(Owner::Trait(_)) => Ty::Other(name.to_string()),
+            _ => unknown(),
+        }
+    }
+
+    /// The value of a constant expression, when it is made of numbers, other constants
+    /// and the operators between them.
+    ///
+    /// rustc has accepted the expression, so no step of it overflows and the plain value
+    /// is the value.
+    pub(crate) fn evaluate(&self, text: &str, scope: ScopeId, params: &[Generic]) -> Option<i128> {
+        self.evaluate_at(text, scope, params, 0)
+    }
+
+    fn evaluate_at(
+        &self,
+        text: &str,
+        scope: ScopeId,
+        params: &[Generic],
+        depth: usize,
+    ) -> Option<i128> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let t = Tokens::read(text).ok()?;
+        let mut e = Arithmetic { krate: self, t: &t, at: 0, scope, params, depth };
+        let v = e.binary(0)?;
+        (e.at == t.list.len()).then_some(v)
+    }
+}
+
+fn other(space: Space) -> Space {
+    match space {
+        Space::Types => Space::Values,
+        Space::Values => Space::Types,
+    }
+}
+
+/// Whether a glob over a module of another crate leaves what `name` means alone.
+///
+/// The standard library's modules declare no second type under a name of the prelude,
+/// but for the `Result`s of `io`, `fmt` and `thread`.
+fn harmless(glob: &str, name: &str) -> bool {
+    glob.contains("::prelude") || (is_std(glob) && name != "Result" && prelude(name).is_some())
+}
+
+/// A reader of constant expressions.
+struct Arithmetic<'a> {
+    krate: &'a Crate,
+    t: &'a Tokens<'a>,
+    at: usize,
+    scope: ScopeId,
+    params: &'a [Generic],
+    depth: usize,
+}
+
+impl Arithmetic<'_> {
+    /// The binary operator at the cursor, its precedence and its length in tokens.
+    fn operator(&self) -> Option<(&'static str, u8, usize)> {
+        let two = |c: &str| self.t.text(self.at) == c && self.t.text(self.at + 1) == c;
+        Some(match self.t.text(self.at) {
+            _ if two("<") => ("<<", 4, 2),
+            _ if two(">") => (">>", 4, 2),
+            "|" => ("|", 1, 1),
+            "^" => ("^", 2, 1),
+            "&" => ("&", 3, 1),
+            "+" => ("+", 5, 1),
+            "-" => ("-", 5, 1),
+            "*" => ("*", 6, 1),
+            "/" => ("/", 6, 1),
+            "%" => ("%", 6, 1),
+            _ => return None,
+        })
+    }
+
+    fn binary(&mut self, floor: u8) -> Option<i128> {
+        let mut a = self.cast()?;
+        while let Some((op, level, len)) = self.operator().filter(|o| o.1 > floor) {
+            self.at += len;
+            let b = self.binary(level)?;
+            a = match op {
+                "|" => a | b,
+                "^" => a ^ b,
+                "&" => a & b,
+                "<<" => a.checked_mul(1i128.checked_shl(u32::try_from(b).ok()?)?)?,
+                ">>" => a.checked_shr(u32::try_from(b).ok()?)?,
+                "+" => a.checked_add(b)?,
+                "-" => a.checked_sub(b)?,
+                "*" => a.checked_mul(b)?,
+                "/" => a.checked_div(b)?,
+                _ => a.checked_rem(b)?,
+            };
+        }
+        Some(a)
+    }
+
+    fn cast(&mut self) -> Option<i128> {
+        let mut v = self.unary()?;
+        while self.t.text(self.at) == "as" {
+            let int = Int::of(&Ty::parse(self.t.text(self.at + 1)))?;
+            v = int.wrap(v);
+            self.at += 2;
+        }
+        Some(v)
+    }
+
+    fn unary(&mut self) -> Option<i128> {
+        let text = self.t.text(self.at);
+        if text == "-" {
+            self.at += 1;
+            return self.unary()?.checked_neg();
+        }
+        if text == "(" {
+            self.at += 1;
+            let v = self.binary(0)?;
+            self.at += 1;
+            return (self.t.text(self.at - 1) == ")").then_some(v);
+        }
+        if let Some(v) = integer(text) {
+            self.at += 1;
+            return Some(v);
+        }
+        // A path: a constant of this crate, or a bound of an integer type.
+        let from = self.at;
+        while self.t.ident(self.at).is_some() {
+            self.at += 1;
+            match self.t.text(self.at) {
+                "::" => self.at += 1,
+                _ => break,
+            }
+        }
+        let path = self.t.source(from, self.at);
+        if path.is_empty() || self.params.iter().any(|p| p.name == path) {
+            return None;
+        }
+        if let Some((ty, item)) = path.split_once("::") {
+            if let Some(int) = Int::of(&Ty::parse(ty)) {
+                return match item {
+                    "MAX" => Some(int.max()),
+                    "MIN" => Some(int.min()),
+                    "BITS" => Some(i128::from(int.width())),
+                    _ => None,
+                };
+            }
+        }
+        match self.krate.resolve(self.scope, &path, Space::Values) {
+            Res::Item(Item::Const(i)) => {
+                let c = &self.krate.consts[i];
+                self.krate.evaluate_at(c.init.as_ref()?, c.scope, &[], self.depth + 1)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The value of an integer, `bool`, character or byte literal.
+fn integer(text: &str) -> Option<i128> {
+    match text {
+        "true" => return Some(1),
+        "false" => return Some(0),
+        _ => {}
+    }
+    if let Some(c) = text.strip_prefix("b'").or(text.strip_prefix('\'')) {
+        let mut chars = c.strip_suffix('\'')?.chars();
+        let c = chars.next()?;
+        return (c != '\\' && chars.next().is_none()).then_some(u32::from(c) as i128);
+    }
+    let digits: String = text.chars().filter(|c| *c != '_').collect();
+    let (digits, radix) = match digits.get(..2) {
+        Some("0x") => (&digits[2..], 16),
+        Some("0b") => (&digits[2..], 2),
+        Some("0o") => (&digits[2..], 8),
+        _ => (&digits[..], 10),
+    };
+    let end = digits.find(|c: char| !c.is_digit(radix)).unwrap_or(digits.len());
+    let suffix = &digits[end..];
+    let typed = suffix.is_empty() || Int::of(&Ty::parse(suffix)).is_some();
+    i128::from_str_radix(&digits[..end], radix).ok().filter(|_| typed)
+}

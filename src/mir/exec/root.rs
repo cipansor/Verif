@@ -2,7 +2,6 @@
 
 use crate::mir::contract::{Clause, Need, Scope, Truth};
 use crate::mir::exec::budget::TimeBudget;
-use crate::mir::exec::callee::CalleeEnv;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
@@ -10,8 +9,10 @@ use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind};
 use crate::mir::exec::state::{Region, State};
 use crate::mir::exec::symbols::{Show, Witness};
 use crate::mir::exec::value::Value;
+use crate::mir::link::{Claim, Linked};
 use crate::mir::parse::{Int, MirFn, Ty};
-use crate::mir::spec::{self, ArgRename, FnContract};
+use crate::mir::spec::FnContract;
+use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Pred, Var, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,6 +85,8 @@ pub(crate) struct Root<'a> {
     pub(crate) args: BTreeMap<String, Value>,
     /// Those names, in the order of the parameters.
     pub(crate) param_names: Vec<String>,
+    /// Its const parameters. They are inputs like the arguments: any value of the type.
+    pub(crate) params: BTreeMap<String, Value>,
     /// The constants its contract names.
     pub(crate) consts: BTreeMap<String, Value>,
     pub(crate) entry: Memory,
@@ -115,39 +118,51 @@ pub struct Run {
 
 /// Run a function against its contract. `Err` says why the contract cannot be
 /// checked at all.
-pub fn verify_fn(
-    env: &CalleeEnv<'_>,
+pub(crate) fn verify_fn(
+    env: &Linked<'_>,
     f: &MirFn,
-    contract: Option<&FnContract>,
-    rename: Option<&ArgRename>,
+    claim: Option<&Claim<'_>>,
     options: RunOptions,
 ) -> Result<Run, String> {
-    let promises = contract.map(Promises::read).transpose()?.unwrap_or_default();
+    let promises = claim.map(|c| Promises::read(c.contract)).transpose()?.unwrap_or_default();
     let root = Root {
         f,
         unwind: promises.unwind,
         cut: None,
         args: BTreeMap::new(),
         param_names: Vec::new(),
+        params: BTreeMap::new(),
         consts: BTreeMap::new(),
         entry: Memory::default(),
         measure: None,
         promises,
     };
     let mut m = Machine::new(env, root, options.clock, options.overflow_checks);
-    m.verify(rename)?;
+    m.verify(claim)?;
     Ok(Run { report: m.report, witness: m.cx.witness() })
 }
 
 impl<'a> Machine<'a> {
-    fn verify(&mut self, rename: Option<&ArgRename>) -> Result<(), String> {
+    fn verify(&mut self, claim: Option<&Claim<'_>>) -> Result<(), String> {
         let f = self.root.f;
         if self.out_of_budget() {
             return Ok(());
         }
+        let inherited = claim.filter(|c| c.inherited);
         let mut locals = Vec::new();
-        for &l in &f.arg_locals {
-            let name = spec::arg_name(f, rename, l);
+        for (i, &l) in f.arg_locals.iter().enumerate() {
+            // A trait's contract calls the parameters what the trait does. The two lists
+            // are one, position by position.
+            let name = match inherited {
+                Some(c) => {
+                    let params = c.source.params.as_ref().filter(|p| p.len() == f.arg_locals.len());
+                    let params = params.ok_or_else(|| {
+                        format!("the parameters of `{}` could not be read", c.source.path)
+                    })?;
+                    params[i].name.clone().unwrap_or(format!("_{l}"))
+                }
+                None => f.name_of(l),
+            };
             let ty = f.ty_of(l).cloned().unwrap_or(Ty::Other("?".into()));
             let value = match self.cx.layouts.shape(&ty) {
                 Shape::Int(int) => {
@@ -162,7 +177,7 @@ impl<'a> Machine<'a> {
                 return Err(format!("two parameters are both called `{name}`"));
             }
         }
-        if rename.is_none() {
+        if inherited.is_none() {
             // `let k = i;` of a `Copy` argument makes no local: the dump records `k` as
             // another name of `i`.
             for (alias, l) in f.alias_locals() {
@@ -171,7 +186,13 @@ impl<'a> Machine<'a> {
                 }
             }
         }
-        let module = self.module_of(f);
+        for (name, ty) in self.env.number(f).map_or(Vec::new(), |i| self.env.const_params(i)) {
+            let value = match self.env.is_constant_too(name) {
+                false => self.cx.any(ty, name),
+                true => Value::Unknown,
+            };
+            self.root.params.insert(name.to_string(), value);
+        }
         let promises = self.root.promises.clone();
         let clauses: Vec<&Clause> = promises.clauses().collect();
         let known: BTreeSet<String> = self
@@ -182,7 +203,9 @@ impl<'a> Machine<'a> {
             .chain(f.local_names.values().cloned())
             .chain(["ret".to_string(), "result".to_string()])
             .collect();
-        self.root.consts = self.contract_consts(&clauses, &known, &module)?;
+        if let Some(c) = claim {
+            self.root.consts = self.contract_consts(&clauses, &known, c.source)?;
+        }
 
         // The precondition. A subscript or a division in it has to be meaningful
         // wherever the precondition itself holds.
@@ -352,54 +375,38 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    /// The module a function is written in.
-    pub(crate) fn module_of(&self, f: &MirFn) -> String {
-        match f.impl_snap.and_then(|loc| self.env.specs.impls.get(&loc)) {
-            Some(block) => block.module.clone(),
-            None => f.name.rsplit_once("::").map_or(String::new(), |(m, _)| m.to_string()),
-        }
-    }
-
-    /// The constants these clauses name, looked up from `module`.
+    /// The constants these clauses name, looked up from where they are written.
     pub(crate) fn contract_consts(
         &mut self,
         clauses: &[&Clause],
         known: &BTreeSet<String>,
-        module: &str,
+        f: &SourceFn,
     ) -> Result<BTreeMap<String, Value>, String> {
         let mut out = BTreeMap::new();
+        let root = self.env.number(self.root.f).and_then(|i| self.env.source(i));
+        let source = root.map_or(std::ptr::null(), |s| s as *const SourceFn);
         for name in clauses.iter().flat_map(|c| c.expr.names()) {
             if known.contains(name) || out.contains_key(name) {
                 continue;
             }
-            let Some(key) = self.const_key(name, module)? else { continue };
-            let value = self.named_constant(&key);
-            out.insert(name.to_string(), value);
+            // A parameter hides a constant of its name.
+            let params = &self.env.specs.krate.const_params(f.scope);
+            let own = f.generics.iter().any(|g| g.name == name);
+            if own || params.iter().any(|(n, _)| *n == name) {
+                let value = self.root.params.get(name).filter(|_| std::ptr::eq(f, source));
+                out.insert(name.to_string(), value.cloned().unwrap_or(Value::Unknown));
+                continue;
+            }
+            match self.env.contract_const(&self.cx.layouts, f.scope, name) {
+                Ok(Some(c)) => {
+                    out.insert(name.to_string(), self.defined(c));
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    return Err(format!("the constant `{name}` could not be told from another"));
+                }
+            }
         }
         Ok(out)
-    }
-
-    /// The dump's name for a constant a contract written in `module` calls `name`.
-    fn const_key(&self, name: &str, module: &str) -> Result<Option<String>, String> {
-        let join = |m: &str, n: &str| match m {
-            "" => n.to_string(),
-            m => format!("{m}::{n}"),
-        };
-        let tries = if let Some(n) = name.strip_prefix("crate::") {
-            vec![n.to_string()]
-        } else if let Some(n) = name.strip_prefix("self::") {
-            vec![join(module, n)]
-        } else {
-            vec![join(module, name), name.to_string()]
-        };
-        for key in tries {
-            if self.env.prog.ambiguous_consts.contains(&key) {
-                return Err(format!("the constant `{name}` could be one of several"));
-            }
-            if self.env.prog.consts.contains_key(&key) {
-                return Ok(Some(key));
-            }
-        }
-        Ok(None)
     }
 }

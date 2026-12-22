@@ -219,7 +219,7 @@ fn main() {
                 || label.rsplit("::").next() == Some(want.as_str())
         };
         let named = report.outcomes.iter().any(|(n, _)| matches(n))
-            || report.missing.iter().any(|m| matches(m));
+            || report.missing.iter().chain(&report.left_out).any(|m| matches(&m.name));
         if !named {
             eprintln!(
                 "cargo-verif: `{want}` is not a function in {} (no contract and no body)",
@@ -256,7 +256,14 @@ fn print_human(file: &Path, report: &verify::FileReport) {
         println!("  {at:<28} {}", describe(outcome));
     }
     for m in &report.missing {
-        println!("  {m:<28} MISSING (contract carried, but no MIR body found)");
+        let at = match &m.file {
+            Some(f) => format!("{}:{}", f.display(), m.line),
+            None => format!("line {}", m.line),
+        };
+        println!("  {at:<28} NOT CHECKED: {m}");
+    }
+    for m in &report.left_out {
+        println!("  {:<28} not in this build", m.name);
     }
     println!(
         "\n{} verified, {} failed, {} incomplete, {} skipped, {} missing",
@@ -307,7 +314,14 @@ fn print_json(file: &Path, report: &verify::FileReport) {
         if i > 0 {
             out.push(',');
         }
-        json_str(&mut out, m);
+        json_str(&mut out, &m.to_string());
+    }
+    out.push_str("],\"left_out\":[");
+    for (i, m) in report.left_out.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_str(&mut out, &m.name);
     }
     out.push_str("],\"summary\":{\"verified\":");
     out.push_str(&report.verified().to_string());
@@ -401,15 +415,15 @@ fn print_sarif(file: &Path, report: &verify::FileReport) {
         }
     }
     for m in &report.missing {
-        let (lf, ll) = loc(m);
+        let lf = m.file.clone().unwrap_or(file.to_path_buf());
         push(
             &mut out,
             "verif.missing",
             "warning",
-            m,
-            "contract carried, but no MIR body found",
+            &m.name,
+            &format!("not checked: {m}"),
             &lf,
-            ll,
+            Some(m.line),
         );
     }
     out.push_str("]}]}");

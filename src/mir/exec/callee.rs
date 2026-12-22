@@ -6,9 +6,14 @@
 //! that fits two bodies is refused. Picking one would check the caller against code
 //! it may not run.
 
-use crate::mir::exec::layout::{Layouts, std_path, type_args, type_head};
-use crate::mir::parse::{MirFn, MirProgram, Ty, split_top_level};
-use crate::mir::spec::{FnContract, Specs, is_path_suffix};
+use crate::mir::exec::layout::Layouts;
+use crate::mir::link::{Bindings, Definition, Linked};
+use crate::mir::parse::Ty;
+use crate::mir::parse::path::{
+    impl_types, is_path_suffix, split_as, split_last, tail, type_args, type_head,
+};
+use crate::mir::spec::krate::{Item, Owner, SourceFn, TraitId};
+use crate::mir::spec::names::{Res, Space};
 
 /// A printed callee, taken apart.
 #[derive(Clone, Debug)]
@@ -19,42 +24,13 @@ pub(crate) struct CalleeName {
     /// The path before an `<impl …>`, which names the module that holds it.
     pub(crate) impl_in: Option<String>,
     pub(crate) trait_path: Option<String>,
-    /// The trait's own arguments, as printed.
-    pub(crate) trait_args: Option<String>,
+    pub(crate) trait_args: Vec<Ty>,
     /// The last segment, without its generic arguments.
     pub(crate) method: String,
     /// The generic arguments of the last segment.
     pub(crate) generics: Vec<Ty>,
     /// Everything before the last segment, without generic arguments.
     pub(crate) qualifier: String,
-}
-
-/// Split a path at the last `::` that is outside every bracket and does not start a
-/// turbofish: `a::b::<T>` is `("a", "b::<T>")`.
-fn split_last(path: &str) -> (&str, &str) {
-    let b = path.as_bytes();
-    let mut depth = 0i32;
-    let mut at = None;
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'<' | b'(' | b'[' | b'{' => depth += 1,
-            b'>' if i > 0 && b[i - 1] == b'-' => {}
-            b'>' | b')' | b']' | b'}' => depth -= 1,
-            b':' if depth == 0 && path[i..].starts_with("::") => {
-                if !path[i..].starts_with("::<") || path[i..].starts_with("::<impl ") {
-                    at = Some(i);
-                }
-                i += 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    match at {
-        Some(i) => (&path[..i], &path[i + 2..]),
-        None => ("", path),
-    }
 }
 
 impl CalleeName {
@@ -64,7 +40,7 @@ impl CalleeName {
             self_ty: None,
             impl_in: None,
             trait_path: None,
-            trait_args: None,
+            trait_args: Vec::new(),
             method: type_head(last).to_string(),
             generics: type_args(last),
             qualifier: qualifier.to_string(),
@@ -74,8 +50,7 @@ impl CalleeName {
             out.self_ty = Some(Ty::parse(ty));
             if let Some(tr) = tr {
                 out.trait_path = Some(type_head(tr).to_string());
-                out.trait_args =
-                    crate::mir::spec::angle_inner(tr).filter(|a| !a.is_empty()).map(str::to_string);
+                out.trait_args = type_args(tr);
             }
             return out;
         }
@@ -94,180 +69,117 @@ impl CalleeName {
     }
 
     /// True when the call goes through a trait of the standard library named `name`.
-    pub(crate) fn is_std_trait(&self, specs: &Specs, name: &str) -> bool {
+    pub(crate) fn is_std_trait(&self, env: &Linked<'_>, name: &str) -> bool {
         let Some(path) = &self.trait_path else { return false };
-        if path.rsplit("::").next() != Some(name) {
+        if tail(path) != name {
             return false;
         }
+        let mut own = env.specs.krate.traits.iter();
         match path.split_once("::") {
-            Some((krate, _)) => matches!(krate, "std" | "core" | "alloc"),
-            // A bare name is the crate's own trait when it declares one.
-            None => !specs.declared_traits.iter().any(|t| tail(t) == name),
-        }
-    }
-}
-
-/// Split `T as Trait` at the ` as ` outside every bracket.
-fn split_as(s: &str) -> (&str, Option<&str>) {
-    let mut depth = 0i32;
-    let b = s.as_bytes();
-    for i in 0..b.len() {
-        match b[i] {
-            b'<' | b'(' | b'[' | b'{' => depth += 1,
-            b'>' if i > 0 && b[i - 1] == b'-' => {}
-            b'>' | b')' | b']' | b'}' => depth -= 1,
-            b' ' if depth == 0 && s[i..].starts_with(" as ") => {
-                return (&s[..i], Some(&s[i + 4..]));
+            // A crate may have a module called `core`.
+            Some((krate, _)) => {
+                matches!(krate, "std" | "core" | "alloc") && own.all(|t| t.path != *path)
             }
-            _ => {}
+            // A bare name is the crate's own trait when it declares one.
+            None => own.all(|t| tail(&t.path) != name),
         }
     }
-    (s, None)
-}
-
-/// The last segment of a path.
-pub(crate) fn tail(path: &str) -> &str {
-    path.rsplit("::").next().unwrap_or(path)
 }
 
 /// Where a call goes, when it goes to this crate's own code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Resolved {
-    Body(usize),
-    /// Two bodies fit the printed name.
-    Ambiguous,
-    /// No body of this crate does.
+    Body(usize, Bindings),
+    /// To this crate's code, and not certainly to which: why.
+    Unsure(&'static str),
+    /// No body of this crate fits the name.
     Elsewhere,
 }
 
-/// The crate's functions, and the source facts that name them.
-pub struct CalleeEnv<'a> {
-    pub(crate) prog: &'a MirProgram,
-    pub(crate) specs: &'a Specs,
+/// A body a call may run. `None` in place of the bindings when the body has parameters
+/// and which argument is whose could not be told.
+type Hit = (usize, Option<Bindings>);
+
+impl Resolved {
+    fn only(hits: Vec<Hit>) -> Option<Resolved> {
+        let mut hits = hits.into_iter();
+        Some(match (hits.next()?, hits.next()) {
+            ((i, Some(b)), None) => Resolved::Body(i, b),
+            ((_, None), None) => {
+                Resolved::Unsure("has parameters whose arguments could not be told apart")
+            }
+            _ => Resolved::Unsure("names more than one function of this crate"),
+        })
+    }
 }
 
-impl<'a> CalleeEnv<'a> {
-    pub fn new(prog: &'a MirProgram, specs: &'a Specs) -> Self {
-        CalleeEnv { prog, specs }
-    }
-
-    /// The contract to answer a call from when nothing in the dump runs it.
-    pub(crate) fn contract(&self, name: &str) -> Option<&'a FnContract> {
-        self.specs.resolve(name)
-    }
-
+impl<'a> Linked<'a> {
     /// The body a call runs.
     pub(crate) fn resolve(&self, layouts: &Layouts<'_>, name: &str) -> Resolved {
         // A free function prints one name at its definition and at its uses. Two
         // functions declared in two blocks of one body can print the same one.
-        let mut exact = self.prog.fns.iter().enumerate().filter(|(_, g)| g.name == name);
-        match (exact.next(), exact.next()) {
-            (Some((i, _)), None) => return Resolved::Body(i),
-            (Some(_), Some(_)) => return Resolved::Ambiguous,
-            _ => {}
+        let free = |name: &str, args: &[Ty]| -> Option<Resolved> {
+            let hits = self.printed(name).iter().map(|&i| (i, self.generics(i, args)));
+            Resolved::only(hits.collect())
+        };
+        if let Some(found) = free(name, &[]) {
+            return found;
         }
         let call = CalleeName::parse(name);
         if call.self_ty.is_none() {
             // `f::<u8>` calls the generic body printed as `f`.
-            let bare = type_head(name);
-            let mut hits = self.prog.fns.iter().enumerate().filter(|(_, g)| g.name == bare);
-            return match (hits.next(), hits.next()) {
-                (Some((i, _)), None) => Resolved::Body(i),
-                (Some(_), Some(_)) => Resolved::Ambiguous,
-                _ => Resolved::Elsewhere,
-            };
+            return free(type_head(name), &call.generics).unwrap_or(Resolved::Elsewhere);
         }
-        let found = self.methods(layouts, &call);
-        match found.as_slice() {
-            [i] => return Resolved::Body(*i),
-            [] => {}
-            // A blanket `impl<T> Tr for T` and one written for this very type cannot
-            // both apply, so two hits mean the name does not say enough.
-            _ => return Resolved::Ambiguous,
+        if let Some(found) = Resolved::only(self.methods(layouts, &call)) {
+            return found;
         }
         // `m::f::<u8>`: a free function in a module parses like a method of `m`.
         let bare = format!("{}::{}", call.qualifier, call.method);
-        let mut hits = self.prog.fns.iter().enumerate().filter(|(_, g)| g.name == bare);
-        match (hits.next(), hits.next()) {
-            (Some((i, _)), None) => return Resolved::Body(i),
-            (Some(_), Some(_)) => return Resolved::Ambiguous,
-            _ => {}
+        free(&bare, &call.generics)
+            .or_else(|| self.default_body(layouts, &call))
+            .unwrap_or(Resolved::Elsewhere)
+    }
+
+    /// What a body's own parameters are bound to by a call's arguments for them.
+    fn generics(&self, body: usize, args: &[Ty]) -> Option<Bindings> {
+        let Some(f) = self.source(body) else {
+            // Without the source there are no names to bind the arguments to.
+            return args.is_empty().then(Bindings::new);
+        };
+        let mut bound: Bindings =
+            f.generics.iter().map(|p| p.name.clone()).zip(args.iter().cloned()).collect();
+        // An `impl Tr` argument is a parameter with no name, given after the named ones.
+        // The body prints its type as written.
+        let mir = &self.prog.fns[body];
+        let types: Vec<String> =
+            mir.arg_locals.iter().filter_map(|l| Some(mir.ty_of(*l)?.label())).collect();
+        let unnamed: Vec<&str> = types.iter().flat_map(|t| impl_types(t)).collect();
+        if args.len() != f.generics.len() + unnamed.len() {
+            return None;
         }
-        self.default_body(layouts, &call)
+        for (name, ty) in unnamed.iter().zip(&args[f.generics.len()..]) {
+            // Two arguments written alike are two types under one name.
+            if bound.insert(name.to_string(), ty.clone()).is_some_and(|other| other != *ty) {
+                return None;
+            }
+        }
+        Some(bound)
     }
 
     /// The methods an `impl` of this crate defines that the call may name.
-    fn methods(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Vec<usize> {
-        let mut specific = Vec::new();
-        let mut blanket = Vec::new();
-        for (i, g) in self.prog.fns.iter().enumerate() {
-            if tail(&g.name) != call.method {
-                continue;
-            }
-            let Some(loc) = impl_of(g) else { continue };
-            match self.impl_admits(layouts, loc, call, Some(&g.name)) {
-                Some(true) => specific.push(i),
-                Some(false) => blanket.push(i),
-                None => {}
+    fn methods(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Vec<Hit> {
+        let mut out = Vec::new();
+        for (block, bound) in layouts.blocks(call) {
+            for i in 0..self.prog.fns.len() {
+                let name = &self.prog.fns[i].name;
+                // A closure or a function inside the method has a longer name.
+                if self.block(i) == Some(block) && split_last(name).1 == call.method {
+                    let own = self.generics(i, &call.generics);
+                    out.push((i, own.map(|own| bound.clone().into_iter().chain(own).collect())));
+                }
             }
         }
-        if specific.is_empty() { blanket } else { specific }
-    }
-
-    /// Whether the `impl` at `loc` is one the call can go to: `Some(true)` when it is
-    /// written for the call's own type, `Some(false)` when it covers it by a
-    /// parameter, `None` when it is another type's or another trait's.
-    fn impl_admits(
-        &self,
-        layouts: &Layouts<'_>,
-        loc: (usize, usize),
-        call: &CalleeName,
-        def: Option<&str>,
-    ) -> Option<bool> {
-        let have_trait = self.specs.impl_traits.get(&loc).map(String::as_str);
-        if let Some(module) = &call.impl_in {
-            // `core::num::<impl u8>::m` is an inherent method, and the path says in
-            // which module its `impl` stands.
-            let def_module = def?.split("<impl ").next()?.trim_end_matches("::");
-            if have_trait.is_some() || def_module != module {
-                return None;
-            }
-        }
-        if let Some(want) = &call.trait_path {
-            let have = have_trait?;
-            if !self.same_trait(want, have) {
-                return None;
-            }
-            let have_args = self.specs.impl_trait_args.get(&loc).map(String::as_str);
-            if !same_args(call.trait_args.as_deref(), have_args) {
-                return None;
-            }
-        }
-        layouts.covers(self.specs.impls.get(&loc)?, call.self_ty.as_ref()?)
-    }
-
-    /// Whether a printed trait path and an `impl` header's are one trait.
-    ///
-    /// rustc prints a path by its shortest crate-unique end, so a printed path is the
-    /// one trait of the crate it is the end of. When it is the end of none it is the
-    /// library's, which the header may spell differently.
-    fn same_trait(&self, want: &str, have: &str) -> bool {
-        let have = have.strip_prefix("crate::").unwrap_or(have);
-        if want == have {
-            return true;
-        }
-        let declared = &self.specs.declared_traits;
-        let mut ends = declared.iter().filter(|t| *t == want || is_path_suffix(t, want));
-        match (ends.next(), ends.next()) {
-            (Some(only), None) => only == have,
-            (Some(_), Some(_)) => false,
-            (None, _) => {
-                let ours = |p: &str| declared.contains(p);
-                tail(want) == tail(have)
-                    && !ours(have)
-                    && (std_path(want).is_some() || !want.contains("::"))
-            }
-        }
+        out
     }
 
     /// The body a trait provides, when the type implements the trait and leaves the
@@ -276,25 +188,86 @@ impl<'a> CalleeEnv<'a> {
     /// Both halves matter. A type parameter's `<T as Tr>::m` runs whichever body the
     /// caller's type has, and the default is only one of them, so without an `impl`
     /// for that very type the call stays unresolved.
-    fn default_body(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Resolved {
-        let Some(want) = &call.trait_path else { return Resolved::Elsewhere };
-        let implemented = self
-            .specs
-            .impl_traits
-            .keys()
-            .any(|loc| self.impl_admits(layouts, *loc, call, None).is_some());
-        if !implemented {
-            return Resolved::Elsewhere;
+    fn default_body(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Option<Resolved> {
+        let t = self.implemented(layouts, call)?;
+        let krate = &self.specs.krate;
+        let mut hits = Vec::new();
+        for (s, f) in krate.fns.iter().enumerate() {
+            if f.owner != Owner::Trait(t) || f.name != call.method {
+                continue;
+            }
+            if let Some(i) = self.body(s) {
+                let own = self.generics(i, &call.generics);
+                hits.push((
+                    i,
+                    own.map(|own| own.into_iter().chain(self.of_trait(t, call)).collect()),
+                ));
+            }
         }
-        let mut hits = self.prog.fns.iter().enumerate().filter(|(_, g)| {
-            let (tr, m) = split_last(&g.name);
-            g.impl_loc.is_none() && m == call.method && !tr.is_empty() && self.same_trait(want, tr)
+        Resolved::only(hits)
+    }
+
+    /// The body a trait gives the method a path names, whatever the type is.
+    pub(crate) fn provided(&self, layouts: &Layouts<'_>, name: &str) -> Option<usize> {
+        let call = CalleeName::parse(name);
+        let want = call.trait_path.as_ref()?;
+        let fns = &self.specs.krate.fns;
+        let mut hits = (0..fns.len()).filter(|&s| match fns[s].owner {
+            Owner::Trait(t) => {
+                fns[s].name == call.method && layouts.same_trait(want, &TraitId::Local(t))
+            }
+            _ => false,
         });
-        match (hits.next(), hits.next()) {
-            (Some((i, _)), None) => Resolved::Body(i),
-            (Some(_), Some(_)) => Resolved::Ambiguous,
-            _ => Resolved::Elsewhere,
+        let first = hits.next()?;
+        hits.next().is_none().then(|| self.body(first))?
+    }
+
+    /// The trait of this crate a call goes through, if the call's type implements it.
+    fn implemented(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Option<usize> {
+        call.trait_path.as_ref()?;
+        match layouts.blocks(call).as_slice() {
+            [(i, _)] => match self.specs.krate.impls[*i].of.as_ref()?.id {
+                TraitId::Local(t) => Some(t),
+                _ => None,
+            },
+            _ => None,
         }
+    }
+
+    /// What `Self` and a trait's own parameters are in one of its bodies.
+    fn of_trait(&self, t: usize, call: &CalleeName) -> Bindings {
+        let params = self.specs.krate.traits[t].params.iter().map(|p| p.name.clone());
+        let mut bound: Bindings = params.zip(call.trait_args.iter().cloned()).collect();
+        bound.extend(call.self_ty.clone().map(|ty| ("Self".to_string(), ty)));
+        bound
+    }
+
+    /// The function a call names whose body is not in the dump, when it has a contract to
+    /// answer the call from: an `extern` one, or a trait's method on a type that is not
+    /// known.
+    pub(crate) fn declared(&self, layouts: &Layouts<'_>, name: &str) -> Option<&'a SourceFn> {
+        let krate = &self.specs.krate;
+        let call = CalleeName::parse(name);
+        let path = match call.self_ty {
+            Some(_) => format!("{}::{}", call.qualifier, call.method),
+            None => call.method.clone(),
+        };
+        let only = |ok: &dyn Fn(&SourceFn) -> bool| {
+            let mut hits = krate.fns.iter().filter(|f| !f.has_body && f.sure() && ok(f));
+            let first = hits.next()?;
+            hits.next().is_none().then_some(first)
+        };
+        if let Some(want) = &call.trait_path {
+            return only(&|f| match f.owner {
+                Owner::Trait(t) => {
+                    let id = TraitId::Local(t);
+                    f.name == call.method && layouts.same_trait(want, &id)
+                }
+                _ => false,
+            });
+        }
+        only(&|f| f.owner == Owner::Free && f.path == path)
+            .or_else(|| only(&|f| f.owner == Owner::Free && is_path_suffix(&f.path, &path)))
     }
 
     /// The destructor the crate writes for a type: `Ok(None)` when it writes none.
@@ -302,53 +275,122 @@ impl<'a> CalleeEnv<'a> {
         &self,
         layouts: &Layouts<'_>,
         ty: &Ty,
-    ) -> Result<Option<usize>, String> {
+    ) -> Result<Option<(usize, Bindings)>, String> {
         let call = CalleeName {
             self_ty: Some(ty.clone()),
             impl_in: None,
             trait_path: Some("Drop".into()),
-            trait_args: None,
+            trait_args: Vec::new(),
             method: "drop".into(),
             generics: Vec::new(),
             qualifier: String::new(),
         };
-        let locs: Vec<(usize, usize)> = self
-            .specs
-            .impl_traits
-            .keys()
-            .copied()
-            .filter(|loc| self.impl_admits(layouts, *loc, &call, None).is_some())
-            .collect();
-        let bodies: Vec<usize> = (0..self.prog.fns.len())
-            .filter(|&i| {
-                let g = &self.prog.fns[i];
-                tail(&g.name) == "drop" && impl_of(g).is_some_and(|l| locs.contains(&l))
-            })
-            .collect();
-        match (locs.len(), bodies.as_slice()) {
-            (0, _) => Ok(None),
-            (_, [i]) => Ok(Some(*i)),
-            // An `impl Drop` the source has and the dump does not is one a `#[cfg]`
-            // removed, or one this reader could not place.
+        let blocks = layouts.blocks(&call);
+        if blocks.is_empty() {
+            return Ok(None);
+        }
+        match (blocks.len(), self.methods(layouts, &call).pop()) {
+            (1, Some((i, Some(bound)))) => Ok(Some((i, bound))),
+            // An `impl Drop` the source has and the dump does not is one a macro or a
+            // `#[cfg]` changed.
             _ => Err("its destructor could not be told from another's".into()),
         }
     }
-}
 
-/// The location of the `impl` a method's definition name carries.
-fn impl_of(f: &MirFn) -> Option<(usize, usize)> {
-    f.name.contains("<impl at").then_some(f.impl_snap).flatten()
-}
+    /// The definition a printed constant refers to: `Err` when it could be one of several.
+    pub(crate) fn constant(
+        &self,
+        layouts: &Layouts<'_>,
+        name: &str,
+    ) -> Result<Option<Definition<'a>>, ()> {
+        let krate = &self.specs.krate;
+        let path = name.replace("r#", "");
+        let only = |ok: &dyn Fn(&str) -> bool| {
+            let mut hits = krate.consts.iter().enumerate().filter(|(_, c)| ok(&c.path));
+            match (hits.next(), hits.next()) {
+                (first, None) => Ok(first.map(|(i, _)| i)),
+                _ => Err(()),
+            }
+        };
+        let hit = match only(&|p| p == path)? {
+            Some(i) => Some(i),
+            None => only(&|p| is_path_suffix(p, &path))?,
+        };
+        if let Some(i) = hit {
+            // Known to the source, so what the dump defines under a like name is another.
+            return self.definition(i, Bindings::new()).map(Some);
+        }
+        if let Some(item) = self.loose_const(name) {
+            return Ok(Some(Definition { item, bindings: Bindings::new(), consts: Vec::new() }));
+        }
+        let call = CalleeName::parse(name);
+        if call.self_ty.is_none() {
+            return Ok(None);
+        }
+        self.associated(layouts, &call)
+    }
 
-/// The two spellings of a trait's arguments agree. A dump shortens a path that the
-/// source wrote in full.
-fn same_args(want: Option<&str>, have: Option<&str>) -> bool {
-    let (Some(want), Some(have)) = (want, have) else { return want.is_none() && have.is_none() };
-    let (want, have) = (split_top_level(want, ','), split_top_level(have, ','));
-    want.len() == have.len()
-        && want.iter().zip(&have).all(|(w, h)| {
-            w == h || is_path_suffix(h, w) || is_path_suffix(h.trim_start_matches("crate::"), w)
-        })
+    /// The dump's definition of a constant of the source. `Err` when it has none.
+    fn definition(&self, id: usize, bindings: Bindings) -> Result<Definition<'a>, ()> {
+        let krate = &self.specs.krate;
+        let item = self.const_item(id).ok_or(())?;
+        Ok(Definition { item, bindings, consts: krate.const_params(krate.consts[id].scope) })
+    }
+
+    /// An associated constant: `S::K`, or `<S as Tr>::K` from the `impl` or the trait.
+    pub(crate) fn associated(
+        &self,
+        layouts: &Layouts<'_>,
+        call: &CalleeName,
+    ) -> Result<Option<Definition<'a>>, ()> {
+        let krate = &self.specs.krate;
+        let named = |owner: Owner| {
+            let mut hits = krate.consts.iter().enumerate();
+            let name = &call.method;
+            hits.find(|(_, c)| c.owner == owner && tail(&c.path) == name).map(|(i, _)| i)
+        };
+        let mut hits = Vec::new();
+        for (block, bound) in layouts.blocks(call) {
+            if let Some(i) = named(Owner::Impl(block)) {
+                hits.push((i, bound));
+            }
+        }
+        if hits.is_empty() {
+            if let Some(t) = self.implemented(layouts, call) {
+                hits.extend(named(Owner::Trait(t)).map(|i| (i, self.of_trait(t, call))));
+            }
+        }
+        match (hits.len(), hits.pop()) {
+            (0, _) => Ok(None),
+            (1, Some((i, bound))) => self.definition(i, bound).map(Some),
+            _ => Err(()),
+        }
+    }
+
+    /// The constant a contract written in `scope` means by a path.
+    pub(crate) fn contract_const(
+        &self,
+        layouts: &Layouts<'_>,
+        scope: usize,
+        path: &str,
+    ) -> Result<Option<Definition<'a>>, ()> {
+        let krate = &self.specs.krate;
+        match krate.resolve(scope, path, Space::Values) {
+            Res::Item(Item::Const(i)) => {
+                return self.definition(i, Bindings::new()).map(Some);
+            }
+            Res::Item(_) => return Ok(None),
+            _ => {}
+        }
+        let Some((ty, item)) = path.rsplit_once("::") else { return Ok(None) };
+        let ty = krate.ty(&Ty::parse(ty), scope, &[]);
+        if matches!(&ty, Ty::Other(n) if n.starts_with('?')) {
+            return Ok(None);
+        }
+        let mut call = CalleeName::parse(item);
+        call.self_ty = Some(ty);
+        self.associated(layouts, &call)
+    }
 }
 
 #[cfg(test)]
@@ -360,7 +402,7 @@ mod tests {
         let c = CalleeName::parse("<u16 as std::convert::From<u8>>::from");
         assert_eq!(c.self_ty, Some(Ty::U16));
         assert_eq!(c.trait_path.as_deref(), Some("std::convert::From"));
-        assert_eq!(c.trait_args.as_deref(), Some("u8"));
+        assert_eq!(c.trait_args, [Ty::U8]);
         assert_eq!(c.method, "from");
 
         let c = CalleeName::parse("core::num::<impl u8>::wrapping_add");
@@ -373,7 +415,7 @@ mod tests {
 
         let c = CalleeName::parse("<Wrap<Option<u8>> as Get<(u8, u8)>>::get::<u16>");
         assert_eq!(c.self_ty, Some(Ty::Other("Wrap<Option<u8>>".into())));
-        assert_eq!(c.trait_args.as_deref(), Some("(u8, u8)"));
+        assert_eq!(c.trait_args, [Ty::Tuple(vec![Ty::U8, Ty::U8])]);
         assert_eq!((c.method.as_str(), c.generics), ("get", vec![Ty::U16]));
 
         let c = CalleeName::parse("std::mem::drop::<Vec<u8>>");
@@ -381,13 +423,5 @@ mod tests {
         assert_eq!(c.generics, vec![Ty::Other("Vec<u8>".into())]);
 
         assert!(CalleeName::parse("free_function").self_ty.is_none());
-    }
-
-    #[test]
-    fn a_shortened_argument_still_matches_its_source() {
-        assert!(same_args(Some("Local"), Some("crate::m::Local")));
-        assert!(same_args(Some("Option<u8>"), Some("Option<u8>")));
-        assert!(!same_args(Some("u8"), Some("Local")));
-        assert!(!same_args(Some("u8"), None));
     }
 }

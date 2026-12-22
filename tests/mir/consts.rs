@@ -1,7 +1,6 @@
 //! `const` items, their scope and their values.
 
 use crate::support::{outcome, verify_realistic, verify_src};
-use verif::mir::spec;
 use verif::mir::verify::FnOutcome;
 
 /// A named `const` item's value is inlined at the use site.
@@ -415,9 +414,6 @@ fn a_const_expression_in_an_impl_header_does_not_hide_its_method() {
 #[test]
 fn a_crate_level_const_is_still_read_beside_a_const_generic() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub const N: u8 = 5;\npub fn cg<const N: usize>() -> usize { N }\nspec! {\n    ensures: ret == N,\n}\npub fn reads() -> u8 { 5 }\n";
-    let specs = spec::extract(src);
-    assert!(specs.crate_consts.contains("N"), "the crate-level `N` must still be read");
-    assert!(specs.const_generics.contains("N"), "the const-generic `N` must be recognized");
     let o = verify_src("reads", src).expect("reads must be present");
     assert!(o.is_verified(), "`ret == N` with crate `N == 5` must verify, got: {o}");
 }
@@ -513,25 +509,17 @@ fn an_associated_const_does_not_hide_a_crate_const() {
     );
 }
 
-/// A function-local `const` inside a *method* or a nested function must still be
-/// refused as a program-wide name, even though its use path is longer than
-/// `owner::K` (`Foo::method::L`, `outer::inner::M`).
-///
-/// The rule must read the path's *owning* `::` segment as the function, not the
-/// whole prefix: an exact-prefix match would read `Foo::method` as the owner and
-/// drop the claim, letting the local `L` leak. A crate `const L` of the same name
-/// is present so that a leak shows up as a *false proof* (`ret == L` proved
-/// against the local's 4) rather than merely a different skip reason.
+/// A constant declared inside a method or a nested function is not the one a contract
+/// elsewhere means by its name. The crate has an `L` and an `M` of its own, so a mix-up
+/// proves `ret == L` of a function that returns the local's value.
 #[test]
 fn a_nested_or_method_local_const_is_not_a_program_wide_name() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub const L: u8 = 40;\npub const M: u8 = 10;\npub struct Foo;\nimpl Foo { pub fn method(&self) -> u8 { const L: u8 = 4; L } }\npub fn outer() -> u8 { fn inner() -> u8 { const M: u8 = 1; M } inner() }\nspec! {\n    ensures: ret == L,\n}\npub fn reads_l() -> u8 { 4 }\nspec! {\n    ensures: ret == M,\n}\npub fn reads_m() -> u8 { 1 }\n";
     for (name, local) in [("reads_l", "L"), ("reads_m", "M")] {
         let o = verify_src(name, src).expect("contracted function must be present");
         assert!(
-            matches!(o, FnOutcome::Skipped { .. }),
-            "`{local}` in `{name}` must resolve to the crate constant, not the \
-             method/nested local, so a body of the local's value must be refused, \
-             got: {o}"
+            matches!(&o, FnOutcome::Failed { kind, .. } if kind == "postcondition"),
+            "`{local}` in `{name}`'s contract is the crate's, got: {o}"
         );
     }
 }
@@ -589,6 +577,6 @@ fn an_unclosed_block_comment_after_const_is_not_a_panic() {
         "fn f<const /*\n",
     ] {
         // The property is "does not panic", so the call itself is the assertion.
-        let _ = spec::const_generic_params(src);
+        let _ = spec::extract(src);
     }
 }

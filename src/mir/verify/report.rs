@@ -86,9 +86,34 @@ pub struct FileReport {
     /// source, where the root file is implied. The line is `0` when the scanner could
     /// not place the function, never a guessed line.
     pub lines: std::collections::BTreeMap<String, (Option<PathBuf>, usize)>,
-    /// Functions that carried a contract but were not found in the MIR. A
-    /// non-empty list means the run covered less than the contracts asked for.
-    pub missing: Vec<String>,
+    /// Contracts that were checked on nothing. A non-empty list means the run covered
+    /// less than the source asked for.
+    pub missing: Vec<Unchecked>,
+    /// Functions with a contract that a `#[cfg]` leaves out of the build that was
+    /// checked. Another build has them, and this report says nothing about it.
+    pub left_out: Vec<Unchecked>,
+}
+
+/// A contract no body was checked against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unchecked {
+    /// The path of the function, or what stands there instead of one.
+    pub name: String,
+    /// Why it was not checked. Empty when the name says it all.
+    pub why: String,
+    /// The file it is in, when the crate has more than one.
+    pub file: Option<PathBuf>,
+    /// The line it is on.
+    pub line: usize,
+}
+
+impl std::fmt::Display for Unchecked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.why.as_str() {
+            "" => write!(f, "{}", self.name),
+            why => write!(f, "{}: {why}", self.name),
+        }
+    }
 }
 
 impl FileReport {

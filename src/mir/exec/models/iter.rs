@@ -5,7 +5,7 @@
 //! where there is one, so its panics and its writes count and its value is what it
 //! returned.
 
-use crate::mir::exec::layout::{Shape, type_args};
+use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::seq::needs_length;
@@ -13,6 +13,7 @@ use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Elements, Index, Iter, Step, Target, Value, constant};
+use crate::mir::parse::path::type_args;
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var, Verdict};
 
@@ -780,22 +781,6 @@ impl<'a> Machine<'a> {
         match p.settled() == Some(false) || self.inert(&p.item) {
             true => Ok(()),
             false => Err(destroys(name)),
-        }
-    }
-
-    /// Whether dropping a value is known to run nothing.
-    fn inert(&self, v: &Value) -> bool {
-        let undeclared = |name: &str| self.needs_drop_of_its_own(name) == Ok(false);
-        match self.cx.force(v) {
-            Value::Word(..) | Value::Bool(_) | Value::Ref(_) | Value::Fn(_) => true,
-            Value::Record(def, vs) => undeclared(&def.name) && vs.iter().all(|v| self.inert(v)),
-            Value::Enum(e) => {
-                undeclared(&e.def.name) && e.payload.values().flatten().all(|v| self.inert(v))
-            }
-            Value::Seq(s) => self.needs_drop(&s.elem) == Ok(false),
-            Value::Boxed(v) => self.inert(&v),
-            Value::Closure(_, vs) => vs.iter().all(|v| self.inert(v)),
-            _ => false,
         }
     }
 }

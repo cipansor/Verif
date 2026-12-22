@@ -40,7 +40,7 @@ pub(super) fn split_field_name(field: &str) -> Option<(&str, &str)> {
 /// field list -- which hides a panicking field destructor from the drop check -- or
 /// leaves a one-line body looking unclosed, so the struct cursor swallows the
 /// contracts that follow it.
-pub(crate) fn skip_literal_or_comment(bytes: &[char], k: usize) -> Option<usize> {
+pub(super) fn skip_literal_or_comment(bytes: &[char], k: usize) -> Option<usize> {
     match bytes.get(k)? {
         '"' => {
             let mut i = k + 1;

@@ -14,12 +14,13 @@ mod seq;
 
 use crate::mir::exec::call::{Call, Returns};
 use crate::mir::exec::callee::CalleeName;
-use crate::mir::exec::layout::{Shape, std_path};
+use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::Value;
 use crate::mir::parse::Ty;
+use crate::mir::parse::path::std_path;
 use crate::smt::{self, Pred, Var, Verdict};
 
 /// `None` for a call no model answers.

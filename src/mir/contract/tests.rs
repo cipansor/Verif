@@ -52,7 +52,7 @@ fn meaning<R>(
 ) -> Result<R, String> {
     smt::with_fresh(|| {
         let specs = Specs::default();
-        let cx = Symbols::new(Layouts::new(&specs), 0);
+        let cx = Symbols::new(Layouts::new(&specs.krate), 0);
         let mut names: BTreeMap<_, _> =
             NAMES.iter().map(|(n, ty)| (n.to_string(), cx.any(&Ty::parse(ty), n))).collect();
         let ret = names.remove("ret");

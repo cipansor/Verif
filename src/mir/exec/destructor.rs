@@ -5,10 +5,12 @@
 //! order. A type whose fields are not known is refused, since a no-op there would hide
 //! whatever its destructor does.
 
-use crate::mir::exec::layout::{Shape, std_path, ty_label, type_args, type_head};
+use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Index, Step, Target, Value, constant};
+use crate::mir::link::Bindings;
+use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Place, Ty};
 use std::collections::BTreeSet;
 
@@ -39,6 +41,9 @@ const TRANSPARENT: [&str; 20] = [
     "fmt::Arguments",
     "mem::ManuallyDrop",
 ];
+
+/// How the type of a closure prints.
+const CLOSURE: &str = "{closure@";
 
 impl<'a> Machine<'a> {
     /// Whether dropping a value of this type runs any code.
@@ -104,7 +109,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn destructor(&self, ty: &Ty) -> Result<Option<usize>, Stuck> {
+    fn destructor(&self, ty: &Ty) -> Result<Option<(usize, Bindings)>, Stuck> {
         self.env
             .destructor(&self.cx.layouts, ty)
             .map_err(|why| format!("drop of `{}` is not modelled: {why}", ty_label(ty)))
@@ -124,7 +129,7 @@ impl<'a> Machine<'a> {
         let ty = self
             .place_ty(frame, place)
             .ok_or_else(|| "drop of a value whose type is not known".to_string())?;
-        if !self.needs_drop(&ty)? {
+        if !ty_label(&ty).starts_with(CLOSURE) && !self.needs_drop(&ty)? {
             return Ok(vec![st]);
         }
         let at = self
@@ -142,12 +147,20 @@ impl<'a> Machine<'a> {
         ty: &Ty,
         depth: u32,
     ) -> Result<Vec<State>, Stuck> {
+        if ty_label(ty).starts_with(CLOSURE) {
+            // The dump prints no types for what a closure captured, but the captured
+            // values say enough when they are plain ones.
+            return match st.mem.read_target(&self.cx, at) {
+                Value::Closure(_, held) if held.iter().all(|v| self.inert(v)) => Ok(vec![st]),
+                _ => Err(format!("drop of `{}` is not modelled", ty_label(ty))),
+            };
+        }
         if !self.needs_drop(ty)? {
             return Ok(vec![st]);
         }
         let mut states = vec![st];
-        if let Some(i) = self.destructor(ty)? {
-            let f = &self.env.prog.fns[i];
+        if let Some((i, bound)) = self.destructor(ty)? {
+            let f = self.env.instance(i, bound);
             let mut out = Vec::new();
             for st in states {
                 let done = self.run_function(f, vec![Value::Ref(at.clone())], st, depth)?;
@@ -199,6 +212,22 @@ impl<'a> Machine<'a> {
             }
             Shape::Opaque(name) => Err(format!("drop of `{name}` is not modelled")),
             _ => Ok(states),
+        }
+    }
+
+    /// Whether dropping a value is known to run nothing.
+    pub(crate) fn inert(&self, v: &Value) -> bool {
+        let undeclared = |name: &str| self.needs_drop_of_its_own(name) == Ok(false);
+        match self.cx.force(v) {
+            Value::Word(..) | Value::Bool(_) | Value::Ref(_) | Value::Fn(_) => true,
+            Value::Record(def, vs) => undeclared(&def.name) && vs.iter().all(|v| self.inert(v)),
+            Value::Enum(e) => {
+                undeclared(&e.def.name) && e.payload.values().flatten().all(|v| self.inert(v))
+            }
+            Value::Seq(s) => self.needs_drop(&s.elem) == Ok(false),
+            Value::Boxed(v) => self.inert(&v),
+            Value::Closure(_, vs) => vs.iter().all(|v| self.inert(v)),
+            _ => false,
         }
     }
 

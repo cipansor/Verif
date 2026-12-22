@@ -1,287 +1,10 @@
 //! The IR a dump is read into: types, places, statements, terminators, functions.
 
-use crate::mir::parse::text::split_top_level;
+use crate::mir::parse::ty::Ty;
 use std::collections::BTreeMap;
 
 /// A local variable slot, `_0`, `_1`, …
 pub type LocalIdx = u32;
-
-/// A bit-vector (or boolean) type, as far as this frontend models it.
-///
-/// Anything not listed becomes [`Ty::Other`], and an operation on `Ty::Other`
-/// makes the path unknown rather than being guessed at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Ty {
-    Bool,
-    U8,
-    U16,
-    U32,
-    U64,
-    U128,
-    Usize,
-    I8,
-    I16,
-    I32,
-    I64,
-    I128,
-    Isize,
-    /// `char`, modelled as a 32-bit unsigned value.
-    ///
-    /// A `char` is a Unicode scalar value (`0..=0x10FFFF`, surrogates excluded),
-    /// but the engine holds it at its 32-bit width and leaves the range
-    /// unconstrained. That is an *over*-approximation of the input domain, which is
-    /// the sound direction: a contract proved for every 32-bit value holds for
-    /// every `char`, so the ASCII predicates (which compare the full width against
-    /// byte ranges) are exact, and a magnitude contract may be refuted with a
-    /// counterexample that is not a valid `char` -- a lost proof, never a false
-    /// one.
-    Char,
-    /// A tuple, e.g. `(u32, bool)` from an overflowing add.
-    Tuple(Vec<Ty>),
-    /// A fixed-size array, e.g. `[u32; 3]`.
-    Array(Box<Ty>, u64),
-    /// A slice, e.g. `[u32]` — the referent of a `&[u32]`. Its *length* is not
-    /// part of the type (that is the whole point of a slice), so it is a symbolic
-    /// input rather than a constant. An array's length, by contrast, is in its type.
-    Slice(Box<Ty>),
-    Unit,
-    /// `&T` or `&mut T`.
-    Ref {
-        to: Box<Ty>,
-        mutable: bool,
-    },
-    /// `*const T` or `*mut T`.
-    Ptr(Box<Ty>),
-    /// `!`
-    Never,
-    /// Anything else, by its printed path: a struct, an enum, a closure, a type
-    /// parameter. What it stands for is the executor's `Layouts` to say.
-    Other(String),
-}
-
-/// The integer types and `char`: everything whose value is one machine word.
-///
-/// The type travels with every modelled word, because two words of one bit pattern
-/// ask different questions depending on it: `-1 < 1` read signed and unsigned,
-/// `as` widening by sign or by zero, and `usize == u64`, which does not compile at
-/// all although both are 64 bits here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Int {
-    U8,
-    U16,
-    U32,
-    U64,
-    Usize,
-    I8,
-    I16,
-    I32,
-    I64,
-    Isize,
-    Char,
-}
-
-impl Int {
-    /// The integer type `ty` is, or `None` when a word cannot hold it.
-    pub fn of(ty: &Ty) -> Option<Int> {
-        Some(match ty {
-            Ty::U8 => Int::U8,
-            Ty::U16 => Int::U16,
-            Ty::U32 => Int::U32,
-            Ty::U64 => Int::U64,
-            Ty::Usize => Int::Usize,
-            Ty::I8 => Int::I8,
-            Ty::I16 => Int::I16,
-            Ty::I32 => Int::I32,
-            Ty::I64 => Int::I64,
-            Ty::Isize => Int::Isize,
-            Ty::Char => Int::Char,
-            _ => return None,
-        })
-    }
-
-    pub fn width(self) -> u8 {
-        match self {
-            Int::U8 | Int::I8 => 8,
-            Int::U16 | Int::I16 => 16,
-            Int::U32 | Int::I32 | Int::Char => 32,
-            Int::U64 | Int::I64 => 64,
-            Int::Usize | Int::Isize => USIZE_WIDTH,
-        }
-    }
-
-    pub fn is_signed(self) -> bool {
-        matches!(self, Int::I8 | Int::I16 | Int::I32 | Int::I64 | Int::Isize)
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Int::U8 => "u8",
-            Int::U16 => "u16",
-            Int::U32 => "u32",
-            Int::U64 => "u64",
-            Int::Usize => "usize",
-            Int::I8 => "i8",
-            Int::I16 => "i16",
-            Int::I32 => "i32",
-            Int::I64 => "i64",
-            Int::Isize => "isize",
-            Int::Char => "char",
-        }
-    }
-}
-
-/// The width `usize`/`isize` are modelled at, and so the width of a slice's
-/// length and its indices. This tool's own host target is 64-bit; a slice length
-/// is only ever compared against indices of the same width, so one constant keeps
-/// the two in step.
-pub const USIZE_WIDTH: u8 = 64;
-
-impl Ty {
-    /// Bit width, when the type is a bit-vector or boolean.
-    pub fn width(&self) -> Option<u8> {
-        Some(match self {
-            Ty::Bool => 1,
-            Ty::Char => 32,
-            Ty::U8 => 8,
-            Ty::U16 => 16,
-            Ty::U32 => 32,
-            Ty::U64 | Ty::Usize => USIZE_WIDTH,
-            Ty::U128 => 128,
-            Ty::I8 => 8,
-            Ty::I16 => 16,
-            Ty::I32 => 32,
-            Ty::I64 | Ty::Isize => USIZE_WIDTH,
-            Ty::I128 => 128,
-            _ => return None,
-        })
-    }
-
-    /// True when this type is, or contains, one the 64-bit engine cannot
-    /// represent — today only `u128`/`i128`.
-    ///
-    /// Separate from `width()` on purpose. `width()` still reports 128, because
-    /// the *constant reader* needs that number to compute `u128::MAX` and the
-    /// two's-complement pattern of a negative literal; refusing the width there
-    /// would turn a readable constant into `Other`. What must not happen is that a
-    /// 128-bit *local* reaches a width-taking constructor, and this predicate is
-    /// the one place that is decided. Descends into aggregates because a
-    /// `[u128; 4]` argument is bound field by field, and it is the leaf that
-    /// panics.
-    pub fn has_unrepresentable_leaf(&self) -> bool {
-        match self {
-            Ty::U128 | Ty::I128 => true,
-            Ty::Tuple(xs) => xs.iter().any(Ty::has_unrepresentable_leaf),
-            Ty::Array(inner, _) | Ty::Slice(inner) => inner.has_unrepresentable_leaf(),
-            Ty::Ref { to, .. } | Ty::Ptr(to) => to.has_unrepresentable_leaf(),
-            _ => false,
-        }
-    }
-
-    /// True for the signed integers, whose comparisons differ from the unsigned ones.
-    pub fn is_signed(&self) -> bool {
-        matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::I128 | Ty::Isize)
-    }
-
-    /// The type a reference points at, or the type itself when it is not one.
-    pub fn referent(&self) -> &Ty {
-        match self {
-            Ty::Ref { to, .. } => to,
-            other => other,
-        }
-    }
-
-    /// True for `&T` and `&mut T`.
-    pub fn is_ref(&self) -> bool {
-        matches!(self, Ty::Ref { .. })
-    }
-
-    /// Parse a printed type. `usize`/`isize` are modelled at 64 bits, which is
-    /// what this tool's own host target uses.
-    pub fn parse(s: &str) -> Ty {
-        let s = s.trim();
-        // A leading *lifetime* is not part of a type's shape: `&'a [u8]` and `&[u8]`
-        // are the same reference. Leaving it in front of the referent made the type
-        // `Other("'a [u8]")` -- no width, not a slice, no length -- so a struct field
-        // written with an explicit lifetime was unseeded and every read of it was
-        // `Unknown`. `serde_json`'s `SliceRead { slice: &'a [u8], index: usize }` is
-        // exactly this shape, and it is the crate's reader: `if self.index <
-        // self.slice.len()` reported "unmodelled switch discriminant" in 86 functions.
-        if let Some(rest) = strip_lifetime(s) {
-            return Ty::parse(rest);
-        }
-        match s {
-            "bool" => return Ty::Bool,
-            "char" => return Ty::Char,
-            "u8" => return Ty::U8,
-            "u16" => return Ty::U16,
-            "u32" => return Ty::U32,
-            "u64" => return Ty::U64,
-            "u128" => return Ty::U128,
-            "usize" => return Ty::Usize,
-            "i8" => return Ty::I8,
-            "i16" => return Ty::I16,
-            "i32" => return Ty::I32,
-            "i64" => return Ty::I64,
-            "i128" => return Ty::I128,
-            "isize" => return Ty::Isize,
-            "()" => return Ty::Unit,
-            "!" => return Ty::Never,
-            _ => {}
-        }
-        if let Some(inner) = s.strip_prefix('&') {
-            let inner = strip_lifetime(inner.trim_start()).unwrap_or(inner).trim_start();
-            let (to, mutable) = match inner.strip_prefix("mut ") {
-                Some(rest) => (rest, true),
-                None => (inner, false),
-            };
-            return Ty::Ref { to: Box::new(Ty::parse(to)), mutable };
-        }
-        if let Some(to) = s.strip_prefix("*const ").or_else(|| s.strip_prefix("*mut ")) {
-            return Ty::Ptr(Box::new(Ty::parse(to)));
-        }
-        if s.starts_with('(') && s.ends_with(')') {
-            let inner = &s[1..s.len() - 1];
-            let parts = split_top_level(inner, ',');
-            // `(T)` is a parenthesised type; `(T,)` is a one-element tuple.
-            return match parts.as_slice() {
-                [] => Ty::Unit,
-                [one] if !inner.trim_end().ends_with(',') => Ty::parse(one),
-                _ => Ty::Tuple(parts.iter().map(|t| Ty::parse(t)).collect()),
-            };
-        }
-        if s.starts_with('[') && s.ends_with(']') {
-            let inner = &s[1..s.len() - 1];
-            let parts = split_top_level(inner, ';');
-            if parts.len() == 2 {
-                // A length that is not a literal (`[u8; N]`) is not a length this
-                // reader knows, and `0` would be a wrong one.
-                return match parts[1].trim().trim_end_matches("_usize").parse::<u64>() {
-                    Ok(n) => Ty::Array(Box::new(Ty::parse(&parts[0])), n),
-                    Err(_) => Ty::Other(s.to_string()),
-                };
-            }
-            return Ty::Slice(Box::new(Ty::parse(inner)));
-        }
-        Ty::Other(s.to_string())
-    }
-}
-
-/// The rest of `s` when it begins with a lifetime (`'a`, `'static`, `'_`).
-///
-/// A lifetime is a name and nothing else, so the rest is what follows it once the
-/// name and the whitespace after it are gone. `'_` and `'static` are lifetimes too,
-/// and `'a mut T` keeps its `mut`, which [`Ty::parse`] reads.
-fn strip_lifetime(s: &str) -> Option<&str> {
-    let rest = s.strip_prefix('\'')?;
-    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
-    // `'a[0]` is not a lifetime in a type position; require a separator so a
-    // future shape is left alone rather than mis-split.
-    let after = &rest[end..];
-    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some(after.trim_start())
-}
 
 /// One step of a place, as the dump prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -609,15 +332,9 @@ pub struct MirFn {
     /// and the subscript stays a refusal. That loses a proof on a shape like
     /// `mut i` reassigned before the alias; it cannot produce a wrong one.
     pub written: std::collections::BTreeSet<LocalIdx>,
-    /// The `(line, column)` of the `impl` keyword when this function is a method,
-    /// read from its definition name `<impl at FILE:L:C: L:C>::m`. `None` for a
-    /// free function. The owner type is not in the dump; it is looked up from
-    /// [`MirProgram::impl_owners`] by this location.
-    pub impl_loc: Option<(usize, usize)>,
-    /// The same `impl` location, translated to the *snapshot* line the source
-    /// scanner keys its maps by (the crate's files concatenated, modules inlined).
-    /// For a single-file crate the two are equal; for `mod a;` they differ.
-    pub impl_snap: Option<(usize, usize)>,
+    /// The type the dump prints beside each field a statement goes through: `(_1.0: u8)`.
+    /// The layouts come from the source, and this is what rustc says of the same fields.
+    pub field_types: Vec<(Place, Ty)>,
 }
 
 impl MirFn {
@@ -632,8 +349,7 @@ impl MirFn {
             debug_bindings: Vec::new(),
             blocks: Vec::new(),
             written: std::collections::BTreeSet::new(),
-            impl_loc: None,
-            impl_snap: None,
+            field_types: Vec::new(),
         }
     }
 
@@ -760,16 +476,21 @@ pub enum ConstItem {
     Body(Box<MirFn>),
 }
 
+/// A `const` item or a promoted constant, under the name the dump gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstDef {
+    pub name: String,
+    pub item: ConstItem,
+}
+
 /// Every function and constant found in one MIR dump.
+///
+/// The names are the dump's. Which item of the crate each one is takes the source to
+/// say, and is worked out where the two are joined.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MirProgram {
     pub fns: Vec<MirFn>,
-    /// `const` items and promoted constants, keyed by the path a use site prints
-    /// (`LIMIT`, `m::LIMIT`, `f::promoted[0]`).
-    pub consts: BTreeMap<String, ConstItem>,
-    /// Constant names two different definitions print. Neither can be told from the
-    /// other at a use site, so a use of one is refused.
-    pub ambiguous_consts: std::collections::BTreeSet<String>,
+    pub consts: Vec<ConstDef>,
 }
 
 impl MirProgram {

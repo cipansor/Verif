@@ -1,7 +1,8 @@
 //! Literals: integers, bounds, strings and `core::fmt` templates.
 
-use crate::mir::parse::ir::{Const, Ty};
+use crate::mir::parse::ir::Const;
 use crate::mir::parse::place::type_in_impl_path;
+use crate::mir::parse::ty::Ty;
 
 /// Parse a Rust string literal exactly as `rustc --emit=mir` prints it.
 ///
@@ -192,7 +193,7 @@ pub fn decode_format_template(bytes: &[u8]) -> Option<Vec<String>> {
 }
 
 /// Parse a constant like `0_u32`, `true`, `255_u32`, `()`.
-pub(super) fn parse_const(s: &str) -> Const {
+pub(crate) fn parse_const(s: &str) -> Const {
     let t = s.trim();
     if let Some(bytes) = parse_byte_str_literal(t) {
         return Const::Bytes(bytes);

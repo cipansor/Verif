@@ -77,10 +77,16 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // File-aware: the driver compiles the whole crate, so the specs must carry each
-    // module's file too, or a cfg-disabled root method could pair with a module body at
-    // the same coordinates. `extract_crate` gives `original_loc` a file for every impl.
-    let specs = spec::extract_crate(&src, &source);
+    // The source is read as this build has it: with its other files, and without what a
+    // `#[cfg]` leaves out.
+    let build = match spec::CfgSet::of_compiler(&rustc, &[]) {
+        Ok(cfg) => spec::Build { cfg, edition_2015: edition == verify::Edition::Rust2015 },
+        Err(e) => {
+            eprintln!("mir_coverage: {e}");
+            std::process::exit(2);
+        }
+    };
+    let specs = spec::Specs::read(Some(&src), &source, &build);
 
     println!("# {target} ({edition})");
     if only.is_none() {

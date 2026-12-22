@@ -33,9 +33,8 @@ mod tests;
 mod value;
 
 pub use budget::{DEFAULT_TIME_BUDGET, TimeBudget, time_budget_from_env};
-pub use callee::CalleeEnv;
 pub use obligation::{MirReport, Obligation, ObligationKind};
-pub use root::{RunOptions, verify_fn};
+pub(crate) use root::{RunOptions, verify_fn};
 
 pub(crate) use arith::{binary, compare};
 #[cfg(test)]

@@ -1,14 +1,15 @@
 //! The entry points: verify a file, or an already emitted dump.
 
-use crate::mir::parse::{ConstScope, MirFn, MirProgram};
-use crate::mir::spec::Specs;
+use crate::mir::link::Linked;
+use crate::mir::spec::{Build, CfgSet, Specs};
 use crate::mir::verify::artifacts::check_probe_compiler;
+use crate::mir::verify::edition::{Edition, resolve_edition};
 use crate::mir::verify::emit::emit_mir_with_opts;
-use crate::mir::verify::function::{verify_function_budgeted, verify_function_in_build};
+use crate::mir::verify::function::check;
 use crate::mir::verify::options::MirOptions;
-use crate::mir::verify::report::FileReport;
-use crate::mir::verify::targets::{fill_impl_snapshot, resolve_targets, select};
-use crate::mir::{exec, parse, spec};
+use crate::mir::verify::report::{FileReport, FnOutcome};
+use crate::mir::verify::targets::{Target, Targets};
+use crate::mir::{exec, parse};
 use crate::smt;
 use std::path::Path;
 
@@ -46,101 +47,73 @@ pub fn verify_file_with_opts(
     check_probe_compiler(rustc, opts)?;
     let text = std::fs::read_to_string(source)
         .map_err(|e| format!("could not read {}: {e}", source.display()))?;
-    // The `--cfg` set is passed to the *reader* as well as to rustc, so a
-    // `#[cfg]`-gated enum variant is present or absent here exactly as it is in the
-    // compiled code. Without it a disabled variant widens the tag domain (a `match`
-    // then looks like it can fall through to `unreachable`) and an enabled one
-    // missing from a numbering shifts every later implicit discriminant.
-    let specs = spec::extract_crate_with_cfgs(source, &text, &opts.rustc_args);
-    let (mir, edition) = emit_mir_with_opts(rustc, source, opts)?;
-    let prog = read_dump(&mir, &specs);
-    let (targets, missing) = resolve_targets(&prog, &specs);
-    let mut report = FileReport {
-        source: source.to_path_buf(),
-        edition: Some(edition),
-        missing,
-        ..Default::default()
+    // The reader sees the source as this build does, so an item a `#[cfg]` leaves out is
+    // left out of both.
+    let edition = resolve_edition(source, opts.edition)?;
+    let build = Build {
+        cfg: CfgSet::of_compiler(rustc, &opts.rustc_args)?,
+        edition_2015: edition == Edition::Rust2015,
     };
-    // The cache key covers the MIR, the source (contracts), the edition, the `--cfg`
-    // set the source was read with and the engine (via `VERIF_ENGINE_HASH`); a change
-    // to any of them is a miss. The cfg set is there because the reader *evaluates*
-    // it: turning a feature on can add an enum variant (and so widen the tag domain)
-    // without changing a byte of MIR or source, and a key without it reused the old
-    // proof across that change.
+    let specs = Specs::read(Some(source), &text, &build);
+    let (mir, edition) = emit_mir_with_opts(rustc, source, opts)?;
+    let prog = parse::parse_program(&mir);
+    let env = Linked::new(&prog, &specs);
+    let targets = Targets::find(&env);
+    let mut report =
+        FileReport { source: source.to_path_buf(), edition: Some(edition), ..Default::default() };
+    // Everything a verdict depends on: the dump, the source with its contracts, the
+    // edition, the compiler's arguments, the configuration the source was read with, and
+    // the engine itself.
     let cache_key = opts.cache.as_ref().map(|_| {
-        crate::mir::cache::file_key(
-            &mir,
-            &specs.snapshot,
-            &format!("{edition:?}"),
-            &opts.rustc_args,
-        )
+        let mut args = opts.rustc_args.clone();
+        args.push(build.cfg.describe());
+        crate::mir::cache::file_key(&mir, specs.text(), &format!("{edition:?}"), &args)
     });
     let cached = match (&opts.cache, &cache_key) {
         (Some(dir), Some(k)) => crate::mir::cache::load(dir, k),
         _ => crate::mir::cache::Entries::new(),
     };
+    let checks = overflow_checks(&opts.rustc_args);
     let mut fresh = crate::mir::cache::Entries::new();
     let mut recomputed = false;
-    for (key, f) in select(&prog, &targets, only) {
-        if let Some(c) = specs.resolve(&f.name) {
-            let (file, line) = specs.original_loc(c.line);
-            report.lines.insert(key.clone(), (file, line));
-        }
-        // Keyed by the MIR definition name (`f.name`), which is unique per function
-        // -- two trait impls of one method share a *report label* (`S::check`) but not
-        // a definition name (their impl locations differ). Keying on the label would
-        // let one impl's verdict stand in for the other (a false proof).
-        let outcome = match cached.get(&f.name) {
+    for t in targets.select(&env, only) {
+        // Keyed by the dump's own name, which no two functions share.
+        let name = &prog.fns[t.body].name;
+        let outcome = match cached.get(name) {
             Some(c) => c.to_outcome(),
             None => {
-                let checks = overflow_checks(&opts.rustc_args);
-                let fresh_outcome = smt::with_fresh(|| {
-                    verify_function_in_build(&prog, f, &specs, opts.time_budget, checks)
-                });
-                // Only a *cacheable* verdict this run computed is worth writing back:
-                // a hit is already in the file, and a `Skipped`/`Incomplete` is never
-                // stored, so counting it would create an empty entry on a cold run
-                // and rewrite the file on a warm one.
-                recomputed |= crate::mir::cache::Cached::of(&fresh_outcome).is_some();
-                fresh_outcome
+                let outcome = smt::with_fresh(|| check(&env, t.body, opts.time_budget, checks));
+                // Only a verdict is stored, so only one is worth writing for.
+                recomputed |= crate::mir::cache::Cached::of(&outcome).is_some();
+                outcome
             }
         };
         if let Some(c) = crate::mir::cache::Cached::of(&outcome) {
-            fresh.insert(f.name.clone(), c);
+            fresh.insert(name.clone(), c);
         }
-        report.outcomes.push((key, outcome));
+        report.add(&env, t, outcome);
     }
     if let (Some(dir), Some(k)) = (&opts.cache, &cache_key) {
         if recomputed {
             // Merge with the previous entries, so a `--function` run does not drop
             // the verdicts it did not recompute.
             let mut merged = cached;
-            for (n, c) in fresh {
-                merged.insert(n, c);
-            }
+            merged.extend(fresh);
             let _ = crate::mir::cache::store(dir, k, &merged);
         }
     }
-    for m in &report.missing {
-        if let Some(c) = specs.by_fn.get(m) {
-            let (file, line) = specs.original_loc(c.line);
-            report.lines.insert(m.clone(), (file, line));
-        }
-    }
+    (report.missing, report.left_out) = (targets.missing, targets.left_out);
     Ok(report)
 }
 
-/// Parse a dump beside the source it was made from.
-fn read_dump(mir: &str, specs: &Specs) -> MirProgram {
-    let scope = ConstScope {
-        crate_level: specs.crate_consts.clone(),
-        generics: specs.const_generics.clone(),
-    };
-    let mut prog = parse::parse_program_scoped(mir, &scope);
-    // The dump gives each `impl` by its own file's line; the source reader numbers
-    // the lines of the whole crate.
-    fill_impl_snapshot(&mut prog, specs);
-    prog
+impl FileReport {
+    /// Add a function's outcome, with where the function is.
+    fn add(&mut self, env: &Linked<'_>, t: Target, outcome: FnOutcome) {
+        if let Some(f) = env.source(t.body) {
+            self.lines.insert(t.label.clone(), env.specs.locate(f.at));
+        }
+        self.outcomes.push((t.label, outcome));
+    }
 }
 
 /// Whether these compiler arguments leave the overflow checks in.
@@ -199,22 +172,14 @@ pub fn verify_mir_text_budgeted(
     only: &[String],
     time_budget: Option<std::time::Duration>,
 ) -> Result<FileReport, String> {
-    let prog = read_dump(mir, specs);
-    let (targets, missing) = resolve_targets(&prog, specs);
-    let mut report = FileReport { missing, ..Default::default() };
-    // A request matching both a bare tail and a full path (e.g. `f` and `m::f`)
-    // selects the same MIR definition twice; dedupe by definition pointer so it is
-    // verified once. Two *distinct* methods that share a display key (two traits'
-    // `S::check`) have different pointers and both survive.
-    let mut seen: Vec<*const MirFn> = Vec::new();
-    for (key, f) in select(&prog, &targets, only) {
-        let ptr = f as *const MirFn;
-        if seen.contains(&ptr) {
-            continue;
-        }
-        seen.push(ptr);
-        let outcome = smt::with_fresh(|| verify_function_budgeted(&prog, f, specs, time_budget));
-        report.outcomes.push((key, outcome));
+    let prog = parse::parse_program(mir);
+    let env = Linked::new(&prog, specs);
+    let targets = Targets::find(&env);
+    let mut report = FileReport::default();
+    for t in targets.select(&env, only) {
+        let outcome = smt::with_fresh(|| check(&env, t.body, time_budget, true));
+        report.add(&env, t, outcome);
     }
+    (report.missing, report.left_out) = (targets.missing, targets.left_out);
     Ok(report)
 }

@@ -1,9 +1,11 @@
-//! Which names a dump's `const` definitions are recorded under.
+//! A dump's `const` definitions, under the names it gives them.
 //!
-//! What a definition's body computes is the executor's to say, and is tested there.
+//! Which item of the crate a name is, and what a body computes, are tested where they are
+//! worked out.
 
-use crate::mir::parse::ir::{Const, ConstItem, Ty};
-use crate::mir::parse::program::{ConstScope, parse_program, parse_program_scoped};
+use crate::mir::parse::ir::{Const, ConstItem};
+use crate::mir::parse::program::parse_program;
+use crate::mir::parse::ty::Ty;
 use std::collections::BTreeMap;
 
 /// A function whose body is one assignment per operand.
@@ -15,13 +17,8 @@ fn reads(name: &str, operands: &[&str]) -> String {
     )
 }
 
-/// The table of a dump, with the names the source declares at the crate root.
-fn table(dump: &str, crate_level: &[&str]) -> BTreeMap<String, ConstItem> {
-    let scope = ConstScope {
-        crate_level: crate_level.iter().map(|n| n.to_string()).collect(),
-        ..ConstScope::default()
-    };
-    parse_program_scoped(dump, &scope).consts
+fn table(dump: &str) -> BTreeMap<String, ConstItem> {
+    parse_program(dump).consts.into_iter().map(|c| (c.name, c.item)).collect()
 }
 
 fn value(v: u128, ty: Ty) -> Option<ConstItem> {
@@ -35,7 +32,7 @@ fn a_literal_item_keeps_its_value_and_type() {
          const a::K: u8 = const 6_u8;\n{}",
         reads("f", &["const K", "const NEG", "const B", "const a::K"])
     );
-    let t = table(&dump, &[]);
+    let t = table(&dump);
     assert_eq!(t.get("K").cloned(), value(5, Ty::U8));
     assert_eq!(t.get("NEG").cloned(), value(0xff, Ty::I8));
     assert_eq!(t.get("B").cloned(), Some(ConstItem::Value(Const::Bool(true))));
@@ -59,7 +56,7 @@ fn an_item_with_a_body_keeps_the_body() {
         body("const 5_u8"),
         reads("f", &["const K"])
     );
-    let t = table(&dump, &[]);
+    let t = table(&dump);
     for name in ["K", promoted] {
         match t.get(name) {
             // The `: ` inside the `<impl at ...>` marker is not the one before the type.
@@ -68,74 +65,4 @@ fn an_item_with_a_body_keeps_the_body() {
         }
     }
     assert_eq!(parse_program(&dump).fns.len(), 1, "an item's body is not a function");
-}
-
-/// `const L: u8 = const 3_u8;` prints alike for a crate's item and a function's own. The
-/// use site tells them apart: the function's is spelled `f::L`. Were its definition
-/// recorded as `L`, any other function's contract could name it, and be proved from a
-/// value its source cannot see.
-#[test]
-fn a_function_s_own_const_is_recorded_under_the_function() {
-    let own = |path: &str| format!("const L: u8 = const 3_u8;\n{}", reads("f", &[path]));
-    for path in ["const f::L", "const Foo::f::L", "const outer::f::L"] {
-        // The source says there is an `L` at the root too, which a `#[cfg]` took out.
-        for declared in [&[][..], &["L"][..]] {
-            let t = table(&own(path), declared);
-            assert_eq!(t.get("L"), None, "`{path}` is not the crate's `L`");
-            assert_eq!(t.get(&path["const ".len()..]).cloned(), value(3, Ty::U8), "`{path}`");
-        }
-    }
-}
-
-/// Two functions with an `L` each print two definitions with nothing to tell them apart.
-#[test]
-fn two_functions_own_consts_of_one_name_are_refused() {
-    let dump = format!(
-        "const L: u8 = const 3_u8;\nconst L: u8 = const 4_u8;\n{}{}",
-        reads("f", &["const f::L"]),
-        reads("g", &["const g::L"])
-    );
-    let t = table(&dump, &[]);
-    for name in ["L", "f::L", "g::L"] {
-        assert_eq!(t.get(name), None, "`{name}` could be either");
-    }
-}
-
-/// An associated constant is used as `Foo::K` and defined as `<impl at ...>::K`, so its
-/// use claims no bare definition: `Foo` is not a function.
-#[test]
-fn an_associated_const_does_not_claim_the_crate_s() {
-    let dump = format!(
-        "const K: u8 = const 7_u8;\nconst <impl at f.rs:3:1: 3:9>::K: u8 = const 3_u8;\n{}",
-        reads("f", &["const Foo::K"])
-    );
-    assert_eq!(table(&dump, &["K"]).get("K").cloned(), value(7, Ty::U8));
-}
-
-/// Nothing in the dump places an item no body uses, so the source has to.
-#[test]
-fn an_unused_item_is_known_only_from_the_source() {
-    let dump = format!("const ONLY: u8 = const 7_u8;\n{}", reads("f", &["const 3_u8"]));
-    assert_eq!(table(&dump, &[]).get("ONLY"), None);
-    assert_eq!(table(&dump, &["ONLY"]).get("ONLY").cloned(), value(7, Ty::U8));
-}
-
-/// The letters `const L` in a string, or in the bytes behind one, use nothing.
-#[test]
-fn a_string_is_not_a_use() {
-    let dump = format!(
-        "const L: u8 = const 3_u8;\n{}alloc12 (size: 7, align: 1) {{\n    63 6f 6e 73 74 20 4c 4b   \
-         │ const L\n}}\n",
-        reads("f", &["const \"const L\""])
-    );
-    assert_eq!(table(&dump, &[]).get("L"), None);
-}
-
-/// A `const` generic parameter's uses print bare as well, and are no item's.
-#[test]
-fn a_generic_parameter_is_not_a_use() {
-    let dump = format!("const N: u8 = const 3_u8;\n{}", reads("f", &["const N"]));
-    assert_eq!(table(&dump, &[]).get("N").cloned(), value(3, Ty::U8));
-    let scope = ConstScope { generics: ["N".to_string()].into(), ..ConstScope::default() };
-    assert_eq!(parse_program_scoped(&dump, &scope).consts.get("N"), None);
 }

@@ -4,12 +4,13 @@
 //! understood becomes `Unknown`, which the executor turns into an unmodelled path
 //! and never into a verdict.
 
-use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Rvalue, Stmt, Term, Ty, UnOp};
+use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Rvalue, Stmt, Term, UnOp};
 use crate::mir::parse::place::{parse_operand, parse_operands, parse_place};
 use crate::mir::parse::text::{
     find_assign_eq, find_top_level_as, find_top_level_colon, has_top_level_space,
     skip_literal_or_comment, split_field_name, split_top_level, take_until_close, unquote,
 };
+use crate::mir::parse::ty::Ty;
 
 /// `rest` is what follows `assert(`.
 fn parse_assert(rest: &str) -> Option<Term> {
@@ -113,7 +114,7 @@ fn split_cast_kind(s: &str) -> (&str, &str) {
 }
 
 /// Parse the right-hand side of an assignment.
-pub(super) fn parse_rvalue(s: &str) -> Rvalue {
+pub(crate) fn parse_rvalue(s: &str) -> Rvalue {
     let t = s.trim();
     try_rvalue(t).unwrap_or_else(|| Rvalue::Unknown(t.to_string()))
 }

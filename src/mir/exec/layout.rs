@@ -9,8 +9,11 @@
 //! A name that fits two declarations, or none, is [`Shape::Opaque`]. Nothing is read
 //! out of an opaque value.
 
+use crate::mir::exec::callee::CalleeName;
+use crate::mir::link::Bindings;
+use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
 use crate::mir::parse::{Int, Ty, split_top_level};
-use crate::mir::spec::{self, ImplBlock, Specs, is_path_suffix};
+use crate::mir::spec::krate::{self, Crate, Generic, ImplDef, Item, TraitId};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -138,81 +141,52 @@ pub(crate) enum Shape {
     Opaque(String),
 }
 
-/// The element type of a Rust container named by path, by position.
-pub(crate) fn type_args(name: &str) -> Vec<Ty> {
-    spec::angle_inner(name)
-        .map(|inner| {
-            split_top_level(inner, ',')
-                .iter()
-                .filter(|a| !a.starts_with('\''))
-                .map(|a| Ty::parse(a))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// A path without its generic arguments: `std::vec::Vec::<u8>` is `std::vec::Vec`.
-pub(crate) fn type_head(name: &str) -> &str {
-    let head = name.split('<').next().unwrap_or(name).trim();
-    head.strip_suffix("::").unwrap_or(head)
-}
-
-/// The path of a standard library item below its crate: `std::vec::Vec` is
-/// `vec::Vec`. `None` for a path that does not start in the standard library.
-pub(crate) fn std_path(head: &str) -> Option<&str> {
-    ["std::", "core::", "alloc::"].iter().find_map(|c| head.strip_prefix(c))
-}
-
 /// The types a crate declares, and the shapes they give.
 pub(crate) struct Layouts<'a> {
-    structs: BTreeMap<&'a str, &'a spec::StructDef>,
-    enums: BTreeMap<&'a str, &'a spec::EnumDef>,
+    krate: &'a Crate,
+    /// Every type the crate declares, by the last segment of its path.
+    declared: BTreeMap<&'a str, Vec<(&'a str, Item)>>,
     memo: RefCell<BTreeMap<String, Shape>>,
 }
 
-/// The declaration a path names.
-enum Declared<'a> {
-    Struct(&'a str, &'a spec::StructDef),
-    Enum(&'a str, &'a spec::EnumDef),
-}
+/// How deep one type's associated types may lead to another's.
+const MAX_PROJECTIONS: usize = 8;
 
 impl<'a> Layouts<'a> {
-    pub(crate) fn new(specs: &'a Specs) -> Layouts<'a> {
-        let structs = specs.structs.values().map(|d| (d.key.as_str(), d)).collect();
-        // A module's enum is also listed under its bare name when that is unique.
-        // The two are one declaration, so only the full path is kept.
-        let enums = specs
-            .enums
-            .iter()
-            .filter(|(k, d)| !specs.enums.iter().any(|(p, o)| is_path_suffix(p, k) && o == *d))
-            .map(|(k, d)| (k.as_str(), d))
-            .collect();
-        Layouts { structs, enums, memo: RefCell::default() }
+    pub(crate) fn new(krate: &'a Crate) -> Layouts<'a> {
+        let mut declared: BTreeMap<&str, Vec<(&str, Item)>> = BTreeMap::new();
+        let mut add =
+            |path: &'a str, item| declared.entry(tail(path)).or_default().push((path, item));
+        krate.structs.iter().enumerate().for_each(|(i, d)| add(&d.path, Item::Struct(i)));
+        krate.enums.iter().enumerate().for_each(|(i, d)| add(&d.path, Item::Enum(i)));
+        krate.unions.iter().enumerate().for_each(|(i, p)| add(p, Item::Union(i)));
+        Layouts { krate, declared, memo: RefCell::default() }
     }
 
-    /// The declaration `path` names, or `None` when it fits none or more than one.
+    /// The declaration `path` names: `Ok(None)` when it fits none, `Err` when it fits
+    /// more than one.
     ///
-    /// rustc prints a type by its shortest crate-unique path, so a path matches a
-    /// declaration whose full path ends with it.
-    fn declared(&self, path: &str) -> Result<Option<Declared<'a>>, ()> {
-        if std_path(path).is_some() {
-            return Ok(None);
-        }
-        let mut hit = None;
-        let structs = self.structs.iter().map(|(k, d)| (*k, Declared::Struct(k, d)));
-        let enums = self.enums.iter().map(|(k, d)| (*k, Declared::Enum(k, d)));
-        for (key, decl) in structs.chain(enums) {
-            if key == path {
-                return Ok(Some(decl));
+    /// rustc prints a type by the shortest end of its path that is unique in the crate,
+    /// so a path is the declaration whose whole path it is, or else the one it ends.
+    fn declared(&self, path: &str) -> Result<Option<(&'a str, Item)>, ()> {
+        // The source reader writes `crate::T` for a `T` that is not the parameter `T`.
+        let (path, whole) = match path.strip_prefix("crate::") {
+            Some(p) => (p, true),
+            None => (path, false),
+        };
+        let alike = self.declared.get(tail(path)).map_or(&[][..], Vec::as_slice);
+        let only = |ok: &dyn Fn(&str) -> bool| {
+            let mut hits = alike.iter().filter(|(p, _)| ok(p));
+            match (hits.next(), hits.next()) {
+                (first, None) => Ok(first.copied()),
+                _ => Err(()),
             }
-            if is_path_suffix(key, path) {
-                if hit.is_some() {
-                    return Err(());
-                }
-                hit = Some(decl);
-            }
+        };
+        match only(&|p| p == path)? {
+            Some(hit) => Ok(Some(hit)),
+            None if whole || std_path(path).is_some() => Ok(None),
+            None => only(&|p| is_path_suffix(p, path)),
         }
-        Ok(hit)
     }
 
     /// True when the crate declares a type `path` could name.
@@ -246,33 +220,82 @@ impl<'a> Layouts<'a> {
     }
 
     fn named(&self, name: &str) -> Shape {
+        let opaque = || Shape::Opaque(name.to_string());
+        if name.starts_with('<') {
+            return match self.projected(name) {
+                Some(ty) => self.shape(&ty),
+                None => opaque(),
+            };
+        }
         let head = type_head(name);
         let args = type_args(name);
+        let record = |f: &krate::Fields, params: &[Generic]| {
+            let fields = f.list.iter().map(|(n, ty)| Field {
+                name: (!f.tuple).then(|| n.clone()),
+                ty: bind(ty, params, &args),
+            });
+            fields.collect::<Vec<_>>()
+        };
         match self.declared(head) {
-            Err(()) => Shape::Opaque(name.to_string()),
-            Ok(Some(Declared::Struct(path, def))) => {
-                let Some(params) = &def.params else { return Shape::Opaque(name.to_string()) };
-                let fields = def.fields.iter().map(|(n, ty)| Field {
-                    // A tuple struct's fields are listed by position.
-                    name: n.parse::<u32>().is_err().then(|| n.clone()),
-                    ty: self.field_ty(ty, path, params, &args),
-                });
-                let fields = fields.collect();
+            Err(()) => opaque(),
+            Ok(Some((path, Item::Struct(i)))) => {
+                let def = &self.krate.structs[i];
+                let Some(fields) = def.fields.as_ref().filter(|_| def.params.len() == args.len())
+                else {
+                    return opaque();
+                };
+                let fields = record(fields, &def.params);
                 Shape::Record(Rc::new(RecordDef { name: path.to_string(), fields }))
             }
-            Ok(Some(Declared::Enum(path, def))) => {
-                let variants = def.variants.iter().map(|(n, tys, d)| VariantDef {
-                    name: n.clone(),
-                    discriminant: *d,
-                    payload: Rc::new(RecordDef::tuple(
-                        tys.iter().map(|t| self.field_ty(t, path, &[], &[])).collect(),
-                    )),
+            Ok(Some((path, Item::Enum(i)))) => {
+                let def = &self.krate.enums[i];
+                let Some(variants) = def.complete().filter(|_| def.params.len() == args.len())
+                else {
+                    return opaque();
+                };
+                let variants = variants.into_iter().map(|(v, discriminant)| VariantDef {
+                    name: v.name.clone(),
+                    discriminant: discriminant as u64,
+                    payload: Rc::new(RecordDef {
+                        name: String::new(),
+                        fields: record(&v.fields, &def.params),
+                    }),
                 });
                 let variants = variants.collect();
                 Shape::Enum(Rc::new(EnumDef { name: path.to_string(), variants }))
             }
-            Ok(None) => Self::standard(head, &args).unwrap_or(Shape::Opaque(name.to_string())),
+            Ok(Some(_)) => opaque(),
+            Ok(None) => Self::standard(head, &args).unwrap_or_else(opaque),
         }
+    }
+
+    /// The type an associated type stands for: `<S as Tr>::Out` where the crate writes
+    /// `impl Tr for S { type Out = u8; }`.
+    fn projected(&self, name: &str) -> Option<Ty> {
+        let path = CalleeName::parse(name);
+        path.trait_path.as_ref()?;
+        match self.blocks(&path).as_slice() {
+            [(i, bindings)] => {
+                let ty = self.krate.impls[*i].types.get(&path.method)?;
+                Some(ty.substitute(&|n| bindings.get(n).cloned()))
+            }
+            _ => None,
+        }
+    }
+
+    /// A type with the associated type it is, if it is one, looked up.
+    pub(crate) fn normal(&self, ty: &Ty) -> Ty {
+        let mut ty = ty.clone();
+        for _ in 0..MAX_PROJECTIONS {
+            match &ty {
+                Ty::Other(name) if name.starts_with('<') => match self.projected(name) {
+                    Some(next) => ty = next,
+                    None => break,
+                },
+                _ => break,
+            }
+        }
+        ty
     }
 
     /// A type from the standard library, by its path or by the bare name the dump
@@ -309,50 +332,155 @@ impl<'a> Layouts<'a> {
         })
     }
 
-    /// Whether an `impl` block covers a printed type:
-    /// `Some(true)` when it names the type itself, `Some(false)` when a parameter
-    /// stands for some of it, `None` when it is for another type.
-    pub(crate) fn covers(&self, block: &ImplBlock, ty: &Ty) -> Option<bool> {
-        let here = match block.module.as_str() {
-            "" => "_".to_string(),
-            module => format!("{module}::_"),
+    /// The `impl`s a call or an associated type can go to, with what their parameters
+    /// are bound to.
+    ///
+    /// An `impl<T> Tr for T` applies only where its bounds hold, which is not checked
+    /// here. Where another `impl` is written for the type itself, the two cannot both
+    /// apply, so that one is it.
+    pub(crate) fn blocks(&self, path: &CalleeName) -> Vec<(usize, Bindings)> {
+        let all = self.krate.impls.iter().enumerate();
+        let mut hits: Vec<(usize, Bindings)> =
+            all.filter_map(|(i, b)| Some((i, self.applies(b, path)?))).collect();
+        let blanket = |i: usize| {
+            let b = &self.krate.impls[i];
+            matches!(&b.ty, Ty::Other(n) if b.params.iter().any(|p| p.name == *n))
         };
-        let owner = self.field_ty(&Ty::parse(&block.ty), &here, &[], &[]);
-        self.unify(&owner, &block.params, ty)
+        if hits.iter().any(|(i, _)| !blanket(*i)) {
+            hits.retain(|(i, _)| !blanket(*i));
+        }
+        hits
     }
 
-    fn unify(&self, owner: &Ty, params: &[String], ty: &Ty) -> Option<bool> {
-        let all = |xs: &[Ty], ys: &[Ty]| {
-            let zipped = xs.iter().zip(ys).map(|(x, y)| self.unify(x, params, y));
-            (xs.len() == ys.len()).then(|| zipped.collect::<Option<Vec<bool>>>())?
+    /// What an `impl`'s parameters are when it is the one a path goes through, or `None`
+    /// when it is another type's or another trait's.
+    fn applies(&self, block: &ImplDef, path: &CalleeName) -> Option<Bindings> {
+        let mut bound = Bindings::new();
+        match (&path.trait_path, &block.of) {
+            (Some(want), Some(have)) => {
+                if !self.same_trait(want, &have.id) || path.trait_args.len() != have.args.len() {
+                    return None;
+                }
+                let mut args = have.args.iter().zip(&path.trait_args);
+                if !args.all(|(h, w)| self.unify(h, &block.params, w, &mut bound)) {
+                    return None;
+                }
+            }
+            (Some(_), None) => return None,
+            // `core::num::<impl u8>::m` says in which module its `impl` stands.
+            (None, of) => {
+                if of.is_some() || path.impl_in.as_ref().is_some_and(|m| *m != block.within) {
+                    return None;
+                }
+            }
+        }
+        let ty = self.normal(path.self_ty.as_ref()?);
+        self.unify(&block.ty, &block.params, &ty, &mut bound).then_some(bound)
+    }
+
+    /// Whether a printed trait path is a trait of this crate, or one of another's.
+    ///
+    /// A path that ends the path of a trait here is that trait: rustc would have printed
+    /// more of any other's.
+    pub(crate) fn same_trait(&self, want: &str, have: &TraitId) -> bool {
+        let whole = self.krate.traits.iter().position(|t| t.path == want);
+        let mut ends = self.krate.traits.iter().enumerate();
+        let mut ends = ends.by_ref().filter(|(_, t)| is_path_suffix(&t.path, want)).map(|(i, _)| i);
+        let local = match (whole, ends.next(), ends.next()) {
+            (Some(i), ..) | (None, Some(i), None) => Some(i),
+            (None, None, _) => None,
+            _ => return false,
         };
-        let exact = |parts: Vec<bool>| parts.iter().all(|e| *e);
-        match (owner, ty) {
-            (Ty::Other(o), _) if params.contains(o) => Some(false),
-            (Ty::Other(o), Ty::Other(t)) => {
-                let same = self.same_head(type_head(o), type_head(t));
-                same.then(|| all(&type_args(o), &type_args(t)).map(exact))?
+        match (local, have) {
+            (Some(i), TraitId::Local(j)) => i == *j,
+            (None, TraitId::External(p)) => {
+                let std = |p: &str| std_path(p).is_some();
+                tail(want) == tail(p) && (!want.contains("::") || std(want) == std(p))
             }
-            (Ty::Tuple(xs), Ty::Tuple(ys)) => all(xs, ys).map(exact),
-            (Ty::Array(x, n), Ty::Array(y, m)) if n == m => self.unify(x, params, y),
-            (Ty::Slice(x), Ty::Slice(y)) | (Ty::Ptr(x), Ty::Ptr(y)) => self.unify(x, params, y),
-            (Ty::Ref { to: x, mutable: m }, Ty::Ref { to: y, mutable: n }) if m == n => {
-                self.unify(x, params, y)
-            }
-            (x, y) => (x == y).then_some(true),
+            _ => false,
         }
     }
 
-    /// Two paths naming one type. Each is resolved to its declaration first, so an
-    /// import's short name meets the full path; a library type may be spelled bare.
-    pub(crate) fn same_head(&self, a: &str, b: &str) -> bool {
-        let key = |p: &str| match self.declared(p) {
-            Ok(Some(Declared::Struct(k, _) | Declared::Enum(k, _))) => Ok(Some(k.to_string())),
-            Ok(None) => Ok(None),
-            Err(()) => Err(()),
+    /// Whether a type of an `impl` header can be the printed `ty`, and with what for each
+    /// of the `impl`'s parameters.
+    fn unify(&self, have: &Ty, params: &[Generic], ty: &Ty, bound: &mut Bindings) -> bool {
+        match (have, ty) {
+            (Ty::Other(name), _) if params.iter().any(|p| p.name == *name) => {
+                match bound.get(name) {
+                    Some(known) => known == ty,
+                    None => {
+                        bound.insert(name.clone(), ty.clone());
+                        true
+                    }
+                }
+            }
+            (Ty::Other(h), Ty::Other(t)) => {
+                self.same_head(type_head(h), type_head(t))
+                    && self.unify_all(&type_args(h), params, &type_args(t), bound)
+            }
+            // `[T; N]` of a const parameter.
+            (Ty::Other(h), Ty::Array(elem, n)) => {
+                let inner = h.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+                match split_top_level(inner.unwrap_or(""), ';').as_slice() {
+                    [e, len] => {
+                        let n = Ty::Other(n.to_string());
+                        let have = [Ty::parse(e), Ty::Other(len.clone())];
+                        self.unify_all(&have, params, &[(**elem).clone(), n], bound)
+                    }
+                    _ => false,
+                }
+            }
+            (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, params, ys, bound),
+            (Ty::Array(x, n), Ty::Array(y, m)) if n == m => self.unify(x, params, y, bound),
+            (Ty::Slice(x), Ty::Slice(y)) | (Ty::Ptr(x), Ty::Ptr(y)) => {
+                self.unify(x, params, y, bound)
+            }
+            (Ty::Ref { to: x, mutable: m }, Ty::Ref { to: y, mutable: n }) if m == n => {
+                self.unify(x, params, y, bound)
+            }
+            (x, y) => x == y,
+        }
+    }
+
+    fn unify_all(&self, have: &[Ty], params: &[Generic], tys: &[Ty], bound: &mut Bindings) -> bool {
+        have.len() == tys.len()
+            && have.iter().zip(tys).all(|(h, t)| self.unify(h, params, t, bound))
+    }
+
+    /// Whether a type of the source can be what the dump prints as `printed`. True when
+    /// either is not known well enough to say.
+    pub(crate) fn may_be(&self, ty: &Ty, printed: &Ty) -> bool {
+        let all = |a: &[Ty], b: &[Ty]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.may_be(a, b))
         };
-        match (key(a), key(b)) {
-            (Ok(Some(x)), Ok(Some(y))) => x == y,
+        match (ty, printed) {
+            (Ty::Other(a), Ty::Other(b)) => {
+                // A parameter, a projection, an `impl Tr` or a name nothing declares.
+                let open =
+                    |t: &str| t.starts_with(['<', '?', '{']) || t.contains(' ') || self.is_loose(t);
+                open(a) || open(b) || self.same_head(type_head(a), type_head(b))
+            }
+            (Ty::Other(t), _) | (_, Ty::Other(t)) => {
+                t.starts_with(['<', '?', '{']) || t.contains(' ') || self.is_loose(t)
+            }
+            (Ty::Tuple(a), Ty::Tuple(b)) => all(a, b),
+            (Ty::Array(a, n), Ty::Array(b, m)) => n == m && self.may_be(a, b),
+            (Ty::Slice(a), Ty::Slice(b)) | (Ty::Ptr(a), Ty::Ptr(b)) => self.may_be(a, b),
+            (Ty::Ref { to: a, .. }, Ty::Ref { to: b, .. }) => self.may_be(a, b),
+            (a, b) => a == b,
+        }
+    }
+
+    /// A single name that is no type of this crate: a parameter, or one from a macro.
+    fn is_loose(&self, name: &str) -> bool {
+        !name.contains("::") && !self.declares(type_head(name)) && !name.contains('<')
+    }
+
+    /// Two paths naming one type. Each is resolved to its declaration first, so a short
+    /// name meets the full path; a library type may be spelled bare.
+    pub(crate) fn same_head(&self, a: &str, b: &str) -> bool {
+        match (self.declared(a), self.declared(b)) {
+            (Ok(Some((x, _))), Ok(Some((y, _)))) => x == y,
             (Ok(None), Ok(None)) => {
                 let (x, y) = (std_path(a).unwrap_or(a), std_path(b).unwrap_or(b));
                 x == y || is_path_suffix(x, y) || is_path_suffix(y, x)
@@ -360,63 +488,14 @@ impl<'a> Layouts<'a> {
             _ => false,
         }
     }
+}
 
-    /// A field's type, as the source of the item at `owner` spells it.
-    ///
-    /// The name is looked up from the module that declares the item, and a generic
-    /// parameter becomes the argument the value's own type gives it.
-    fn field_ty(&self, ty: &Ty, owner: &str, params: &[String], args: &[Ty]) -> Ty {
-        let go = |t: &Ty| Box::new(self.field_ty(t, owner, params, args));
-        match ty {
-            Ty::Tuple(ts) => {
-                Ty::Tuple(ts.iter().map(|t| self.field_ty(t, owner, params, args)).collect())
-            }
-            Ty::Array(t, n) => Ty::Array(go(t), *n),
-            Ty::Slice(t) => Ty::Slice(go(t)),
-            Ty::Ref { to, mutable } => Ty::Ref { to: go(to), mutable: *mutable },
-            Ty::Ptr(t) => Ty::Ptr(go(t)),
-            Ty::Other(name) => {
-                if let Some(i) = params.iter().position(|p| p == name) {
-                    return args.get(i).cloned().unwrap_or(Ty::Other(format!("?{name}")));
-                }
-                let head = type_head(name);
-                let inner: Vec<String> = type_args(name)
-                    .iter()
-                    .map(|t| ty_label(&self.field_ty(t, owner, params, args)))
-                    .collect();
-                let head = self.source_path(head, owner);
-                match inner.is_empty() {
-                    true => Ty::Other(head),
-                    false => Ty::Other(format!("{head}<{}>", inner.join(", "))),
-                }
-            }
-            other => other.clone(),
-        }
-    }
-
-    /// The crate path of a type name written in the module that declares `owner`.
-    fn source_path(&self, name: &str, owner: &str) -> String {
-        let module = owner.rsplit_once("::").map(|(m, _)| m);
-        let join = |m: Option<&str>, n: &str| match m {
-            Some(m) if !m.is_empty() => format!("{m}::{n}"),
-            _ => n.to_string(),
-        };
-        let path = if let Some(rest) = name.strip_prefix("crate::") {
-            rest.to_string()
-        } else if let Some(rest) = name.strip_prefix("self::") {
-            join(module, rest)
-        } else if let Some(rest) = name.strip_prefix("super::") {
-            join(module.and_then(|m| m.rsplit_once("::")).map(|(p, _)| p), rest)
-        } else {
-            name.to_string()
-        };
-        // The declaring module's own item wins over a same-named one elsewhere.
-        let local = join(module, &path);
-        if self.structs.contains_key(local.as_str()) || self.enums.contains_key(local.as_str()) {
-            return local;
-        }
-        path
-    }
+/// A field's type, with each parameter of the item it is in replaced by the argument the
+/// value's own type gives it.
+fn bind(ty: &Ty, params: &[Generic], args: &[Ty]) -> Ty {
+    let known =
+        |n: &str| params.iter().position(|p| p.name == n).and_then(|i| args.get(i).cloned());
+    if params.is_empty() { ty.clone() } else { ty.substitute(&known) }
 }
 
 impl RecordDef {
@@ -445,28 +524,5 @@ pub(crate) fn type_name(ty: &Ty) -> Option<&str> {
 
 /// A type as rustc would print it, for a message.
 pub(crate) fn ty_label(ty: &Ty) -> String {
-    if let Some(int) = Int::of(ty) {
-        return int.name().to_string();
-    }
-    match ty {
-        Ty::Bool => "bool".into(),
-        Ty::U128 => "u128".into(),
-        Ty::I128 => "i128".into(),
-        Ty::Unit => "()".into(),
-        Ty::Never => "!".into(),
-        Ty::Ref { to, mutable: true } => format!("&mut {}", ty_label(to)),
-        Ty::Ref { to, mutable: false } => format!("&{}", ty_label(to)),
-        Ty::Ptr(to) => format!("*mut {}", ty_label(to)),
-        Ty::Tuple(ts) => {
-            let parts: Vec<String> = ts.iter().map(ty_label).collect();
-            match parts.as_slice() {
-                [one] => format!("({one},)"),
-                _ => format!("({})", parts.join(", ")),
-            }
-        }
-        Ty::Array(inner, n) => format!("[{}; {n}]", ty_label(inner)),
-        Ty::Slice(inner) => format!("[{}]", ty_label(inner)),
-        Ty::Other(s) => s.clone(),
-        _ => unreachable!("every integer type is an `Int`"),
-    }
+    ty.label()
 }

@@ -1,10 +1,11 @@
 //! Places, operands and the right-hand sides of assignments.
 
 use crate::mir::exec::arith::{binary, overflow_pred};
-use crate::mir::exec::layout::{RecordDef, Shape, type_head};
+use crate::mir::exec::layout::{RecordDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Contents, EnumValue, Index, Loc, Rest, Seq, Step, Target, Value};
+use crate::mir::parse::path::type_head;
 use crate::mir::parse::{Const, Int, Operand, Place, Proj, Rvalue, Ty, USIZE_WIDTH, UnOp};
 use crate::smt::{self, Var};
 use std::rc::Rc;
@@ -216,7 +217,14 @@ impl<'a> Machine<'a> {
             Rvalue::Use(o) => self.operand(frame, st, o),
             Rvalue::Binary(op, a, b) => {
                 let (a, b) = (self.operand(frame, st, a), self.operand(frame, st, b));
-                binary(*op, &self.untagged(a, None), &self.untagged(b, None))
+                // Both sides of an operator have one type, so a number beside a tag says
+                // which integer the tag is read as.
+                let beside = |v: &Value| match v {
+                    Value::Word(_, int) => Some(*int),
+                    _ => None,
+                };
+                let (of_a, of_b) = (beside(&b), beside(&a));
+                binary(*op, &self.untagged(a, of_a), &self.untagged(b, of_b))
             }
             Rvalue::CheckedBinary(op, a, b) => {
                 let (a, b) = (self.operand(frame, st, a), self.operand(frame, st, b));

@@ -1,8 +1,9 @@
 //! One test per printed shape: assertions, tuples, switches, calls, drops, downcasts.
 
-use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Proj, Rvalue, Stmt, Term, Ty};
+use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Proj, Rvalue, Stmt, Term};
 use crate::mir::parse::program::parse_program;
 use crate::mir::parse::statement::parse_rvalue;
+use crate::mir::parse::ty::Ty;
 
 pub(crate) const DUMP: &str = r#"
 fn add(_1: u32, _2: u32) -> u32 {

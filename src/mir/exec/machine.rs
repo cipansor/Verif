@@ -1,7 +1,6 @@
 //! The symbolic executor: run every path of a body, collecting what must hold.
 
 use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
-use crate::mir::exec::callee::CalleeEnv;
 use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::layout::Layouts;
 use crate::mir::exec::obligation::{
@@ -11,6 +10,7 @@ use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::Value;
+use crate::mir::link::Linked;
 use crate::mir::parse::{Block, MirFn, Stmt, Term, Ty};
 use crate::smt::{self, Pred, Verdict};
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 /// One verification run.
 pub(crate) struct Machine<'a> {
-    pub(crate) env: &'a CalleeEnv<'a>,
+    pub(crate) env: &'a Linked<'a>,
     pub(crate) cx: Symbols<'a>,
     pub(crate) report: MirReport,
     /// The function being verified and its contract.
@@ -30,6 +30,8 @@ pub(crate) struct Machine<'a> {
     pub(crate) overflow_checks: bool,
     /// Constants evaluated so far. `None` while one is being evaluated.
     pub(crate) constants: BTreeMap<String, Option<Value>>,
+    /// The bodies whose fields are what the source says.
+    confirmed: std::collections::BTreeSet<*const MirFn>,
     cfgs: BTreeMap<*const MirFn, Rc<Cfg>>,
     clock: Option<TimeBudget>,
     blocks_run: usize,
@@ -45,7 +47,7 @@ pub(crate) type Stuck = String;
 
 impl<'a> Machine<'a> {
     pub(crate) fn new(
-        env: &'a CalleeEnv<'a>,
+        env: &'a Linked<'a>,
         root: Root<'a>,
         clock: Option<TimeBudget>,
         overflow_checks: bool,
@@ -54,11 +56,12 @@ impl<'a> Machine<'a> {
         let report = MirReport { function: root.f.name.clone(), ..Default::default() };
         Machine {
             env,
-            cx: Symbols::new(Layouts::new(env.specs), first_free),
+            cx: Symbols::new(Layouts::new(&env.specs.krate), first_free),
             report,
             pins: Vec::new(),
             overflow_checks,
             constants: BTreeMap::new(),
+            confirmed: Default::default(),
             cfgs: BTreeMap::new(),
             clock,
             blocks_run: 0,
@@ -344,6 +347,28 @@ impl<'a> Machine<'a> {
     }
 
     /// Run a body to its returns, giving each path's state and what it returned.
+    /// Check what the source says of the fields a body uses against what rustc printed of
+    /// them. The two only differ when the source was misread, and then every verdict that
+    /// depends on the layout would be about another program.
+    fn confirm(&mut self, f: &'a MirFn) -> Result<(), Stuck> {
+        if !self.confirmed.insert(std::ptr::from_ref(f)) {
+            return Ok(());
+        }
+        let frame = self.frame(f, 0);
+        for (place, printed) in &f.field_types {
+            let Some(ty) = self.place_ty(&frame, place) else { continue };
+            if !self.cx.layouts.may_be(&ty, printed) {
+                self.confirmed.remove(&std::ptr::from_ref(f));
+                return Err(format!(
+                    "the source gives a field the type `{}` and rustc gives it `{}`",
+                    ty.label(),
+                    printed.label()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn run_body(
         &mut self,
         f: &'a MirFn,
@@ -357,6 +382,7 @@ impl<'a> Machine<'a> {
         if args.len() != f.arg_locals.len() {
             return Err(format!("`{}` is called with a different number of arguments", f.name));
         }
+        self.confirm(f)?;
         let frame = self.frame(f, depth);
         for (&l, value) in f.arg_locals.iter().zip(args) {
             let _ = state.mem.write(&self.cx, &frame.local(l), value, || Value::Unknown);

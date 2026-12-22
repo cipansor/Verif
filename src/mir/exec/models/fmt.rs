@@ -1,10 +1,11 @@
 //! The message a `panic!` carries, read back from the `core::fmt` calls that build it.
 
-use crate::mir::exec::layout::{type_args, type_name};
+use crate::mir::exec::layout::type_name;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::StdCall;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Index, Value, constant};
+use crate::mir::parse::path::type_args;
 use crate::mir::parse::{Operand, Ty, decode_format_template, join_format_pieces};
 
 impl<'a> Machine<'a> {

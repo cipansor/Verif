@@ -237,8 +237,13 @@ pub(super) fn verify_src_with(
 ) -> Option<FnOutcome> {
     let report = Probe::new(src).verify(&rustc()?, opts);
     let o = report.outcomes.into_iter().find(|(n, _)| n == name).map(|(_, o)| o);
-    assert_not_dropped(name, src, o.is_some(), &report.missing);
+    assert_not_dropped(name, src, o.is_some(), &names(&report.missing));
     o
+}
+
+/// The names of the contracts nothing was checked against.
+pub(super) fn names(missing: &[verify::Unchecked]) -> Vec<String> {
+    missing.iter().map(|m| m.name.clone()).collect()
 }
 
 /// Every outcome and the `missing` list for one source, without the
@@ -247,7 +252,7 @@ pub(super) fn verify_src_with(
 pub(super) fn verify_all_outcomes(src: &str) -> (Vec<(String, FnOutcome)>, Vec<String>) {
     let rustc = rustc().expect("a toolchain to dump MIR with");
     let report = Probe::new(src).verify(&rustc, &probe_opts());
-    (report.outcomes, report.missing)
+    (report.outcomes, names(&report.missing))
 }
 
 /// The `(name, outcome)` pairs for one source, for a test that needs more than one

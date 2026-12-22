@@ -1,5 +1,6 @@
 //! One function against its contract.
 
+use crate::mir::link::Linked;
 use crate::mir::parse::{MirFn, MirProgram};
 use crate::mir::spec::Specs;
 use crate::mir::verify::report::FnOutcome;
@@ -9,30 +10,34 @@ use crate::smt::Verdict;
 use std::collections::BTreeMap;
 
 /// Verify one function from a parsed program plus its source contracts.
+///
+/// There is no clock on it: a verdict must not depend on how fast the machine is. The
+/// tools that go over a whole crate use [`verify_function_budgeted`].
 pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome {
-    // No wall-clock budget: a verdict must not depend on how fast the machine is.
-    // The whole-crate tools pass one through `MirOptions::time_budget`.
     verify_function_budgeted(prog, f, specs, None)
 }
 
-/// [`verify_function`] with an explicit exploration budget (`None` = none).
+/// [`verify_function`] with a limit on the time it may take.
 ///
-/// The budget only ever turns a would-be verdict into `Incomplete`; it cannot
-/// produce one. See [`DEFAULT_TIME_BUDGET`](crate::mir::exec::DEFAULT_TIME_BUDGET).
+/// The limit only ever turns a would-be verdict into `Incomplete`; it cannot produce
+/// one. See [`DEFAULT_TIME_BUDGET`](crate::mir::exec::DEFAULT_TIME_BUDGET).
 pub fn verify_function_budgeted(
     prog: &MirProgram,
     f: &MirFn,
     specs: &Specs,
     time_budget: Option<std::time::Duration>,
 ) -> FnOutcome {
-    verify_function_in_build(prog, f, specs, time_budget, true)
+    let env = Linked::new(prog, specs);
+    match env.number(f) {
+        Some(body) => check(&env, body, time_budget, true),
+        None => FnOutcome::Skipped { reason: format!("`{}` is not in this dump", f.name) },
+    }
 }
 
-/// [`verify_function_budgeted`], for a build with its overflow checks on or off.
-pub(super) fn verify_function_in_build(
-    prog: &MirProgram,
-    f: &MirFn,
-    specs: &Specs,
+/// Verify one body of a dump, for a build with its overflow checks on or off.
+pub(super) fn check(
+    env: &Linked<'_>,
+    body: usize,
     time_budget: Option<std::time::Duration>,
     overflow_checks: bool,
 ) -> FnOutcome {
@@ -40,29 +45,27 @@ pub(super) fn verify_function_in_build(
     // the engine questions too.
     let clock = time_budget.map(exec::TimeBudget::new);
     let skip = |reason: String| FnOutcome::Skipped { reason };
+    let f = &env.prog.fns[body];
+    if let Some(reason) = env.specs.unreadable() {
+        return skip(reason);
+    }
     // The engine's words hold 64 bits. Refused here, before anything asks for one.
     if let Some(ty) = f.first_unrepresentable_type() {
         return skip(format!(
-            "`{ty:?}` is wider than the engine's 64-bit words, so the function is not modelled"
+            "`{}` is wider than the engine's 64-bit words, so the function is not modelled",
+            ty.label()
         ));
     }
-    let (contract, rename) = match specs.contract_for_fn(f) {
-        Ok(x) => x,
+    let claim = match env.claim(body) {
+        Ok(claim) => claim,
         Err(reason) => return skip(reason),
     };
-    if let Some((line, text)) = contract.and_then(|c| c.unknown.first()) {
+    if let Some((line, text)) = claim.as_ref().and_then(|c| c.contract.unknown.first()) {
         // Dropping it would check the function without a claim its author wrote.
-        return skip(format!(
-            "line {line}: `{text}` is not a clause this frontend takes; refusing rather than \
-             verifying the function without it"
-        ));
+        return skip(format!("line {line}: {text}"));
     }
-    if let Some(reason) = specs.contract_conflict(&f.name) {
-        return skip(reason);
-    }
-    let callees = exec::CalleeEnv::new(prog, specs);
     let options = exec::RunOptions { clock, overflow_checks };
-    let run = match exec::verify_fn(&callees, f, contract, rename.as_ref(), options) {
+    let run = match exec::verify_fn(env, f, claim.as_ref(), options) {
         Ok(run) => run,
         Err(reason) => return skip(reason),
     };
