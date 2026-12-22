@@ -49,7 +49,7 @@ All expectations met.
 
 `unchecked_add` is `fn unchecked_add(a: u16, b: u16) -> u16 { a + b }` — ordinary
 Rust with no annotations of any kind. The counterexample `32768 + 32768` is read
-off the MIR, and `tests/mir.rs` feeds exactly that pair back into the compiled
+off the MIR, and `tests/mir/` feeds exactly that pair back into the compiled
 function and requires the panic. That is the property worth having: the witness is
 checked against `rustc`'s own code generator, not against another model.
 
@@ -288,7 +288,7 @@ Each field is its own symbolic input. This is the honest model, not a
 convenience: the frontend cannot see the caller's invariant relating two fields,
 so assuming `lo <= hi` would be unsound. `examples/mir_targets/realistic.rs`
 carries a `field_alias_tripwire` whose *failure* is the evidence that the two
-fields are distinct variables rather than one aliased one; `tests/mir.rs`
+fields are distinct variables rather than one aliased one; `tests/mir/`
 requires that failure.
 
 A projection that cannot be resolved is refused, never dropped. `c.lo` where `lo`
@@ -618,7 +618,7 @@ Three cases, and the middle one is the soundness boundary:
   panics. A refusal is a lost proof, never a false one.
 
 The parser side is pinned by `parses_a_drop_terminator`; the executor's three cases by
-the `tests/mir.rs` Drop tests and the `realistic.rs` fixtures; the no-op table by
+the `tests/mir/` Drop tests and the `realistic.rs` fixtures; the no-op table by
 `a_glue_free_type_has_a_noop_drop`, which needs no compiler. The `rustc_public` oracle
 agrees on the parser's reading of the terminator's real shape.
 
@@ -671,7 +671,7 @@ with `smt::` calls, so they start *below* the contract reader. That left the rea
 three parser bugs in a row (a negated literal read as unsigned, so `-7 % 3` was `0`;
 a cast applied before a negation, so `-x as u8` had the wrong type) were found by
 hand rather than by a gate. `the_contract_reader_agrees_with_rustc_on_a_grid` in
-`tests/mir.rs` closes it against `rustc` itself: a *value* construction (the body is
+`tests/mir/` closes it against `rustc` itself: a *value* construction (the body is
 the expression, so `ret == <expr>` is the agreement claim) and a *guard*
 construction (`x == v && <expr> > t`, which is where a wrong *type* shows up, since
 the value of `-x as u8` is the same under both readings but its type is not). The
@@ -710,7 +710,7 @@ MIR makes the checks explicit, so modelling them is most of the work. `a + b`
 lowers to `AddWithOverflow` plus `assert(!(_3.1))`; the same for `SubWithOverflow`
 and `MulWithOverflow`, and `/` comes with a `assert(!(_6))` for a zero divisor. The
 `!` matters: rustc prints the failing polarity, and dropping it inverts every
-check. `tests/mir.rs` and the parser's unit tests pin that.
+check. `tests/mir/` and the parser's unit tests pin that.
 
 Modelling overflow exactly needed a widened product for the *signed* case, which
 exposed a fact worth writing down: **`smt::truncate` zero-extends when the target
@@ -758,7 +758,7 @@ it agrees with the constant path symbolically, and requires that a variable shif
 The `checked_*`, `saturating_*` and `wrapping_*` families are how real Rust writes
 arithmetic that must not panic, and a call the frontend cannot model makes the
 whole *path* unknown. So these are computed from their operands instead of being
-refused. `src/mir/intrinsics.rs` holds the model:
+refused. `src/mir/intrinsics/` holds the model:
 
 - `wrapping_*` is the plain operator, because the plain operator already takes the
   result modulo `2^w`. The term is the *same term* `a + b` produces, not a second
@@ -1033,7 +1033,7 @@ A name that is not in the table does not classify, and a name that classifies bu
 whose shape is past a width limit is refused by `eval`, which leaves the path
 unknown rather than slow.
 
-`src/mir/intrinsics.rs`'s unit tests are the oracle: every case is compared against
+`src/mir/intrinsics/`'s unit tests are the oracle: every case is compared against
 the real `core` call, over all of `u8` and all of `i8`, so the model is checked on
 *every* input rather than on the ones that happened to be tried. That is what pins
 the signed rules, which the unsigned tests cannot see — `-1 + 1` does not overflow,

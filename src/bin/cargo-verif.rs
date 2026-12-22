@@ -234,7 +234,7 @@ fn main() {
         "json" => print_json(&file, &report),
         "sarif" => print_sarif(&file, &report),
         other => {
-            eprintln!("cargo-verif: unknown --format `{other}` (human | json)");
+            eprintln!("cargo-verif: unknown --format `{other}` (human | json | sarif)");
             std::process::exit(2);
         }
     }

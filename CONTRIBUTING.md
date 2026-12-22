@@ -18,7 +18,7 @@ expected to keep them checkable:
   (the MIR frontend, the file-backed helpers). The engine that ships to a
   microcontroller must build for `thumbv7em-none-eabihf`; gate 4 checks it.
 - **`unsafe` is confined and justified.** The two `unsafe` blocks that exist are
-  in the `no_std` arena (`src/smt.rs`) and the CNF/solver pair (`src/sat.rs`),
+  in the `no_std` arena (`src/smt/`) and the CNF/solver pair (`src/sat/`),
   each guarded by the crate's own single-threaded discipline. Every block needs
   a `// SAFETY:` comment, and gate 17 pins the count so a new one cannot slip in
   unnoticed. New `unsafe` needs a reason that the safe alternatives cannot meet.

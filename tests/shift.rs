@@ -294,7 +294,7 @@ fn shift_left_by_the_width_is_the_defined_zero() {
     // The one case where the model and a naive reading of `<<` differ, pinned
     // explicitly so the defined value cannot drift. rustc reports this input as a
     // panic, and the frontend's `shift_left` target is checked to do exactly that
-    // in `tests/mir.rs`; here the engine-level value is what is pinned.
+    // in `tests/mir/`; here the engine-level value is what is pinned.
     for w in [4u8, 8, 16] {
         let max = (1u64 << w) - 1;
         concrete_shl(w, max, w as u64);

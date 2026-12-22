@@ -24,7 +24,7 @@ use crate::mir::spec::specs::Specs;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Read every contract from a single source string, keyed by the `mod`-qualified
-/// path rustc prints for each function. For a multi-file crate use [`extract_crate`],
+/// path rustc prints for each function. For a multi-file crate use [`extract_crate`](crate::mir::spec::extract_crate),
 /// which inlines external `mod` declarations first.
 pub fn extract(source: &str) -> Specs {
     extract_with_cfgs(source, &[])
@@ -32,7 +32,7 @@ pub fn extract(source: &str) -> Specs {
 
 /// [`extract`], told which `cfg`s the crate is compiled with.
 ///
-/// The set decides `#[cfg]`-gated enum variants (see [`extract_crate_with_cfgs`] for
+/// The set decides `#[cfg]`-gated enum variants (see [`extract_crate_with_cfgs`](crate::mir::spec::extract_crate_with_cfgs) for
 /// why both directions of getting that wrong are wrong verdicts). An empty set means
 /// nothing is known, and every item is kept exactly as written.
 pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {

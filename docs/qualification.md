@@ -49,7 +49,7 @@ of listing the check is to make it a measurement.
 | **TOR-3** | **Determinism.** The same source and contracts yield the same verdict. | the parser determinism assertion in `no_input_panics_the_reader`; the scoreboard floor (`scripts/scoreboard-floor.txt`), which fails if a verdict moves. |
 | **TOR-4** | **Bounded resources.** Never hang or crash; refuse on a budget. | the budget regression tests: `a_deep_term_walk_is_refused_not_allowed_to_overflow_the_stack`, `a_wide_constant_divisor_returns_a_verdict_instead_of_hanging`, `a_branching_loop_reports_a_path_budget_rather_than_running_forever`, `a_symbolic_pow_returns_a_verdict_instead_of_hanging`. |
 | **TOR-5** | **No silent drops.** A contracted function absent from the report is `missing`, never passed. | `assert_not_dropped` (strict `verify_src`); `Specs::resolve` refusing an ambiguous suffix; the `missing` list in `FileReport`. |
-| **TOR-6** | **Toolchain honesty.** The frontend reads `rustc`'s MIR; a printer change must be caught, not silently mis-parsed. | gate 9 (the `rustc_public` oracle), gate 14 (the MSRV run), and the two-toolchain `tests/mir.rs`. |
+| **TOR-6** | **Toolchain honesty.** The frontend reads `rustc`'s MIR; a printer change must be caught, not silently mis-parsed. | the `rustc_public` oracle gate, the MSRV gate, and the two-toolchain `tests/mir/`. |
 | **TOR-7** | **Reproducibility.** A proof's formula can be exported for an independent check. | `smtscript` (SMT-LIB2) + `examples/z3diff.rs`; the Coq/Lean/Kani/Verus comparison in `examples/comparison/`. |
 
 The TCB these claims rest on — which component each trusts and the check behind it — is

@@ -24,7 +24,7 @@ pub struct Specs {
     /// the proof cache fingerprints: a module's contract lives here and not in the
     /// root source or the MIR, so keying on the root source alone would let a
     /// contract-only edit in a module reuse a stale verdict (a false proof). Empty
-    /// for a `Specs` built by [`extract`] directly (tests), which have no cache.
+    /// for a `Specs` built by [`extract`](crate::mir::spec::extract) directly (tests), which have no cache.
     pub snapshot: String,
     /// Struct layouts read from the same source, keyed by struct name.
     ///
@@ -66,7 +66,7 @@ pub struct Specs {
     /// no use site at all, so it would be dropped and the contract left
     /// unreadable. This set is the second tell: a name declared here is
     /// module-scoped and its bare definition must be kept. See
-    /// [`crate_level_consts`] and `parse::parse_program_scoped`.
+    /// [`crate_level_consts`](crate::mir::spec::crate_level_consts) and `parse::parse_program_scoped`.
     pub crate_consts: BTreeSet<String>,
     /// The names of `const` generic parameters declared anywhere in the source.
     ///
@@ -75,7 +75,7 @@ pub struct Specs {
     /// heuristic would keep a function-local `const N` under a bare program-wide
     /// key and let an unrelated contract resolve `N` to that local's value -- a
     /// false proof. This set is what the parser subtracts from the bare uses. See
-    /// [`const_generic_params`].
+    /// [`const_generic_params`](crate::mir::spec::const_generic_params).
     pub const_generics: BTreeSet<String>,
     /// The owner type of each `impl` block, keyed by the 1-based `(line, column)`
     /// of its `impl` keyword -- the same location rustc prints in a method's
@@ -165,7 +165,7 @@ pub struct Specs {
     /// snapshot line that does not match rustc's original `impl at FILE:L:C`; this map
     /// lets [`Self::original_loc`] recover the original `(file, line)` so a method
     /// contract pairs with its body and a SARIF finding points at the module file a
-    /// reviewer opened. Empty for a `Specs` built by [`extract`] directly (single
+    /// reviewer opened. Empty for a `Specs` built by [`extract`](crate::mir::spec::extract) directly (single
     /// file), where snapshot line == original line.
     pub line_map: Vec<(std::path::PathBuf, usize)>,
 }
@@ -204,7 +204,7 @@ pub(crate) fn same_file_exact(a: &std::path::Path, b: &std::path::Path) -> bool 
 impl Specs {
     /// The original `(file, line)` a 1-based snapshot line came from, if known.
     /// Returns `(None, line)` for a synthetic line (a `mod name {` wrapper) or for a
-    /// `Specs` with no line map (built by [`extract`] directly, where the snapshot *is*
+    /// `Specs` with no line map (built by [`extract`](crate::mir::spec::extract) directly, where the snapshot *is*
     /// the file and snapshot line == original line).
     pub fn original_loc(&self, line: usize) -> (Option<std::path::PathBuf>, usize) {
         if line >= 1 {

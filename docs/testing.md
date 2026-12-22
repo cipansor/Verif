@@ -85,13 +85,13 @@ place, a local index, a field projection, a type. Re-spelling `Len((*_1))` as
 floor — leaves the shape byte-identical, so gate 10 was silent across it; it was found by
 running the suite under a second toolchain.
 
-**Gate 14 is a sample of that coverage, not the whole of it.** It runs `tests/mir.rs` under
+**Gate 14 is a sample of that coverage, not the whole of it.** It runs `tests/mir/` under
 one older compiler (1.85) against the same suite on the current stable, and it *skipped
 entirely* in a container without the 1.85 toolchain — reported, not passed, but a skip. Two
 compilers catch a spelling change only where they differ; a printer change that lands in a
 version *between* them, or after current stable, is not covered by either. The durable form of
 the check is therefore a habit, not a gate: run the suite under a compiler you have not run
-before when the toolchain moves. Measured for this paragraph, `tests/mir.rs` is 354/354 on
+before when the toolchain moves. Measured for this paragraph, `tests/mir/` is 354/354 on
 1.85.1, 1.100.0 and 1.102.0-nightly, and the two end spellings really do differ
 (`Len((*_1))` on 1.85, `PtrMetadata(copy _1)` on stable). So gate 10 is evidence about the
 parser's *reading of the control-flow skeleton*; gate 14 extends that evidence to one more

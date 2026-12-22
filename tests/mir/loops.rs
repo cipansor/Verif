@@ -1,0 +1,315 @@
+//! Invariants, measures, unwinding bounds, and what a loop head must forget.
+
+use crate::support::{outcome, verify_realistic, verify_src};
+use verif::mir::verify::FnOutcome;
+
+/// A `variant:` measure turns partial correctness into total correctness.
+///
+/// Without a measure a loop is only proved for *partial* correctness: a divergent
+/// loop verifies, because nothing says the header is ever left. With one, the back
+/// edge also proves `I && guard => V' < V`, and on a fixed bit width a strictly
+/// decreasing sequence cannot be infinite -- so the loop must stop.
+///
+/// The negative twins are the point. `a_loop_that_cannot_terminate_fails` is the
+/// soundness check: before the measure existed the divergent loop *verified*, and
+/// the whole reason to add the feature is that this must not happen.
+#[test]
+fn a_variant_measure_proves_loop_termination() {
+    // A real countdown loop: the measure decreases every iteration, so the
+    // termination obligation is discharged. `u8`/`u16` are used because the
+    // bit-blasted query for a 32-bit measure is larger than the engine's diagram
+    // budget -- that is a refusal, not a failure, and it is the same budget that
+    // bounds every other wide query.
+    let ok = verify_src(
+        "f",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    invariant: i <= n,\n    variant: n - i,\n    ensures: ret == n,\n}\npub fn f(n: u8) -> u8 { let mut i = 0u8; while i < n { i += 1; } i }\n",
+    );
+    let Some(o) = ok else { return };
+    assert!(o.is_verified(), "a decreasing measure must prove termination; got: {o}");
+}
+
+/// A loop whose body never advances the measure is *not* proved, and the failure
+/// names the termination obligation rather than a postcondition.
+///
+/// This is the case the feature exists for. `while i < 5 { i += 0 }` never leaves
+/// the loop, so a tool that reports it `Verified` is certifying a function that
+/// does not return. Before `variant:` the loop had no termination obligation at
+/// all and came back `Verified`; now the measure `i` is proved not to decrease and
+/// the function fails.
+#[test]
+fn a_loop_that_cannot_terminate_fails() {
+    let div = verify_src(
+        "f",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    invariant: i >= 0,\n    variant: i,\n    ensures: ret == 0,\n}\npub fn f(n: u32) -> u32 { let _ = n; let mut i = 0u32; while i < 5 { i += 0; } i }\n",
+    );
+    let Some(o) = div else { return };
+    assert!(!o.is_verified(), "a divergent loop must not verify; got: {o}");
+    match &o {
+        FnOutcome::Failed { kind, .. } => {
+            assert!(kind.contains("variant"), "the failure names termination; got: {kind}")
+        }
+        other => panic!("expected a termination failure, got: {other}"),
+    }
+}
+
+/// A measure that moves the wrong way fails, so the obligation is a real proof
+/// and not a restatement of the invariant.
+#[test]
+fn a_measure_that_increases_fails() {
+    let wrong = verify_src(
+        "f",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    invariant: i <= n,\n    variant: i,\n    ensures: ret == n,\n}\npub fn f(n: u8) -> u8 { let mut i = 0u8; while i < n { i += 1; } i }\n",
+    );
+    let Some(o) = wrong else { return };
+    assert!(!o.is_verified(), "an increasing measure must fail; got: {o}");
+}
+
+/// Without a measure the loop is still checked, for partial correctness: the
+/// invariant and the postcondition are proved exactly as before, and no
+/// termination claim is made. Adding the feature must not make the measure
+/// mandatory.
+#[test]
+fn a_loop_without_a_measure_is_still_verified_for_partial_correctness() {
+    let partial = verify_src(
+        "f",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    invariant: i <= n,\n    ensures: ret == n,\n}\npub fn f(n: u8) -> u8 { let mut i = 0u8; while i < n { i += 1; } i }\n",
+    );
+    let Some(o) = partial else { return };
+    assert!(o.is_verified(), "partial correctness must still be proved; got: {o}");
+}
+
+/// A measure with no invariant has no loop to attach to, so it is refused rather
+/// than ignored -- an ignored measure would report partial correctness as if it
+/// were total.
+#[test]
+fn a_measure_without_an_invariant_is_refused() {
+    let orphan = verify_src(
+        "f",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    variant: n,\n    ensures: ret == 5,\n}\npub fn f(n: u32) -> u32 { let _ = n; 5 }\n",
+    );
+    let Some(o) = orphan else { return };
+    assert!(!o.is_verified(), "an orphan measure must not verify; got: {o}");
+    assert!(matches!(o, FnOutcome::Skipped { .. }), "expected a refusal; got: {o}");
+}
+
+/// A loop with no invariant is unwound up to `unwind:`, and the clause raises the
+/// bound so a loop whose trip count exceeds the default still decides.
+///
+/// `count_twelve` runs twelve iterations, more than `DEFAULT_UNWIND` (9), so the
+/// default refuses it. With `unwind: 20` the walk reaches the exit edge and the
+/// postcondition is proved. This is the C4 exit criterion's bounded-unrolling
+/// half: the bound is *declared* and governs the loop.
+#[test]
+fn an_unwind_clause_raises_the_unwinding_bound() {
+    let default = verify_src(
+        "count_twelve_default",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == 12,\n}\npub fn count_twelve_default() -> u8 { let mut i = 0u8; while i < 12 { i += 1; } i }\n",
+    );
+    let Some(o) = default else { return };
+    assert!(
+        !o.is_verified(),
+        "twelve iterations exceed the default bound, so it must not verify; got: {o}"
+    );
+    match &o {
+        FnOutcome::Incomplete { reasons, .. } => assert!(
+            reasons.iter().any(|r| r.contains("unwound past")),
+            "the cutoff must name the unwinding bound; got: {reasons:?}"
+        ),
+        other => panic!("expected an unwinding cutoff, got: {other}"),
+    }
+
+    let raised = verify_src(
+        "count_twelve_unwind",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    unwind: 20,\n    ensures: ret == 12,\n}\npub fn count_twelve_unwind() -> u8 { let mut i = 0u8; while i < 12 { i += 1; } i }\n",
+    );
+    let Some(o) = raised else { return };
+    assert!(o.is_verified(), "an explicit larger bound must decide the loop; got: {o}");
+}
+
+/// The bound is an *unwinding assertion*: too small a bound must not decide the
+/// function by accident. `unwind: 3` on a loop that runs five iterations cannot
+/// reach the exit edge, so the bound is *refuted* -- a failure, not an
+/// incompleteness.
+///
+/// This is the Kani-style discipline the review asked for (C4(b)): a bound can
+/// never cut off a path *silently*, and a too-small bound fails the unwinding
+/// check rather than being reported as "could not decide". A bound that were only
+/// an incompleteness could be read as "no counterexample found", which is exactly
+/// the weaker proof the clause exists to prevent.
+#[test]
+fn an_unwind_bound_too_small_for_the_loop_is_refuted() {
+    let small = verify_src(
+        "count_five_unwind3",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    unwind: 3,\n    ensures: ret == 5,\n}\npub fn count_five_unwind3() -> u8 { let mut i = 0u8; while i < 5 { i += 1; } i }\n",
+    );
+    let Some(o) = small else { return };
+    assert!(!o.is_verified(), "a bound below the trip count must not verify; got: {o}");
+    match &o {
+        FnOutcome::Failed { kind, .. } => assert!(
+            kind.contains("unwind: 3"),
+            "the failure must name the declared bound; got: {kind}"
+        ),
+        other => panic!("expected an unwinding-assertion failure, got: {other}"),
+    }
+}
+
+/// A postcondition that is false is still refuted under a raised bound, so the
+/// clause widens *coverage* and not the proof.
+#[test]
+fn an_unwind_clause_does_not_turn_a_false_postcondition_true() {
+    let bad = verify_src(
+        "count_twelve_bad",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    unwind: 20,\n    ensures: ret == 11,\n}\npub fn count_twelve_bad() -> u8 { let mut i = 0u8; while i < 12 { i += 1; } i }\n",
+    );
+    let Some(o) = bad else { return };
+    assert!(!o.is_verified(), "a false postcondition must not verify; got: {o}");
+    match &o {
+        FnOutcome::Failed { kind, .. } => {
+            assert!(kind.contains("postcondition"), "the failure is the postcondition; got: {kind}")
+        }
+        other => panic!("expected a postcondition failure, got: {other}"),
+    }
+}
+
+/// C4's exit criterion, exactly: `max_of` verified with `unwind: 5`, and refuted
+/// with `unwind: 3` by the unwinding check.
+///
+/// `max_of` is a four-iteration loop over a `[u8; 4]` with a branch inside, so it
+/// explores 199 paths -- above the default 64-path budget. `unwind: 5` both raises
+/// the loop bound and grows the path budget to match (see [`exec::path_budget`]),
+/// so the loop decides. `unwind: 3` cannot reach the exit edge, and because the
+/// bound is *declared* that is the unwinding assertion failing, not an
+/// incompleteness.
+#[test]
+fn max_of_verifies_with_a_sufficient_unwind_bound_and_fails_with_a_small_one() {
+    const BODY: &str = "pub fn max_of(a: [u8; 4]) -> u8 { let mut m = 0; let mut i = 0; \
+                        while i < 4 { if a[i] > m { m = a[i]; } i += 1; } m }\n";
+    const ENSURES: &str = "/// ensures: ret >= a[0] && ret >= a[1] && ret >= a[2] && ret >= a[3]\n";
+
+    let ok = verify_src("max_of", &format!("/// requires: true\n/// unwind: 5\n{ENSURES}{BODY}"));
+    let Some(o) = ok else { return };
+    assert!(o.is_verified(), "`max_of` under `unwind: 5` must verify; got: {o}");
+
+    let small = verify_src(
+        "max_of_small",
+        &format!("/// requires: true\n/// unwind: 3\n{ENSURES}{BODY}")
+            .replace("max_of", "max_of_small"),
+    );
+    let Some(o) = small else { return };
+    assert!(!o.is_verified(), "`max_of` under `unwind: 3` must not verify; got: {o}");
+    match &o {
+        FnOutcome::Failed { kind, .. } => assert!(
+            kind.contains("unwind: 3"),
+            "the small-bound failure is the unwinding check; got: {kind}"
+        ),
+        other => panic!("expected an unwinding-assertion failure, got: {other}"),
+    }
+}
+
+/// The loop cut havocs what the loop writes *through*, not what it names.
+///
+/// A `for` loop advances its `RangeInclusive` through `&mut` and the range is a
+/// widthless aggregate, so the loop header must havoc both the referent of the
+/// reference and the aggregate's parts. When it havoced neither, the header state
+/// kept the entry-time iterator value, the exit guard folded to `false`, the exit
+/// edge was pruned as unsatisfiable, and the postcondition was never checked -- a
+/// `for` loop whose postcondition was false came back `Verified`.
+///
+/// The two corpus pairs pin both directions: the true contract verifies and the
+/// false twin is refuted. The false twin is also covered by the corpus-wide
+/// `no_cannot_prove_entry_is_ever_verified` sweep; this test adds the *positive*
+/// half, so a fix that refused every loop invariant would fail here.
+#[test]
+fn a_loop_havocs_what_it_writes_through() {
+    let names = [
+        "for_loop_invariant_holds",
+        "for_loop_invariant_cannot_prove_this",
+        "while_writes_through_ref_holds",
+        "while_writes_through_ref_cannot_prove_this",
+        "ref_arg_written_in_a_loop_holds",
+        "ref_arg_written_in_a_loop_cannot_prove_this",
+        "call_writes_through_in_a_loop_holds",
+        "call_writes_through_in_a_loop_cannot_prove_this",
+    ];
+    let Some(report) = verify_realistic(&names) else { return };
+    let outcome = |name: &str| {
+        report
+            .outcomes
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("`{name}` must be in the report"))
+            .1
+            .clone()
+    };
+    for holds in [
+        "for_loop_invariant_holds",
+        "while_writes_through_ref_holds",
+        "ref_arg_written_in_a_loop_holds",
+        "call_writes_through_in_a_loop_holds",
+    ] {
+        assert!(
+            outcome(holds).is_verified(),
+            "`{holds}` establishes its postcondition and must verify, got: {}",
+            outcome(holds)
+        );
+    }
+    for twin in [
+        "for_loop_invariant_cannot_prove_this",
+        "while_writes_through_ref_cannot_prove_this",
+        "ref_arg_written_in_a_loop_cannot_prove_this",
+        "call_writes_through_in_a_loop_cannot_prove_this",
+    ] {
+        match outcome(twin) {
+            FnOutcome::Failed { kind, .. } => assert!(
+                kind.contains("postcondition") || kind.contains("invariant"),
+                "`{twin}` must fail on its own claim, got `{kind}`"
+            ),
+            other => panic!(
+                "`{twin}` claims a false postcondition and must be refuted; a header \
+                 that is not havoced proves it, got: {other}"
+            ),
+        }
+    }
+}
+
+/// A loop counter's arithmetic in an invariant is a *variable*'s arithmetic, not
+/// a written constant expression.
+///
+/// The invariant is evaluated in the loop-head state, where the counter is bound
+/// to the value it holds on entry (`0`). `i - 1` then has two constant operands,
+/// and the fold read it as the *written* `0 - 1` and refused it as an unsigned
+/// underflow -- even though Rust never range-checks a variable's arithmetic as a
+/// constant expression. The refusal was a lost proof, not a false one, but it made
+/// the commonest accumulator invariant unreadable. The written form is still
+/// refused, and that negative control is what keeps the fix from dropping the
+/// rustc-mirroring check.
+#[test]
+fn a_counter_arithmetic_in_an_invariant_is_not_a_written_constant() {
+    let Some(report) = verify_realistic(&[
+        "an_invariant_subtracts_from_a_counter",
+        "an_invariant_subtracts_from_a_counter_cannot_prove_this",
+        "an_invariant_written_underflow_is_refused",
+    ]) else {
+        return;
+    };
+
+    let o = outcome(&report, "an_invariant_subtracts_from_a_counter");
+    assert!(
+        o.is_verified(),
+        "a counter's `i - 1` is a variable's arithmetic and must be read; got: {o}"
+    );
+
+    // The false twin proves the shape is *decided*, not discharged vacuously.
+    let o = outcome(&report, "an_invariant_subtracts_from_a_counter_cannot_prove_this");
+    assert!(
+        matches!(o, FnOutcome::Failed { .. }),
+        "the false twin must be refuted, not proved; got: {o}"
+    );
+
+    // The *written* `0 - 1` is still a rustc const-eval error, so it is refused.
+    let o = outcome(&report, "an_invariant_written_underflow_is_refused");
+    assert!(
+        matches!(o, FnOutcome::Skipped { .. } | FnOutcome::Incomplete { .. }),
+        "the written `0 - 1` must still be refused, not decided; got: {o}"
+    );
+}

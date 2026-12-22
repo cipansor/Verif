@@ -27,9 +27,20 @@ Part of the [`verif` README](../README.md).
 │       └── release.yml tag-driven release: one crate per tag, in dependency order
 ├── src/
 │   ├── lib.rs          crate root: module map, prelude, the three proof routes
-│   ├── smt.rs          the decision procedure (the heart of the crate)
+│   ├── smt/            the decision procedure (the heart of the crate)
+│   │   ├── limits.rs   every capacity and budget, and what each one bounds
+│   │   ├── term.rs     hash-consed terms and their ids, generation included
+│   │   ├── arena.rs    `Ctx`: the static arena, its reset and its accessors
+│   │   ├── build.rs    term construction and the folds applied while building
+│   │   ├── bdd.rs      terms -> Reduced Ordered BDD, and the BDD apply
+│   │   ├── solve.rs    valid/model queries, and the hand-off to `sat/`
+│   │   ├── eval.rs     the concrete evaluator the oracles compare against
+│   │   ├── ops.rs      the public operators
+│   │   ├── div.rs      the restoring divider, unsigned and signed
+│   │   ├── query.rs    `prove`, `find_model`, `prove_implies`
+│   │   └── pins.rs     variables a precondition fixes to one value (`std` only)
 │   ├── bitblast.rs     bit-level term graph -> CNF, for the SAT fallback
-│   ├── sat.rs          CDCL SAT solver: the fallback when the BDD arena fills
+│   ├── sat/            CDCL SAT solver: the fallback when the BDD arena fills
 │   ├── sym.rs          symbolic DSL via operator overloading
 │   ├── logic.rs        verified arithmetic + Q16.16 fixed point
 │   ├── proof.rs        Curry–Howard kernel + certificates
@@ -38,21 +49,29 @@ Part of the [`verif` README](../README.md).
 │   ├── exhaustive.rs   complete proofs by enumeration
 │   ├── primitives.rs   total ops, Bounded<MIN,MAX>
 │   ├── macros.rs       verify!, contract!, proof!, ...
-│   ├── wp.rs           Hoare logic + automatic VC generation
-│   │                   (also carries Proc + Stmt::Call for modular verification)
+│   ├── wp/             Hoare logic + automatic VC generation
+│   │   ├── stmt.rs     the program language, `Proc` and `Stmt::Call` included
+│   │   ├── transform.rs  the weakest-precondition transformer
+│   │   ├── collect.rs  side obligations: assertions, loops, calls, vacuity
+│   │   ├── frame.rs    the write set a body really has, and `unchanged`
+│   │   └── report.rs   verdicts, and what a report may claim about termination
 │   ├── smtscript.rs    SMT-LIB2 export for independent checking
 │   ├── mem.rs          bounded symbolic memory + frame condition
 │   ├── quant.rs        bounded forall/exists, expanded to finite form
 │   ├── bin/            the `cargo verif` and `verif-wrap` drivers
 │   └── mir/            the real-Rust frontend (`std` only)
-│       ├── parse.rs    rustc's textual MIR -> a small IR, failing closed
-│       ├── exec.rs     symbolic execution of that IR, with a frame stack for calls
-│       ├── intrinsics.rs  the `core` model: `checked_*`/`saturating_*`/`wrapping_*`,
-│       │                  the bit counts, `Range`/`Iterator::next`, `?`, ...
+│       ├── parse/      rustc's textual MIR -> a small IR, failing closed
+│       ├── spec/       contract scanner, the contract-expression grammar, layouts
+│       │               and imports read from the source text
+│       ├── exec/       symbolic execution of the IR, with a frame stack for calls
+│       │   └── models/ `Vec`/`String`/`Box`, slices and iterators, enums, ranges
+│       ├── intrinsics/ the integer `core` model: which calls are recognised, and
+│       │               the term and failure predicate each one denotes
+│       ├── verify/     driver: emit MIR, pair bodies with contracts, discharge,
+│       │               report, replay a counterexample
 │       ├── shape.rs    per-function summary the rustc_public oracle compares
-│       ├── cache.rs    the proof cache: decided verdicts keyed on MIR+contracts+edition+engine
-│       ├── spec.rs     contract scanner + the small contract-expression grammar
-│       └── verify.rs   driver: emit MIR, extract contracts, discharge, report
+│       └── cache.rs    the proof cache: decided verdicts keyed on
+│                       MIR+contracts+edition+engine
 ├── verif-arithmetic/   the sibling crate, re-exported as `verif::arith` (its own
 │   │                   `LICENSE`/`README`/`NOTICE`, because a `.crate` needs them)
 │   ├── src/
@@ -83,8 +102,8 @@ Part of the [`verif` README](../README.md).
 │   ├── op_differential.rs  `evaluate` vs `blast`, per operator, both operand shapes
 │   ├── oracle.rs       the reference oracle (enumeration), checked before it is used
 │   ├── bang_literal_signedness.rs  `!x` in a contract: value vs predicate reading
-│   ├── mir.rs          real-Rust verification, with counterexamples replayed
-│   │                   against the compiled functions
+│   ├── mir/            real-Rust verification, one file per area, with
+│   │                   counterexamples replayed against the compiled functions
 │   ├── readme.rs       the README's examples, pinned so they cannot rot
 │   ├── cargo_verif.rs  the `cargo verif` binary, run end to end
 │   └── soundness.rs    every fixture the SOUNDNESS.md ledger names must exist

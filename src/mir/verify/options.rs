@@ -15,7 +15,7 @@ impl Default for MirOptions {
     /// Every field is empty, **including the exploration budget**: a wall-clock
     /// bound makes a *verdict* depend on the machine, so the library is
     /// deterministic by default and the whole-crate tools (`cargo verif`,
-    /// `mir_coverage`) opt in with [`tool_time_budget`]. A caller who
+    /// `mir_coverage`) opt in with [`tool_time_budget`](crate::mir::verify::tool_time_budget). A caller who
     /// wants the guard asks for it; a caller who wants a reproducible number gets
     /// one without asking.
     fn default() -> Self {
@@ -40,15 +40,15 @@ pub struct MirOptions {
     ///
     /// `None` (the default) means no budget: a *wall-clock* bound makes a verdict
     /// depend on the machine, so the library does not impose one. The whole-crate
-    /// tools enable it with [`tool_time_budget`], which reads
+    /// tools enable it with [`tool_time_budget`](crate::mir::verify::tool_time_budget), which reads
     /// `VERIF_TIME_BUDGET_MS` (`0` = none) and falls back to
-    /// [`DEFAULT_TIME_BUDGET`]. It only ever *loses* a proof.
+    /// [`DEFAULT_TIME_BUDGET`](crate::mir::exec::DEFAULT_TIME_BUDGET). It only ever *loses* a proof.
     pub time_budget: Option<std::time::Duration>,
     /// The Rust edition to compile under.
     ///
     /// `None` resolves it: from the nearest `Cargo.toml`'s `package.edition`
     /// first, then `VERIF_EDITION`. A file with neither is an *error*, never a
-    /// silent default -- see [`resolve_edition`].
+    /// silent default -- see [`resolve_edition`](crate::mir::verify::resolve_edition).
     pub edition: Option<Edition>,
     /// Crates to make resolvable when `rustc` compiles the file, as
     /// `(crate name, rlib path)` pairs.
@@ -81,7 +81,7 @@ pub struct MirOptions {
     /// Probing with one toolchain and emitting MIR with another therefore fails
     /// `E0514` -- or worse, silently drops the extern and reports `E0432` for a crate
     /// that is perfectly usable. Recording the probe compiler lets
-    /// [`verify_file_with_opts`] refuse the mismatch and name both, rather than
+    /// [`verify_file_with_opts`](crate::mir::verify::verify_file_with_opts) refuse the mismatch and name both, rather than
     /// leaving it to a compiler error about a program that is fine.
     ///
     /// `None` means "the caller supplied these by hand", which is not checked: a
@@ -171,7 +171,7 @@ pub fn extern_options(name: &str) -> Option<MirOptions> {
 /// [`extern_options`] with the compiler named explicitly.
 ///
 /// The rlib returned is the one **this** compiler accepts, so the caller must pass
-/// the same compiler to [`verify_file_with_opts`]/[`emit_mir_with_opts`]. Use this
+/// the same compiler to [`verify_file_with_opts`](crate::mir::verify::verify_file_with_opts)/[`emit_mir_with_opts`](crate::mir::verify::emit_mir_with_opts). Use this
 /// when the emitter is chosen by the caller rather than by `VERIF_RUSTC` -- a test
 /// that pins a specific toolchain, or a build script that resolved its own
 /// `rustc`. Mixing the two (probe with one compiler, emit with another) is the

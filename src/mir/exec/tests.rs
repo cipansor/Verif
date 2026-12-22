@@ -3,7 +3,7 @@
 //! The oracle for the per-kind discharge polarity, and for the report
 //! aggregation built on it.
 //!
-//! Every other check on this logic lives in `tests/mir.rs`, which needs
+//! Every other check on this logic lives in `tests/mir/`, which needs
 //! `VERIF_RUSTC` pointing at a nightly compiler and *skips itself* without
 //! one. A skipped test still reports `ok`, so the suite count is the same
 //! whether the polarity is exercised or not: 325 with the nightly, 325
@@ -14,7 +14,7 @@
 //! happen") and *refutes* a postcondition ("it holds for no input"). Collapsing
 //! the match into `verdict.is_proved()` -- which is what a caller reaching for
 //! `Verdict::is_proved` would write -- left the whole nightly suite green until
-//! `tests/mir.rs` was run with the compiler present, and it is exactly the
+//! `tests/mir/` was run with the compiler present, and it is exactly the
 //! soundness hole this method exists to close.
 //!
 //! So the oracle enumerates the whole truth table rather than sampling it, and
@@ -406,7 +406,7 @@ fn a_vacuous_precondition_is_a_finding_not_a_pass() {
 /// accepts either, because both are honest cutoffs and the property under
 /// test is that *a* cutoff is reported and the call returns.
 ///
-/// The MIR is embedded so the test runs on stable. `tests/mir.rs` covers the
+/// The MIR is embedded so the test runs on stable. `tests/mir/` covers the
 /// same function end-to-end but skips itself without `VERIF_RUSTC`.
 #[test]
 fn a_branching_loop_reports_a_cutoff_rather_than_running_forever() {

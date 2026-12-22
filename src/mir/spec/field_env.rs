@@ -776,7 +776,7 @@ impl FieldEnv {
     /// A fresh variable for the `index`-th return projection, for the parse probe.
     ///
     /// Only called for a component a contract actually *names* (see
-    /// [`named_ret_components`]). Binding every declared component instead made a
+    /// [`named_ret_components`](crate::mir::spec::named_ret_components)). Binding every declared component instead made a
     /// `(u8, &u8)` return unprobeable -- component 1 is a reference with no
     /// bit-vector width -- so the whole function was skipped for a component no
     /// contract asked about, even when the contract only mentioned `ret.0`.
@@ -1296,7 +1296,7 @@ pub fn bind_ret_payloads(
 /// Bind every field of every struct-typed argument to a symbolic variable.
 ///
 /// A struct argument has no width of its own (`Ty::Other("Config")`), so it gets
-/// no variable in [`arg_vars`] and a contract that names it directly is refused.
+/// no variable in [`arg_vars`](crate::mir::spec::arg_vars) and a contract that names it directly is refused.
 /// Its *fields* do have widths, and those are what a contract wants to talk
 /// about. Each field becomes its own symbolic input, so `c.lo` and `c.hi` are
 /// independent — which is the honest model: the frontend has no way to know the

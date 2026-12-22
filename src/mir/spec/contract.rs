@@ -163,7 +163,7 @@ pub struct FnContract {
     /// lined up slot by slot -- and a receiver occupies a slot. `None` when the
     /// signature could not be read whole, which refuses an inherited contract
     /// rather than binding a name to the wrong argument. See
-    /// [`Specs::contract_for_fn`].
+    /// [`Specs::contract_for_fn`](crate::mir::spec::Specs::contract_for_fn).
     pub slots: Option<Vec<ParamSlot>>,
 }
 

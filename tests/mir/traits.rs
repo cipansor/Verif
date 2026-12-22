@@ -1,0 +1,1212 @@
+//! Trait identity: which body or contract a trait method denotes.
+
+use crate::driver::probe_opts;
+use crate::support::{outcome, pick, rustc, verify_all_outcomes, verify_realistic, verify_src};
+use verif::mir::verify;
+use verif::mir::verify::FnOutcome;
+
+/// A local trait whose name and owner type collide with a modelled conversion's
+/// must not answer a call the compiler resolved to the *library* trait.
+///
+/// The `conv_shim` module implements its own `From<u8> for u16` returning `7`,
+/// while `core`'s `From<u8> for u16` widens `x`. Both share the method tail
+/// (`from`) and the owner (`u16`), so before the trait check
+/// `resolve_callee` answered `<u16 as std::convert::From<u8>>::from` from the
+/// local body and *proved* `ret == 7` -- a false proof of a library call. This
+/// test is the tripwire: `local_from_does_not_answer_the_std_trait` must be
+/// refuted, and the local trait's own call
+/// (`local_from_is_answered_by_its_own_body`) must still verify, so the guard
+/// separates the two traits rather than refusing the local one outright.
+#[test]
+fn a_local_trait_named_from_does_not_answer_the_std_trait() {
+    let verified = ["local_from_is_answered_by_its_own_body"];
+    let Some(report) = verify_realistic(&verified) else { return };
+    for name in verified {
+        let o = outcome(&report, name);
+        assert!(o.is_verified(), "`{name}` must verify from the local body, got: {o}");
+    }
+    let refuted = ["local_from_does_not_answer_the_std_trait"];
+    let Some(report) = verify_realistic(&refuted) else { return };
+    for name in refuted {
+        let o = outcome(&report, name);
+        let FnOutcome::Failed { kind, .. } = o else {
+            panic!(
+                "`{name}` claims the local body's answer for a library call and must be refuted, got: {o}"
+            );
+        };
+        assert_eq!(kind, "postcondition", "`{name}` got: {o}");
+    }
+}
+
+/// A user type named `Range` must not be answered by the for-loop range model.
+///
+/// rustc 1.85 (the MSRV) prints the standard library's `for`-loop projection with
+/// the type *unqualified* -- `<RangeInclusive<u32> as IntoIterator>::into_iter` --
+/// where current stable qualifies it (`<std::ops::RangeInclusive<u32> as …>`). An
+/// unqualified `Range` is a name a *user* type can carry, so the two `Iterator`
+/// methods are matched on the trait as well as the type. This test pins both
+/// directions with its own source (so it does not depend on a corpus edit):
+///
+/// * a user `struct Range<T>` with a custom `into_iter` (whose default body
+///   *panics*) must never be answered with the model's identity semantics -- the
+///   model would return the range unchanged and prove `ret == 1` for a function
+///   that always panics; the honest verdict is a refutation (`Failed`);
+/// * the standard library's own range projection must still be modelled, so the
+///   fix cannot pass by refusing every range call.
+#[test]
+fn a_user_type_named_range_is_not_answered_by_the_range_model() {
+    let spoof = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub mod a {
+    pub trait Custom {
+        fn into_iter(self) -> Self
+        where
+            Self: Sized,
+        {
+            panic!("into_iter is not the identity here")
+        }
+    }
+}
+pub mod b {
+    pub trait Custom {
+        fn into_iter(self) -> Self
+        where
+            Self: Sized,
+        {
+            panic!("the other trait")
+        }
+    }
+}
+pub struct Range<T> {
+    pub start: T,
+    pub end: T,
+}
+impl a::Custom for Range<u8> {}
+
+spec! {
+    requires: true,
+    ensures: ret == 1,
+}
+pub fn caller() -> u8 {
+    let r = Range { start: 1u8, end: 2u8 };
+    let x = <Range<u8> as a::Custom>::into_iter(r);
+    x.start
+}
+"#;
+    let Some(o) = verify_src("caller", spoof) else { return };
+    // The soundness property: the model must never answer this call. If it did, it
+    // would return the range unchanged and *prove* `ret == 1`. On current stable the
+    // default body's panic is modelled, so the verdict is a refutation (`Failed`); on
+    // 1.85 the panic path is not modelled, so the verdict is a refusal (`Incomplete`).
+    // Both are honest; only `verified` would be a false proof.
+    assert!(
+        !o.is_verified(),
+        "a user `Range`'s custom `into_iter` must not be answered by the range \
+         model (the model would prove `ret == 1` for a function that panics), got: {o}"
+    );
+
+    // The positive control: the standard library's own `for` loop is still modelled.
+    let real = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+spec! {
+    requires: true,
+    ensures: ret == 3,
+}
+pub fn sums() -> u32 {
+    let mut c = 0u32;
+    for i in 1u32..=2u32 {
+        c += i;
+    }
+    c
+}
+"#;
+    let Some(o) = verify_src("sums", real) else { return };
+    assert!(
+        o.is_verified(),
+        "the standard library's `for`-loop range must still be modelled, got: {o}"
+    );
+
+    // The sharper shape: a trait *default* body that mutates `self` through a helper
+    // the impl *overrides*. The call inside the default body is `<Self as T>::set`,
+    // whose receiver is literally `Self`, so the concrete type is not known there.
+    // Resolving it to the *default* `set` (a no-op) inlined the wrong body and
+    // *proved* `ret == 1` for a caller whose real result is `42` -- a false proof,
+    // pre-existing and independent of the range model. The call is refused now, so
+    // the soundness property is "never `verified`".
+    let self_receiver = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+#[derive(Clone, Copy)]
+pub struct P {
+    pub v: u8,
+}
+pub trait T: Copy {
+    fn go(mut self) -> Self
+    where
+        Self: Sized,
+    {
+        self.set(42);
+        self
+    }
+    fn set(&mut self, x: u8) {
+        let _ = x;
+    }
+}
+impl T for P {
+    fn set(&mut self, x: u8) {
+        self.v = x;
+    }
+}
+
+spec! {
+    requires: true,
+    ensures: ret == 1,
+}
+pub fn caller() -> u8 {
+    let p = P { v: 1 };
+    let q = <P as T>::go(p);
+    q.v
+}
+"#;
+    let Some(o) = verify_src("caller", self_receiver) else { return };
+    assert!(
+        !o.is_verified(),
+        "a `<Self as T>::m` call inside a trait default body must not be answered \
+         by the default method when an impl overrides it (that proved `ret == 1` for \
+         a body returning `42`), got: {o}"
+    );
+}
+
+/// A bare trait call must not be answered by the model when the crate declares a
+/// crate-root trait of that name with a *default* body.
+///
+/// rustc prints a crate-root trait's call bare (`<u8 as Ord>::min`), and a default
+/// method has no `impl` block in the dump -- its definition is printed as
+/// `Ord::min`. So `resolve_callee` cannot match it by location, and before the
+/// `declared_traits` guard the model answered `<u8 as Ord>::min` from `core`'s
+/// ordering. `crate_root_ord_default_*` pair pins both directions: the body returns
+/// a constant, so the verifying half proves the body was read and the refuted half
+/// proves the model was not consulted.
+#[test]
+fn a_bare_crate_root_trait_call_is_not_answered_by_the_model() {
+    let verified = ["crate_root_ord_default_verifies_from_its_body"];
+    let Some(report) = verify_realistic(&verified) else { return };
+    for name in verified {
+        let o = outcome(&report, name);
+        assert!(o.is_verified(), "`{name}` must verify from the default body, got: {o}");
+    }
+    let refuted = ["crate_root_ord_default_is_not_the_model_tripwire"];
+    let Some(report) = verify_realistic(&refuted) else { return };
+    for name in refuted {
+        let o = outcome(&report, name);
+        let FnOutcome::Failed { kind, .. } = o else {
+            panic!(
+                "`{name}` claims `core`'s ordering for a call the compiler resolved to \
+                 the local trait and must be refuted, got: {o}"
+            );
+        };
+        assert_eq!(kind, "postcondition", "`{name}` got: {o}");
+    }
+}
+
+/// An unrelated same-named trait must not answer a bare trait call.
+///
+/// `m::Trait` is a different trait from the crate-root `Trait`, but rustc prints a
+/// *bare* `Trait` call, so a suffix match let the module trait's body answer the
+/// crate-root trait's call -- a false proof. `suffix_collision_*` pin both
+/// directions: the call names the crate-root trait (whose default body returns
+/// `9`), and the module trait's body returns `7`, so the refuted half fails only if
+/// the module trait was *not* consulted.
+#[test]
+fn an_unrelated_same_named_trait_does_not_answer_a_bare_call() {
+    let verified = ["suffix_collision_verifies_from_the_named_trait"];
+    let Some(report) = verify_realistic(&verified) else { return };
+    for name in verified {
+        let o = outcome(&report, name);
+        assert!(o.is_verified(), "`{name}` must verify from the crate-root trait, got: {o}");
+    }
+    let refuted = ["suffix_collision_is_not_the_module_trait_tripwire"];
+    let Some(report) = verify_realistic(&refuted) else { return };
+    for name in refuted {
+        let o = outcome(&report, name);
+        let FnOutcome::Failed { kind, .. } = o else {
+            panic!(
+                "`{name}` claims the module trait's body for a call naming the crate-root \
+                 trait and must be refuted, got: {o}"
+            );
+        };
+        assert_eq!(kind, "postcondition", "`{name}` got: {o}");
+    }
+}
+
+/// A local trait method reached through an imported library trait path must not be
+/// answered by the model.
+///
+/// `use std::convert::From;` plus a local `impl From<Local> for u16` prints the call
+/// `<u16 as From<Local>>::from` -- the *bare* library name, because the local `From`
+/// is the only one in scope. The crate declares no trait named `From`, so the
+/// `declared_traits` guard alone would not refuse it, and the model would answer a
+/// call the compiler resolved to the local body. The owner (`u16`), the method
+/// (`from`) and the *self type* (`Local`, the conversion's source) together name
+/// the same method. This lives in its own source file rather than the shared corpus
+/// because the corpus's own `conv_shim::From` forces rustc to qualify the library
+/// trait, which hides the bare spelling.
+#[test]
+fn a_local_impl_of_an_imported_trait_does_not_answer_the_model() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub struct Local;
+impl From<Local> for u16 {
+    fn from(_x: Local) -> Self {
+        107
+    }
+}
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn imported_from_verifies_from_the_local_body() -> u16 {
+    <u16 as From<Local>>::from(Local)
+}
+spec! {
+    requires: true,
+    ensures: ret == 7,
+}
+pub fn imported_from_is_not_the_model_tripwire() -> u16 {
+    <u16 as From<Local>>::from(Local)
+}
+"#;
+    let o = verify_src("imported_from_verifies_from_the_local_body", src);
+    let Some(o) = o else { return };
+    assert!(
+        o.is_verified(),
+        "`imported_from_verifies_from_the_local_body` must verify from the local body, got: {o}"
+    );
+    let o = verify_src("imported_from_is_not_the_model_tripwire", src);
+    let Some(o) = o else { return };
+    match &o {
+        FnOutcome::Failed { kind, .. } => {
+            assert_eq!(kind, "postcondition", "the tripwire got: {o}");
+        }
+        _ => panic!(
+            "`imported_from_is_not_the_model_tripwire` claims the modelled conversion for a \
+             call the compiler resolved to a local impl and must be refuted, got: {o}"
+        ),
+    }
+}
+
+/// A trait's *default* body must not answer a call that an `impl` overrides.
+///
+/// rustc keeps a trait's default method in the dump even when an implementation
+/// overrides it, so `<Foo as T>::value(&foo)` names the override while the trait's
+/// own `T::value` body (returning `1`) is still present. `resolve_callee` used to
+/// prefer the default body, inlining `1` for code Rust returns `2` from -- a false
+/// proof. The impl candidate must win; the default is used only when no impl
+/// overrides the method.
+#[test]
+fn an_override_wins_over_the_traits_default_body() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub trait T { fn value(&self) -> u8 { 1 } }
+pub struct Foo(pub u8);
+impl T for Foo { fn value(&self) -> u8 { 2 } }
+pub struct Bar(pub u8);
+impl T for Bar {}
+spec! {
+    requires: true,
+    ensures: ret == 2,
+}
+pub fn override_verifies(f: &Foo) -> u8 { <Foo as T>::value(f) }
+spec! {
+    requires: true,
+    ensures: ret == 1,
+}
+pub fn override_is_not_the_default_tripwire(f: &Foo) -> u8 { <Foo as T>::value(f) }
+spec! {
+    requires: true,
+    ensures: ret == 1,
+}
+pub fn default_still_used_when_not_overridden(b: &Bar) -> u8 { <Bar as T>::value(b) }
+"#;
+    let Some(o) = verify_src("override_verifies", src) else { return };
+    assert!(o.is_verified(), "the override's body must answer, got: {o}");
+    let Some(o) = verify_src("default_still_used_when_not_overridden", src) else { return };
+    assert!(o.is_verified(), "the default must still answer when nothing overrides it, got: {o}");
+    let Some(o) = verify_src("override_is_not_the_default_tripwire", src) else { return };
+    match &o {
+        FnOutcome::Failed { kind, .. } => assert_eq!(kind, "postcondition", "got: {o}"),
+        _ => panic!("the default body must not answer a call an impl overrides, got: {o}"),
+    }
+}
+
+/// A local `impl` of a generic trait must not answer a call to a *different*
+/// instantiation of the same trait.
+///
+/// `impl From<Local> for u16` and the library's `impl From<u8> for u16` share the
+/// trait path (`From`), the owner (`u16`) and the method (`from`); only the trait's
+/// *argument* separates them. A call `<u16 as From<u8>>::from(7u8)` must reach the
+/// modelled widening (`7`), and the local impl's own call
+/// `<u16 as From<Local>>::from(...)` must reach its body (`107`).
+#[test]
+fn a_generic_traits_arguments_separate_its_impls() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub struct Local;
+impl From<Local> for u16 { fn from(_: Local) -> Self { 107 } }
+spec! {
+    requires: true,
+    ensures: ret == 7,
+}
+pub fn library_call_is_seven() -> u16 { <u16 as From<u8>>::from(7u8) }
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn library_call_is_not_the_local_body_tripwire() -> u16 { <u16 as From<u8>>::from(7u8) }
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn local_call_is_onehundredseven() -> u16 { <u16 as From<Local>>::from(Local) }
+"#;
+    let Some(o) = verify_src("library_call_is_seven", src) else { return };
+    assert!(o.is_verified(), "the modelled widening must answer a library call, got: {o}");
+    let Some(o) = verify_src("local_call_is_onehundredseven", src) else { return };
+    assert!(o.is_verified(), "the local impl's own instantiation must answer, got: {o}");
+    let Some(o) = verify_src("library_call_is_not_the_local_body_tripwire", src) else { return };
+    match &o {
+        FnOutcome::Failed { kind, .. } => assert_eq!(kind, "postcondition", "got: {o}"),
+        _ => panic!("a different instantiation's body must not answer, got: {o}"),
+    }
+}
+
+/// A trait imported into a module must be recorded as the imported path, not
+/// prefixed with the module.
+///
+/// `use std::convert::From;` makes a bare `From` inside `m` the standard trait, and
+/// rustc prints the call with the library path. The scanner used to prefix `m`
+/// unconditionally (`m::From`), which matched no call -- a lost proof. The same
+/// must hold after a nested module, whose scope used to reset the parent's imports.
+#[test]
+fn an_imported_trait_keeps_its_imported_path() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub struct Local;
+pub mod m {
+    use std::convert::From;
+    pub mod nested {}
+    impl From<crate::Local> for u16 { fn from(_: crate::Local) -> Self { 107 } }
+}
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn imported_trait_after_nested_module() -> u16 {
+    <u16 as std::convert::From<crate::Local>>::from(crate::Local)
+}
+"#;
+    let Some(o) = verify_src("imported_trait_after_nested_module", src) else { return };
+    assert!(o.is_verified(), "the impl must be reached through its imported trait, got: {o}");
+}
+
+/// A multi-line, restricted-visibility import must still be read.
+///
+/// `pub(crate) use a::b::{\n    C,\n};` is one item whose path spans lines and
+/// whose visibility is not a bare `pub `. A line-at-a-time scan with a `pub `
+/// prefix missed it, so the impl was qualified with its own module and no call
+/// matched -- a lost proof.
+#[test]
+fn a_multiline_restricted_import_is_read() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub struct Local;
+pub mod m {
+    pub(crate) use std::convert::{
+        From,
+    };
+    impl From<crate::Local> for u16 { fn from(_: crate::Local) -> Self { 107 } }
+}
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn multiline_imported_trait() -> u16 {
+    <u16 as std::convert::From<crate::Local>>::from(crate::Local)
+}
+"#;
+    let Some(o) = verify_src("multiline_imported_trait", src) else { return };
+    assert!(o.is_verified(), "a folded restricted import must still qualify the trait, got: {o}");
+}
+
+/// A nested trait argument keeps its balanced spelling on both sides of the match.
+///
+/// `call_trait_args` reads the argument off the *call* (`<W as Wrap<Option<u8>>>::get`)
+/// and `impl_trait_args` reads it off the impl header (`impl Wrap<Option<u8>> for W`).
+/// A "strip trailing `>`" reading on the call side cuts *every* closing bracket, so
+/// the call would say `Option<u8` while the impl says `Option<u8>`, the two would not
+/// match, and the local body would be lost -- the call reported as unmodelled. The
+/// verifying entry is the evidence the body answers; the tripwire is the evidence it
+/// is the *body* (returning `9`) and not a guess, since a model that constant-folded
+/// or refused would not refute it.
+#[test]
+fn a_nested_trait_argument_keeps_its_balanced_spelling() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub trait Wrap<T> { fn get(&self) -> u8; }
+pub struct W;
+impl Wrap<Option<u8>> for W { fn get(&self) -> u8 { 9 } }
+spec! {
+    requires: true,
+    ensures: ret == 9,
+}
+pub fn nested_arg(w: &W) -> u8 { <W as Wrap<Option<u8>>>::get(w) }
+spec! {
+    requires: true,
+    ensures: ret == 4,
+}
+pub fn nested_arg_tripwire(w: &W) -> u8 { <W as Wrap<Option<u8>>>::get(w) }
+"#;
+    let Some(o) = verify_src("nested_arg", src) else { return };
+    assert!(o.is_verified(), "a nested trait argument must still find the local body, got: {o}");
+    let Some(o) = verify_src("nested_arg_tripwire", src) else { return };
+    match &o {
+        FnOutcome::Failed { kind, .. } => assert_eq!(kind, "postcondition", "got: {o}"),
+        _ => panic!("the local body returns 9, so `ret == 4` must be refuted, got: {o}"),
+    }
+}
+
+/// A `#[cfg]`-disabled later `use` must not displace a live alias.
+///
+/// The import scan reads raw source, but rustc emits MIR only for enabled items. A
+/// live `use std::convert::From as Conv;` binds `Conv`; a later
+/// `#[cfg(any())] use crate::Other as Conv;` binds nothing, yet a naive map lets it
+/// overwrite the live binding, so the impl written with `Conv` is recorded with the
+/// wrong trait and its call is lost. The verifying entry is the evidence the live
+/// binding still resolves; the tripwire is the evidence the *local body* (returning
+/// `107`) answers, not the model. The same-line attribute form is covered too, since
+/// the attribute hides the `use` keyword from the scanner there.
+#[test]
+fn a_cfg_disabled_import_does_not_displace_a_live_alias() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub trait From { fn make() -> u8 { 0 } }
+pub mod m {
+    use std::convert::From as Conv;
+    pub struct Local;
+    impl Conv<Local> for u16 { fn from(_: Local) -> Self { 107 } }
+    #[cfg(any())]
+    use crate::Other as Conv;
+}
+pub struct Other;
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn cfg_live() -> u16 { <u16 as std::convert::From<m::Local>>::from(m::Local) }
+spec! {
+    requires: true,
+    ensures: ret == 5,
+}
+pub fn cfg_tripwire() -> u16 { <u16 as std::convert::From<m::Local>>::from(m::Local) }
+"#;
+    let Some(o) = verify_src("cfg_live", src) else { return };
+    assert!(o.is_verified(), "a live alias must survive a later cfg-disabled import, got: {o}");
+    let Some(o) = verify_src("cfg_tripwire", src) else { return };
+    match &o {
+        FnOutcome::Failed { kind, .. } => assert_eq!(kind, "postcondition", "got: {o}"),
+        _ => panic!("the live local body returns 107, so `ret == 5` must be refuted, got: {o}"),
+    }
+}
+
+/// A same-line `#[cfg] use …` is read, not skipped.
+///
+/// An attribute on the item's own line (`#[cfg(all())] use std::convert::From as
+/// Conv;`) hides the `use` keyword from [`is_use_start`] unless the attribute is
+/// split off first. When it is skipped, the binding is lost entirely, so an impl
+/// written with `Conv` is qualified with its own module (`m::Conv`) and the call the
+/// compiler resolved to the imported trait matches nothing -- a lost proof. The
+/// condition here is *enabled*, so the binding is the live one and the call must
+/// still reach the impl's body.
+#[test]
+fn a_same_line_cfg_import_is_read() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub mod m {
+    #[cfg(all())] use std::convert::From as Conv;
+    pub struct Local;
+    impl Conv<Local> for u16 { fn from(_: Local) -> Self { 107 } }
+}
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn same_line_live_import() -> u16 {
+    <u16 as std::convert::From<m::Local>>::from(m::Local)
+}
+"#;
+    let Some(o) = verify_src("same_line_live_import", src) else { return };
+    assert!(o.is_verified(), "a same-line cfg import must still bind, got: {o}");
+}
+
+/// A `#[cfg]` attribute that spans lines is read as a whole, not by its first line.
+///
+/// The same hazard as the one-line `#[cfg(any())]` case, but the attribute wraps, so
+/// the line directly above the `use` is its closing `)]` rather than its `#[cfg…`.
+/// A reader that inspects one line above the `use` sees `))]`, concludes there is no
+/// condition, treats the disabled import as live, and lets it displace the live
+/// alias -- recording the impl with the wrong trait and losing the call. The
+/// verifying entry is the evidence the live alias survives; the tripwire is the
+/// evidence the local body (returning `107`) answers, not the model.
+#[test]
+fn a_multiline_cfg_import_does_not_displace_a_live_alias() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub trait From { fn make() -> u8 { 0 } }
+pub mod m {
+    use std::convert::From as Conv;
+    pub struct Local;
+    impl Conv<Local> for u16 { fn from(_: Local) -> Self { 107 } }
+    #[cfg(all(
+        any(),
+    ))]
+    use crate::Other as Conv;
+}
+pub struct Other;
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn multi_cfg_live() -> u16 { <u16 as std::convert::From<m::Local>>::from(m::Local) }
+spec! {
+    requires: true,
+    ensures: ret == 5,
+}
+pub fn multi_cfg_tripwire() -> u16 { <u16 as std::convert::From<m::Local>>::from(m::Local) }
+"#;
+    let Some(o) = verify_src("multi_cfg_live", src) else { return };
+    assert!(o.is_verified(), "a multi-line cfg import must not displace a live alias, got: {o}");
+    let Some(o) = verify_src("multi_cfg_tripwire", src) else { return };
+    match &o {
+        FnOutcome::Failed { kind, .. } => assert_eq!(kind, "postcondition", "got: {o}"),
+        _ => panic!("the live local body returns 107, so `ret == 5` must be refuted, got: {o}"),
+    }
+}
+
+/// A quoted delimiter in an attribute must not hide the `#[cfg]` above it.
+///
+/// `#[doc = "("]` holds an unmatched `(` inside a string. A reader that counts every
+/// character as a delimiter never finds the attribute's closing `]`, runs past it, and
+/// then reports the whole attribute run as unreadable -- so the disabled `#[cfg]`
+/// import above it is treated as live and displaces the live alias. The impl written
+/// with `Conv` is then recorded against the wrong trait and the call is lost
+/// (`converts a type the model does not hold`). The verifying entry is the evidence
+/// the live alias survives; the tripwire is the evidence the local body (returning
+/// `107`) answers, not the model.
+#[test]
+fn a_quoted_delimiter_does_not_hide_a_cfg_import() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub trait From { fn make() -> u8 { 0 } }
+pub mod m {
+    use std::convert::From as Conv;
+    pub struct Local;
+    impl Conv<Local> for u16 { fn from(_: Local) -> Self { 107 } }
+    #[cfg(any())]
+    #[doc = "("]
+    use crate::Other as Conv;
+}
+pub struct Other;
+spec! {
+    requires: true,
+    ensures: ret == 107,
+}
+pub fn quoted_cfg_live() -> u16 { <u16 as std::convert::From<m::Local>>::from(m::Local) }
+spec! {
+    requires: true,
+    ensures: ret == 5,
+}
+pub fn quoted_cfg_tripwire() -> u16 { <u16 as std::convert::From<m::Local>>::from(m::Local) }
+"#;
+    let Some(o) = verify_src("quoted_cfg_live", src) else { return };
+    assert!(o.is_verified(), "a quoted delimiter must not hide the cfg import, got: {o}");
+    let Some(o) = verify_src("quoted_cfg_tripwire", src) else { return };
+    match &o {
+        FnOutcome::Failed { kind, .. } => assert_eq!(kind, "postcondition", "got: {o}"),
+        _ => panic!("the live local body returns 107, so `ret == 5` must be refuted, got: {o}"),
+    }
+}
+
+/// The corpus pins both directions for the nested argument and the cfg alias.
+///
+/// The inline tests above use a small self-contained source; these entries sit in
+/// `examples/mir_targets/realistic.rs` beside the other trait-identity fixtures, so
+/// the two new spellings are exercised against the full corpus (where `conv_shim`
+/// already forces rustc to qualify the standard path) and not only in isolation.
+#[test]
+fn the_nested_argument_and_cfg_alias_fixtures_are_decided() {
+    let verified = [
+        "nested_trait_arg_finds_the_body",
+        "cfg_disabled_import_keeps_the_live_alias",
+        "cfg_multiline_import_keeps_the_live_alias",
+        "cfg_quoted_delimiter_keeps_the_live_alias",
+    ];
+    let Some(report) = verify_realistic(&verified) else { return };
+    for name in verified {
+        let o = outcome(&report, name);
+        assert!(o.is_verified(), "`{name}` must verify from its local body, got: {o}");
+    }
+    let refuted = [
+        "nested_trait_arg_is_not_a_guess_tripwire",
+        "cfg_disabled_import_is_not_the_wrong_alias_tripwire",
+        "cfg_multiline_import_is_not_the_wrong_alias_tripwire",
+        "cfg_quoted_delimiter_is_not_the_wrong_alias_tripwire",
+    ];
+    let Some(report) = verify_realistic(&refuted) else { return };
+    for name in refuted {
+        let o = outcome(&report, name);
+        let FnOutcome::Failed { kind, .. } = o else {
+            panic!("`{name}` is a false contract that must be refuted, got: {o}");
+        };
+        assert_eq!(kind, "postcondition", "`{name}` got: {o}");
+    }
+}
+
+/// A local trait whose `from` shares `From`'s name must be answered by its own
+/// body, never by the conversion model.
+///
+/// The model refuses a module-qualified trait path (`conv_shim::From`) by name, so
+/// a call to it reaches the same-dump lookup. This is the false-proof direction:
+/// the body returns `7`, so `ret == x` is false at `x == 0`. If the model answered
+/// the call it would return `x` and *prove* the claim -- exactly the mistake the
+/// trait-path check exists to prevent. A module is used (not a crate-root trait)
+/// because a local `impl From<u8> for u16` at the crate root has a *separate*,
+/// pre-existing hazard in `resolve_callee`'s owner-type match.
+#[test]
+fn a_local_trait_from_is_answered_by_its_body() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+pub mod conv_shim {
+    pub trait From<T> {
+        fn from(t: T) -> Self;
+    }
+    impl From<u8> for u16 {
+        fn from(_t: u8) -> u16 {
+            7
+        }
+    }
+}
+spec! {
+    requires: x == 0,
+    ensures: ret == x as u16,
+}
+pub fn local_from_is_not_the_model(x: u8) -> u16 {
+    conv_shim::From::from(x)
+}
+"#;
+    let Some(o) = verify_src("local_from_is_not_the_model", src) else { return };
+    let FnOutcome::Failed { ref kind, .. } = o else {
+        panic!("the local trait's body must refute the claim, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "got: {o}");
+}
+
+/// A widening conversion agrees with a plain `as` cast of the same shape.
+///
+/// `u16::from(x)` and `x as u16` are the same widening, so their results must be
+/// one term. The model builds the conversion through the same extension the cast
+/// arm uses; if the two ever disagreed, `ret == x as u16` would be refuted here.
+#[test]
+fn a_conversion_agrees_with_a_cast_of_the_same_shape() {
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+spec! {
+    requires: true,
+    ensures: ret == x as u16,
+}
+pub fn from_matches_cast(x: u8) -> u16 {
+    u16::from(x)
+}
+spec! {
+    requires: true,
+    ensures: ret == x as i32,
+}
+pub fn into_signed_matches_cast(x: i8) -> i32 {
+    x.into()
+}
+"#;
+    let Some(o) = verify_src("from_matches_cast", src) else { return };
+    assert!(o.is_verified(), "`u16::from(x)` must agree with `x as u16`; got: {o}");
+    let Some(o) = verify_src("into_signed_matches_cast", src) else { return };
+    assert!(o.is_verified(), "`x.into()` must agree with `x as i32`; got: {o}");
+}
+
+/// A call to an *unmodelled* conversion is reported unknown, not guessed.
+///
+/// `u32::from('a')` is a real `From` impl, but the source is a `char`, whose
+/// conversion is not one of the integer widenings the model reads -- so it is
+/// refused (rather than guessing a width from the destination alone), and the path
+/// is reported unknown. This pins that the refusal is a *reported* gap rather than
+/// a silent approximation. (`u8::from(bool)` used to be the example; it is now
+/// modelled as the zero-extended bit.)
+#[test]
+fn an_unmodelled_conversion_is_reported_unknown_not_guessed() {
+    // `u32::from(char)` is a real `From` impl whose source is not an integer the
+    // engine holds (`char` is modelled as a 32-bit value, but a `char` *conversion*
+    // is not one of the integer widenings), so it stays unmodelled. `u8::from(bool)`
+    // used to be the example here and is now modelled (the zero-extended bit), so
+    // the test names a conversion that is still a refusal.
+    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+
+spec! {
+    requires: true,
+    ensures: ret == 1,
+}
+pub fn from_char_is_unmodelled(c: char) -> u32 {
+    u32::from(c)
+}
+"#;
+    let Some(o) = verify_src("from_char_is_unmodelled", src) else { return };
+    assert!(!o.is_verified(), "a conversion the model does not hold must not verify; got: {o}");
+    let FnOutcome::Incomplete { .. } = o else {
+        panic!("an unmodelled conversion must be `Incomplete`, got: {o}");
+    };
+}
+
+/// F3: a call to an *external* static associated function must not be answered by
+/// a local method that merely shares its tail.
+///
+/// A static associated function has no `self`, so its definition name
+/// `<impl at FILE:L:C: L:C>::m` names no type the way an instance method's
+/// receiver does. The old resolver accepted such a candidate on the unique tail
+/// alone, so `<u16 as From<u8>>::from(x)` -- `core`'s conversion, which returns
+/// `x` -- matched `StaticOwner::from`, whose body returns 99. The contract
+/// `ret == 99` then came back verified, a genuine false proof.
+///
+/// The owner type now comes from the `impl` block's own source line, keyed by the
+/// location the dump prints, so the external call no longer matches the local
+/// method. The verdict is no longer `Verified`, and it is no longer merely
+/// `Incomplete` either: the intrinsic model now *answers* the conversion, so the
+/// fixture is refuted with a witness (`x == 0`, where `u16::from(x)` is `0`, not
+/// `99`). That is the stronger evidence -- the call is answered by `core`'s own
+/// conversion, and the local `from` is not consulted at all.
+#[test]
+fn an_external_static_call_is_not_answered_by_a_local_method() {
+    let Some(report) =
+        verify_realistic(&["a_static_call_resolves_to_its_own_impl_cannot_prove_this"])
+    else {
+        return;
+    };
+    let o = outcome(&report, "a_static_call_resolves_to_its_own_impl_cannot_prove_this");
+    assert!(
+        !o.is_verified(),
+        "a call to `u16::from` must not be answered by a local `from`; got: {o}"
+    );
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("the modelled conversion must refute the fixture, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "got: {o}");
+}
+
+/// F3 companion: the owner-type check must not refuse a call to a *local* static
+/// method, which does resolve to its own body.
+#[test]
+fn a_local_static_call_resolves_to_its_impl() {
+    let Some(report) = verify_realistic(&["a_local_static_call_resolves_to_its_impl"]) else {
+        return;
+    };
+    let o = outcome(&report, "a_local_static_call_resolves_to_its_impl");
+    assert!(o.is_verified(), "a local static method call must resolve and verify; got: {o}");
+}
+
+/// F4: two `impl` blocks that each declare a method with the same tail must not
+/// share a contract.
+///
+/// A method's contract was keyed by its bare name, so `TaggedLeft::tag` and
+/// `TaggedRight::tag` produced one entry and the later overwrote the earlier. Both
+/// methods then resolved to the survivor's claim: a lost proof for the one whose
+/// contract was dropped, and -- once the claims are the false directions -- a
+/// false proof for the other. The key is now the `impl`'s location.
+///
+/// Both methods are true here and must verify, which pins that the resolution
+/// found *a* contract rather than dropping the method (a missing contract is not a
+/// refusal: it means `requires: true` and no `ensures`).
+#[test]
+fn two_impls_with_a_shared_method_tail_keep_separate_contracts() {
+    let Some(report) = verify_realistic(&["tag"]) else { return };
+    for key in ["TaggedLeft::tag", "TaggedRight::tag"] {
+        let o = outcome(&report, key);
+        assert!(o.is_verified(), "{key} must be checked against its own contract; got: {o}");
+    }
+}
+
+/// F4 companion: with the claims the false way round, each method must be
+/// refuted by *its own* postcondition -- never "proved" by the other impl's.
+///
+/// The two `tag_cannot_prove_this` methods are the mirrors of each other: the left
+/// body returns 1 and claims 2, the right returns 2 and claims 1. If the two
+/// contracts were conflated, one of them would look true. Each must fail on the
+/// postcondition.
+#[test]
+fn two_impls_with_a_shared_method_tail_do_not_conflate_contracts() {
+    let Some(report) = verify_realistic(&["tag_cannot_prove_this"]) else { return };
+    for key in ["TaggedLeft::tag_cannot_prove_this", "TaggedRight::tag_cannot_prove_this"] {
+        let o = outcome(&report, key);
+        let FnOutcome::Failed { kind, .. } = o else {
+            panic!("{key} must be refuted by its own postcondition, got: {o}");
+        };
+        assert_eq!(
+            kind, "postcondition",
+            "{key}: the failure must be the postcondition, got `{kind}`"
+        );
+    }
+}
+
+/// A trait's default method must be checked against its own contract.
+///
+/// The MIR prints the definition `T::value`, but the contract was keyed `value`,
+/// so it was dropped and the false postcondition verified with zero obligations.
+#[test]
+fn a_trait_default_method_is_checked_against_its_contract() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait T {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn value(&self) -> u8 { 7 }\n}\n";
+    let o = verify_src("T::value", src).expect("T::value must be verified, not dropped");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("a trait default with a false postcondition must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// A free function nested in a module must be checked against its own contract.
+///
+/// The MIR prints `m::f`, but the contract was keyed `f`, so the false
+/// postcondition verified with zero obligations.
+#[test]
+fn a_module_nested_free_function_is_checked_against_its_contract() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub mod m {\n    spec! {\n        ensures: ret == 9,\n    }\n    pub fn f() -> u8 { 7 }\n}\n";
+    let o = verify_src("m::f", src).expect("m::f must be verified, not dropped");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("a module function with a false postcondition must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// Two sibling modules that each declare `f` must not share one contract.
+///
+/// A bare key let the second `f` overwrite the first, so one module's body was
+/// checked against the other's claim: a lost proof for one, a false proof for the
+/// other. Here the left claim is false and the right true, and each must be judged
+/// by its own.
+#[test]
+fn two_sibling_modules_do_not_share_a_contract() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub mod a {\n    spec! {\n        ensures: ret == 9,\n    }\n    pub fn f() -> u8 { 1 }\n}\npub mod b {\n    spec! {\n        ensures: ret == 2,\n    }\n    pub fn f() -> u8 { 2 }\n}\n";
+    let left = verify_src("a::f", src).expect("a::f must be present");
+    let FnOutcome::Failed { kind, .. } = left else {
+        panic!("a::f has a false postcondition and must be refuted, got: {left}");
+    };
+    assert_eq!(kind, "postcondition", "a::f: the failure must be the postcondition, got `{kind}`");
+    let right = verify_src("b::f", src).expect("b::f must be present");
+    assert!(right.is_verified(), "b::f's own contract is true and must verify, got: {right}");
+}
+
+/// A contracted function whose body `#[cfg]` removes must not be paired with a
+/// *different* function's body and reported `Verified`.
+///
+/// The contract key comes from the source, but `b::a::f` is not compiled, so its
+/// suffix (`a::f`) lands on the compiled `a::f` in the dump. The unique-suffix
+/// fallback then checked `a::f`'s body against `b::a::f`'s contract and answered
+/// `Verified` -- a claim about a function that was never compiled, and a silent
+/// concealment of the fact that it was never checked. Ambiguity must be refused
+/// in *both* directions: a key that several bodies suffix-match, and a body that
+/// several keys suffix-match.
+#[test]
+fn a_cfg_excluded_contract_does_not_steal_a_compiled_body() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub mod a {\n    spec! {\n        ensures: ret == 1,\n    }\n    pub fn f() -> u8 { 1 }\n}\npub mod b {\n    pub mod a {\n        spec! {\n            ensures: ret == 1,\n        }\n        #[cfg(any())]\n        pub fn f() -> u8 { 2 }\n    }\n}\n";
+    let rustc = rustc().expect("rustc");
+    let dir = std::env::temp_dir().join(format!("verif-cfg-steal-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("probe.rs");
+    std::fs::write(&file, src).expect("write probe");
+    let report =
+        verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        report.outcomes.is_empty(),
+        "no body may be paired with the excluded `b::a::f`'s contract, got: {:?}",
+        report.outcomes
+    );
+    for name in ["a::f", "b::a::f"] {
+        assert!(
+            report.missing.contains(&name.to_string()),
+            "`{name}` must be reported missing rather than silently verified, got: {:?}",
+            report.missing
+        );
+    }
+}
+
+/// The `cfg` case's neighbour: a genuine nested free function is still resolved
+/// by the unique-suffix rule, so the refusal above is a narrowing, not a blanket
+/// refusal of any qualified key.
+#[test]
+fn a_nested_free_function_is_still_resolved_by_its_suffix() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub mod a {\n    spec! {\n        ensures: ret == 9,\n    }\n    pub fn f() -> u8 { 1 }\n}\n";
+    let o = verify_src("a::f", src).expect("a::f must be present");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("a::f has a false postcondition and must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "a::f: the failure must be the postcondition, got `{kind}`");
+}
+
+/// A trait default and a free function that share a name must keep separate
+/// contracts: `A::v` is the trait's, `v` the function's.
+#[test]
+fn a_trait_default_and_a_free_function_do_not_share_a_contract() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    ensures: ret == 9,\n}\npub fn v() -> u8 { 1 }\npub trait A {\n    spec! {\n        ensures: ret == 2,\n    }\n    fn v(&self) -> u8 { 2 }\n}\n";
+    let free = verify_src("v", src).expect("v must be present");
+    let FnOutcome::Failed { kind, .. } = free else {
+        panic!("the free `v` has a false postcondition and must be refuted, got: {free}");
+    };
+    assert_eq!(kind, "postcondition", "v: the failure must be the postcondition, got `{kind}`");
+    let method = verify_src("A::v", src).expect("A::v must be present");
+    assert!(method.is_verified(), "the trait default's own contract is true, got: {method}");
+}
+
+/// A contract on a *trait implementation's* method is resolved and checked.
+///
+/// The review flagged this as a possible drop: the premise was that rustc prints
+/// the implementation as `<Type as Trait>::method`, a name the location-keyed
+/// resolver would not match. It does not reproduce on any supported toolchain --
+/// rustc prints a same-crate implementation as `<impl at FILE:L:C: L:C>::method`
+/// (and a default as `Trait::method`), and that location is exactly what the
+/// method key carries. The pin keeps both directions: the true contract verifies
+/// and the false one is refuted, so a future naming change cannot quietly turn
+/// this into a dropped contract.
+#[test]
+fn a_contract_on_a_trait_implementation_is_checked() {
+    let header = "pub trait Stow { fn value(&self) -> u8; }\npub struct Slot;\n";
+    let truth = format!(
+        "{header}impl Stow for Slot {{\n    /// ensures: ret == 7\n    fn value(&self) -> u8 {{ 7 }}\n}}\n"
+    );
+    let o = verify_src("value", &truth).expect("the trait impl's method must be present");
+    assert!(o.is_verified(), "`ret == 7` with a body of 7 must verify, got: {o}");
+    let falsehood = format!(
+        "{header}impl Stow for Slot {{\n    /// ensures: ret == 9\n    fn value(&self) -> u8 {{ 7 }}\n}}\n"
+    );
+    let o = verify_src("value", &falsehood).expect("the trait impl's method must be present");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("`ret == 9` with a body of 7 must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// F1: an `impl` header whose `{` is on the next line still owns its methods.
+///
+/// A brace-on-the-next-line header raises no depth on its own line, so a pop
+/// keyed on "depth has not increased" dropped it before its methods and each
+/// contract was keyed as a free function's -- which then never matched the
+/// `<impl at …>::m` name, and the false postcondition verified with zero
+/// obligations.
+#[test]
+fn a_multiline_impl_header_still_owns_its_methods() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub struct Foo;\nimpl Foo\n{\n    spec! {\n        ensures: ret == 9,\n    }\n    pub fn m(&self) -> u8 { 1 }\n}\n";
+    let o = verify_src("m", src).expect("m must be present");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("a method of a multiline impl with a false postcondition must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// An implementation that breaks the trait's declared postcondition is refuted.
+#[test]
+fn an_implementation_that_breaks_its_traits_contract_is_refuted() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait Bump {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn bump(&self) -> u8;\n}\npub struct S;\nimpl Bump for S { fn bump(&self) -> u8 { 7 } }\n";
+    let (outcomes, missing) = verify_all_outcomes(src);
+    assert!(missing.is_empty(), "the impl carries the promise, so nothing is missing: {missing:?}");
+    let o = pick(&outcomes, "bump");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("a body of 7 against `ret == 9` must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// The same implementation with the promise kept must verify, so the test above
+/// pins the refutation and not a blanket failure.
+#[test]
+fn an_implementation_that_keeps_its_traits_contract_verifies() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait Bump {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn bump(&self) -> u8;\n}\npub struct S;\nimpl Bump for S { fn bump(&self) -> u8 { 9 } }\n";
+    let (outcomes, _) = verify_all_outcomes(src);
+    let o = pick(&outcomes, "bump");
+    assert!(o.is_verified(), "a body of 9 against `ret == 9` must verify, got: {o}");
+}
+
+/// A free function that shares the trait method's name is not the trait's method
+/// and must not be judged by the trait's contract.
+///
+/// This is the false proof the separate table closes: the free `bump` returns 9,
+/// which satisfies the trait's claim, so before the fix the report said
+/// `Bump::bump: Verified` -- naming the *trait method* as verified although no
+/// implementation existed in the file at all.
+#[test]
+fn a_free_function_does_not_borrow_a_trait_declarations_contract() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait Bump {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn bump(&self) -> u8;\n}\npub fn bump() -> u8 { 9 }\n";
+    let (outcomes, missing) = verify_all_outcomes(src);
+    for (key, _) in &outcomes {
+        assert_ne!(
+            key, "Bump::bump",
+            "the trait declaration has no body, so it can never be reported as a verified \
+             function: {outcomes:?}"
+        );
+    }
+    assert!(
+        missing.iter().any(|m| m.starts_with("Bump::bump")),
+        "the trait's promise has no implementation here, which must be visible rather than \
+         silently unenforced; missing was {missing:?}"
+    );
+}
+
+/// A trait declaration with no implementation in the file is reported, not dropped.
+///
+/// It has no MIR, so it can never be a target; leaving it unmentioned would make
+/// the run clean while the claim was never checked.
+#[test]
+fn a_trait_declaration_with_no_implementation_is_reported() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait Bump {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn bump(&self) -> u8;\n}\n";
+    let (outcomes, missing) = verify_all_outcomes(src);
+    assert!(outcomes.is_empty(), "there is no body to verify, got: {outcomes:?}");
+    assert!(
+        missing.iter().any(|m| m.starts_with("Bump::bump")),
+        "an unenforced trait contract must be reported, got: {missing:?}"
+    );
+}
+
+/// When the impl *and* the trait both declare a contract, the run refuses.
+///
+/// `resolve` can return only one of the two, so whichever it dropped would vanish
+/// without a word. The refusal names both sides instead.
+#[test]
+fn two_contracts_for_one_method_are_refused_not_silently_chosen() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait Bump {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn bump(&self) -> u8;\n}\npub struct S;\nimpl Bump for S {\n    spec! {\n        ensures: ret == 7,\n    }\n    fn bump(&self) -> u8 { 7 }\n}\n";
+    let (outcomes, _) = verify_all_outcomes(src);
+    let o = pick(&outcomes, "bump");
+    let FnOutcome::Skipped { reason } = o else {
+        panic!("two contracts for one function must be refused, got: {o}");
+    };
+    assert!(
+        reason.contains("Bump") && reason.contains("contract"),
+        "the refusal must name the trait and say what conflicts, got: `{reason}`"
+    );
+}
+
+/// Two implementations of one contracted trait are both checked, and stay
+/// distinguishable in the report.
+///
+/// Both are keyed by the bare tail before the fix, so one `outcomes` entry hid the
+/// other: one body's verdict was simply not reported.
+#[test]
+fn two_implementations_of_a_contracted_trait_are_both_checked() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait Bump {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn bump(&self) -> u8;\n}\npub struct A; pub struct B;\nimpl Bump for A { fn bump(&self) -> u8 { 7 } }\nimpl Bump for B { fn bump(&self) -> u8 { 9 } }\n";
+    let (outcomes, missing) = verify_all_outcomes(src);
+    assert!(missing.is_empty(), "both impls carry the promise: {missing:?}");
+    let a = pick(&outcomes, "A::bump");
+    let b = pick(&outcomes, "B::bump");
+    let FnOutcome::Failed { kind, .. } = a else {
+        panic!("`A::bump` returns 7 against `ret == 9` and must be refuted, got: {a}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+    assert!(b.is_verified(), "`B::bump` returns 9 and must verify, got: {b}");
+}
+
+/// A trait with no contract contributes nothing, so an impl that declares its own
+/// contract is checked by that one alone.
+#[test]
+fn an_impl_of_an_uncontracted_trait_keeps_its_own_contract() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait Bump { fn bump(&self) -> u8; }\npub struct S;\nimpl Bump for S {\n    spec! {\n        ensures: ret == 7,\n    }\n    fn bump(&self) -> u8 { 7 }\n}\n";
+    let (outcomes, _) = verify_all_outcomes(src);
+    let o = pick(&outcomes, "bump");
+    assert!(o.is_verified(), "the impl's own `ret == 7` with a body of 7 must verify, got: {o}");
+}
+
+/// A trait default whose *signature* contains a `;` -- `[u8; 4]` -- is still a
+/// function, not a declaration.
+///
+/// The body detector stops at the first `;` outside brackets, and the `;` of an
+/// array type comes before the body brace. Reading it as the declaration's
+/// terminator filed this default as bodyless: its contract would then be inherited
+/// by implementations (there are none here) and its own false postcondition would
+/// never be checked, while the run still looked clean.
+#[test]
+fn a_trait_default_returning_an_array_is_still_checked() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait T {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn v(&self, xs: [u8; 4]) -> u8 { 7 }\n}\n";
+    let (outcomes, missing) = verify_all_outcomes(src);
+    assert!(missing.is_empty(), "a default has a body, so nothing is missing: {missing:?}");
+    let o = pick(&outcomes, "T::v");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("a default whose `ret` is 7 against `ret == 9` must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// A trait *default* has a body and real MIR, so it stays an ordinary target and is
+/// not swept into the declaration table.
+#[test]
+fn a_trait_default_method_is_not_treated_as_a_declaration() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait T {\n    spec! {\n        ensures: ret == 9,\n    }\n    fn value(&self) -> u8 { 7 }\n}\n";
+    let (outcomes, missing) = verify_all_outcomes(src);
+    assert!(missing.is_empty(), "a default has a body, so nothing is missing: {missing:?}");
+    let o = pick(&outcomes, "T::value");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("a default with a false postcondition must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// A one-line impl body must not leave the `impl` open over the rest of the file.
+///
+/// The header's brace opens and closes within its own line, so a pop keyed on the
+/// final depth would never fire and every later function would be read as a
+/// method of that `impl` -- keyed by location, and so never matched.
+#[test]
+fn a_one_line_impl_body_does_not_leak_its_scope() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub struct Foo;\nimpl Foo { pub fn m(&self) -> u8 { 1 } }\nspec! {\n    ensures: ret == 9,\n}\npub fn g() -> u8 { 1 }\n";
+    let o = verify_src("g", src).expect("g must be present");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("g has a false postcondition and must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// A local `trait` impl does not answer an `<impl Type>::m` call.
+///
+/// rustc prints an *inherent* method call as `<impl Type>::m` and a trait method as
+/// `<T as Trait>::m`, so a projected call is inherent. The module-prefix match that
+/// lets a local method resolve must not admit a `trait` impl: a local `impl Ext for
+/// u8` inside `mod core::num` shares the prefix, the owner and the tail with
+/// `core::num::<impl u8>::wrapping_add`, so its body was inlined *for the `core`
+/// call* -- a contract the real method violates would be "proved" (here, `ret == 0`
+/// for `2 + 255`).
+#[test]
+fn a_local_trait_impl_in_a_core_module_does_not_answer_the_intrinsic() {
+    let src = "pub mod core {\n\
+                   pub mod num {\n\
+                       pub trait Ext { fn wrapping_add(self, o: u8) -> u8; }\n\
+                       impl Ext for u8 { fn wrapping_add(self, _o: u8) -> u8 { 0 } }\n\
+                   }\n\
+               }\n\
+               use crate::core::num::Ext;\n\
+               /// requires: a == 2 && b == 255\n\
+               /// ensures: ret == 1\n\
+               pub fn real_wrapping_add(a: u8, b: u8) -> u8 { a.wrapping_add(b) }\n\
+               /// requires: a == 2 && b == 255\n\
+               /// ensures: ret == 0\n\
+               pub fn local_body_tripwire(a: u8, b: u8) -> u8 { a.wrapping_add(b) }\n";
+    // The inherent `u8::wrapping_add` wraps `2 + 255` to 1. Answering from the local
+    // trait body would return 0, so this is the direction a prefix-only match breaks.
+    let Some(ok) = verify_src("real_wrapping_add", src) else { return };
+    assert!(
+        matches!(ok, FnOutcome::Verified { .. }),
+        "the inherent `wrapping_add` returns 1, got {ok}"
+    );
+    // And the local body's value must not be provable.
+    let Some(bad) = verify_src("local_body_tripwire", src) else { return };
+    assert!(
+        matches!(bad, FnOutcome::Failed { .. }),
+        "the local trait body returns 0, so `ret == 0` must be refuted, got {bad}"
+    );
+}

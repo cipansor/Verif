@@ -413,7 +413,7 @@ fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
     // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
     // rounds each found a shape where the source named the wrong enum, and a wrong
     // tag domain excludes real variants -- a false proof. So this shape is
     // undecided (`1`), not proved, until the type can be confirmed from the dump.
@@ -636,7 +636,7 @@ fn two_modules_with_one_enum_name_keep_their_own_domains() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "f"], &lib);
     // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
     // rounds each found a shape where the source named the wrong enum, and a wrong
     // tag domain excludes real variants -- a false proof. So this shape is
     // undecided (`1`), not proved, until the type can be confirmed from the dump.
@@ -703,7 +703,7 @@ fn a_module_field_enum_is_not_the_crate_root_one() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--function", "f"], &lib);
     // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
     // rounds each found a shape where the source named the wrong enum, and a wrong
     // tag domain excludes real variants -- a false proof. So this shape is
     // undecided (`1`), not proved, until the type can be confirmed from the dump.
@@ -801,7 +801,7 @@ fn a_field_generic_argument_is_not_a_struct_parameter() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
     // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
     // rounds each found a shape where the source named the wrong enum, and a wrong
     // tag domain excludes real variants -- a false proof. So this shape is
     // undecided (`1`), not proved, until the type can be confirmed from the dump.
@@ -865,7 +865,7 @@ fn a_const_parameter_does_not_shadow_a_concrete_enum() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
     // A field's enum tag is seeded from the *source* declaration, and that seed is
-    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec.rs`): three review
+    // withdrawn under A1 (`FIELD_ENUM_SEEDS` in `src/mir/spec/`): three review
     // rounds each found a shape where the source named the wrong enum, and a wrong
     // tag domain excludes real variants -- a false proof. So this shape is
     // undecided (`1`), not proved, until the type can be confirmed from the dump.

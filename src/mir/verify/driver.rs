@@ -31,7 +31,7 @@ pub fn verify_file_opts(
     verify_file_with_opts(&rustc, source, only, opts)
 }
 
-/// [`verify_file`] with the compiler named explicitly. See [`emit_mir_with`].
+/// [`verify_file`] with the compiler named explicitly. See [`emit_mir_with`](crate::mir::verify::emit_mir_with).
 pub fn verify_file_with(rustc: &str, source: &Path, only: &[String]) -> Result<FileReport, String> {
     verify_file_with_opts(rustc, source, only, &MirOptions::default())
 }
@@ -148,7 +148,7 @@ pub fn verify_mir_text(mir: &str, specs: &Specs, only: &[String]) -> Result<File
 }
 
 /// The per-function exploration budget the whole-crate tools use, read from
-/// `VERIF_TIME_BUDGET_MS` (`0` = none) with [`DEFAULT_TIME_BUDGET`] as the
+/// `VERIF_TIME_BUDGET_MS` (`0` = none) with [`DEFAULT_TIME_BUDGET`](crate::mir::exec::DEFAULT_TIME_BUDGET) as the
 /// fallback. Re-exported here because `exec` is a private module and the tools
 /// (`mir_coverage`, `cargo verif`) live outside it.
 pub fn tool_time_budget() -> Option<std::time::Duration> {

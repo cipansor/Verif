@@ -41,13 +41,13 @@ In scope:
   graph, and a counterexample that does not replay against the compiled function.
 - **The `unsafe` code.** There are two `unsafe` blocks in `src/`, both in the
   `no_std` build and both taking `&mut` to a `static mut` that the type system
-  cannot see: the term arena `CTX` (`src/smt.rs`) and the CNF/solver pair
-  `CNF`/`SOLVER` (`src/sat.rs`). Each is guarded by the crate's own discipline
+  cannot see: the term arena `CTX` (`src/smt/`) and the CNF/solver pair
+  `CNF`/`SOLVER` (`src/sat/`). Each is guarded by the crate's own discipline
   rather than by the compiler — the arenas are `!Send`/`!Sync` and a bare-metal
   build is single-threaded — and a way to reach either that breaks that
   discipline, in particular from more than one thread on bare metal or
-  re-entrantly from an interrupt, is in scope. `scripts/gate.sh` step 16 pins the
-  count and requires a `// SAFETY:` justification on every block, so this
+  re-entrantly from an interrupt, is in scope. The unsafe-surface gate in
+  `scripts/gate.sh` pins the count and requires a `// SAFETY:` justification on every block, so this
   paragraph cannot drift from the code.
 - **The MIR frontend.** `verif::mir` shells out to `rustc --emit=mir` and
   parses the textual dump. A crafted or merely unusual input that makes the
@@ -80,11 +80,12 @@ Stated plainly, so a report is not spent on a non-goal:
   microcontroller. The embedded engine is.
 - **Zero dependencies is a security property, and it is checked in CI.** The
   crate links nothing but `core` (and `std` for the host tools), so there is no
-  third-party supply chain inside the verified artifact. The gate that enforces
-  this is `scripts/gate.sh` step 4.
+  third-party supply chain inside the verified artifact. The "no
+  external dependencies" gate in `scripts/gate.sh` enforces this.
 
 ## Supported versions
 
-The crate is pre-1.0 and has no published release yet. Fixes land on `main`, and
-a report is answered against the tip of `main`. Once releases exist, this section
-will name the versions that receive fixes.
+The crate is pre-1.0. Fixes land on `main` and ship in the next release of
+[`verif`](https://crates.io/crates/verif); earlier `0.x` versions do not receive
+backports, so the supported version is the latest published one. A report is
+answered against the tip of `main`.

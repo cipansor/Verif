@@ -1,0 +1,594 @@
+//! `const` items, their scope and their values.
+
+use crate::support::{outcome, verify_realistic, verify_src};
+use verif::mir::spec;
+use verif::mir::verify::FnOutcome;
+
+/// A named `const` item's value is inlined at the use site.
+///
+/// rustc const-evaluates a `const` item and prints its *body* separately
+/// (`const LIMIT: u8 = const 10_u8;`) while referring to it by name at the use
+/// site (`_0 = const LIMIT`). Reading only the name left the use site an
+/// unreadable path constant, so a contract that mentioned the constant was lost.
+/// The true directions must decide, and each false twin -- whose postcondition is
+/// false on *every* input -- must be refuted, which is what a regression that
+/// guessed the value would fail.
+#[test]
+fn a_named_const_item_is_inlined_at_its_use_site() {
+    let Some(report) = verify_realistic(&[
+        "named_const_is_read",
+        "named_const_is_read_cannot_prove_this",
+        "named_const_keeps_its_width",
+        "named_const_keeps_its_width_cannot_prove_this",
+        "named_bool_const_selects",
+        "named_bool_const_selects_cannot_prove_this",
+        "named_const_bounds_a_comparison",
+        "named_const_bounds_a_comparison_cannot_prove_this",
+        "named_const_matches_an_equality",
+        "named_const_matches_an_equality_cannot_prove_this",
+        "named_negative_const_is_signed",
+        "named_negative_const_is_signed_cannot_prove_this",
+        "nested_module_const_is_read",
+        "nested_module_const_is_read_cannot_prove_this",
+    ]) else {
+        return;
+    };
+    for name in [
+        "named_const_is_read",
+        "named_const_keeps_its_width",
+        "named_bool_const_selects",
+        "named_const_bounds_a_comparison",
+        "named_const_matches_an_equality",
+        "named_negative_const_is_signed",
+        "nested_module_const_is_read",
+    ] {
+        let o = outcome(&report, name);
+        assert!(o.is_verified(), "a named const must fold at its use site; got: {o}");
+    }
+    for name in [
+        "named_const_is_read_cannot_prove_this",
+        "named_const_keeps_its_width_cannot_prove_this",
+        "named_bool_const_selects_cannot_prove_this",
+        "named_const_bounds_a_comparison_cannot_prove_this",
+        "named_const_matches_an_equality_cannot_prove_this",
+        "named_negative_const_is_signed_cannot_prove_this",
+        "nested_module_const_is_read_cannot_prove_this",
+    ] {
+        let o = outcome(&report, name);
+        assert!(
+            matches!(o, FnOutcome::Failed { .. }),
+            "a wrong inlined const value must not prove this; got: {o}"
+        );
+    }
+}
+
+/// A contract may name a top-level `const` the way the body does.
+///
+/// The reader resolves a bare name against the arguments first, then against the
+/// program's own `const` table -- the *same* table the executor folds a body's
+/// `const LIMIT` from, so the two cannot disagree. The true directions must decide,
+/// and each false twin must be refuted; a name that resolved to nothing (or to a
+/// wrong value) would leave the twin unproved or, worse, prove it.
+///
+/// The case that is a *refusal* rather than a proof is checked separately: a
+/// misspelled name is not an argument and must be `Skipped`, never `verified`.
+/// (An expression-bodied constant used to be the other refusal; it is folded now,
+/// and its resolution is asserted in the body of this test.)
+#[test]
+fn a_contract_may_name_a_const_item() {
+    let Some(report) = verify_realistic(&[
+        "a_contract_names_a_const",
+        "a_contract_names_a_const_cannot_prove_this",
+        "a_contract_names_a_negative_const",
+        "a_contract_names_a_bool_const",
+        "a_contract_names_a_qualified_const",
+        "a_contract_names_a_qualified_const_cannot_prove_this",
+        "a_contract_names_an_expression_const",
+        "a_misspelled_const_is_refused",
+    ]) else {
+        return;
+    };
+    for name in [
+        "a_contract_names_a_const",
+        "a_contract_names_a_negative_const",
+        "a_contract_names_a_bool_const",
+        "a_contract_names_a_qualified_const",
+    ] {
+        let o = outcome(&report, name);
+        assert!(o.is_verified(), "a contract must resolve a named const; got: {o}");
+    }
+    for name in [
+        "a_contract_names_a_const_cannot_prove_this",
+        "a_contract_names_a_qualified_const_cannot_prove_this",
+    ] {
+        let o = outcome(&report, name);
+        assert!(
+            matches!(o, FnOutcome::Failed { .. }),
+            "a wrong const value must not prove this; got: {o}"
+        );
+    }
+    // An *expression* const now resolves: the item is folded once, into the
+    // program's const table, so a contract naming it reads the same value the
+    // body's use site does.
+    let expr = outcome(&report, "a_contract_names_an_expression_const");
+    assert!(
+        expr.is_verified(),
+        "a contract must resolve an expression const now that it is folded; got: {expr}"
+    );
+    // A *misspelled* name is still refused, not guessed: folding must not turn an
+    // unknown name into a value.
+    let misspelled = outcome(&report, "a_misspelled_const_is_refused");
+    assert!(
+        matches!(misspelled, FnOutcome::Skipped { .. }),
+        "an unresolvable const name must be refused, not guessed; got: {misspelled}"
+    );
+}
+
+/// A `const` whose body is an *expression* is inlined, in both directions.
+///
+/// rustc prints such an item with its own locals and blocks (`const NEXT: u8 = {
+/// let mut _0: u8; ... _1 = AddWithOverflow(const LIMIT, const 1_u8); ... }`)
+/// rather than as a single literal, so the value lives in the body. The folder
+/// interprets that body concretely -- every operand is a literal, so the checked
+/// add folds and the body's own `assert(!overflow)` is checked -- and records the
+/// result in the program's const table. Both the body's use site and a contract
+/// that names the item then read the same value.
+///
+/// The false twin is the pin that matters: a *guessed* or mis-folded value would
+/// prove `ret == 10`, which is wrong. It must be refuted.
+#[test]
+fn an_expression_const_is_inlined_in_both_directions() {
+    let Some(report) = verify_realistic(&[
+        "named_const_of_an_expression_is_inlined",
+        "named_const_of_an_expression_is_inlined_cannot_prove_this",
+        "an_expression_const_keeps_its_width",
+    ]) else {
+        return;
+    };
+    let true_direction = outcome(&report, "named_const_of_an_expression_is_inlined");
+    assert!(
+        true_direction.is_verified(),
+        "an expression const must fold to its value; got: {true_direction}"
+    );
+    let false_direction =
+        outcome(&report, "named_const_of_an_expression_is_inlined_cannot_prove_this");
+    assert!(
+        matches!(false_direction, FnOutcome::Failed { .. }),
+        "`NEXT` is 11, so `ret == 10` must be refuted, not proved; got: {false_direction}"
+    );
+    // The folded value must keep the item's own width: a folder that dropped to
+    // `u8` would truncate `BIG == 300` and the contract would not decide.
+    let width = outcome(&report, "an_expression_const_keeps_its_width");
+    assert!(width.is_verified(), "an expression const keeps its width; got: {width}");
+}
+
+/// A comparison folded in a *constant* is read at its operands' type, not at the
+/// `bool` destination's.
+///
+/// rustc prints `const LESS: bool = -1i8 < 0i8` as `_0 = Lt(const -1_i8, const
+/// 0_i8)`: the return place is `bool`, but the operands are `i8`. Taking the width
+/// and signedness from the destination made the folder compare the `-1i8` pattern,
+/// 255, as *unsigned* -- so `-1i8 < 0i8` folded to `false`, and a contract claiming
+/// `ret == false` was *proved* from a wrong value. That is a false proof, not a lost
+/// one, which is why the false twin here is the load-bearing assertion.
+#[test]
+fn a_signed_comparison_const_uses_the_operand_type() {
+    let Some(report) = verify_realistic(&[
+        "a_signed_comparison_const_is_read",
+        "a_signed_comparison_const_is_read_cannot_prove_this",
+        "an_unsigned_comparison_const_is_read",
+    ]) else {
+        return;
+    };
+    let signed = outcome(&report, "a_signed_comparison_const_is_read");
+    assert!(
+        signed.is_verified(),
+        "`-1i8 < 0i8` is true and the contract must prove it; got: {signed}"
+    );
+    let false_direction = outcome(&report, "a_signed_comparison_const_is_read_cannot_prove_this");
+    assert!(
+        matches!(false_direction, FnOutcome::Failed { .. }),
+        "`LESS` is true, so `ret == false` must be refuted -- reading the operands \
+         as unsigned proves it from a wrong value; got: {false_direction}"
+    );
+    // The unsigned control folds the same way under either reading, so it pins
+    // that the fix did not simply invert every comparison.
+    let unsigned = outcome(&report, "an_unsigned_comparison_const_is_read");
+    assert!(unsigned.is_verified(), "`200u8 > 100u8` is true; got: {unsigned}");
+}
+
+/// A constant may name one the dump prints *after* it.
+///
+/// rustc keeps source declaration order, so `FWD_NEXT`'s expression body is printed
+/// before `FWD_LIMIT`'s literal. A single in-order pass folds `FWD_NEXT` while
+/// `FWD_LIMIT` is still unresolved and leaves the item unmodelled -- its contracts
+/// undecided. The fold runs to a fixpoint, so a later constant is seen. The false
+/// twin pins that the value is real: a guess would prove `ret == 12`.
+#[test]
+fn a_forward_referenced_const_is_resolved() {
+    let Some(report) = verify_realistic(&[
+        "a_forward_referenced_const_is_read",
+        "a_forward_referenced_const_is_read_cannot_prove_this",
+    ]) else {
+        return;
+    };
+    let resolved = outcome(&report, "a_forward_referenced_const_is_read");
+    assert!(
+        resolved.is_verified(),
+        "a constant may name a later one; the fold must reach a fixpoint; got: {resolved}"
+    );
+    let false_direction = outcome(&report, "a_forward_referenced_const_is_read_cannot_prove_this");
+    assert!(
+        matches!(false_direction, FnOutcome::Failed { .. }),
+        "`FWD_NEXT` is 11, so `ret == 12` must be refuted; got: {false_direction}"
+    );
+}
+
+/// A file that declares an *unused* 128-bit expression constant still verifies its
+/// smaller functions.
+///
+/// The parser reads every `const` definition when it loads a dump, including ones no
+/// target names. rustc prints an expression-bodied `i128` as an `AddWithOverflow` at
+/// width 128, and the folder's exact overflow test negates `1i128 << 127` --
+/// `i128::MIN` -- which panics in a debug build, taking the whole run down for an
+/// item nobody asked about. The width is refused, so the item is simply unmodelled
+/// and the verdicts still arrive.
+#[test]
+fn an_unused_i128_expression_const_does_not_abort_the_run() {
+    let Some(report) = verify_realistic(&["a_file_with_an_unused_i128_const_still_verifies"])
+    else {
+        return;
+    };
+    let o = outcome(&report, "a_file_with_an_unused_i128_const_still_verifies");
+    assert!(o.is_verified(), "an unused i128 const must not abort the parse; got: {o}");
+}
+
+/// A function-local `const` is not in scope in another function.
+///
+/// `a_local_const_owner` declares `const L: u8 = 3;` in its body; the dump prints
+/// that definition bare (`const L: u8 = const 3_u8;`) -- the same spelling a
+/// crate-level `const` gets -- while its *use* is qualified (`const
+/// a_local_const_owner::L`). A bare program-wide key for the definition let the
+/// other function's `requires: L == 3` resolve to a name its own source could not
+/// write, so the function was *proved* from a foreign body: a wrong proof, not a
+/// lost one. The name must resolve to nothing here, leaving the function `Skipped`
+/// (unreadable `requires`), never `Verified`.
+///
+/// The crate-level constant path stays covered by
+/// [`a_contract_may_name_a_const_item`], so this pins that the scope rule did not
+/// also drop the in-scope names.
+#[test]
+fn a_local_const_is_not_in_scope_in_another_function() {
+    let Some(report) = verify_realistic(&[
+        "a_local_const_owner",
+        "a_local_const_is_not_in_scope_in_another_function",
+    ]) else {
+        return;
+    };
+    let owner = outcome(&report, "a_local_const_owner");
+    assert!(owner.is_verified(), "the owner reads its own local const; got: {owner}");
+    let other = outcome(&report, "a_local_const_is_not_in_scope_in_another_function");
+    assert!(
+        !other.is_verified(),
+        "a contract must not resolve another function's local const -- that is a \
+         wrong proof; got: {other}"
+    );
+}
+
+/// F4: a recursive call evaluates the callee's contract with the entry `const`
+/// table, so a contract naming a constant resolves at the self-call.
+///
+/// `a_recursive_contract_naming_a_const_is_resolved` names `LIMIT` in both its
+/// `requires` and its `ensures`. The recursive call rebuilt the contract
+/// environment from `FieldEnv::default()`, whose `const` table is empty, so the
+/// `requires` was unreadable *at the self-call* and the whole function came back
+/// `Skipped` -- a lost proof. The call site now carries the entry constants.
+#[test]
+fn a_recursive_contract_naming_a_const_is_resolved() {
+    let Some(report) = verify_realistic(&["a_recursive_contract_naming_a_const_is_resolved"])
+    else {
+        return;
+    };
+    let o = outcome(&report, "a_recursive_contract_naming_a_const_is_resolved");
+    assert!(
+        o.is_verified(),
+        "a recursive contract naming a crate-level const must resolve at the self-call; got: {o}"
+    );
+}
+
+/// F3: a crate-level `const` a *contract* names but no body uses is kept.
+///
+/// The dump's bare-use test is silent for a constant with no use site at all, so
+/// the definition was dropped and the contract went unreadable -- a lost proof.
+/// The source says the item is module-scoped, and `spec::crate_level_consts`
+/// carries that to the parser.
+#[test]
+fn a_contract_only_const_is_resolved() {
+    let Some(report) = verify_realistic(&["a_contract_only_const_is_resolved"]) else { return };
+    let o = outcome(&report, "a_contract_only_const_is_resolved");
+    assert!(o.is_verified(), "a crate-level const named only by a contract must resolve; got: {o}");
+}
+
+/// F2: a string literal that spells `const NAME` must not leak a function-local
+/// `const` into the program-wide table.
+///
+/// The bare-use scan reads `const NAME` out of the dump to tell a crate-level
+/// constant from a function-local one. A `debug s => const "const LEAKY";`
+/// binding and the `alloc` block behind the string spell those letters as *data*,
+/// so a scan of the raw line saw a use and gave the local `LEAKY` a program-wide
+/// key -- reopening the exact false proof
+/// `a_local_const_is_not_in_scope_in_another_function` guards. The scan now drops
+/// string literals and skips `alloc` blocks, so the contract's `LEAKY` resolves to
+/// nothing and the function is `Skipped`, never `Verified`.
+///
+/// The local name is *unique* among the file's locals, which is what makes rustc
+/// print its definition bare (`const LEAKY`) -- the spelling that collides with a
+/// crate-level item. A name shared by two locals is printed qualified and does not
+/// reproduce the shape.
+#[test]
+fn a_string_literal_does_not_leak_a_local_const() {
+    let Some(report) = verify_realistic(&["a_string_literal_must_not_leak_a_unique_local_const"])
+    else {
+        return;
+    };
+    let o = outcome(&report, "a_string_literal_must_not_leak_a_unique_local_const");
+    assert!(
+        !o.is_verified(),
+        "a string literal must not leak a function-local const into a contract; got: {o}"
+    );
+}
+
+/// A `const` generic parameter must not make a function-local `const` of the same
+/// name look crate-level.
+///
+/// A const-generic's *uses* print as a bare `const N`, the same spelling a
+/// crate-level item's use site gets, so the whole-crate bare-use test kept a
+/// function-local `const N` under a bare program-wide key. A contract on an
+/// unrelated function could then name `N` and resolve it to that local's value --
+/// a false proof (or a spurious vacuous-precondition failure). The name is not an
+/// item at all, so it must be ignored.
+#[test]
+fn a_const_generic_does_not_leak_a_local_const() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub fn cg<const N: usize>() -> u8 { N as u8 }\npub fn owner() -> u8 { const N: u8 = 3; N }\nspec! {\n    requires: N == 3,\n    ensures: ret == N,\n}\npub fn reads() -> u8 { 3 }\n";
+    let o = verify_src("reads", src).expect("reads must be present");
+    assert!(
+        matches!(o, FnOutcome::Skipped { .. }),
+        "a contract naming the leaked local `N` must be refused, not decided, got: {o}"
+    );
+}
+
+/// The same leak with the parameter list split across lines.
+#[test]
+fn a_split_const_generic_does_not_leak_a_local_const() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub fn cg<\n    const N: usize,\n>() -> u8 { N as u8 }\npub fn owner() -> u8 { const N: u8 = 3; N }\nspec! {\n    requires: N == 3,\n    ensures: ret == N,\n}\npub fn reads() -> u8 { 3 }\n";
+    let o = verify_src("reads", src).expect("reads must be present");
+    assert!(
+        matches!(o, FnOutcome::Skipped { .. }),
+        "a contract naming the leaked local `N` must be refused, not decided, got: {o}"
+    );
+}
+
+/// The same leak when a newline, tab or comment sits between `const` and the name.
+///
+/// All three are legal Rust for the same parameter, but the scan once matched a
+/// literal `"const "`, so `const\n    N: usize` and `const/*c*/N: usize` were not
+/// recognized. The name then stayed out of `const_generics`, its bare use made a
+/// function-local `const N` look crate-level, and a contract naming `N` resolved
+/// to that local's value -- a false proof.
+#[test]
+fn a_const_generic_after_whitespace_or_a_comment_does_not_leak_a_local_const() {
+    for header in ["const\n    N: usize", "const\tN: usize", "const/*c*/N: usize"] {
+        let src = format!(
+            "pub fn cg<{header}>() -> u8 {{ N as u8 }}\n\
+             pub fn owner() -> u8 {{ const N: u8 = 3; N }}\n\
+             /// requires: N == 3\n/// ensures: ret == N\npub fn reads() -> u8 {{ 3 }}\n"
+        );
+        let o = verify_src("reads", &src).expect("reads must be present");
+        assert!(
+            matches!(o, FnOutcome::Skipped { .. }),
+            "a contract naming the leaked local `N` must be refused, not decided, got: {o}"
+        );
+    }
+}
+
+/// A `{` inside an `impl` header's generic arguments must not be taken for the
+/// body brace.
+///
+/// `impl Foo<{ 1 }>` writes a const expression in the header. Counting that brace
+/// as the body marked the `impl` opened and popped it before the real body, so the
+/// method lost its `impl` location, its contract was keyed as a free function's,
+/// and it was reported *missing* -- a contracted function dropped from the check
+/// set. The real body brace is the one reached with no `<` open.
+#[test]
+fn a_const_expression_in_an_impl_header_does_not_hide_its_method() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub struct Foo<const N: usize>;\nimpl Foo<{ 1 }>\n{\n    spec! {\n        ensures: ret == 9,\n    }\n    pub fn m(&self) -> u8 { 7 }\n}\n";
+    let o = verify_src("m", src).expect("m must be present");
+    let FnOutcome::Failed { kind, .. } = o else {
+        panic!("a method with a false postcondition must be refuted, got: {o}");
+    };
+    assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+}
+
+/// The scan must still read a genuine crate-level `const` that shares a name with
+/// a const-generic parameter elsewhere, so the fix is a narrowing, not a blanket
+/// refusal of the name.
+#[test]
+fn a_crate_level_const_is_still_read_beside_a_const_generic() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub const N: u8 = 5;\npub fn cg<const N: usize>() -> usize { N }\nspec! {\n    ensures: ret == N,\n}\npub fn reads() -> u8 { 5 }\n";
+    let specs = spec::extract(src);
+    assert!(specs.crate_consts.contains("N"), "the crate-level `N` must still be read");
+    assert!(specs.const_generics.contains("N"), "the const-generic `N` must be recognized");
+    let o = verify_src("reads", src).expect("reads must be present");
+    assert!(o.is_verified(), "`ret == N` with crate `N == 5` must verify, got: {o}");
+}
+
+/// A function-local `const` of the same name as a crate-level one must not shadow
+/// it in a contract on a *different* function.
+///
+/// With both items compiled, rustc prints the local's definition and use site
+/// qualified (`const owner::K`), so the crate `const K` keeps its own value and
+/// `reads` returning `3` can never be *proved* against it. This is the control for
+/// [`a_cfg_disabled_crate_const_does_not_let_a_local_shadow_it`]: the same shape,
+/// but the crate item is compiled. The property asserted is the soundness one --
+/// the local's `3` must never be mistaken for the crate's `7` -- because on an
+/// older compiler a crate-level constant prints a block body the parser does not
+/// fold, leaving the name unresolved rather than decided.
+#[test]
+fn a_local_const_does_not_shadow_a_crate_const_in_another_contract() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub const K: u8 = 7;\npub fn owner() -> u8 { const K: u8 = 3; K }\nspec! {\n    ensures: ret == K,\n}\npub fn reads() -> u8 { 3 }\n";
+    let o = verify_src("reads", src).expect("reads must be present");
+    assert!(
+        !o.is_verified(),
+        "`K` is the crate's 7, so `ret == K` with ret 3 must not be proved against \
+         `owner`'s local 3, got: {o}"
+    );
+    if let FnOutcome::Failed { kind, .. } = o {
+        assert_eq!(kind, "postcondition", "the failure must be the postcondition, got `{kind}`");
+    }
+}
+
+/// A `#[cfg]`-disabled crate-level `const` must not let a function-local `const`
+/// of the same name become a program-wide name.
+///
+/// The source scanner still sees the disabled item, so it reports `K` as
+/// crate-level. The compiler removed it, so the dump has no crate `const K`; the
+/// only `K` is `owner`'s local, whose *definition* prints bare (`const K: u8 =
+/// const 3_u8;`) while its *use* stays qualified (`const owner::K`). Recording
+/// that bare definition under the crate key let an unrelated contract write
+/// `ret == K` and be *proved* against another function's local -- a false proof
+/// on a claim the function could not have written.
+#[test]
+fn a_cfg_disabled_crate_const_does_not_let_a_local_shadow_it() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n#[cfg(any())]\npub const K: u8 = 7;\npub fn owner() -> u8 { const K: u8 = 3; K }\nspec! {\n    ensures: ret == K,\n}\npub fn reads() -> u8 { 3 }\n";
+    let o = verify_src("reads", src).expect("reads must be present");
+    assert!(
+        matches!(o, FnOutcome::Skipped { .. }),
+        "`K` is not a crate-level name here, so the contract must be refused, got: {o}"
+    );
+}
+
+/// The `#[cfg]` case's neighbour: a `#[cfg]`-disabled `const` with no local twin
+/// must also be refused, because the name is still not a crate-level one.
+#[test]
+fn a_cfg_disabled_crate_const_alone_is_not_a_program_wide_name() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n#[cfg(any())]\npub const K: u8 = 7;\nspec! {\n    ensures: ret == K,\n}\npub fn reads() -> u8 { 3 }\n";
+    let o = verify_src("reads", src).expect("reads must be present");
+    assert!(
+        matches!(o, FnOutcome::Skipped { .. }),
+        "a disabled item is not a name the compiled crate has, got: {o}"
+    );
+}
+
+/// A local `const` no crate-level item shares must not be readable by name: there
+/// is no program-wide `K`, so the contract is refused rather than resolved to the
+/// local's value.
+#[test]
+fn a_local_const_alone_is_not_a_program_wide_name() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub fn owner() -> u8 { const K: u8 = 3; K }\nspec! {\n    ensures: ret == K,\n}\npub fn reads() -> u8 { 3 }\n";
+    let o = verify_src("reads", src).expect("reads must be present");
+    assert!(
+        matches!(o, FnOutcome::Skipped { .. }),
+        "a name only a function-local `const` carries must be refused, not decided, got: {o}"
+    );
+}
+
+/// An *associated* constant must not hide a compiled crate-level constant of the
+/// same name.
+///
+/// rustc uses an associated constant's path (`const Foo::K`) but defines it by
+/// its impl location (`const <impl at …>::K`), so the use path has no matching
+/// definition. Reading that mismatch as "a function-local definition" -- as the
+/// `#[cfg]`-disabled case needs -- also claims the bare tail of a perfectly good
+/// associated use, and then discards the compiled crate `const K`, leaving a
+/// contract that names it unreadable. The claim must be limited to uses whose
+/// path prefix is a *function*.
+#[test]
+fn an_associated_const_does_not_hide_a_crate_const() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nconst K: u8 = 7;\npub struct Foo;\nimpl Foo { pub const K: u8 = 3; }\npub fn uses_assoc() -> u8 { Foo::K }\nspec! {\n    ensures: ret == K,\n}\npub fn reads() -> u8 { 7 }\n";
+    let o = verify_src("reads", src).expect("reads must be present");
+    assert!(
+        o.is_verified(),
+        "`K` is the compiled crate constant (7), so `ret == K` must be proved \
+         despite the associated `Foo::K`, got: {o}"
+    );
+}
+
+/// A function-local `const` inside a *method* or a nested function must still be
+/// refused as a program-wide name, even though its use path is longer than
+/// `owner::K` (`Foo::method::L`, `outer::inner::M`).
+///
+/// The rule must read the path's *owning* `::` segment as the function, not the
+/// whole prefix: an exact-prefix match would read `Foo::method` as the owner and
+/// drop the claim, letting the local `L` leak. A crate `const L` of the same name
+/// is present so that a leak shows up as a *false proof* (`ret == L` proved
+/// against the local's 4) rather than merely a different skip reason.
+#[test]
+fn a_nested_or_method_local_const_is_not_a_program_wide_name() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub const L: u8 = 40;\npub const M: u8 = 10;\npub struct Foo;\nimpl Foo { pub fn method(&self) -> u8 { const L: u8 = 4; L } }\npub fn outer() -> u8 { fn inner() -> u8 { const M: u8 = 1; M } inner() }\nspec! {\n    ensures: ret == L,\n}\npub fn reads_l() -> u8 { 4 }\nspec! {\n    ensures: ret == M,\n}\npub fn reads_m() -> u8 { 1 }\n";
+    for (name, local) in [("reads_l", "L"), ("reads_m", "M")] {
+        let o = verify_src(name, src).expect("contracted function must be present");
+        assert!(
+            matches!(o, FnOutcome::Skipped { .. }),
+            "`{local}` in `{name}` must resolve to the crate constant, not the \
+             method/nested local, so a body of the local's value must be refused, \
+             got: {o}"
+        );
+    }
+}
+
+/// A `const` whose body branches between two literal returns must not fold to the
+/// first arm.
+///
+/// `K = if false { 7 } else { 8 }` is `8`, and rustc prints a CTFE body with one
+/// `_0` arm per branch (`bb1: _0 = const 7_u8`, `bb2: _0 = const 8_u8`). Folding
+/// the first arm stores `K = 7`, so `ensures: ret == 7` on a function that returns
+/// `K` is reported **verified** -- a false proof about a value the constant never
+/// has -- while the true claim `ret == 8` is refused. The folder instead follows
+/// the `switchInt` on the discriminant's actual value, so it takes `bb2` and
+/// stores `K = 8`: the true claim decides and the false one is refuted. (An
+/// earlier fix refused a branching body outright; resolving the branch by value is
+/// strictly more coverage with the same soundness.)
+///
+/// This is the *reachable* form of the bug: rustc emits a brace-block for an
+/// `if`-based constant on **current stable** as well as on 1.85, so the hole was
+/// not confined to the MSRV the earlier fix was written for.
+#[test]
+fn a_branching_const_does_not_fold_to_its_first_arm() {
+    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub const K: u8 = if false { 7 } else { 8 };\nspec! {\n    ensures: ret == 8,\n}\npub fn true_claim() -> u8 { K }\nspec! {\n    ensures: ret == 7,\n}\npub fn false_claim() -> u8 { K }\n";
+    let true_claim = verify_src("true_claim", src).expect("true_claim must be present");
+    let false_claim = verify_src("false_claim", src).expect("false_claim must be present");
+    assert!(
+        !false_claim.is_verified(),
+        "`K` is 8, so `ret == 7` must not be reported verified, got: {false_claim}"
+    );
+    assert!(
+        true_claim.is_verified(),
+        "a branching const body folds to the *taken* arm, so `ret == 8` decides; \
+         got: {true_claim}"
+    );
+}
+
+/// The front end must not panic on a source that ends inside an unclosed block
+/// comment.
+///
+/// `verify_file_with` scans the source for contracts *before* it runs rustc, so a
+/// malformed file reaches `const_generic_params`. A `const` generic parameter
+/// followed by an unterminated `/*` runs the comment skip to end-of-file; if the
+/// skip then steps past the buffer, the slice panics. Malformed source is rustc's
+/// error to report, not a crash here.
+#[test]
+fn an_unclosed_block_comment_after_const_is_not_a_panic() {
+    use verif::mir::spec;
+    for src in [
+        "fn f<const /*",
+        "fn f<const /*x",
+        "fn f<const /* ",
+        "fn f<const /*/",
+        "fn f<const /*x*",
+        "fn f<const /*x*/",
+        "fn f<const /*\n",
+    ] {
+        // The property is "does not panic", so the call itself is the assertion.
+        let _ = spec::const_generic_params(src);
+    }
+}

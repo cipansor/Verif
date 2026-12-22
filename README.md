@@ -383,7 +383,7 @@ Honesty matters more than a nice README, so:
    not removed, only pushed out.
 3. **Two engines, one term graph, two blasters.** BDDs are canonical and give
    equivalence checking for free, but they blow up on multipliers. When the BDD
-   arena fills, the *same* term graph is handed to a CDCL SAT solver (`sat.rs`,
+   arena fills, the *same* term graph is handed to a CDCL SAT solver (`sat/`,
    `bitblast.rs`) that has no canonical-form wall.
    The two engines share **no** circuit: `smt::blast` writes BDD node ids and
    `bitblast::blast` writes `Lit`s, and each writes its *own* ripple adder,
@@ -443,7 +443,7 @@ practical:
   what a safety case wants to see.
 
 The variable order interleaves bit-planes by significance
-(`level_of` in `smt.rs`), which keeps ripple-carry adders and unsigned
+(`level_of` in `smt/bdd.rs`), which keeps ripple-carry adders and unsigned
 comparators linear in diagram size — the reason a 32-bit `x & 0xff < 256` proof
 is instantaneous while a 12-bit multiplier equality is not.
 

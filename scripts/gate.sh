@@ -10,12 +10,12 @@ cd "$(dirname "$0")/.."
 
 fail() { echo "GATE FAILED: $1" >&2; exit 1; }
 
-# `tests/mir.rs` shells out to a `rustc` named by `VERIF_RUSTC`, and that suite runs in
+# `tests/mir/` shells out to a `rustc` named by `VERIF_RUSTC`, and that suite runs in
 # gate 2 -- long before the MIR gate that used to resolve the variable. Resolving it here
 # is what makes `sh scripts/gate.sh` work on a fresh checkout with no setup. Without this,
 # a contributor who follows CONTRIBUTING.md gets 21 failures at gate 2 that read as "the
 # code is wrong" when the truth is "the compiler was never named" -- exactly the confusion
-# `tests/mir.rs` documents itself as avoiding. CI sets it explicitly to a nightly; the
+# `tests/mir/` documents itself as avoiding. CI sets it explicitly to a nightly; the
 # fallback is the `rustc` on PATH, which is a stable release and is enough, because the
 # frontend uses `--emit=mir` and not the nightly-only `-Zunpretty=mir`.
 #
@@ -118,7 +118,7 @@ fi
 echo "== 8/18 MIR frontend, on real rustc MIR =="
 # The MIR frontend shells out to `rustc --emit=mir`. That is a *stable* flag: `-Zunpretty=mir`
 # is the nightly-only spelling, and the frontend deliberately does not use it, so a stable
-# `rustc` runs the whole `tests/mir.rs` suite (verified on 1.85, the MSRV, and on current
+# `rustc` runs the whole `tests/mir/` suite (verified on 1.85, the MSRV, and on current
 # stable). That makes this gate runnable everywhere rather than only where a nightly happens
 # to be installed, which is the point: the "stable is enough" claim is only worth anything if
 # something checks it on a stable compiler.
@@ -337,7 +337,7 @@ fi
 echo "== 17/18 the unsafe surface is pinned and justified =="
 # `SECURITY.md` tells a reporter that "the unsafe code" is in scope and names *two*
 # blocks. That number was wrong in the other direction once -- it claimed three when there
-# were two, and it named only `smt.rs` while `sat.rs` held the second. A count in prose is
+# were two, and it named only the `smt` module while `sat` held the second. A count in prose is
 # a claim like any other, and this one is security-relevant, so it is checked rather than
 # trusted.
 #

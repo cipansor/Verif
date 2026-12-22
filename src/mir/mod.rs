@@ -11,7 +11,7 @@
 //! The pipeline has three stages, and they are separable on purpose:
 //!
 //! ```text
-//!   rustc --emit=mir          src/mir/parse.rs        src/mir/exec.rs
+//!   rustc --emit=mir          src/mir/parse/        src/mir/exec/
 //!   ─────────────────► MIR text ─────────► MirFn ─────────► obligations ──► Verdict
 //!                    (parse)              (IR)          (symbolic execution)
 //! ```

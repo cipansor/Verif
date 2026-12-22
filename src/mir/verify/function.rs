@@ -18,7 +18,7 @@ pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome
 /// [`verify_function`] with an explicit exploration budget (`None` = none).
 ///
 /// The budget only ever turns a would-be verdict into `Incomplete`; it cannot
-/// produce one. See [`DEFAULT_TIME_BUDGET`].
+/// produce one. See [`DEFAULT_TIME_BUDGET`](crate::mir::exec::DEFAULT_TIME_BUDGET).
 pub fn verify_function_budgeted(
     prog: &MirProgram,
     f: &MirFn,

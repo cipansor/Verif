@@ -806,7 +806,7 @@ pub fn enum_ret_discriminants(
 /// declared in the source or is one of the two standard ones.
 ///
 /// This is the layout `enum_ret_discriminants` reads its tag pair from and that
-/// [`bind_ret_payloads`] reads its payload types from, so `ret.is_ok()` and
+/// [`bind_ret_payloads`](crate::mir::spec::bind_ret_payloads) reads its payload types from, so `ret.is_ok()` and
 /// `ret.Ok` agree about the numbering and the payload width by construction: there
 /// is one lookup.
 pub fn ret_enum_def(ret_ty: &Ty, enums: &BTreeMap<String, EnumDef>) -> Option<EnumDef> {

@@ -55,10 +55,10 @@ jobs:
       # `--emit=mir` works on stable, so a stable `rustc` is enough for the MIR suite;
       # CI names a nightly anyway, out of caution, because a dump-format change is exactly
       # what the `rustc_public` oracle in step 10 exists to catch. Without a compiler named,
-      # every test in `tests/mir.rs` skips itself -- and a skipped test still reports `ok`, so
+      # every test in `tests/mir/` skips itself -- and a skipped test still reports `ok`, so
       # the suite count is identical whether the MIR frontend was exercised or not. That is how
       # the per-kind discharge polarity (`Obligation::is_discharged`) came to have no teeth
-      # in CI. The in-module oracle in `src/mir/exec.rs` covers that logic ungated; this
+      # in CI. The in-module oracle in `src/mir/exec/` covers that logic ungated; this
       # makes the end-to-end tests run too.
       - name: Install Rust (stable, nightly, MSRV, bare-metal target)
         run: |
