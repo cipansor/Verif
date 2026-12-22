@@ -47,26 +47,28 @@ fn main() {
     let src = PathBuf::from(&target);
     let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
 
-    let (mir, edition) = match verify::emit_mir_with_opts(&rustc, &src, &verify::MirOptions::default())
-    {
-        Ok(m) => m,
-        Err(e) => {
-            // "the tool could not run" must never look like "the code is wrong",
-            // so this is a distinct message and a distinct exit. The error already
-            // names the compiler, the edition that was used and the reason (a
-            // missing edition, a compiler error), so it is printed as it stands
-            // rather than followed by a hint that would send the reader after the
-            // wrong toolchain -- `--emit=mir` is stable, and an edition error is
-            // not a toolchain problem.
-            eprintln!("mir_coverage: could not get MIR from {}: {e}", src.display());
-            std::process::exit(2);
-        }
-    };
+    let (mir, edition) =
+        match verify::emit_mir_with_opts(&rustc, &src, &verify::MirOptions::default()) {
+            Ok(m) => m,
+            Err(e) => {
+                // "the tool could not run" must never look like "the code is wrong",
+                // so this is a distinct message and a distinct exit. The error already
+                // names the compiler, the edition that was used and the reason (a
+                // missing edition, a compiler error), so it is printed as it stands
+                // rather than followed by a hint that would send the reader after the
+                // wrong toolchain -- `--emit=mir` is stable, and an edition error is
+                // not a toolchain problem.
+                eprintln!("mir_coverage: could not get MIR from {}: {e}", src.display());
+                std::process::exit(2);
+            }
+        };
 
     if std::env::var("VERIF_DBG").is_ok() {
-        eprintln!("DBG MIR>>>
+        eprintln!(
+            "DBG MIR>>>
 {mir}
-<<<DBG");
+<<<DBG"
+        );
     }
     let source = match std::fs::read_to_string(&src) {
         Ok(t) => t,
@@ -98,11 +100,11 @@ fn main() {
         Some(want) => {
             let started = Instant::now();
             match verify::verify_mir_text_budgeted(
-                    &mir,
-                    &specs,
-                    std::slice::from_ref(want),
-                    verify::tool_time_budget(),
-                ) {
+                &mir,
+                &specs,
+                std::slice::from_ref(want),
+                verify::tool_time_budget(),
+            ) {
                 Ok(report) => {
                     let elapsed = started.elapsed();
                     total = report.outcomes.len() + report.missing.len();
@@ -112,7 +114,10 @@ fn main() {
                             decided += 1;
                         }
                         let short = clip(&detail);
-                        println!("{fname:<22} {label:<12} {:>8.2}s  {short}", elapsed.as_secs_f64());
+                        println!(
+                            "{fname:<22} {label:<12} {:>8.2}s  {short}",
+                            elapsed.as_secs_f64()
+                        );
                     }
                     for m in &report.missing {
                         println!("{:<22} {:<12}  {m}", "missing", "unchecked");
@@ -126,12 +131,7 @@ fn main() {
         // so an inherited-only corpus cannot print `decided N of 0`.
         None => {
             let started = Instant::now();
-            match verify::verify_mir_text_budgeted(
-                    &mir,
-                    &specs,
-                    &[],
-                    verify::tool_time_budget(),
-                ) {
+            match verify::verify_mir_text_budgeted(&mir, &specs, &[], verify::tool_time_budget()) {
                 Ok(report) => {
                     // Read the clock before printing so `elapsed` is engine-only, not the
                     // cost of formatting every row.
@@ -190,8 +190,10 @@ fn describe(outcome: &FnOutcome) -> (&'static str, String) {
             // exploration order and "unmodelled ..." lines would otherwise crowd
             // the budget out of the message that names how to raise it.
             let mut ordered: Vec<&str> = Vec::with_capacity(reasons.len());
-            ordered.extend(reasons.iter().filter(|r| r.contains("time budget")).map(|r| r.as_str()));
-            ordered.extend(reasons.iter().filter(|r| !r.contains("time budget")).map(|r| r.as_str()));
+            ordered
+                .extend(reasons.iter().filter(|r| r.contains("time budget")).map(|r| r.as_str()));
+            ordered
+                .extend(reasons.iter().filter(|r| !r.contains("time budget")).map(|r| r.as_str()));
             ("incomplete", ordered.join("; "))
         }
         FnOutcome::Skipped { reason } => ("skipped", reason.clone()),

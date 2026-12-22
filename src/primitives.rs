@@ -13,9 +13,7 @@
 use crate::smt::{self, Verdict};
 
 // The runtime primitives, unchanged, now owned by the standalone crate.
-pub use verif_arithmetic::bounded::{
-    safe_add, safe_div, safe_mul, safe_rem, safe_sub, Bounded,
-};
+pub use verif_arithmetic::bounded::{Bounded, safe_add, safe_div, safe_mul, safe_rem, safe_sub};
 
 // ---------------------------------------------------------------------------
 // Proofs
@@ -83,9 +81,7 @@ pub fn verify_bounded_sub_is_total(min: u64, max: u64) -> Verdict {
         let w = 32u8;
         let a = smt::var(w);
         let b = smt::var(w);
-        let in_range = |v: smt::Var| {
-            smt::and(smt::uge_const(v, min), smt::ule_const(v, max))
-        };
+        let in_range = |v: smt::Var| smt::and(smt::uge_const(v, min), smt::ule_const(v, max));
         let pre = smt::and(in_range(a), in_range(b));
         let diff = smt::sub(a, b);
         // `checked_sub` yields a value only when `b <= a`; gate the left side on it, or a
@@ -148,13 +144,7 @@ mod tests {
         // the old `sum <= 2 * max` goal got wrong, by going vacuous.
         for (w, max) in [(8u8, 200u64), (8, 128), (8, 255), (16, 40000)] {
             let v = verify_accumulator_no_overflow(w, max);
-            assert!(
-                !v.is_proved(),
-                "width {} max {} can overflow but was proved: {}",
-                w,
-                max,
-                v
-            );
+            assert!(!v.is_proved(), "width {} max {} can overflow but was proved: {}", w, max, v);
             assert!(
                 matches!(v, Verdict::Counterexample(_)),
                 "width {} max {} should be refuted with a witness, got {}",
@@ -200,9 +190,8 @@ mod tests {
         smt::with_fresh(|| {
             let a = smt::var(32);
             let b = smt::var(32);
-            let in_range = |v: smt::Var| {
-                smt::and(smt::uge_const(v, 0), smt::ule_const(v, u32::MAX as u64))
-            };
+            let in_range =
+                |v: smt::Var| smt::and(smt::uge_const(v, 0), smt::ule_const(v, u32::MAX as u64));
             let pre = smt::and(in_range(a), in_range(b));
             let diff = smt::sub(a, b);
             let ungated = smt::iff(in_range(diff), smt::ule(b, a));
@@ -219,9 +208,7 @@ mod tests {
         smt::with_fresh(|| {
             let a = smt::var(32);
             let b = smt::var(32);
-            let in_range = |v: smt::Var| {
-                smt::and(smt::uge_const(v, min), smt::ule_const(v, max))
-            };
+            let in_range = |v: smt::Var| smt::and(smt::uge_const(v, min), smt::ule_const(v, max));
             let pre = smt::and(in_range(a), in_range(b));
             let diff = smt::sub(a, b);
             let without_min = smt::iff(in_range(diff), smt::ule(b, a));

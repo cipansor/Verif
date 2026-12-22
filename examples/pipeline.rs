@@ -8,7 +8,7 @@
 //! Run with: `cargo run --features std --example pipeline`
 
 use verif::prelude::*;
-use verif::smt::{self, var, Verdict};
+use verif::smt::{self, Verdict, var};
 use verif::wp::{self, Stmt};
 
 /// A bounded accumulator, the shape of loop that shows up in a controller:
@@ -63,10 +63,8 @@ fn main() {
             variant: Some(smt::sub(n, i)),
             body: &body,
         };
-        let prog = Stmt::Seq {
-            first: &init_sum,
-            second: &Stmt::Seq { first: &init_i, second: &loop_ },
-        };
+        let prog =
+            Stmt::Seq { first: &init_sum, second: &Stmt::Seq { first: &init_i, second: &loop_ } };
 
         let post = sum.le(smt::mul(n, step));
         let report = wp::verify(&prog, pre, post);
@@ -83,10 +81,7 @@ fn main() {
         println!();
         if report.is_verified() {
             println!("all obligations discharged by the embedded engine");
-            println!(
-                "correctness: {:?} (every loop carried a variant)\n",
-                report.correctness()
-            );
+            println!("correctness: {:?} (every loop carried a variant)\n", report.correctness());
         } else {
             println!("engine did not discharge everything\n");
         }
@@ -127,16 +122,9 @@ fn main() {
 
         // `i <= n` alone says nothing about `sum`, so the exit condition
         // `i >= n => sum <= n * step` cannot follow from it.
-        let loop_ = Stmt::While {
-            cond: i.lt(n),
-            invariant: i.le(n),
-            variant: None,
-            body: &body,
-        };
-        let prog = Stmt::Seq {
-            first: &init_sum,
-            second: &Stmt::Seq { first: &init_i, second: &loop_ },
-        };
+        let loop_ = Stmt::While { cond: i.lt(n), invariant: i.le(n), variant: None, body: &body };
+        let prog =
+            Stmt::Seq { first: &init_sum, second: &Stmt::Seq { first: &init_i, second: &loop_ } };
         let post = sum.le(smt::mul(n, step));
         let report = wp::verify(&prog, pre, post);
 

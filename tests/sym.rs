@@ -6,7 +6,7 @@
 //! compared against the `smt::word` form it is defined as, and the `Var op Var` operators
 //! are checked against the algebraic law they should satisfy.
 
-use verif::smt::{self, var, Var, Verdict};
+use verif::smt::{self, Var, Verdict, var};
 use verif::sym::*;
 
 /// `lhs` and `rhs` are equivalent for every input.
@@ -54,10 +54,7 @@ fn the_literal_operators_are_not_accidentally_all_the_same() {
         assert_eq!(smt::prove_implies(pin, smt::eq_const(sub, 2)), Verdict::Valid);
         assert_eq!(smt::prove_implies(pin, smt::eq_const(xor, 2)), Verdict::Valid);
         // `+` and `-` must not be the same operator.
-        assert_ne!(
-            smt::prove_equiv(smt::eq_const(add, 4), smt::eq_const(sub, 4)),
-            Verdict::Valid
-        );
+        assert_ne!(smt::prove_equiv(smt::eq_const(add, 4), smt::eq_const(sub, 4)), Verdict::Valid);
     });
 }
 
@@ -170,4 +167,3 @@ fn a_closed_goal_does_not_bypass_a_stale_premise() {
         "a stale premise must not yield a proof from a closed true goal; got: {v:?}"
     );
 }
-

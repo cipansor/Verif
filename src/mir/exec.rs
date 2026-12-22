@@ -24,11 +24,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mir::intrinsics::{self, Outcome};
-use crate::mir::spec::{self, FieldEnv};
 use crate::mir::parse::{
     BinOp, Block, Callee, Const, EnumLayout, MirFn, MirProgram, Operand, Place, Proj, Rvalue, Stmt,
-    Term, Ty, UnOp, USIZE_WIDTH,
+    Term, Ty, USIZE_WIDTH, UnOp,
 };
+use crate::mir::spec::{self, FieldEnv};
 use crate::smt::{self, Pred, Var, Verdict};
 
 /// How many times a back edge may be taken before a path is abandoned as
@@ -210,11 +210,7 @@ impl Sign {
     /// comparison to make, so `Unsigned` is not a fallback here, it is the
     /// reading.
     pub fn of(ty: &Ty) -> Sign {
-        if ty.is_signed() {
-            Sign::Signed
-        } else {
-            Sign::Unsigned
-        }
+        if ty.is_signed() { Sign::Signed } else { Sign::Unsigned }
     }
 
     /// The sign, or `None` when it could not be read.
@@ -236,11 +232,7 @@ impl Sign {
     /// `bool` read the wrong way round is exactly the bug this type exists to
     /// make impossible.
     pub fn of_bool(signed: bool) -> Sign {
-        if signed {
-            Sign::Signed
-        } else {
-            Sign::Unsigned
-        }
+        if signed { Sign::Signed } else { Sign::Unsigned }
     }
 }
 
@@ -667,10 +659,7 @@ impl MirReport {
 
     /// Obligations the engine could not decide.
     pub fn undecided(&self) -> usize {
-        self.obligations
-            .iter()
-            .filter(|o| matches!(o.verdict, Verdict::Unknown))
-            .count()
+        self.obligations.iter().filter(|o| matches!(o.verdict, Verdict::Unknown)).count()
     }
 }
 
@@ -1512,8 +1501,7 @@ impl Env {
         if dp.is_empty() && s != dst.local {
             self.forget_parts(dst.local);
         } else if !dp.is_empty() {
-            self.elems_path
-                .retain(|(l, c, _), _| *l != dst.local || !c.starts_with(dp.as_slice()));
+            self.elems_path.retain(|(l, c, _), _| *l != dst.local || !c.starts_with(dp.as_slice()));
         }
         for (tail, k, v) in elem_rels {
             let mut full = dp.clone();
@@ -1577,8 +1565,12 @@ impl Env {
             self.fields.iter().filter(|((l, _), _)| *l == s).map(|((_, k), v)| (*k, *v)).collect();
         let elems: Vec<(u64, Val)> =
             self.elems.iter().filter(|((l, _), _)| *l == s).map(|((_, k), v)| (*k, *v)).collect();
-        let payloads: Vec<(u64, (Val, u8))> =
-            self.payloads.iter().filter(|((l, _), _)| *l == s).map(|((_, k), v)| (*k, *v)).collect();
+        let payloads: Vec<(u64, (Val, u8))> = self
+            .payloads
+            .iter()
+            .filter(|((l, _), _)| *l == s)
+            .map(|((_, k), v)| (*k, *v))
+            .collect();
         let disc = self.discriminants.get(&s).copied();
         // A field tag is a part of the value like the field itself: `c = d` makes
         // `c.op`'s discriminant `d.op`'s. Without the carry the destination's tag
@@ -1802,10 +1794,7 @@ impl Env {
                             // keeps answering it, exactly as before.
                             *self.elems.get(&(p.local, *k)).unwrap_or(&Val::Unknown)
                         } else {
-                            *self
-                                .elems_path
-                                .get(&(p.local, chain, *k))
-                                .unwrap_or(&Val::Unknown)
+                            *self.elems_path.get(&(p.local, chain, *k)).unwrap_or(&Val::Unknown)
                         }
                     }
                 },
@@ -2024,15 +2013,13 @@ impl Env {
             // per-index slot; a symbolic one would have to update every element
             // the chain could select, which this store does not model, so it
             // poisons instead of guessing.
-            [Proj::IndexVar(li)] | [Proj::Deref, Proj::IndexVar(li)] => {
-                match self.locals.get(li) {
-                    Some(Val::Sym(x, _)) => match smt::evaluate(*x, |_| None) {
-                        Some(k) => self.write_elem(p.local, k, v),
-                        None => self.poison_elems(p.local),
-                    },
-                    _ => self.poison_elems(p.local),
-                }
-            }
+            [Proj::IndexVar(li)] | [Proj::Deref, Proj::IndexVar(li)] => match self.locals.get(li) {
+                Some(Val::Sym(x, _)) => match smt::evaluate(*x, |_| None) {
+                    Some(k) => self.write_elem(p.local, k, v),
+                    None => self.poison_elems(p.local),
+                },
+                _ => self.poison_elems(p.local),
+            },
             // `(*_1)[0] = v` -- how a write to a `&mut [T]` or `&mut [T; N]`
             // argument lowers. The deref is transparent for an argument, so the
             // element belongs to the same store `read_indexed` consults.
@@ -2085,7 +2072,9 @@ impl Env {
                     Some(Val::Sym(x, _)) => smt::evaluate(*x, |_| None),
                     _ => None,
                 };
-                match index.and_then(|k| field_steps(fields).filter(|c| !c.is_empty()).map(|c| (k, c))) {
+                match index
+                    .and_then(|k| field_steps(fields).filter(|c| !c.is_empty()).map(|c| (k, c)))
+                {
                     Some((k, chain)) => self.write_elem_part(p.local, k, &chain, v),
                     // A symbolic subscript the run cannot pin may hit any element,
                     // so none of their leaves can be trusted afterwards.
@@ -2111,7 +2100,9 @@ impl Env {
                     Some(Val::Sym(x, _)) => smt::evaluate(*x, |_| None),
                     _ => None,
                 };
-                match index.and_then(|k| field_steps(fields).filter(|c| !c.is_empty()).map(|c| (k, c))) {
+                match index
+                    .and_then(|k| field_steps(fields).filter(|c| !c.is_empty()).map(|c| (k, c)))
+                {
                     Some((k, chain)) => self.write_elem_part(p.local, k, &chain, v),
                     None => self.poison_elems(p.local),
                 }
@@ -2198,8 +2189,7 @@ impl Env {
     /// A stale part is a wrong value, not a missing one, so it is dropped rather
     /// than read later.
     fn forget_nested_under(&mut self, local: u32, prefix: &[u32]) {
-        self.nested
-            .retain(|(l, chain), _| *l != local || !chain.starts_with(prefix));
+        self.nested.retain(|(l, chain), _| *l != local || !chain.starts_with(prefix));
         // The elements of an array reached through this prefix describe a value that is no
         // longer there once the intermediate aggregate is overwritten, so they are dropped too.
         // A stale element is a wrong value, not a missing one.
@@ -2363,8 +2353,7 @@ impl Env {
         // index-first on `other`) would then keep the destination's pre-write
         // leaf, and a contract about it could be proved against the changed array.
         self.elem_parts.retain(|(l, k, _), _| *l != local || *k != index);
-        self.nested
-            .retain(|(l, c), _| *l != local || c.first() != Some(&(index as u32)));
+        self.nested.retain(|(l, c), _| *l != local || c.first() != Some(&(index as u32)));
         match self.indexed.get_mut(&local) {
             Some(s) => match v {
                 Val::Sym(x, _) => {
@@ -2447,8 +2436,7 @@ impl Env {
         // A leaf the write replaces makes every path *through* it stale, so those go
         // with it: keeping one would be the same wrong value this store exists to
         // avoid.
-        self.elem_parts
-            .retain(|(l, k, c), _| *l != local || *k != index || !c.starts_with(chain));
+        self.elem_parts.retain(|(l, k, c), _| *l != local || *k != index || !c.starts_with(chain));
         let mut prefix = Vec::with_capacity(chain.len() + 1);
         prefix.push(index as u32);
         prefix.extend_from_slice(chain);
@@ -2526,8 +2514,7 @@ impl Env {
                 // the new source does not carry must not survive from the old one,
                 // which would be a stale *wrong* value rather than a missing one.
                 self.elem_parts.retain(|(l, k, _), _| *l != dest || *k != index);
-                self.nested
-                    .retain(|(l, c), _| *l != dest || c.first() != Some(&(index as u32)));
+                self.nested.retain(|(l, c), _| *l != dest || c.first() != Some(&(index as u32)));
                 for (chain, v) in leaves.into_iter().chain(nested) {
                     self.elem_parts.insert((dest, index, chain.clone()), v);
                     let mut prefix = vec![index as u32];
@@ -2545,15 +2532,10 @@ impl Env {
         // source does not carry must not survive from the old one, which would be a
         // stale *wrong* value rather than a missing one.
         self.elem_parts.retain(|(l, k, _), _| *l != dest || *k != index);
-        self.nested
-            .retain(|(l, chain), _| *l != dest || chain.first() != Some(&(index as u32)));
+        self.nested.retain(|(l, chain), _| *l != dest || chain.first() != Some(&(index as u32)));
         let mut moved = false;
-        let fields: Vec<(u32, Val)> = self
-            .fields
-            .iter()
-            .filter(|((l, _), _)| *l == s)
-            .map(|((_, k), v)| (*k, *v))
-            .collect();
+        let fields: Vec<(u32, Val)> =
+            self.fields.iter().filter(|((l, _), _)| *l == s).map(|((_, k), v)| (*k, *v)).collect();
         for (k, v) in fields {
             self.elem_parts.insert((dest, index, vec![k]), v);
             self.nested.insert((dest, vec![index as u32, k]), v);
@@ -2651,10 +2633,7 @@ impl Env {
 
     /// The width of a modelled `Option` local, from its payload.
     fn option_width(&self, local: u32) -> Option<u8> {
-        self.payloads
-            .iter()
-            .find(|((l, _), _)| *l == local)
-            .map(|(_, (_, w))| *w)
+        self.payloads.iter().find(|((l, _), _)| *l == local).map(|(_, (_, w))| *w)
     }
 
     /// Record an enum tag for a local.
@@ -3477,8 +3456,8 @@ where
     // arguments, which is exactly the state the measure is about.
     let rec_ctx = rec.map(|rec| {
         let entry_names = spec::arg_vars(f);
-        let measure_entry = spec::eval_measure(&rec.decreases, &entry_names, &rec.signed, &rec.consts)
-            .ok();
+        let measure_entry =
+            spec::eval_measure(&rec.decreases, &entry_names, &rec.signed, &rec.consts).ok();
         RecCtx { rec, measure_entry }
     });
     // A `decreases:` clause that cannot be read at entry is a refusal, not a
@@ -3486,9 +3465,7 @@ where
     // unknown, and saying so once here is clearer than at each call.
     if let Some(rc) = &rec_ctx {
         if rc.measure_entry.is_none() {
-            report
-                .unknown_paths
-                .push("unreadable `decreases:` measure at entry".into());
+            report.unknown_paths.push("unreadable `decreases:` measure at entry".into());
         }
     }
 
@@ -3925,11 +3902,7 @@ fn prove_obligation(path: Pred, goal: Pred, pins: &[(u32, u64)]) -> Verdict {
     }
     let (path, goal) = pinned_pair(path, goal, pins);
     let v2 = smt::prove_implies(path, goal);
-    if matches!(v2, Verdict::Unknown) {
-        v
-    } else {
-        v2
-    }
+    if matches!(v2, Verdict::Unknown) { v } else { v2 }
 }
 
 /// [`smt::find_model`] with the same pins fallback as [`prove_obligation`].
@@ -3940,11 +3913,7 @@ fn find_obligation(path: Pred, pins: &[(u32, u64)]) -> Verdict {
     }
     let (path, _) = pinned_pair(path, smt::truth(true), pins);
     let v2 = smt::find_model(path);
-    if matches!(v2, Verdict::Unknown) {
-        v
-    } else {
-        v2
-    }
+    if matches!(v2, Verdict::Unknown) { v } else { v2 }
 }
 
 /// The base type name of a path segment, with generic arguments and an
@@ -4024,8 +3993,20 @@ fn is_ord_callee(name: &str) -> bool {
         return false;
     }
     let self_ty = call_type(name).unwrap_or_default();
-    matches!(self_ty.as_str(), "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16"
-        | "i32" | "i64" | "i128" | "isize")
+    matches!(
+        self_ty.as_str(),
+        "u8" | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+    )
 }
 
 /// Whether a name is `core`'s own `PartialEq`/`PartialOrd` comparison for a
@@ -4043,8 +4024,20 @@ fn is_cmp_callee(name: &str) -> bool {
         return false;
     }
     let self_ty = call_type(name).unwrap_or_default();
-    matches!(self_ty.as_str(), "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16"
-        | "i32" | "i64" | "i128" | "isize")
+    matches!(
+        self_ty.as_str(),
+        "u8" | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+    )
 }
 
 /// Answer a widening conversion (`From::from`/`Into::into`), or report why not.
@@ -4138,10 +4131,8 @@ fn convert(
 /// has no `self` either and is also `None`, so callers distinguish the two by the
 /// definition name (see [`impl_self_loc`]).
 fn method_self_type(f: &MirFn) -> Option<String> {
-    let self_local = f
-        .debug_bindings
-        .iter()
-        .find_map(|(n, l)| (n == "self").then_some(*l).flatten())?;
+    let self_local =
+        f.debug_bindings.iter().find_map(|(n, l)| (n == "self").then_some(*l).flatten())?;
     let ty = f.locals.get(&self_local)?;
     let inner = match ty {
         Ty::Ref(inner) => inner.as_ref(),
@@ -4246,7 +4237,10 @@ fn call_trait_args(name: &str) -> Option<String> {
 /// Only `promoted[…]` names are reconciled -- an ordinary `const NAME` keeps the
 /// exact-match rule, because a name that does not resolve exactly is a name this
 /// model does not hold.
-fn lookup_promoted(promoted: &BTreeMap<String, Vec<String>>, use_name: &str) -> Option<Vec<String>> {
+fn lookup_promoted(
+    promoted: &BTreeMap<String, Vec<String>>,
+    use_name: &str,
+) -> Option<Vec<String>> {
     if let Some(v) = promoted.get(use_name) {
         return Some(v.clone());
     }
@@ -4428,7 +4422,13 @@ fn local_traits_named(prog: &MirProgram, name: &str) -> Option<Vec<String>> {
 /// local `impl conv_shim::From for u16`, by contrast, does not name the call's
 /// `std::convert::From`, so the library conversion is still modelled. See
 /// [`try_intrinsic`].
-fn local_impl_declares(prog: &MirProgram, self_ty: &str, method_tail: &str, want: &str, want_args: Option<&str>) -> bool {
+fn local_impl_declares(
+    prog: &MirProgram,
+    self_ty: &str,
+    method_tail: &str,
+    want: &str,
+    want_args: Option<&str>,
+) -> bool {
     prog.fns.iter().any(|g| {
         let Some(loc) = impl_self_loc(g) else {
             return false;
@@ -4550,14 +4550,14 @@ fn resolve_callee(prog: &MirProgram, name: &str) -> Option<usize> {
             return false;
         }
         // The candidate's own trait, from its `impl` block's location.
-        let have_trait = impl_self_loc(g)
-            .and_then(|loc| prog.impl_traits.get(&loc))
-            .map(String::as_str);
-        let have_args = impl_self_loc(g)
-            .and_then(|loc| prog.impl_trait_args.get(&loc))
-            .map(String::as_str);
+        let have_trait =
+            impl_self_loc(g).and_then(|loc| prog.impl_traits.get(&loc)).map(String::as_str);
+        let have_args =
+            impl_self_loc(g).and_then(|loc| prog.impl_trait_args.get(&loc)).map(String::as_str);
         match want_trait.as_deref() {
-            Some(want) => trait_candidate_admits(prog, want, have_trait, want_args.as_deref(), have_args),
+            Some(want) => {
+                trait_candidate_admits(prog, want, have_trait, want_args.as_deref(), have_args)
+            }
             // An inherent-looking call (`MyType::from`, with no ` as ` projection).
             // rustc prints both an inherent method and a trait method in scope this
             // way, so the candidate is *not* required to be inherent -- a bare
@@ -4710,14 +4710,16 @@ fn try_callee_contract(
     let mut pre: Option<Pred> = None;
     for r in &cc.requires {
         match spec::eval_requires(r, &names, &cc.signed, &fields) {
-            Ok(p) => pre = Some(match pre {
-                None => p,
-                Some(prev) => smt::and(prev, p),
-            }),
+            Ok(p) => {
+                pre = Some(match pre {
+                    None => p,
+                    Some(prev) => smt::and(prev, p),
+                })
+            }
             Err(e) => {
-                report.unknown_paths.push(format!(
-                    "unreadable `requires` on the callee `{name}`: {e}"
-                ));
+                report
+                    .unknown_paths
+                    .push(format!("unreadable `requires` on the callee `{name}`: {e}"));
                 return;
             }
         }
@@ -4753,14 +4755,16 @@ fn try_callee_contract(
             &fields,
             &BTreeMap::new(),
         ) {
-            Ok(p) => post = Some(match post {
-                None => p,
-                Some(prev) => smt::and(prev, p),
-            }),
+            Ok(p) => {
+                post = Some(match post {
+                    None => p,
+                    Some(prev) => smt::and(prev, p),
+                })
+            }
             Err(e) => {
-                report.unknown_paths.push(format!(
-                    "unreadable `ensures` on the callee `{name}`: {e}"
-                ));
+                report
+                    .unknown_paths
+                    .push(format!("unreadable `ensures` on the callee `{name}`: {e}"));
                 return;
             }
         }
@@ -4787,10 +4791,7 @@ fn try_callee_contract(
     }
     // Divergence: can any input satisfy the postcondition? `Unsat` says no, so the
     // call never returns and every claim after it would be vacuous.
-    let diverges = matches!(
-        find_obligation(smt::and(st.path, post), pins),
-        Verdict::Unsat
-    );
+    let diverges = matches!(find_obligation(smt::and(st.path, post), pins), Verdict::Unsat);
     if diverges {
         report.obligations.push(Obligation {
             kind: ObligationKind::CalleeDiverges,
@@ -4921,10 +4922,12 @@ fn try_recursive_call(
     let mut pre: Option<Pred> = None;
     for r in &rc.rec.requires {
         match spec::eval_requires(r, &names, &rc.rec.signed, &fields) {
-            Ok(p) => pre = Some(match pre {
-                None => p,
-                Some(prev) => smt::and(prev, p),
-            }),
+            Ok(p) => {
+                pre = Some(match pre {
+                    None => p,
+                    Some(prev) => smt::and(prev, p),
+                })
+            }
             Err(e) => {
                 report
                     .unknown_paths
@@ -4953,18 +4956,14 @@ fn try_recursive_call(
             Ok((m_call, call_signed)) => {
                 if call_signed != signed || smt::bits(m_call) != smt::bits(m_entry) {
                     report.unknown_paths.push(
-                        "the measure at a recursive call has a different type than at entry"
-                            .into(),
+                        "the measure at a recursive call has a different type than at entry".into(),
                     );
                     return Some(());
                 }
                 let zero = smt::word(0, smt::bits(m_entry));
                 let nonneg = if signed { smt::sge(m_entry, zero) } else { smt::truth(true) };
-                let decreases = if signed {
-                    smt::slt(m_call, m_entry)
-                } else {
-                    smt::ult(m_call, m_entry)
-                };
+                let decreases =
+                    if signed { smt::slt(m_call, m_entry) } else { smt::ult(m_call, m_entry) };
                 report.obligations.push(Obligation {
                     kind: ObligationKind::RecursiveDecreases,
                     verdict: prove_obligation(st.path, smt::and(nonneg, decreases), pins),
@@ -5006,14 +5005,14 @@ fn try_recursive_call(
             &fields,
             &BTreeMap::new(),
         ) {
-            Ok(p) => post_assumed = Some(match post_assumed {
-                None => p,
-                Some(prev) => smt::and(prev, p),
-            }),
+            Ok(p) => {
+                post_assumed = Some(match post_assumed {
+                    None => p,
+                    Some(prev) => smt::and(prev, p),
+                })
+            }
             Err(e) => {
-                report
-                    .unknown_paths
-                    .push(format!("unreadable `ensures` at a recursive call: {e}"));
+                report.unknown_paths.push(format!("unreadable `ensures` at a recursive call: {e}"));
                 return Some(());
             }
         }
@@ -5065,10 +5064,7 @@ fn advance(
     } else {
         ObligationKind::LoopInvariantInit
     };
-    report.obligations.push(Obligation {
-        kind,
-        verdict: prove_obligation(st.path, inv, pins),
-    });
+    report.obligations.push(Obligation { kind, verdict: prove_obligation(st.path, inv, pins) });
     // Termination, at the back edge and only there. The measure is read *now*,
     // after the body has run, and compared against the value at the head: the
     // obligation is `path => V' < V`, where `V'` came out of the body's own
@@ -5087,32 +5083,29 @@ fn advance(
                      there is no measure at the head to compare against"
                         .into(),
                 ),
-                Some((v_entry, entry_signed)) => {
-                    match eval_measure_here(cur, &st.env, &vtext) {
-                        Ok((after, after_signed)) => {
-                            if after_signed != entry_signed || smt::bits(after) != smt::bits(v_entry)
-                            {
-                                report.unknown_paths.push(
-                                    "the loop `variant:` measure changed type across an iteration"
-                                        .into(),
-                                );
+                Some((v_entry, entry_signed)) => match eval_measure_here(cur, &st.env, &vtext) {
+                    Ok((after, after_signed)) => {
+                        if after_signed != entry_signed || smt::bits(after) != smt::bits(v_entry) {
+                            report.unknown_paths.push(
+                                "the loop `variant:` measure changed type across an iteration"
+                                    .into(),
+                            );
+                        } else {
+                            let decreases = if entry_signed {
+                                smt::slt(after, v_entry)
                             } else {
-                                let decreases = if entry_signed {
-                                    smt::slt(after, v_entry)
-                                } else {
-                                    smt::ult(after, v_entry)
-                                };
-                                report.obligations.push(Obligation {
-                                    kind: ObligationKind::LoopVariant,
-                                    verdict: prove_obligation(st.path, decreases, pins),
-                                });
-                            }
-                        }
-                        Err(e) => {
-                            report.unknown_paths.push(format!("unreadable `variant`: {e}"));
+                                smt::ult(after, v_entry)
+                            };
+                            report.obligations.push(Obligation {
+                                kind: ObligationKind::LoopVariant,
+                                verdict: prove_obligation(st.path, decreases, pins),
+                            });
                         }
                     }
-                }
+                    Err(e) => {
+                        report.unknown_paths.push(format!("unreadable `variant`: {e}"));
+                    }
+                },
             }
         }
     }
@@ -5209,7 +5202,6 @@ fn advance(
     }
     work.push(State { block: target, ..st });
 }
-
 
 /// Evaluate a `variant:` measure in the current state, as a value with its sign.
 ///
@@ -5388,15 +5380,13 @@ fn try_fmt_call(
         // `Arguments::new::<LEN, A>(const b"…", &ARGS)`: the template is one byte
         // string, decoded to pieces. It can be a direct operand or -- as stable
         // prints it -- a local it was assigned to first.
-        let bytes = args
-            .iter()
-            .find_map(|a| match a {
-                Operand::Const(Const::Bytes(b)) => Some(b.clone()),
-                Operand::Copy(p) | Operand::Move(p) if p.proj.is_empty() => {
-                    env.tmpl_bytes.get(&p.local).cloned()
-                }
-                _ => None,
-            })?;
+        let bytes = args.iter().find_map(|a| match a {
+            Operand::Const(Const::Bytes(b)) => Some(b.clone()),
+            Operand::Copy(p) | Operand::Move(p) if p.proj.is_empty() => {
+                env.tmpl_bytes.get(&p.local).cloned()
+            }
+            _ => None,
+        })?;
         let pieces = decode_format_template(&bytes)?;
         let n = generic_arg(name, 1)?;
         env.strs.insert(dest.local, join_format_pieces(&pieces, n));
@@ -5532,7 +5522,11 @@ fn range_method(
                 let ex_p = Place { local: range.local, proj: vec![Proj::Field(2)] };
                 match env.get(&ex_p) {
                     Val::Sym(v, _) => Some(v),
-                    _ => return Err(format!("`{name}` on a range whose exhausted flag is not modelled")),
+                    _ => {
+                        return Err(format!(
+                            "`{name}` on a range whose exhausted flag is not modelled"
+                        ));
+                    }
                 }
             } else {
                 None
@@ -5555,12 +5549,8 @@ fn range_method(
                 }
             }
             let empty = match (signed, exhausted) {
-                (true, Some(ex)) => {
-                    smt::or(smt::eq_const(ex, 1), smt::slt(end, start))
-                }
-                (false, Some(ex)) => {
-                    smt::or(smt::eq_const(ex, 1), smt::ult(end, start))
-                }
+                (true, Some(ex)) => smt::or(smt::eq_const(ex, 1), smt::slt(end, start)),
+                (false, Some(ex)) => smt::or(smt::eq_const(ex, 1), smt::ult(end, start)),
                 (true, None) => smt::sle(end, start),
                 (false, None) => smt::ule(end, start),
             };
@@ -5606,11 +5596,8 @@ fn range_method(
             if inclusive {
                 let ex_p = Place { local: range.local, proj: vec![Proj::Field(2)] };
                 let ex = exhausted.expect("inclusive range carries an exhausted flag");
-                let ex_next = smt::ite(
-                    empty,
-                    ex,
-                    smt::ite(overflowed, smt::word(1, 1), smt::word(0, 1)),
-                );
+                let ex_next =
+                    smt::ite(empty, ex, smt::ite(overflowed, smt::word(1, 1), smt::word(0, 1)));
                 env.set(&ex_p, Val::Sym(ex_next, Sign::Unsigned));
             }
             Ok(Vec::new())
@@ -5669,9 +5656,7 @@ fn enum_method(
     callees: &CalleeEnv<'_>,
 ) -> Result<Vec<Obligation>, String> {
     use intrinsics::OptionMethod;
-    let receiver = args
-        .first()
-        .ok_or_else(|| format!("`{name}` has no receiver"))?;
+    let receiver = args.first().ok_or_else(|| format!("`{name}` has no receiver"))?;
     let p = match receiver {
         Operand::Copy(p) | Operand::Move(p) => p,
         Operand::Const(_) => return Err(format!("unmodelled argument to `{name}`")),
@@ -5686,11 +5671,8 @@ fn enum_method(
         return Err(format!("`{name}` on a receiver whose tag is not a value"));
     };
     // `Result`'s payload is on `Ok` (tag 0), `Option`'s on `Some` (tag 1).
-    let payload_variant = if intrinsics::names_result_impl(name) {
-        intrinsics::OK_TAG
-    } else {
-        intrinsics::SOME_TAG
-    };
+    let payload_variant =
+        if intrinsics::names_result_impl(name) { intrinsics::OK_TAG } else { intrinsics::SOME_TAG };
     // `unwrap_or` on a `Result` is *total* only if destroying the error value on
     // the `Err` branch cannot be observed. The model checks only that the payload
     // and the default are scalar values, and Rust destroys `E` inside `unwrap_or`,
@@ -5732,7 +5714,10 @@ fn enum_method(
     };
     if matches!(
         kind,
-        OptionMethod::OkOr | OptionMethod::Ok | OptionMethod::Err | OptionMethod::And
+        OptionMethod::OkOr
+            | OptionMethod::Ok
+            | OptionMethod::Err
+            | OptionMethod::And
             | OptionMethod::Or
     ) {
         if let Some(ty) = dropped_ty {
@@ -5792,14 +5777,12 @@ fn enum_method(
             let ok_payload = match env.payloads.get(&(opt.local, intrinsics::SOME_TAG)).copied() {
                 Some((Val::Sym(ok, ok_sign), ok_w)) => Some((ok, ok_sign, ok_w)),
                 Some(_) => {
-                    return Err(format!("`{name}` on a receiver whose payload is not modelled"))
+                    return Err(format!("`{name}` on a receiver whose payload is not modelled"));
                 }
                 None => match smt::evaluate(tag, |_| None) {
                     Some(v) if v != intrinsics::SOME_TAG => None,
                     _ => {
-                        return Err(format!(
-                            "`{name}` on a receiver whose payload is not modelled"
-                        ))
+                        return Err(format!("`{name}` on a receiver whose payload is not modelled"));
                     }
                 },
             };
@@ -5826,14 +5809,12 @@ fn enum_method(
             let payload = match env.payloads.get(&(opt.local, src)).copied() {
                 Some((Val::Sym(payload, sign), pw)) => Some((payload, sign, pw)),
                 Some(_) => {
-                    return Err(format!("`{name}` on a receiver whose payload is not modelled"))
+                    return Err(format!("`{name}` on a receiver whose payload is not modelled"));
                 }
                 None => match smt::evaluate(tag, |_| None) {
                     Some(v) if v != src => None,
                     _ => {
-                        return Err(format!(
-                            "`{name}` on a receiver whose payload is not modelled"
-                        ))
+                        return Err(format!("`{name}` on a receiver whose payload is not modelled"));
                     }
                 },
             };
@@ -5955,9 +5936,7 @@ fn enum_method(
                 // Whether the receiver is selected: `or` selects it on `Some`.
                 let recv_selected_known = known_tag.map(|v| v == payload_variant);
                 match (r, a) {
-                    (Some(r), Some(a)) => {
-                        Some(ElemId::Select(cond, Box::new(r), Box::new(a)))
-                    }
+                    (Some(r), Some(a)) => Some(ElemId::Select(cond, Box::new(r), Box::new(a))),
                     // The receiver's identity is missing: usable only when the tag
                     // says the receiver is not the selected operand.
                     (None, Some(a)) => match recv_selected_known {
@@ -6002,7 +5981,9 @@ fn enum_method(
         // projection only inside that arm. So the payload is written without a
         // guard here; the tag's `switchInt` is what keeps a failure path from
         // reaching this read.
-        OptionMethod::Unwrap | OptionMethod::Expect | OptionMethod::UnwrapOr
+        OptionMethod::Unwrap
+        | OptionMethod::Expect
+        | OptionMethod::UnwrapOr
         | OptionMethod::UnwrapOrDefault => {
             let Some((Val::Sym(payload, sign), _)) =
                 env.payloads.get(&(opt.local, payload_variant)).copied()
@@ -6153,18 +6134,9 @@ fn slice_element(
         .ok_or_else(|| format!("`{name}` on a receiver whose elements are not modelled"))?;
     // `Some` when the access is in range, `None` otherwise. The tag is one bit
     // (the discriminants are `0`/`1`), and it is a predicate, not a constant.
-    let tag = smt::ite(
-        failure,
-        smt::word(0, 1),
-        smt::word(intrinsics::SOME_TAG, 1),
-    );
+    let tag = smt::ite(failure, smt::word(0, 1), smt::word(intrinsics::SOME_TAG, 1));
     env.set_discriminant(dest.local, Val::Sym(tag, Sign::Unsigned));
-    env.set_payload(
-        dest.local,
-        intrinsics::SOME_TAG,
-        Val::Sym(elem, elem_sign),
-        elem_w,
-    );
+    env.set_payload(dest.local, intrinsics::SOME_TAG, Val::Sym(elem, elem_sign), elem_w);
     env.slice_elem_ref.insert(dest.local, ElemId::Leaf((sl, index)));
     Ok(Vec::new())
 }
@@ -6213,21 +6185,16 @@ fn closure_fn<'a>(prog: &'a MirProgram, arg: Option<&Operand>) -> Option<&'a Mir
     if let Some(rest) = s.split("ZeroSized: {closure@").nth(1) {
         let ty = format!("{{closure@{rest}");
         return prog.fns.iter().find(|f| {
-            f.arg_locals
-                .first()
-                .and_then(|&l| f.ty_of(l))
-                .is_some_and(|t| match t {
-                    Ty::Ref(inner) => matches!(**inner, Ty::Other(ref o) if *o == ty),
-                    Ty::Other(o) => *o == ty,
-                    _ => false,
-                })
+            f.arg_locals.first().and_then(|&l| f.ty_of(l)).is_some_and(|t| match t {
+                Ty::Ref(inner) => matches!(**inner, Ty::Other(ref o) if *o == ty),
+                Ty::Other(o) => *o == ty,
+                _ => false,
+            })
         });
     }
     let tail = s.rsplit("::").next().unwrap_or(s.as_str());
-    let mut hits = prog
-        .fns
-        .iter()
-        .filter(|f| f.name == *s || f.name.rsplit("::").next() == Some(tail));
+    let mut hits =
+        prog.fns.iter().filter(|f| f.name == *s || f.name.rsplit("::").next() == Some(tail));
     let first = hits.next()?;
     // Refuse an ambiguous tail rather than pick one.
     if hits.next().is_some() {
@@ -6263,9 +6230,7 @@ fn closure_binop(f: &MirFn) -> Option<(BinOp, bool)> {
         return None;
     }
     let (acc, x) = (f.arg_locals[1], f.arg_locals[2]);
-    let is_arg = |o: &Operand, l: u32| {
-        matches!(o, Operand::Copy(p) | Operand::Move(p) if p.local == l && p.proj.is_empty())
-    };
+    let is_arg = |o: &Operand, l: u32| matches!(o, Operand::Copy(p) | Operand::Move(p) if p.local == l && p.proj.is_empty());
     for b in &f.blocks {
         for st in &b.stmts {
             if let Stmt::Assign(_, Rvalue::CheckedBinary(op, a, c)) = st {
@@ -6443,7 +6408,20 @@ fn slice_iter(
             if s.elem_w == 0 {
                 return Err(format!("`{name}` on a slice whose element width is not modelled"));
             }
-            env.iters.insert(dest.local, IterState { base: recv.local, pos: 0, rev: false, step: 1, end: None, map: None, filter: None, enum_start: None, taken_forward: false });
+            env.iters.insert(
+                dest.local,
+                IterState {
+                    base: recv.local,
+                    pos: 0,
+                    rev: false,
+                    step: 1,
+                    end: None,
+                    map: None,
+                    filter: None,
+                    enum_start: None,
+                    taken_forward: false,
+                },
+            );
             Ok(Vec::new())
         }
         // `copied()` wraps the cursor in an adapter that yields `T` instead of `&T`.
@@ -6452,7 +6430,9 @@ fn slice_iter(
         // non-modelled iterator, refused rather than guessed.
         Intrinsic::SliceCopied => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             // `enumerate()` rides this arm (its cursor is unchanged), but it records
             // where its own index count starts, so `skip(2).enumerate()` yields index
@@ -6477,7 +6457,9 @@ fn slice_iter(
         //     cancelling to a forward take would silently turn into the forward prefix.
         Intrinsic::SliceRev => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             if it.rev {
                 // Turning `rev` off.
@@ -6515,7 +6497,9 @@ fn slice_iter(
         // Both read a *constant* `n` and carry the cursor to the destination.
         Intrinsic::SliceSkip | Intrinsic::SliceStepBy => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             let Some(n) = constant_operand(cx.args.get(1), env) else {
                 return Err(format!("`{name}` needs a constant argument"));
@@ -6527,7 +6511,9 @@ fn slice_iter(
                 IterState { pos: it.pos.saturating_add(n.saturating_mul(it.step)), ..it }
             } else {
                 if n == 0 {
-                    return Err(format!("`{name}` with a zero step is a panic and is not modelled"));
+                    return Err(format!(
+                        "`{name}` with a zero step is a panic and is not modelled"
+                    ));
                 }
                 IterState { step: it.step.saturating_mul(n), ..it }
             };
@@ -6538,15 +6524,15 @@ fn slice_iter(
         // so the end is a constant (a symbolic length would make it symbolic).
         Intrinsic::SliceTake => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             let Some(k) = constant_operand(cx.args.get(1), env) else {
                 return Err(format!("`{name}` needs a constant argument"));
             };
-            let const_len = env
-                .indexed
-                .get(&it.base)
-                .is_some_and(|s| iterator_const_len(s, cx.pins).is_some());
+            let const_len =
+                env.indexed.get(&it.base).is_some_and(|s| iterator_const_len(s, cx.pins).is_some());
             if !const_len {
                 return Err(format!("`{name}` on a slice whose length is not a constant"));
             }
@@ -6568,7 +6554,9 @@ fn slice_iter(
         // count) and a constant `init`.
         Intrinsic::SliceFold => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             reject_adapters(&it, name)?;
             if it.rev {
@@ -6585,7 +6573,9 @@ fn slice_iter(
                 ));
             };
             if n > MAX_SUM_LEN {
-                return Err(format!("`{name}` over {n} elements is past the {MAX_SUM_LEN}-element limit"));
+                return Err(format!(
+                    "`{name}` over {n} elements is past the {MAX_SUM_LEN}-element limit"
+                ));
             }
             let hi = it.end.map_or(n, |e| e.min(n));
             let Some(init) = constant_operand(cx.args.get(1), env) else {
@@ -6595,7 +6585,9 @@ fn slice_iter(
                 return Err(format!("`{name}` over a reducer closure that is not modelled"));
             };
             let Some((op, checked)) = closure_binop(closure) else {
-                return Err(format!("`{name}` over a reducer closure this frontend does not model"));
+                return Err(format!(
+                    "`{name}` over a reducer closure this frontend does not model"
+                ));
             };
             let sign = Sign::of_bool(elem_signed);
             let mut acc = smt::word(init, elem_w);
@@ -6606,16 +6598,20 @@ fn slice_iter(
                     return Err(format!("`{name}` on an iterator whose elements are not modelled"));
                 };
                 if checked {
-                    let Some(over) = overflow_pred(op, Val::Sym(acc, sign), Val::Sym(elem, sign), elem_w)
+                    let Some(over) =
+                        overflow_pred(op, Val::Sym(acc, sign), Val::Sym(elem, sign), elem_w)
                     else {
                         return Err(format!("`{name}` overflow predicate is not modelled"));
                     };
                     obligations.push(Obligation {
-                        kind: ObligationKind::Panic { message: format!("`{name}` closure overflows") },
+                        kind: ObligationKind::Panic {
+                            message: format!("`{name}` closure overflows"),
+                        },
                         verdict: find_obligation(smt::and(cx.path, over), cx.pins),
                     });
                 }
-                let Val::Sym(v, _) = eval_binary(op, Val::Sym(acc, sign), Val::Sym(elem, sign), Some(elem_w))
+                let Val::Sym(v, _) =
+                    eval_binary(op, Val::Sym(acc, sign), Val::Sym(elem, sign), Some(elem_w))
                 else {
                     return Err(format!("`{name}` closure step is not modelled"));
                 };
@@ -6631,7 +6627,9 @@ fn slice_iter(
         // `count` the predicate); anything else is a refusal.
         Intrinsic::SliceMap => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             // A second `map` (or a `map` after `filter`) would overwrite or mix adapters
             // the consumers read one at a time -- `map(f).map(g)` was modelled as `g`
@@ -6650,7 +6648,9 @@ fn slice_iter(
         }
         Intrinsic::SliceFilter => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             if it.map.is_some() || it.filter.is_some() {
                 return Err(format!("`{name}` after `map`/`filter` is not modelled"));
@@ -6670,7 +6670,9 @@ fn slice_iter(
         Intrinsic::SliceAll | Intrinsic::SliceAny => {
             let is_all = matches!(op, Intrinsic::SliceAll);
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             reject_adapters(&it, name)?;
             let Some(s) = env.indexed.get(&it.base) else {
@@ -6738,14 +6740,13 @@ fn slice_iter(
                 // A `take` cursor: `Some` iff `pos < min(len, end)`, which is a
                 // constant because `take` needs a constant length.
                 let Some(n) = iterator_const_len(s, cx.pins) else {
-                    return Err(format!("`{name}` on a `take`d slice whose length is not a constant"));
+                    return Err(format!(
+                        "`{name}` on a `take`d slice whose length is not a constant"
+                    ));
                 };
                 let hi = e.min(n);
-                let tag = if pos < hi {
-                    smt::word(intrinsics::SOME_TAG, 1)
-                } else {
-                    smt::word(0, 1)
-                };
+                let tag =
+                    if pos < hi { smt::word(intrinsics::SOME_TAG, 1) } else { smt::word(0, 1) };
                 (pos, tag)
             } else {
                 // `None` exactly when `pos >= len` (a concrete `pos`); `Some`
@@ -6792,7 +6793,9 @@ fn slice_iter(
         }
         Intrinsic::SliceCount => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             let Some(s) = env.indexed.get(&it.base) else {
                 return Err(format!("`{name}` on an iterator whose slice is not modelled"));
@@ -6813,7 +6816,9 @@ fn slice_iter(
                 let mut k = it.pos;
                 while k < hi {
                     let Some((elem, _)) = env.index_elem(it.base, k) else {
-                        return Err(format!("`{name}` on an iterator whose elements are not modelled"));
+                        return Err(format!(
+                            "`{name}` on an iterator whose elements are not modelled"
+                        ));
                     };
                     let pred = filter_pred(fl, elem, elem_w, sign)?;
                     acc = smt::add(acc, smt::ite(pred, smt::word(1, w), smt::word(0, w)));
@@ -6853,7 +6858,9 @@ fn slice_iter(
         Intrinsic::SliceSum => slice_sum(name, &recv, dest, env, cx),
         Intrinsic::SliceIterLast => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             let Some(s) = env.indexed.get(&it.base) else {
                 return Err(format!("`{name}` on an iterator whose slice is not modelled"));
@@ -6927,16 +6934,16 @@ fn slice_iter(
         }
         Intrinsic::SliceNth => {
             let Some(it) = env.iters.get(&recv.local).copied() else {
-                return Err(format!("`{name}` on a receiver that is not a modelled slice iterator"));
+                return Err(format!(
+                    "`{name}` on a receiver that is not a modelled slice iterator"
+                ));
             };
             let Some(s) = env.indexed.get(&it.base) else {
                 return Err(format!("`{name}` on an iterator whose slice is not modelled"));
             };
             let (len, elem_w) = (s.len, s.elem_w);
             let Some(k) = constant_operand(cx.args.get(1), env) else {
-                return Err(format!(
-                    "`{name}` with a non-constant offset is not modelled"
-                ));
+                return Err(format!("`{name}` with a non-constant offset is not modelled"));
             };
             let j = it.pos.saturating_add(k.saturating_mul(it.step));
             let (idx, tag) = if it.rev || it.end.is_some() {
@@ -7060,11 +7067,7 @@ fn slice_extreme(
     let tag = if it.end.is_some() {
         smt::word(if it.pos < hi { intrinsics::SOME_TAG } else { 0 }, 1)
     } else {
-        smt::ite(
-            smt::ule_const(len, it.pos),
-            smt::word(0, 1),
-            smt::word(intrinsics::SOME_TAG, 1),
-        )
+        smt::ite(smt::ule_const(len, it.pos), smt::word(0, 1), smt::word(intrinsics::SOME_TAG, 1))
     };
     env.set_discriminant(dest.local, Val::Sym(tag, Sign::Unsigned));
     if it.pos < hi {
@@ -7216,7 +7219,9 @@ fn slice_sum(
     let (hi, symbolic) = match iterator_const_len(s, pins) {
         Some(n) => {
             if n > MAX_SUM_LEN {
-                return Err(format!("`{name}` over {n} elements is past the {MAX_SUM_LEN}-element limit"));
+                return Err(format!(
+                    "`{name}` over {n} elements is past the {MAX_SUM_LEN}-element limit"
+                ));
             }
             (it.end.map_or(n, |e| e.min(n)), false)
         }
@@ -7246,11 +7251,7 @@ fn slice_sum(
         };
         // The per-step guard: for a symbolic length only `k < len` is a real element;
         // padding contributes 0. Exact because `len <= MAX_SYMBOLIC_LEN` was proved.
-        let within = if symbolic {
-            smt::not(smt::ule_const(len, k))
-        } else {
-            smt::truth(true)
-        };
+        let within = if symbolic { smt::not(smt::ule_const(len, k)) } else { smt::truth(true) };
         // A `map` transform is applied to each *real* element, then the mapped value is
         // guarded -- the other order (`map` after the guard) applied `map(0)` to the
         // padding, so `x + 1` added `MAX - len` extra and `x - 1` underflowed: a wrong
@@ -7263,22 +7264,15 @@ fn slice_sum(
         } else {
             elem
         };
-        let elem = if symbolic {
-            smt::ite(within, elem, smt::word(0, elem_w))
-        } else {
-            elem
-        };
+        let elem = if symbolic { smt::ite(within, elem, smt::word(0, elem_w)) } else { elem };
         // `Add::add` panics on overflow in a debug build, so each step is a
         // reachable-panic obligation, exactly as the `overflowing_*` family's own
         // `assert` would be. A step whose overflow predicate cannot be built is
         // *refused* rather than summed without a check -- a silent wrap would hide a
         // panic.
-        let Some(over) = overflow_pred(
-            BinOp::Add,
-            Val::Sym(acc, sign),
-            Val::Sym(elem, sign),
-            dest_w,
-        ) else {
+        let Some(over) =
+            overflow_pred(BinOp::Add, Val::Sym(acc, sign), Val::Sym(elem, sign), dest_w)
+        else {
             return Err(format!("`{name}` overflow predicate is not modelled"));
         };
         obligations.push(Obligation {
@@ -7360,15 +7354,11 @@ fn mem_drop(
     name: &str,
     structs: &BTreeMap<String, spec::StructDef>,
 ) -> Result<Vec<Obligation>, String> {
-    let ty = crate::mir::spec::angle_inner(name)
-        .map(Ty::parse)
-        .unwrap_or(Ty::Unit);
+    let ty = crate::mir::spec::angle_inner(name).map(Ty::parse).unwrap_or(Ty::Unit);
     if drop_is_noop(&ty) || std_container_glue_free(&ty, structs) {
         return Ok(Vec::new());
     }
-    Err(format!(
-        "`{name}` destroys a value whose drop glue is not modelled"
-    ))
+    Err(format!("`{name}` destroys a value whose drop glue is not modelled"))
 }
 
 /// The `Box<T>` model: `Box::<T>::new` stores the boxed value and a nonzero token
@@ -7394,8 +7384,7 @@ fn box_method(
             // A large power of two: nonzero (the null check passes) and a multiple
             // of any primitive alignment up to 2^24 (the alignment check
             // `addr & (ALIGN - 1) == 0` passes for every `T` the model holds).
-            env.fields
-                .insert((dest.local, 0), Val::Sym(smt::word(1 << 24, 64), Sign::Unsigned));
+            env.fields.insert((dest.local, 0), Val::Sym(smt::word(1 << 24, 64), Sign::Unsigned));
             Ok(Vec::new())
         }
     }
@@ -7700,7 +7689,9 @@ fn vec_method(
                 _ => None,
             };
             let Some(k) = k else {
-                return Err(format!("`{name}` with an index that is not a constant is not modelled"));
+                return Err(format!(
+                    "`{name}` with an index that is not a constant is not modelled"
+                ));
             };
             let (elem, sign) = env
                 .index_elem(l, k)
@@ -7722,28 +7713,21 @@ fn vec_method(
         }
         VecMethod::Deref | VecMethod::AsSlice => {
             let l = receiver(env)?;
-            let s = env
-                .indexed
-                .get(&l)
-                .cloned()
-                .ok_or_else(|| format!("`{name}` on a receiver whose length is not modelled"))?;
+            let s =
+                env.indexed.get(&l).cloned().ok_or_else(|| {
+                    format!("`{name}` on a receiver whose length is not modelled")
+                })?;
             // The destination is the same store viewed as a slice: the element
             // variables are shared (same `Var`s), and the length is the vector's
             // current length, fixed for this borrow.
             env.indexed.insert(
                 dest.local,
-                Indexed {
-                    len_mutable: false,
-                    fixed_len: None,
-                    slice_steps: None,
-                    ..s
-                },
+                Indexed { len_mutable: false, fixed_len: None, slice_steps: None, ..s },
             );
             Ok(Vec::new())
         }
     }
 }
-
 
 /// Answer `Try::branch`, the first call of the `?` desugaring.
 ///
@@ -7902,9 +7886,8 @@ fn ord_cmp(name: &str, args: &[Operand], dest: &Place, env: &mut Env) -> Result<
     // The sign is a refusal when it could not be read: ordering `i8::MIN`
     // unsigned would place it above every other value, a wrong ordering rather
     // than a weaker proof.
-    let signed = sx
-        .known()
-        .ok_or_else(|| format!("`{name}` on an operand whose sign is not modelled"))?;
+    let signed =
+        sx.known().ok_or_else(|| format!("`{name}` on an operand whose sign is not modelled"))?;
     let bool_of = |kind: PartialCmpKind| -> Result<Pred, String> {
         match intrinsics::eval(Intrinsic::Cmp(kind), x, y, w, signed, w) {
             Some(Outcome::Bool(p)) => Ok(p),
@@ -8196,7 +8179,18 @@ fn try_intrinsic(
     // through a reference the same way the ASCII tests are -- `_2 = &_1;
     // is_some(move _2)` reads `_1`.
     if let intrinsics::Intrinsic::OptionMethod(kind) = op {
-        return Some(enum_method(name, kind, args, dest, env, path, pins, &prog.fns[func], prog, callees));
+        return Some(enum_method(
+            name,
+            kind,
+            args,
+            dest,
+            env,
+            path,
+            pins,
+            &prog.fns[func],
+            prog,
+            callees,
+        ));
     }
     // The `for`-loop range methods. Their receiver is a `RangeInclusive`/`Range`
     // struct whose `start`/`end`/`exhausted` fields the executor holds, so they are
@@ -8348,11 +8342,12 @@ fn try_intrinsic(
                 // `checked_ilog*`, whose payload is a `u32` whatever the operand's
                 // type (`i32::checked_ilog2` is `Option<u32>`), the same
                 // result-width rule the plain logarithm already follows.
-                let (payload_sign, payload_w) = if matches!(op, intrinsics::Intrinsic::CheckedIlog(_)) {
-                    (Sign::Unsigned, result_w)
-                } else {
-                    (Sign::of_bool(signed), w)
-                };
+                let (payload_sign, payload_w) =
+                    if matches!(op, intrinsics::Intrinsic::CheckedIlog(_)) {
+                        (Sign::Unsigned, result_w)
+                    } else {
+                        (Sign::of_bool(signed), w)
+                    };
                 env.set_discriminant(dest.local, Val::Sym(tag, Sign::Unsigned));
                 env.set_payload(
                     dest.local,
@@ -8890,8 +8885,7 @@ fn run_state<F>(
     callees: &CalleeEnv<'_>,
     unwind: u32,
     unwind_declared: bool,
-)
-where
+) where
     F: Fn(Option<Var>, &[(u32, Var)], &[(u64, Var)], &[(u32, Var)], &[u32]) -> Result<Pred, String>,
 {
     let cur = &prog.fns[st.frame.func];
@@ -9269,20 +9263,16 @@ where
                                 }
                                 _ => None,
                             })
-                            .chain(
-                                st.env
-                                    .fields
-                                    .iter()
-                                    .filter(|((l, _), _)| *l == 0)
-                                    .filter_map(|((_, k), v)| match v {
-                                        Val::Sym(x, _) => Some((*k as u64, *x)),
-                                        Val::Bool(p) => Some((
-                                            *k as u64,
-                                            smt::ite(*p, smt::word(1, 1), smt::word(0, 1)),
-                                        )),
-                                        _ => None,
-                                    }),
-                            )
+                            .chain(st.env.fields.iter().filter(|((l, _), _)| *l == 0).filter_map(
+                                |((_, k), v)| match v {
+                                    Val::Sym(x, _) => Some((*k as u64, *x)),
+                                    Val::Bool(p) => Some((
+                                        *k as u64,
+                                        smt::ite(*p, smt::word(1, 1), smt::word(0, 1)),
+                                    )),
+                                    _ => None,
+                                },
+                            ))
                             .collect();
                         // The *final* value of each reference argument, so an
                         // `ensures` that names one means what the body left there
@@ -9361,9 +9351,9 @@ where
                                     verdict: prove_obligation(st.path, p, pins),
                                 });
                             }
-                            Err(e) => report
-                                .unknown_paths
-                                .push(format!("unreadable `ensures`: {e}")),
+                            Err(e) => {
+                                report.unknown_paths.push(format!("unreadable `ensures`: {e}"))
+                            }
                         }
                     }
                 }
@@ -9487,11 +9477,7 @@ where
                                 }
                                 _ => false,
                             });
-                            if ok {
-                                Some(c)
-                            } else {
-                                None
-                            }
+                            if ok { Some(c) } else { None }
                         };
                         let mut dropped = false;
                         for ((l, f), v) in st.env.fields.iter() {
@@ -9778,10 +9764,7 @@ where
                                 if *l != 0 {
                                     continue;
                                 }
-                                let p = Place {
-                                    local: dest.local,
-                                    proj: vec![Proj::Index(*k)],
-                                };
+                                let p = Place { local: dest.local, proj: vec![Proj::Index(*k)] };
                                 env.set(&p, *v);
                             }
                             // A *struct* return keeps its fields and nested paths in the
@@ -9821,10 +9804,8 @@ where
                                     if *l != 0 {
                                         continue;
                                     }
-                                    let p = Place {
-                                        local: dest.local,
-                                        proj: vec![Proj::Field(*f)],
-                                    };
+                                    let p =
+                                        Place { local: dest.local, proj: vec![Proj::Field(*f)] };
                                     env.set(&p, *v);
                                 }
                                 for ((l, chain, k), v) in st.env.elems_path.iter() {
@@ -9928,9 +9909,7 @@ where
             }
             let Some(idx) = (if place.proj.is_empty() { drop_destructor(prog, &ty) } else { None })
             else {
-                report
-                    .unknown_paths
-                    .push(format!("drop of `{}` is not modelled", ty_label(&ty)));
+                report.unknown_paths.push(format!("drop of `{}` is not modelled", ty_label(&ty)));
                 return;
             };
             let callee_fn = &prog.fns[idx];
@@ -10867,16 +10846,16 @@ fn operand(env: &mut Env, o: &Operand) -> Val {
                     return Val::Sym(smt::word(align_of_type_name(name), 64), Sign::Unsigned);
                 }
                 match env.consts.get(name) {
-                Some(Const::UInt(v, ty)) => match ty.as_ref().and_then(|t| t.width()) {
-                    Some(1) => Val::Bool(smt::truth(*v == 1)),
-                    Some(w) => {
-                        let sign = ty.as_ref().map(Sign::of).unwrap_or(Sign::Unknown);
-                        Val::Sym(smt::word(*v as u64, w), sign)
-                    }
-                    None => Val::Unknown,
-                },
-                Some(Const::Bool(b)) => Val::Bool(smt::truth(*b)),
-                _ => Val::Unknown,
+                    Some(Const::UInt(v, ty)) => match ty.as_ref().and_then(|t| t.width()) {
+                        Some(1) => Val::Bool(smt::truth(*v == 1)),
+                        Some(w) => {
+                            let sign = ty.as_ref().map(Sign::of).unwrap_or(Sign::Unknown);
+                            Val::Sym(smt::word(*v as u64, w), sign)
+                        }
+                        None => Val::Unknown,
+                    },
+                    Some(Const::Bool(b)) => Val::Bool(smt::truth(*b)),
+                    _ => Val::Unknown,
                 }
             }
             Const::Unit => Val::Unknown,
@@ -10897,8 +10876,8 @@ fn eval_rvalue(f: &MirFn, env: &mut Env, dest: &Place, rv: &Rvalue) -> Val {
                     // and therefore the place's signedness. A place whose type
                     // the dump did not print leaves the sign unknown, which the
                     // consumers refuse rather than read as unsigned.
-                    let sign = type_of_place(f, dest).map(|t| Sign::of(&t))
-                        .unwrap_or(Sign::Unknown);
+                    let sign =
+                        type_of_place(f, dest).map(|t| Sign::of(&t)).unwrap_or(Sign::Unknown);
                     return Val::Sym(smt::word(*v as u64, w), sign);
                 }
             }
@@ -10916,9 +10895,7 @@ fn eval_rvalue(f: &MirFn, env: &mut Env, dest: &Place, rv: &Rvalue) -> Val {
                     // would put a locally built tag in a different width from a
                     // seeded one. The discriminants' width is the tag's real
                     // domain.
-                    let w = enum_tag_width(f, dest, &env.enums)
-                        .or(dest_w)
-                        .unwrap_or(64);
+                    let w = enum_tag_width(f, dest, &env.enums).or(dest_w).unwrap_or(64);
                     env.set_discriminant(dest.local, Val::Sym(smt::word(i, w), Sign::Unsigned));
                     return Val::Agg;
                 }
@@ -11272,8 +11249,10 @@ fn eval_rvalue(f: &MirFn, env: &mut Env, dest: &Place, rv: &Rvalue) -> Val {
                         // 64-bit word against the `u8`-typed place's expectations --
                         // keeping the tag's own width is what the contract's `m ==
                         // Mode::Run` was checked at.
-                        let w =
-                            env.tag_width(p.local).or_else(|| env.option_width(p.local)).unwrap_or(64);
+                        let w = env
+                            .tag_width(p.local)
+                            .or_else(|| env.option_width(p.local))
+                            .unwrap_or(64);
                         // A discriminant is an unsigned integer.
                         Val::Sym(smt::truncate(*tag, w), Sign::Unsigned)
                     }
@@ -11413,8 +11392,7 @@ fn length_of(env: &Env, f: &MirFn, p: &Place) -> Val {
     // the outer slice's length proved `s.len() == 1` for a body Rust runs as 2.
     // Such a place is answered by its own type (an array's length is the type's
     // constant) or not at all.
-    let transparent =
-        p.proj.is_empty() || (p.proj.len() == 1 && matches!(p.proj[0], Proj::Deref));
+    let transparent = p.proj.is_empty() || (p.proj.len() == 1 && matches!(p.proj[0], Proj::Deref));
     if !transparent {
         return match type_of_place(f, p) {
             Some(Ty::Array(_, n)) => Val::Sym(smt::word(n, USIZE_WIDTH), Sign::Unsigned),
@@ -11463,7 +11441,6 @@ fn type_of_place(f: &MirFn, p: &Place) -> Option<Ty> {
     Some(ty)
 }
 
-
 /// Which of the engine's three shifts a MIR `Shl`/`Shr` means.
 ///
 /// The operand's signedness decides what `Shr` means, and the engine needs it
@@ -11508,7 +11485,7 @@ fn eval_binary(op: BinOp, a: Val, b: Val, width: Option<u8>) -> Val {
                         BinOp::Eq => smt::iff(x, y),
                         BinOp::Ne => smt::xor(x, y),
                         _ => return Val::Unknown,
-                    })
+                    });
                 }
                 _ => return Val::Unknown,
             };
@@ -11552,7 +11529,7 @@ fn eval_binary(op: BinOp, a: Val, b: Val, width: Option<u8>) -> Val {
                         BinOp::BitOr => smt::or(p, q),
                         BinOp::BitXor => smt::xor(p, q),
                         _ => return Val::Unknown,
-                    })
+                    });
                 }
                 _ => return Val::Unknown,
             };
@@ -11569,132 +11546,138 @@ fn eval_binary(op: BinOp, a: Val, b: Val, width: Option<u8>) -> Val {
                 Some(false) => Sign::Unsigned,
                 None => Sign::Unknown,
             };
-            Val::Sym(match op {
-                BinOp::Add => smt::add(x, y),
-                BinOp::Sub => smt::sub(x, y),
-                BinOp::Mul => smt::mul(x, y),
-                BinOp::BitAnd => smt::band(x, y),
-                BinOp::BitOr => smt::bor(x, y),
-                BinOp::BitXor => smt::bxor(x, y),
-                // Division and remainder go through the engine's restoring
-                // divider, which is exact. `y == 0` has a defined value there,
-                // and rustc's own divide-by-zero assert is what turns that into
-                // a reported panic, so the pair is consistent. A signed operand
-                // needs the *signed* divider: the unsigned one would return a
-                // huge positive quotient for `-7 / 2`, which is a wrong value
-                // and not merely a weaker proof.
-                BinOp::Div | BinOp::Rem => {
-                    // A signed operand needs the *signed* divider, and an
-                    // unprinted sign is a refusal: the unsigned divider returns a
-                    // huge positive quotient for `-7 / 2`, a wrong value rather
-                    // than a weaker proof.
-                    // A constant power-of-two divisor is a shift, not a division, and
-                    // the difference is not a micro-optimisation: the signed divider's
-                    // sign fixup is a BDD wall at 64 bits (9.3s for `sdiv(x, 2)` against
-                    // 47ms for `udiv(x, 2)`), so `a / 2` on an `i64` was reported
-                    // `incomplete`. The constant path is the shift identity and needs no
-                    // fixup. `|c| == 1` is deliberately not taken -- `x / -1` overflows at
-                    // `MIN` and the general path handles that explicitly -- and it would
-                    // be a no-op shift anyway.
-                    let Some(w) = width else { return Val::Unknown };
-                    if signed == Some(true) {
-                        if let Some((q, r)) = smt::const_of(y)
-                            .map(|v| as_signed(v, w))
-                            .and_then(|c| smt::sdivmod_pow2(x, c, w))
-                        {
-                            return Val::Sym(
-                                match op {
-                                    BinOp::Div => q,
-                                    _ => r,
-                                },
-                                sign,
-                            );
+            Val::Sym(
+                match op {
+                    BinOp::Add => smt::add(x, y),
+                    BinOp::Sub => smt::sub(x, y),
+                    BinOp::Mul => smt::mul(x, y),
+                    BinOp::BitAnd => smt::band(x, y),
+                    BinOp::BitOr => smt::bor(x, y),
+                    BinOp::BitXor => smt::bxor(x, y),
+                    // Division and remainder go through the engine's restoring
+                    // divider, which is exact. `y == 0` has a defined value there,
+                    // and rustc's own divide-by-zero assert is what turns that into
+                    // a reported panic, so the pair is consistent. A signed operand
+                    // needs the *signed* divider: the unsigned one would return a
+                    // huge positive quotient for `-7 / 2`, which is a wrong value
+                    // and not merely a weaker proof.
+                    BinOp::Div | BinOp::Rem => {
+                        // A signed operand needs the *signed* divider, and an
+                        // unprinted sign is a refusal: the unsigned divider returns a
+                        // huge positive quotient for `-7 / 2`, a wrong value rather
+                        // than a weaker proof.
+                        // A constant power-of-two divisor is a shift, not a division, and
+                        // the difference is not a micro-optimisation: the signed divider's
+                        // sign fixup is a BDD wall at 64 bits (9.3s for `sdiv(x, 2)` against
+                        // 47ms for `udiv(x, 2)`), so `a / 2` on an `i64` was reported
+                        // `incomplete`. The constant path is the shift identity and needs no
+                        // fixup. `|c| == 1` is deliberately not taken -- `x / -1` overflows at
+                        // `MIN` and the general path handles that explicitly -- and it would
+                        // be a no-op shift anyway.
+                        let Some(w) = width else { return Val::Unknown };
+                        if signed == Some(true) {
+                            if let Some((q, r)) = smt::const_of(y)
+                                .map(|v| as_signed(v, w))
+                                .and_then(|c| smt::sdivmod_pow2(x, c, w))
+                            {
+                                return Val::Sym(
+                                    match op {
+                                        BinOp::Div => q,
+                                        _ => r,
+                                    },
+                                    sign,
+                                );
+                            }
+                        }
+                        // The unsigned twin: a logical shift and a mask, with no sign to
+                        // fix up. The general unsigned divider is not the signed one's wall,
+                        // but it is still a `2 * w`-deep term, and a *symbolic* dividend
+                        // through it is refused for the diagram's size -- `n / 4` on a `u64`
+                        // with `n <= 1000` was `incomplete` in ~0.9 s. `d == 1` is left to the
+                        // general path so the guard matches the signed branch.
+                        if signed == Some(false) {
+                            if let Some((q, r)) =
+                                smt::const_of(y).and_then(|d| smt::udivmod_pow2(x, d, w))
+                            {
+                                return Val::Sym(
+                                    match op {
+                                        BinOp::Div => q,
+                                        _ => r,
+                                    },
+                                    sign,
+                                );
+                            }
+                        }
+                        match (signed, op) {
+                            (Some(true), BinOp::Div) => smt::sdiv(x, y),
+                            (Some(true), BinOp::Rem) => smt::srem(x, y),
+                            (Some(false), BinOp::Div) => smt::udiv(x, y),
+                            (Some(false), BinOp::Rem) => smt::urem(x, y),
+                            // The arm is reached only for `Div`/`Rem` (the outer
+                            // `match op` selects it), so `None` is the only other
+                            // case and it is a refusal.
+                            (None, _) => return Val::Unknown,
+                            _ => return Val::Unknown,
                         }
                     }
-                    // The unsigned twin: a logical shift and a mask, with no sign to
-                    // fix up. The general unsigned divider is not the signed one's wall,
-                    // but it is still a `2 * w`-deep term, and a *symbolic* dividend
-                    // through it is refused for the diagram's size -- `n / 4` on a `u64`
-                    // with `n <= 1000` was `incomplete` in ~0.9 s. `d == 1` is left to the
-                    // general path so the guard matches the signed branch.
-                    if signed == Some(false) {
-                        if let Some((q, r)) = smt::const_of(y)
-                            .and_then(|d| smt::udivmod_pow2(x, d, w))
-                        {
-                            return Val::Sym(
-                                match op {
-                                    BinOp::Div => q,
-                                    _ => r,
-                                },
-                                sign,
-                            );
+                    // A *variable* shift amount is a barrel shifter (see
+                    // `smt::shift_var`). rustc guards it with `assert(n < w)`
+                    // immediately before, so the amount is in range on every path that
+                    // reaches here. A constant amount keeps the cheap `Op::Shl` path,
+                    // which is also what makes `x << 3` prove without any guard at all.
+                    BinOp::Shl | BinOp::Shr => {
+                        let Some(w) = width else { return Val::Unknown };
+                        // `Shr` is arithmetic on a signed operand and logical on an
+                        // unsigned one; an unprinted sign is a refusal, because the
+                        // two differ for every negative value.
+                        let Some(signed) = signed else { return Val::Unknown };
+                        // `evaluate` with no assignment is `Some(k)` for any term that
+                        // folds to a constant -- `x >> 1 + 1` reaches here as an add of
+                        // two constants -- and `None` for a symbolic amount. Using the
+                        // raw-literal `const_of` here classified a folded constant as
+                        // symbolic, so the body built a barrel shifter for an amount
+                        // rustc knows at compile time and the engine could not decide
+                        // the query. A symbolic amount still takes `shift_var` below.
+                        match smt::evaluate(y, |_| None) {
+                            // A *constant* amount is masked the same way: `x << 8` at
+                            // `u8` is `x << 0` in a release build (an out-of-range
+                            // constant is a compile error only where the check is on).
+                            Some(k) => {
+                                let k = k & u64::from(w - 1);
+                                let v = match shift_kind(op, signed) {
+                                    smt::Shift::Left => smt::shl(x, k as u32),
+                                    smt::Shift::LogicalRight => smt::lshr(x, k as u32),
+                                    smt::Shift::ArithmeticRight => smt::ashr(x, k as u32),
+                                };
+                                return Val::Sym(v, sign);
+                            }
+                            None => {
+                                // Rust masks a shift amount to the operand's bit width
+                                // when the shift is compiled *without* the overflow check
+                                // (`-Coverflow-checks=off`, Cargo's release profile):
+                                // `x << n` is `x << (n & (w - 1))`, so `1u8 << 8` is `1`,
+                                // not `0`. The check, when rustc does emit it, asserts
+                                // `n < w` on every path that reaches the shift, and there
+                                // `n & (w - 1) == n` -- so masking is the right model in
+                                // both modes, while `shift_var`'s saturating rule (zero,
+                                // or sign fill) would disagree with Rust exactly where the
+                                // compiler stops checking. Measured before the fix:
+                                // `ensures: n != 8 || ret == x` on `x << n` was refuted at
+                                // `n == 8` in release, where the compiled function returns
+                                // `x`.
+                                let mask = smt::word(u64::from(w - 1), smt::bits(y));
+                                let amount = smt::band(y, mask);
+                                return Val::Sym(
+                                    smt::shift_var(shift_kind(op, signed), x, amount),
+                                    sign,
+                                );
+                            }
                         }
                     }
-                    match (signed, op) {
-                        (Some(true), BinOp::Div) => smt::sdiv(x, y),
-                        (Some(true), BinOp::Rem) => smt::srem(x, y),
-                        (Some(false), BinOp::Div) => smt::udiv(x, y),
-                        (Some(false), BinOp::Rem) => smt::urem(x, y),
-                        // The arm is reached only for `Div`/`Rem` (the outer
-                        // `match op` selects it), so `None` is the only other
-                        // case and it is a refusal.
-                        (None, _) => return Val::Unknown,
-                        _ => return Val::Unknown,
-                    }
-                }
-                // A *variable* shift amount is a barrel shifter (see
-                // `smt::shift_var`). rustc guards it with `assert(n < w)`
-                // immediately before, so the amount is in range on every path that
-                // reaches here. A constant amount keeps the cheap `Op::Shl` path,
-                // which is also what makes `x << 3` prove without any guard at all.
-                BinOp::Shl | BinOp::Shr => {
-                    let Some(w) = width else { return Val::Unknown };
-                    // `Shr` is arithmetic on a signed operand and logical on an
-                    // unsigned one; an unprinted sign is a refusal, because the
-                    // two differ for every negative value.
-                    let Some(signed) = signed else { return Val::Unknown };
-                    // `evaluate` with no assignment is `Some(k)` for any term that
-                    // folds to a constant -- `x >> 1 + 1` reaches here as an add of
-                    // two constants -- and `None` for a symbolic amount. Using the
-                    // raw-literal `const_of` here classified a folded constant as
-                    // symbolic, so the body built a barrel shifter for an amount
-                    // rustc knows at compile time and the engine could not decide
-                    // the query. A symbolic amount still takes `shift_var` below.
-                    match smt::evaluate(y, |_| None) {
-                        // A *constant* amount is masked the same way: `x << 8` at
-                        // `u8` is `x << 0` in a release build (an out-of-range
-                        // constant is a compile error only where the check is on).
-                        Some(k) => {
-                            let k = k & u64::from(w - 1);
-                            let v = match shift_kind(op, signed) {
-                                smt::Shift::Left => smt::shl(x, k as u32),
-                                smt::Shift::LogicalRight => smt::lshr(x, k as u32),
-                                smt::Shift::ArithmeticRight => smt::ashr(x, k as u32),
-                            };
-                            return Val::Sym(v, sign);
-                        }
-                        None => {
-                            // Rust masks a shift amount to the operand's bit width
-                            // when the shift is compiled *without* the overflow check
-                            // (`-Coverflow-checks=off`, Cargo's release profile):
-                            // `x << n` is `x << (n & (w - 1))`, so `1u8 << 8` is `1`,
-                            // not `0`. The check, when rustc does emit it, asserts
-                            // `n < w` on every path that reaches the shift, and there
-                            // `n & (w - 1) == n` -- so masking is the right model in
-                            // both modes, while `shift_var`'s saturating rule (zero,
-                            // or sign fill) would disagree with Rust exactly where the
-                            // compiler stops checking. Measured before the fix:
-                            // `ensures: n != 8 || ret == x` on `x << n` was refuted at
-                            // `n == 8` in release, where the compiled function returns
-                            // `x`.
-                            let mask = smt::word(u64::from(w - 1), smt::bits(y));
-                            let amount = smt::band(y, mask);
-                            return Val::Sym(smt::shift_var(shift_kind(op, signed), x, amount), sign);
-                        }
-                    }
-                }
-                _ => return Val::Unknown,
-            }, sign)
+                    _ => return Val::Unknown,
+                },
+                sign,
+            )
         }
     }
 }
@@ -11722,11 +11705,7 @@ fn as_signed(raw: u64, w: u8) -> i128 {
         (raw as i64) as i128
     } else {
         let r = raw as i128;
-        if r >= (1i128 << (w - 1)) {
-            r - (1i128 << w)
-        } else {
-            r
-        }
+        if r >= (1i128 << (w - 1)) { r - (1i128 << w) } else { r }
     }
 }
 
@@ -11736,21 +11715,13 @@ fn as_signed(raw: u64, w: u8) -> i128 {
 /// side, which is the side this whole computation lives on.
 fn floor_div(a: i128, b: i128) -> i128 {
     let q = a / b;
-    if a % b != 0 && (a < 0) != (b < 0) {
-        q - 1
-    } else {
-        q
-    }
+    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
 }
 
 /// `a / b` rounded toward positive infinity, with `b > 0`.
 fn ceil_div(a: i128, b: i128) -> i128 {
     let q = a / b;
-    if a % b != 0 && (a < 0) == (b < 0) {
-        q + 1
-    } else {
-        q
-    }
+    if a % b != 0 && (a < 0) == (b < 0) { q + 1 } else { q }
 }
 
 /// Whether a *signed* `v * c` wraps at width `w`, for a constant `c`.
@@ -12033,7 +12004,7 @@ mod tests {
     /// A one-element `Vec` (whose length folds to the literal `1`) must be length 1 --
     /// the old code looked a pin up by `smt::index(1) == 1`, so it borrowed arg-1's pin
     /// of 0 and modeled the vec as empty (a false proof).
-        /// A budget refusal must never *replace* a failure the run already found.
+    /// A budget refusal must never *replace* a failure the run already found.
     ///
     /// `verify_mir_text` asks `first_failure` before it looks at `unknown_paths`,
     /// which is what makes a timeout lose a proof rather than a refutation. The
@@ -12044,15 +12015,14 @@ mod tests {
         let mut report = MirReport { function: "f".into(), ..Default::default() };
         // An `Unsat` postcondition is a failure with no witness, so this needs no
         // arena and no solver: the polarity alone is enough for `first_failure`.
-        report.obligations.push(Obligation {
-            kind: ObligationKind::Postcondition,
-            verdict: Verdict::Unsat,
-        });
+        report
+            .obligations
+            .push(Obligation { kind: ObligationKind::Postcondition, verdict: Verdict::Unsat });
         report.unknown_paths.push(TimeBudget::new(std::time::Duration::ZERO).reason(3));
         let failure = report.first_failure().expect("the failure must survive the timeout");
         assert_eq!(failure.kind, ObligationKind::Postcondition);
     }
-#[test]
+    #[test]
     fn iterator_const_len_reads_a_folded_length_not_a_pin() {
         let ix = Indexed {
             len: smt::word(1, USIZE_WIDTH),
@@ -12064,10 +12034,22 @@ mod tests {
             slice_steps: None,
             poisoned: false,
         };
-        assert_eq!(iterator_const_len(&ix, &[(1, 0)]), Some(1u64), "a folded length of 1 must not borrow arg-1's pin");
+        assert_eq!(
+            iterator_const_len(&ix, &[(1, 0)]),
+            Some(1u64),
+            "a folded length of 1 must not borrow arg-1's pin"
+        );
         let sym = Indexed { len: smt::var_named(7, USIZE_WIDTH), ..ix.clone() };
-        assert_eq!(iterator_const_len(&sym, &[(7, 3)]), Some(3u64), "a symbolic length reads its pin");
-        assert_eq!(iterator_const_len(&sym, &[(1, 0)]), None, "a symbolic length ignores an unrelated pin");
+        assert_eq!(
+            iterator_const_len(&sym, &[(7, 3)]),
+            Some(3u64),
+            "a symbolic length reads its pin"
+        );
+        assert_eq!(
+            iterator_const_len(&sym, &[(1, 0)]),
+            None,
+            "a symbolic length ignores an unrelated pin"
+        );
     }
 
     /// The signedness a `Val` is *built* with comes from the operand's own type.
@@ -12090,10 +12072,7 @@ mod tests {
             Val::Sym(_, s) => s,
             other => panic!("expected a bit-vector, got {other:?}"),
         };
-        assert_eq!(
-            sign_of(&mut env, &Operand::Const(Const::UInt(0, Some(Ty::I8)))),
-            Sign::Signed
-        );
+        assert_eq!(sign_of(&mut env, &Operand::Const(Const::UInt(0, Some(Ty::I8)))), Sign::Signed);
         assert_eq!(
             sign_of(&mut env, &Operand::Const(Const::UInt(0, Some(Ty::U8)))),
             Sign::Unsigned
@@ -12101,10 +12080,7 @@ mod tests {
         // A suffix-less constant carries no width *and* no sign, so it is
         // `Val::Unknown` outright -- there is nothing to read a signedness from,
         // which is what keeps the false-proof default from coming back.
-        assert!(matches!(
-            operand(&mut env, &Operand::Const(Const::UInt(0, None))),
-            Val::Unknown
-        ));
+        assert!(matches!(operand(&mut env, &Operand::Const(Const::UInt(0, None))), Val::Unknown));
         // A place read returns the value that was *stored* for the local, so the
         // sign is the one the seeding site gave it. This is the path an argument
         // or an array element takes, and it is where a missing sign would have
@@ -12130,21 +12106,12 @@ mod tests {
         // The equality forms do not read the sign, so they still answer.
         assert!(matches!(eval_binary(BinOp::Eq, unknown, unknown, Some(8)), Val::Bool(_)));
         // Division and shifts read it too, and refuse the same way.
-        assert!(matches!(
-            eval_binary(BinOp::Div, unknown, unknown, Some(8)),
-            Val::Unknown
-        ));
-        assert!(matches!(
-            eval_binary(BinOp::Shr, unknown, unknown, Some(8)),
-            Val::Unknown
-        ));
+        assert!(matches!(eval_binary(BinOp::Div, unknown, unknown, Some(8)), Val::Unknown));
+        assert!(matches!(eval_binary(BinOp::Shr, unknown, unknown, Some(8)), Val::Unknown));
         // An *unsigned* pair is answered, so the refusal is specific to the
         // missing sign rather than to the operator.
         let unsigned = Val::Sym(smt::var(8), Sign::Unsigned);
-        assert!(matches!(
-            eval_binary(BinOp::Lt, unsigned, unsigned, Some(8)),
-            Val::Bool(_)
-        ));
+        assert!(matches!(eval_binary(BinOp::Lt, unsigned, unsigned, Some(8)), Val::Bool(_)));
     }
 
     fn panic_kind() -> ObligationKind {
@@ -12271,10 +12238,7 @@ mod tests {
             panic_detail.contains("every input"),
             "a `Valid` panic fires on EVERY input; detail was: {panic_detail}"
         );
-        assert_ne!(
-            post_detail, panic_detail,
-            "opposite findings must not share a diagnosis"
-        );
+        assert_ne!(post_detail, panic_detail, "opposite findings must not share a diagnosis");
         assert!(
             !post_detail.contains("every input") || post_detail.contains("no input"),
             "the postcondition detail must not read as a universal truth: {post_detail}"
@@ -12313,10 +12277,7 @@ mod tests {
             unknown_paths: vec!["loop budget exhausted".into()],
             returned_paths: 1,
         };
-        assert!(
-            !report.is_proved(),
-            "an unexplored path means the verification is incomplete"
-        );
+        assert!(!report.is_proved(), "an unexplored path means the verification is incomplete");
     }
 
     /// A decided failure outranks an undecided obligation, and the undecided one
@@ -12334,9 +12295,9 @@ mod tests {
             returned_paths: 1,
         };
 
-        let failure = report
-            .first_failure()
-            .expect("a decided failure must be reported even when an earlier obligation is undecided");
+        let failure = report.first_failure().expect(
+            "a decided failure must be reported even when an earlier obligation is undecided",
+        );
         assert!(
             matches!(failure.kind, ObligationKind::Panic { .. }),
             "the panic is the decided failure, not the undecided postcondition"
@@ -12474,9 +12435,7 @@ fn count_evens(_1: u8) -> u8 {
             .spawn(move || {
                 let prog = crate::mir::parse::parse_program(COUNT_EVENS_MIR);
                 let f = prog.get("count_evens").expect("the dump must parse");
-                crate::smt::with_fresh(|| {
-                    crate::mir::verify::verify_function(&prog, f, &specs)
-                })
+                crate::smt::with_fresh(|| crate::mir::verify::verify_function(&prog, f, &specs))
             })
             .expect("the test thread must spawn")
             .join()
@@ -12936,21 +12895,7 @@ fn count_via_helper(_1: u8) -> u8 {
             } else {
                 (ceil_div(mx, c), floor_div(mn, c))
             };
-            let probes = [
-                mn,
-                mn + 1,
-                lo - 1,
-                lo,
-                lo + 1,
-                -1,
-                0,
-                1,
-                hi - 1,
-                hi,
-                hi + 1,
-                mx - 1,
-                mx,
-            ];
+            let probes = [mn, mn + 1, lo - 1, lo, lo + 1, -1, 0, 1, hi - 1, hi, hi + 1, mx - 1, mx];
             for v in probes {
                 let want = v.checked_mul(c).is_none_or(|p| p < mn || p > mx);
                 assert_eq!(
@@ -13128,14 +13073,8 @@ fn count_via_helper(_1: u8) -> u8 {
         };
         // `-1 * -1` is `1` in `i8`: no signed overflow. `255 * 255` is `65025`: unsigned
         // overflow at 8 bits.
-        assert!(
-            !wraps(true, 8, 0xFF, 0xFF),
-            "-1 * -1 must not wrap as signed"
-        );
-        assert!(
-            wraps(false, 8, 0xFF, 0xFF),
-            "255 * 255 must wrap as unsigned"
-        );
+        assert!(!wraps(true, 8, 0xFF, 0xFF), "-1 * -1 must not wrap as signed");
+        assert!(wraps(false, 8, 0xFF, 0xFF), "255 * 255 must wrap as unsigned");
         // `127 * -1` is `-127`, representable, while the *same bits* read unsigned are
         // `127 * 255`, far past `255`. A predicate that ignored the sign would answer one
         // of these wrong.
@@ -13429,7 +13368,13 @@ fn count_via_helper(_1: u8) -> u8 {
     #[test]
     fn a_glue_free_type_has_a_noop_drop() {
         for ty in [
-            Ty::Bool, Ty::U8, Ty::U64, Ty::I8, Ty::I64, Ty::Usize, Ty::Unit,
+            Ty::Bool,
+            Ty::U8,
+            Ty::U64,
+            Ty::I8,
+            Ty::I64,
+            Ty::Usize,
+            Ty::Unit,
             Ty::Ref(Box::new(Ty::U8)),
         ] {
             assert!(drop_is_noop(&ty), "`{ty:?}` has no drop glue");
@@ -13450,7 +13395,10 @@ fn count_via_helper(_1: u8) -> u8 {
         assert!(!drop_is_noop(&Ty::Other("std::vec::Vec<Guard>".into())));
         assert!(!drop_is_noop(&Ty::Other("std::vec::Vec<String>".into())));
         assert!(!drop_is_noop(&Ty::Other("Vec<u8>".into())), "a bare `Vec` is a user type");
-        assert!(!drop_is_noop(&Ty::Other("m::Vec<u8>".into())), "a user `Vec` is not the container");
+        assert!(
+            !drop_is_noop(&Ty::Other("m::Vec<u8>".into())),
+            "a user `Vec` is not the container"
+        );
         // A tuple/array with a nominal leaf inherits the nominal's glue.
         assert!(!drop_is_noop(&Ty::Array(Box::new(Ty::Other("Guard".into())), 2)));
         assert!(!drop_is_noop(&Ty::Tuple(vec![Ty::U8, Ty::Other("String".into())])));

@@ -107,12 +107,7 @@ pub fn declare(addr_width: u8, elem_width: u8, out: &mut [Var]) -> usize {
     );
     assert!((1..=64).contains(&elem_width), "elem_width must be 1..=64");
     let n = 1usize << addr_width;
-    assert!(
-        out.len() >= n,
-        "buffer of {} cells is too small for {} addresses",
-        out.len(),
-        n
-    );
+    assert!(out.len() >= n, "buffer of {} cells is too small for {} addresses", out.len(), n);
     for slot in out[..n].iter_mut() {
         *slot = smt::var(elem_width);
     }
@@ -242,12 +237,7 @@ impl<'a> Mem<'a> {
             self.elem_width
         );
         let n = self.cells.len();
-        assert!(
-            out.len() >= n,
-            "buffer of {} bindings is too small for {} cells",
-            out.len(),
-            n
-        );
+        assert!(out.len() >= n, "buffer of {} bindings is too small for {} cells", out.len(), n);
         for (k, slot) in out[..n].iter_mut().enumerate() {
             let hit = smt::eq_const(addr, k as u64);
             *slot = (self.cells[k], smt::ite(hit, val, self.cells[k]));
@@ -580,10 +570,7 @@ mod tests {
             // the old contents of cell 3 survive the write.
             let p = m.store_wp(a, v, smt::eq(m.read_const(3), smt::word(9, 8)));
             let q = smt::implies(
-                smt::and(
-                    smt::not(smt::eq_const(a, 3)),
-                    smt::eq_const(m.read_const(3), 9),
-                ),
+                smt::and(smt::not(smt::eq_const(a, 3)), smt::eq_const(m.read_const(3), 9)),
                 p,
             );
             assert_eq!(smt::prove(q), Verdict::Valid);
@@ -643,9 +630,6 @@ mod tests {
                 let _ = m.read(wide);
             });
         });
-        assert!(
-            r.is_err(),
-            "a wider address could alias onto the last cell; it must be rejected"
-        );
+        assert!(r.is_err(), "a wider address could alias onto the last cell; it must be rejected");
     }
 }

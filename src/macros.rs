@@ -30,11 +30,7 @@
 macro_rules! verify {
     ($p:expr $(,)?) => {{
         let verdict = $crate::smt::prove($p);
-        assert!(
-            verdict.is_proved(),
-            "verif: verification obligation failed: {}",
-            verdict
-        );
+        assert!(verdict.is_proved(), "verif: verification obligation failed: {}", verdict);
         verdict
     }};
 }
@@ -44,11 +40,7 @@ macro_rules! verify {
 macro_rules! verify_implies {
     ($pre:expr, $post:expr $(,)?) => {{
         let verdict = $crate::smt::prove_implies($pre, $post);
-        assert!(
-            verdict.is_proved(),
-            "verif: implication failed: {}",
-            verdict
-        );
+        assert!(verdict.is_proved(), "verif: implication failed: {}", verdict);
         verdict
     }};
 }
@@ -68,9 +60,7 @@ macro_rules! verify_implies {
 /// ```
 #[macro_export]
 macro_rules! contract {
-    (requires $pre:expr, ensures $post:expr $(,)?) => {{
-        $crate::vc::ensures($crate::vc::requires($pre), $post).discharge()
-    }};
+    (requires $pre:expr, ensures $post:expr $(,)?) => {{ $crate::vc::ensures($crate::vc::requires($pre), $post).discharge() }};
 }
 
 /// Produce a [`Certificate`](crate::proof::Certificate) for a predicate, or
@@ -103,9 +93,7 @@ macro_rules! assert_proof {
 /// deployed build for obligations that are checked, not proved.
 #[macro_export]
 macro_rules! check {
-    ($p:expr, $value:expr $(,)?) => {{
-        $crate::contract::assert_that($p, $value)
-    }};
+    ($p:expr, $value:expr $(,)?) => {{ $crate::contract::assert_that($p, $value) }};
 }
 
 /// Complete proof by enumeration over a small domain, panicking with the smallest

@@ -24,9 +24,9 @@
 //! saturating ops, shifts, fixed-point scaling) the diagrams stay tiny; see the
 //! tests and `examples/`.
 
-use core::fmt;
 #[cfg(feature = "std")]
 use core::cell::RefCell;
+use core::fmt;
 
 /// Node budget for the arena. This is the only tuning knob.
 pub const CAP: usize = 1 << 14;
@@ -800,11 +800,7 @@ impl Ctx {
 
     /// The declared width of variable `idx`, or 0 when it was never declared.
     pub(crate) fn var_width_at(&self, idx: u32) -> u8 {
-        if (idx as usize) < MAX_VARS {
-            self.var_width[idx as usize]
-        } else {
-            0
-        }
+        if (idx as usize) < MAX_VARS { self.var_width[idx as usize] } else { 0 }
     }
 
     /// Read a term's node. Exposed to the crate so the SMT-LIB exporter can walk
@@ -893,11 +889,7 @@ impl Ctx {
         match n.op {
             Op::Var => {
                 let r = self.subst_val[n.a as usize];
-                if r == NO_SUBST {
-                    t
-                } else {
-                    Term(r)
-                }
+                if r == NO_SUBST { t } else { Term(r) }
             }
             Op::Const => t,
             _ => {
@@ -918,13 +910,11 @@ impl Ctx {
                 } else {
                     self.subst(Term(n.b))
                 };
-                let c = if n.op == Op::Ite {
-                    self.subst(Term(n.c))
-                } else {
-                    Term(0)
-                };
+                let c = if n.op == Op::Ite { self.subst(Term(n.c)) } else { Term(0) };
                 let rebuilt = match n.op {
-                    Op::Not => self.mk_term(Node { op: n.op, a: a.0, b: 0, c: 0, width: n.width, hi: 0 }),
+                    Op::Not => {
+                        self.mk_term(Node { op: n.op, a: a.0, b: 0, c: 0, width: n.width, hi: 0 })
+                    }
                     Op::Shl | Op::LShr | Op::Shr | Op::Trunc => {
                         self.mk_term(Node { op: n.op, a: a.0, b: n.b, c: 0, width: n.width, hi: 0 })
                     }
@@ -936,7 +926,9 @@ impl Ctx {
                         width: n.width,
                         hi: 0,
                     }),
-                    _ => self.mk_term(Node { op: n.op, a: a.0, b: b.0, c: 0, width: n.width, hi: 0 }),
+                    _ => {
+                        self.mk_term(Node { op: n.op, a: a.0, b: b.0, c: 0, width: n.width, hi: 0 })
+                    }
                 };
                 // Do not memoise after an arena overflow: the rebuilt term is
                 // meaningless then, and caching it would corrupt later queries.
@@ -1386,14 +1378,7 @@ impl Ctx {
     /// divider's constant path are in [`Self::cmp`] and [`Self::bin_word`].
     fn trunc(&mut self, a: Term, width: u8) -> Term {
         let src = self.width_of(a);
-        self.mk_term(Node {
-            op: Op::Trunc,
-            a: a.0,
-            b: src as u32,
-            c: 0,
-            width,
-            hi: 0,
-        })
+        self.mk_term(Node { op: Op::Trunc, a: a.0, b: src as u32, c: 0, width, hi: 0 })
     }
 
     fn shift(&mut self, op: Op, a: Term, k: u32) -> Term {
@@ -1452,22 +1437,14 @@ impl Ctx {
         if vb == u32::MAX {
             return va;
         }
-        if level_of(va) <= level_of(vb) {
-            va
-        } else {
-            vb
-        }
+        if level_of(va) <= level_of(vb) { va } else { vb }
     }
 
     fn cofactors(&self, a: u32, v: u32) -> (u32, u32) {
         if a <= TRUE {
             return (a, a);
         }
-        if self.var[a as usize] == v {
-            (self.lo[a as usize], self.hi[a as usize])
-        } else {
-            (a, a)
-        }
+        if self.var[a as usize] == v { (self.lo[a as usize], self.hi[a as usize]) } else { (a, a) }
     }
 
     /// Logical complement of a BDD node.
@@ -1666,11 +1643,7 @@ impl Ctx {
     }
 
     fn bit(&self, b: bool) -> u32 {
-        if b {
-            TRUE
-        } else {
-            FALSE
-        }
+        if b { TRUE } else { FALSE }
     }
 
     fn ite_node(&mut self, c: u32, t: u32, e: u32) -> u32 {
@@ -1714,11 +1687,7 @@ impl Ctx {
     /// The operand of a binary term that is *not* the constant one. The caller has
     /// established with [`Self::const_operand`] that exactly one is constant.
     fn other_operand(&mut self, a: Term, b: Term) -> Term {
-        if self.node_of(a).op == Op::Const {
-            b
-        } else {
-            a
-        }
+        if self.node_of(a).op == Op::Const { b } else { a }
     }
 
     fn blast(&mut self, t: Term, out: &mut [u32; 64]) {
@@ -1923,7 +1892,8 @@ impl Ctx {
                         // bit and the shift agree, which is most of the time.
                         let mut carry = FALSE;
                         for bit in 0..w {
-                            let shifted = if (bit as u32) < k { FALSE } else { x[bit - k as usize] };
+                            let shifted =
+                                if (bit as u32) < k { FALSE } else { x[bit - k as usize] };
                             let s1 = self.xor(out[bit], shifted);
                             let s2 = self.xor(s1, carry);
                             let c1 = self.and(out[bit], shifted);
@@ -1940,18 +1910,18 @@ impl Ctx {
                     self.blast(Term(n.a), &mut a);
                     self.blast(Term(n.b), &mut b);
                     out[..w].fill(FALSE);
-                for j in 0..w {
-                    let mut carry = FALSE;
-                    for i in j..w {
-                        let partial = self.and(a[i - j], b[j]);
-                        let s1 = self.xor(out[i], partial);
-                        let s2 = self.xor(s1, carry);
-                        let c1 = self.and(out[i], partial);
-                        let c2 = self.and(carry, s1);
-                        carry = self.or(c1, c2);
-                        out[i] = s2;
+                    for j in 0..w {
+                        let mut carry = FALSE;
+                        for i in j..w {
+                            let partial = self.and(a[i - j], b[j]);
+                            let s1 = self.xor(out[i], partial);
+                            let s2 = self.xor(s1, carry);
+                            let c1 = self.and(out[i], partial);
+                            let c2 = self.and(carry, s1);
+                            carry = self.or(c1, c2);
+                            out[i] = s2;
+                        }
                     }
-                }
                 }
             }
             Op::Eq => {
@@ -2487,55 +2457,70 @@ fn eval_term_body(
         Op::Var => return value(n.a).map(|x| x & mask),
         Op::Const => (n.a as u64) | ((n.hi as u64) << 32),
         Op::Not => !eval_term(ctx, Term(n.a), value, memo)? & mask,
-        Op::And => eval_term(ctx, Term(n.a), value, memo)? & eval_term(ctx, Term(n.b), value, memo)? & mask,
-        Op::Or => eval_term(ctx, Term(n.a), value, memo)? | eval_term(ctx, Term(n.b), value, memo)? & mask,
-        Op::Xor => eval_term(ctx, Term(n.a), value, memo)? ^ eval_term(ctx, Term(n.b), value, memo)? & mask,
+        Op::And => {
+            eval_term(ctx, Term(n.a), value, memo)? & eval_term(ctx, Term(n.b), value, memo)? & mask
+        }
+        Op::Or => {
+            eval_term(ctx, Term(n.a), value, memo)? | eval_term(ctx, Term(n.b), value, memo)? & mask
+        }
+        Op::Xor => {
+            eval_term(ctx, Term(n.a), value, memo)? ^ eval_term(ctx, Term(n.b), value, memo)? & mask
+        }
         // The shift amount lives in the node, not in a term; see `shift`.
         Op::Shl => {
             let a = eval_term(ctx, Term(n.a), value, memo)?;
             let sh = n.b;
-            if sh >= 64 {
-                0
-            } else {
-                (a << sh) & mask
-            }
+            if sh >= 64 { 0 } else { (a << sh) & mask }
         }
         Op::LShr => {
             let a = eval_term(ctx, Term(n.a), value, memo)?;
             let sh = n.b;
-            if sh >= 64 {
-                0
-            } else {
-                (a & mask) >> sh
-            }
+            if sh >= 64 { 0 } else { (a & mask) >> sh }
         }
         Op::Shr => {
             // Arithmetic: replicate the sign bit, matching the bit-blaster.
             let a = eval_term(ctx, Term(n.a), value, memo)? & mask;
             let sh = n.b;
             if sh >= w as u32 {
-                if a >> (w - 1) & 1 == 1 {
-                    mask
-                } else {
-                    0
-                }
+                if a >> (w - 1) & 1 == 1 { mask } else { 0 }
             } else {
                 let sign_fill = if a >> (w - 1) & 1 == 1 { mask } else { 0 };
                 (a >> sh) | (sign_fill & !(mask >> sh))
             }
         }
-        Op::Add => eval_term(ctx, Term(n.a), value, memo)?.wrapping_add(eval_term(ctx, Term(n.b), value, memo)?) & mask,
-        Op::Sub => eval_term(ctx, Term(n.a), value, memo)?.wrapping_sub(eval_term(ctx, Term(n.b), value, memo)?) & mask,
-        Op::Mul => eval_term(ctx, Term(n.a), value, memo)?.wrapping_mul(eval_term(ctx, Term(n.b), value, memo)?) & mask,
-        Op::Eq => {
-            u64::from(eval_term(ctx, Term(n.a), value, memo)? == eval_term(ctx, Term(n.b), value, memo)?)
+        Op::Add => {
+            eval_term(ctx, Term(n.a), value, memo)?.wrapping_add(eval_term(
+                ctx,
+                Term(n.b),
+                value,
+                memo,
+            )?) & mask
         }
-        Op::Ult => {
-            u64::from(eval_term(ctx, Term(n.a), value, memo)? < eval_term(ctx, Term(n.b), value, memo)?)
+        Op::Sub => {
+            eval_term(ctx, Term(n.a), value, memo)?.wrapping_sub(eval_term(
+                ctx,
+                Term(n.b),
+                value,
+                memo,
+            )?) & mask
         }
-        Op::Ule => {
-            u64::from(eval_term(ctx, Term(n.a), value, memo)? <= eval_term(ctx, Term(n.b), value, memo)?)
+        Op::Mul => {
+            eval_term(ctx, Term(n.a), value, memo)?.wrapping_mul(eval_term(
+                ctx,
+                Term(n.b),
+                value,
+                memo,
+            )?) & mask
         }
+        Op::Eq => u64::from(
+            eval_term(ctx, Term(n.a), value, memo)? == eval_term(ctx, Term(n.b), value, memo)?,
+        ),
+        Op::Ult => u64::from(
+            eval_term(ctx, Term(n.a), value, memo)? < eval_term(ctx, Term(n.b), value, memo)?,
+        ),
+        Op::Ule => u64::from(
+            eval_term(ctx, Term(n.a), value, memo)? <= eval_term(ctx, Term(n.b), value, memo)?,
+        ),
         Op::Ite => {
             let c = eval_term(ctx, Term(n.a), value, memo)?;
             if c != 0 {
@@ -2548,11 +2533,7 @@ fn eval_term_body(
             // Keep the low bits, zero-fill the rest.
             let a = eval_term(ctx, Term(n.a), value, memo)?;
             let src = n.b;
-            if src >= 64 {
-                a & mask
-            } else {
-                a & ((1u64 << src) - 1) & mask
-            }
+            if src >= 64 { a & mask } else { a & ((1u64 << src) - 1) & mask }
         }
     };
     Some(v & mask)
@@ -2835,11 +2816,7 @@ pub fn sdivmod_pow2(x: Var, c: i128, w: u8) -> Option<(Var, Var)> {
     // quotient: `x % c == x % |c|` for every `c`, since a remainder takes the dividend's
     // sign, so negating first would flip it.
     let magnitude_quotient = ashr(biased, k);
-    let quotient = if c < 0 {
-        sub(word(0, w), magnitude_quotient)
-    } else {
-        magnitude_quotient
-    };
+    let quotient = if c < 0 { sub(word(0, w), magnitude_quotient) } else { magnitude_quotient };
     let remainder = sub(x, shl(magnitude_quotient, k));
     Some((quotient, remainder))
 }
@@ -3097,11 +3074,7 @@ pub fn mul_eq(x: Var, y: Var, z: Var) -> Pred {
 pub(crate) fn const_of(v: Var) -> Option<u64> {
     with_ctx(|c| {
         let n = c.node_of(v.0);
-        if n.op == Op::Const {
-            Some(c.const_value(v.0))
-        } else {
-            None
-        }
+        if n.op == Op::Const { Some(c.const_value(v.0)) } else { None }
     })
 }
 
@@ -3218,7 +3191,14 @@ pub fn shift_var(op: Shift, x: Var, n: Var) -> Var {
             let masked = c.bin_word(Op::And, n.0, mask);
             let bit = c.cmp(Op::Eq, masked, mask);
             let shifted = c.shift(hop, acc.0, amt);
-            acc = Var(c.mk_term(Node { op: Op::Ite, a: bit.0, b: shifted.0, c: acc.0.0, width: w, hi: 0 }));
+            acc = Var(c.mk_term(Node {
+                op: Op::Ite,
+                a: bit.0,
+                b: shifted.0,
+                c: acc.0.0,
+                width: w,
+                hi: 0,
+            }));
             i += 1;
         }
         // The stages above only read the low `ceil(log2(w))` bits of `n`, so an
@@ -3619,7 +3599,11 @@ mod pin_tests {
         with_fresh(|| {
             let a = var_named(1, 8);
             let neg7 = sub(word(0, 8), word(7, 8));
-            assert_eq!(pins(eq(a, neg7)), vec![(1, 249)], "`-7` at eight bits is the bit pattern 249");
+            assert_eq!(
+                pins(eq(a, neg7)),
+                vec![(1, 249)],
+                "`-7` at eight bits is the bit pattern 249"
+            );
         });
     }
 
@@ -3730,10 +3714,7 @@ mod pin_tests {
             let a = var_named(1, 8);
             let b = var_named(2, 8);
             let c = var_named(3, 8);
-            let p = and(
-                eq_const(a, 5),
-                and(eq(b, add(a, word(1, 8))), eq(c, mul(b, word(2, 8)))),
-            );
+            let p = and(eq_const(a, 5), and(eq(b, add(a, word(1, 8))), eq(c, mul(b, word(2, 8)))));
             let mut got = pins(p);
             got.sort_unstable();
             assert_eq!(got, vec![(1, 5), (2, 6), (3, 12)], "a three-link chain must resolve");
@@ -3773,10 +3754,8 @@ mod prove_implies_tests {
             let a = var_named(1, 64);
             let b = var_named(2, 64);
             let c = var_named(3, 64);
-            let pre = and(
-                and(eq_const(a, 5), eq(b, add(a, word(1, 64)))),
-                eq(c, mul(b, word(2, 64))),
-            );
+            let pre =
+                and(and(eq_const(a, 5), eq(b, add(a, word(1, 64)))), eq(c, mul(b, word(2, 64))));
             let twelve = word(12, 64);
             let quotient = ashr(add(twelve, band(ashr(twelve, 63), word(3, 64))), 2);
             assert_eq!(prove_implies(pre, eq(quotient, word(3, 64))), Verdict::Valid);
@@ -3802,7 +3781,10 @@ mod prove_implies_tests {
             let x = var_named(1, 8);
             let v = prove_implies(truth(true), eq(x, word(3, 8)));
             assert_ne!(v, Verdict::Valid, "an open goal is not decided by evaluation alone");
-            assert!(matches!(v, Verdict::Counterexample(_)), "and the engine must find its witness");
+            assert!(
+                matches!(v, Verdict::Counterexample(_)),
+                "and the engine must find its witness"
+            );
         });
     }
 }
@@ -4008,7 +3990,8 @@ mod const_fold_tests {
         with_fresh(|| {
             let t = truncate(word(128, 64), 8);
             assert_ne!(
-                t.0 .0, word(128, 8).0 .0,
+                t.0.0,
+                word(128, 8).0.0,
                 "`truncate(word(128,64), 8)` must not hash-cons with `word(128, 8)`"
             );
             assert_eq!(evaluate(t, |_| None), Some(128), "but it still denotes 128");
@@ -4089,11 +4072,7 @@ mod generation_tests {
         for w in [0u8, 65, 100, 255] {
             with_fresh(|| {
                 let c = word(1, w);
-                assert_eq!(
-                    prove(eq(c, c)),
-                    Verdict::Unknown,
-                    "word(1, {w}) must be refused"
-                );
+                assert_eq!(prove(eq(c, c)), Verdict::Unknown, "word(1, {w}) must be refused");
             });
         }
         // In-range widths are unaffected.

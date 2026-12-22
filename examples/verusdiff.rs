@@ -32,11 +32,7 @@ fn verus_bin() -> String {
 }
 
 fn verus_available() -> bool {
-    Command::new(verus_bin())
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    Command::new(verus_bin()).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 /// Write the Verus source, returning the line number each case's `proof fn` starts on.
@@ -208,9 +204,8 @@ fn main() {
     // matches the summary's error count and that every one of them maps to a case. An
     // unmapped error is a file-level problem (a rejected helper, a syntax error) that no
     // case verdict accounts for, and it must fail the sweep rather than vanish.
-    let accounted = run.summary_present
-        && run.unmapped_errors == 0
-        && run.error_lines == run.summary_errors;
+    let accounted =
+        run.summary_present && run.unmapped_errors == 0 && run.error_lines == run.summary_errors;
     if !accounted {
         eprintln!(
             "verusdiff: verus did not account for every case \
@@ -225,7 +220,11 @@ fn main() {
         );
         println!(
             "cases={} proved_by_engine={} agree=0 mismatch=0 missing={} refuted_identity={} undecided_identity={} control_ok=false",
-            cases.len(), proved_by_engine, cases.len(), tally.refuted, tally.undecided
+            cases.len(),
+            proved_by_engine,
+            cases.len(),
+            tally.refuted,
+            tally.undecided
         );
         std::process::exit(1);
     }
@@ -246,8 +245,14 @@ fn main() {
     };
     println!(
         "cases={} proved_by_engine={} agree={} mismatch={} missing={} refuted_identity={} undecided_identity={} control_ok={}",
-        cases.len(), proved_by_engine, t.agree, t.mismatch, t.missing,
-        tally.refuted, tally.undecided, control_ok
+        cases.len(),
+        proved_by_engine,
+        t.agree,
+        t.mismatch,
+        t.missing,
+        tally.refuted,
+        tally.undecided,
+        control_ok
     );
 
     if t.mismatch > 0 || t.missing > 0 || tally.refuted > 0 || !control_ok {

@@ -6,8 +6,8 @@
 //!
 //! Run with: `cargo run --features std --example memory`
 
-use verif::mem::{declare, Mem, MAX_CELLS};
-use verif::smt::{self, var, Verdict};
+use verif::mem::{MAX_CELLS, Mem, declare};
+use verif::smt::{self, Verdict, var};
 use verif::wp::{self, Stmt};
 
 fn main() {
@@ -88,10 +88,7 @@ fn main() {
                 first: &save_j,
                 second: &Stmt::Seq {
                     first: &save_t,
-                    second: &Stmt::Seq {
-                        first: &write_i,
-                        second: &write_j,
-                    },
+                    second: &Stmt::Seq { first: &write_i, second: &write_j },
                 },
             },
         };

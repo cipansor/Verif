@@ -48,16 +48,8 @@ fn concrete(w: u8, x: u64, y: u64) {
         let got_r = smt::evaluate(r, |_| None);
         // `y == 0` is defined here rather than trapped: quotient all ones,
         // remainder the dividend. See `smt::divmod`.
-        let (want_q, want_r) = if y == 0 {
-            ((1u64 << w) - 1, x)
-        } else {
-            (x / y, x % y)
-        };
-        assert_eq!(
-            (got_q, got_r),
-            (Some(want_q), Some(want_r)),
-            "{w}-bit {x} / {y}"
-        );
+        let (want_q, want_r) = if y == 0 { ((1u64 << w) - 1, x) } else { (x / y, x % y) };
+        assert_eq!((got_q, got_r), (Some(want_q), Some(want_r)), "{w}-bit {x} / {y}");
     });
 }
 
@@ -142,10 +134,7 @@ fn quotient_is_zero_when_divisor_exceeds_dividend() {
             let (q, _) = smt::divmod(x, y);
             // x < y implies x / y == 0.
             let premise = smt::and(smt::ult(x, y), smt::not(smt::eq_const(y, 0)));
-            assert_eq!(
-                smt::prove_implies(premise, smt::eq_const(q, 0)),
-                Verdict::Valid
-            );
+            assert_eq!(smt::prove_implies(premise, smt::eq_const(q, 0)), Verdict::Valid);
         });
     });
 }

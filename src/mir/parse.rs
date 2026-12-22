@@ -111,10 +111,7 @@ impl Ty {
 
     /// True for the signed integers, whose comparisons differ from the unsigned ones.
     pub fn is_signed(&self) -> bool {
-        matches!(
-            self,
-            Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::I128 | Ty::Isize
-        )
+        matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::I128 | Ty::Isize)
     }
 
     /// The type a reference points at, or the type itself when it is not one.
@@ -200,9 +197,7 @@ impl Ty {
 /// and `'a mut T` keeps its `mut`, which [`Ty::parse`] reads.
 fn strip_lifetime(s: &str) -> Option<&str> {
     let rest = s.strip_prefix('\'')?;
-    let end = rest
-        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
     // `'a[0]` is not a lifetime in a type position; require a separator so a
     // future shape is left alone rather than mis-split.
     let after = &rest[end..];
@@ -669,10 +664,7 @@ impl MirFn {
 
     /// `a`, or `_1` when the local has no debug name.
     pub fn name_of(&self, local: LocalIdx) -> String {
-        self.local_names
-            .get(&local)
-            .cloned()
-            .unwrap_or_else(|| format!("_{local}"))
+        self.local_names.get(&local).cloned().unwrap_or_else(|| format!("_{local}"))
     }
 }
 
@@ -778,9 +770,7 @@ impl MirProgram {
     pub fn get(&self, name: &str) -> Option<&MirFn> {
         // MIR prints bare names for same-crate items; match on the last path
         // segment so a call written `crate::m::f` still resolves.
-        self.fns
-            .iter()
-            .find(|f| f.name == name || f.name.rsplit("::").next() == Some(name))
+        self.fns.iter().find(|f| f.name == name || f.name.rsplit("::").next() == Some(name))
     }
 }
 
@@ -893,9 +883,7 @@ pub(crate) fn skip_literal_or_comment(bytes: &[char], k: usize) -> Option<usize>
                 match bytes[i] {
                     '\\' => i += 2,
                     '\'' => return Some(i + 1),
-                    c if c.is_whitespace()
-                        || matches!(c, ',' | ';' | '>' | ')' | ']' | '=') =>
-                    {
+                    c if c.is_whitespace() || matches!(c, ',' | ';' | '>' | ')' | ']' | '=') => {
                         return None;
                     }
                     _ => i += 1,
@@ -1590,9 +1578,9 @@ fn parse_const_item(line: &str) -> Option<(String, Option<Ty>, &str)> {
     let name = name.trim();
     let plain = !name.is_empty()
         && !name.contains('{')
-        && name
-            .split("::")
-            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        && name.split("::").all(|seg| {
+            !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
     if !plain {
         return None;
     }
@@ -1867,10 +1855,7 @@ fn c_binop(op: BinOp, a: CVal, b: CVal, w: u8, signed: bool) -> Option<CVal> {
 /// Such an op's width and signedness come from the operands, never from the
 /// `bool` destination; see [`c_assign`].
 fn is_comparison(op: BinOp) -> bool {
-    matches!(
-        op,
-        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-    )
+    matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
 }
 
 /// The width and signedness a comparison's two operands agree on.
@@ -2419,11 +2404,7 @@ fn parse_const(s: &str) -> Const {
         if name == "MAX" || name == "MIN" {
             let ty = type_in_impl_path(t).or_else(|| {
                 let p = Ty::parse(prefix);
-                if p.width().is_some() {
-                    Some(p)
-                } else {
-                    None
-                }
+                if p.width().is_some() { Some(p) } else { None }
             });
             if let Some(ty) = ty {
                 if let Some(w) = ty.width() {
@@ -2816,7 +2797,8 @@ fn parse_rvalue(s: &str, enums: &BTreeMap<String, EnumLayout>) -> Rvalue {
         if t.ends_with(')') {
             let name = t[..open].trim();
             let inner = &t[open + 1..t.len() - 1];
-            let args: Vec<Operand> = split_top_level(inner, ',').iter().map(|a| parse_operand(a, enums)).collect();
+            let args: Vec<Operand> =
+                split_top_level(inner, ',').iter().map(|a| parse_operand(a, enums)).collect();
             // A tuple/array literal, printed as a bare list.
             if name.is_empty() {
                 return Rvalue::Aggregate(args);
@@ -2862,7 +2844,8 @@ fn parse_rvalue(s: &str, enums: &BTreeMap<String, EnumLayout>) -> Rvalue {
     // An array literal: `[const 1_u32, const 2_u32]`
     if t.starts_with('[') && t.ends_with(']') {
         let inner = &t[1..t.len() - 1];
-        let args: Vec<Operand> = split_top_level(inner, ',').iter().map(|a| parse_operand(a, enums)).collect();
+        let args: Vec<Operand> =
+            split_top_level(inner, ',').iter().map(|a| parse_operand(a, enums)).collect();
         return Rvalue::Aggregate(args);
     }
     // A tuple literal: `(move _5, move _4)`
@@ -2963,9 +2946,7 @@ fn find_top_level_as(s: &str) -> Option<usize> {
             b'>' => angle -= 1,
             b'(' => paren += 1,
             b')' => paren -= 1,
-            b' ' if angle <= 0 && paren <= 0
-                && s[i..].starts_with(" as ") =>
-            {
+            b' ' if angle <= 0 && paren <= 0 && s[i..].starts_with(" as ") => {
                 return Some(i);
             }
             _ => {}
@@ -3264,7 +3245,8 @@ fn parse_program_impl(
             }
         }
         if let Some((name, ret_ty, body)) = parse_const_item(line) {
-            if let Some(key) = const_key(&name, &claimed_bare, &claimed_paths, &bare_uses, crate_consts)
+            if let Some(key) =
+                const_key(&name, &claimed_bare, &claimed_paths, &bare_uses, crate_consts)
             {
                 if let Some(rest) = body.strip_prefix("const ") {
                     prog.consts.insert(key, parse_const(rest));
@@ -3485,8 +3467,7 @@ fn parse_fn_body(
         if let Some(rest) = t.strip_prefix("bb") {
             if let Some(colon) = rest.find(':') {
                 let header = &rest[..colon];
-                if let Ok(id) = header.split_whitespace().next().unwrap_or("").parse::<usize>()
-                {
+                if let Ok(id) = header.split_whitespace().next().unwrap_or("").parse::<usize>() {
                     if let Some(b) = cur_block.take() {
                         f.blocks.push(b);
                     }
@@ -3685,7 +3666,10 @@ fn add(_1: u32, _2: u32) -> u32 {
         let max = "fn f(_1: char) -> bool {\n    debug c => _1;\n    let mut _0: bool;\n\n    bb0: {\n        _0 = Eq(copy _1, const std::char::methods::<impl char>::MAX);\n        return;\n    }\n}\n";
         let prog = parse_program(max);
         match prog.fns[0].blocks[0].stmts.first() {
-            Some(Stmt::Assign(_, Rvalue::Binary(_, _, Operand::Const(Const::UInt(v, Some(Ty::Char)))))) => {
+            Some(Stmt::Assign(
+                _,
+                Rvalue::Binary(_, _, Operand::Const(Const::UInt(v, Some(Ty::Char)))),
+            )) => {
                 assert_eq!(*v, 0x10FFFF, "`char::MAX` is `0x10FFFF`, not `2^32 - 1`");
             }
             other => panic!("expected `char::MAX` as a typed constant, got {other:?}"),
@@ -3693,7 +3677,10 @@ fn add(_1: u32, _2: u32) -> u32 {
         let min = "fn f(_1: char) -> bool {\n    debug c => _1;\n    let mut _0: bool;\n\n    bb0: {\n        _0 = Eq(copy _1, const std::char::methods::<impl char>::MIN);\n        return;\n    }\n}\n";
         let prog = parse_program(min);
         match prog.fns[0].blocks[0].stmts.first() {
-            Some(Stmt::Assign(_, Rvalue::Binary(_, _, Operand::Const(Const::UInt(v, Some(Ty::Char)))))) => {
+            Some(Stmt::Assign(
+                _,
+                Rvalue::Binary(_, _, Operand::Const(Const::UInt(v, Some(Ty::Char)))),
+            )) => {
                 assert_eq!(*v, 0, "`char::MIN` is `'\\0'`");
             }
             other => panic!("expected `char::MIN` as a typed constant, got {other:?}"),
@@ -3959,10 +3946,7 @@ fn add(_1: u32, _2: u32) -> u32 {
         };
         assert_eq!(
             place,
-            Place {
-                local: 2,
-                proj: vec![Proj::Downcast(1), Proj::Field(0), Proj::Field(0)]
-            }
+            Place { local: 2, proj: vec![Proj::Downcast(1), Proj::Field(0), Proj::Field(0)] }
         );
         // The sibling component (`.1`) parses to the same downcast, field 1.
         let rv = parse_rvalue("copy (((_2 as Some).0: (usize, &u8)).1: &u8)", &enums);
@@ -3971,10 +3955,7 @@ fn add(_1: u32, _2: u32) -> u32 {
         };
         assert_eq!(
             place,
-            Place {
-                local: 2,
-                proj: vec![Proj::Downcast(1), Proj::Field(0), Proj::Field(1)]
-            }
+            Place { local: 2, proj: vec![Proj::Downcast(1), Proj::Field(0), Proj::Field(1)] }
         );
     }
 
@@ -4011,10 +3992,8 @@ fn add(_1: u32, _2: u32) -> u32 {
         // constant, not become a cast of the string `const <Self` -- the MSRV
         // prints a trait default body's `panic!` this way, and misreading it made
         // the `Arguments::new_const` call unmodelled.
-        let rv = parse_rvalue(
-            "const <Self as range_shim::a::Custom>::into_iter::promoted[0]",
-            &enums,
-        );
+        let rv =
+            parse_rvalue("const <Self as range_shim::a::Custom>::into_iter::promoted[0]", &enums);
         let Rvalue::Use(Operand::Const(Const::Other(n))) = rv else {
             panic!("a promoted constant must stay a Use, got {rv:?}")
         };
@@ -4104,7 +4083,10 @@ fn add(_1: u32, _2: u32) -> u32 {
         assert_eq!(prog.consts.get("K"), Some(&Const::UInt(5, Some(Ty::U8))));
         assert_eq!(prog.consts.get("NEG"), Some(&Const::UInt(0xff, Some(Ty::I8))));
         assert_eq!(prog.consts.get("B"), Some(&Const::Bool(true)));
-        assert!(!prog.consts.contains_key("UNUSED"), "a bare definition with no bare use is not kept");
+        assert!(
+            !prog.consts.contains_key("UNUSED"),
+            "a bare definition with no bare use is not kept"
+        );
         assert!(!prog.consts.contains_key("EXPR"), "an expression body is not a literal");
         assert!(!prog.consts.contains_key("ARR"), "a qualified name is not collected");
     }
@@ -4126,8 +4108,7 @@ fn add(_1: u32, _2: u32) -> u32 {
                     _1 = [const \"boom\"];\n        _0 = &_1;\n        return;\n    }\n}\n";
         let prog = parse_program(dump);
         assert_eq!(
-            prog.promoted_strs
-                .get("range_shim::<impl at /tmp/x.rs:4:5: 4:30>::m::promoted[0]"),
+            prog.promoted_strs.get("range_shim::<impl at /tmp/x.rs:4:5: 4:30>::m::promoted[0]"),
             Some(&vec!["boom".to_string()])
         );
     }
@@ -4220,10 +4201,7 @@ fn add(_1: u32, _2: u32) -> u32 {
              \x20   63 6f 6e 73 74 20 4e 4f 4e                       │ const NON\n}\n",
         )
         .bare_uses;
-        assert!(
-            only_alloc.is_empty(),
-            "an `alloc` data block is not a use: {only_alloc:?}"
-        );
+        assert!(only_alloc.is_empty(), "an `alloc` data block is not a use: {only_alloc:?}");
     }
 
     /// A crate-level `const` a contract names but no body uses keeps its bare key,
@@ -4242,14 +4220,32 @@ fn add(_1: u32, _2: u32) -> u32 {
         // With it, the definition is kept so a contract can name it.
         let mut scoped = std::collections::BTreeSet::new();
         scoped.insert("ONLY".to_string());
-        let prog = parse_program_scoped(dump, &BTreeMap::new(), &scoped, &std::collections::BTreeSet::new(), &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &std::collections::BTreeSet::new());
+        let prog = parse_program_scoped(
+            dump,
+            &BTreeMap::new(),
+            &scoped,
+            &std::collections::BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+        );
         assert_eq!(prog.consts.get("ONLY"), Some(&Const::UInt(7, Some(Ty::U8))));
         // The tell must not resurrect a name the source did *not* declare: a
         // function-local `L` (used qualified) stays out of the table.
         let dump2 = "fn f() -> u8 {\n    let mut _0: u8;\n\n    bb0: {\n        \
                      _0 = const f::L;\n        return;\n    }\n}\n\
                      const L: u8 = const 3_u8;\n";
-        let prog2 = parse_program_scoped(dump2, &BTreeMap::new(), &scoped, &std::collections::BTreeSet::new(), &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &std::collections::BTreeSet::new());
+        let prog2 = parse_program_scoped(
+            dump2,
+            &BTreeMap::new(),
+            &scoped,
+            &std::collections::BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+        );
         assert!(!prog2.consts.contains_key("L"), "a name not in the source's set stays out");
     }
 
@@ -4273,7 +4269,16 @@ fn add(_1: u32, _2: u32) -> u32 {
                     const K: u8 = const 3_u8;\n";
         let mut scoped = std::collections::BTreeSet::new();
         scoped.insert("K".to_string());
-        let prog = parse_program_scoped(dump, &BTreeMap::new(), &scoped, &std::collections::BTreeSet::new(), &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(), &std::collections::BTreeSet::new());
+        let prog = parse_program_scoped(
+            dump,
+            &BTreeMap::new(),
+            &scoped,
+            &std::collections::BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+        );
         assert!(
             !prog.consts.contains_key("K"),
             "a qualified-only use means the bare definition is that local: {:?}",
@@ -4599,9 +4604,10 @@ fn add(_1: u32, _2: u32) -> u32 {
     /// A byte-string literal decodes to raw bytes, not to UTF-8 text.
     #[test]
     fn a_byte_string_literal_decodes_to_raw_bytes() {
-        assert_eq!(parse_byte_str_literal(r#"b"\x04bad \xc0\x00""#).as_deref(), Some(&[
-            0x04, b'b', b'a', b'd', b' ', 0xC0, 0x00,
-        ][..]));
+        assert_eq!(
+            parse_byte_str_literal(r#"b"\x04bad \xc0\x00""#).as_deref(),
+            Some(&[0x04, b'b', b'a', b'd', b' ', 0xC0, 0x00,][..])
+        );
         assert_eq!(parse_byte_str_literal("b\"\"").as_deref(), Some(&[][..]));
         assert_eq!(parse_byte_str_literal("\"not bytes\""), None);
     }
@@ -4645,4 +4651,3 @@ fn add(_1: u32, _2: u32) -> u32 {
         assert_eq!(join_format_pieces(&pieces(&[]), 3), "");
     }
 }
-

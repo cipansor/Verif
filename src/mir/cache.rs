@@ -54,10 +54,9 @@ impl Cached {
                 obligations: *obligations,
                 panics_ruled_out: *panics_ruled_out,
             },
-            Cached::Failed { kind, detail } => FnOutcome::Failed {
-                kind: kind.clone(),
-                detail: detail.clone(),
-            },
+            Cached::Failed { kind, detail } => {
+                FnOutcome::Failed { kind: kind.clone(), detail: detail.clone() }
+            }
         }
     }
 
@@ -69,10 +68,9 @@ impl Cached {
                 obligations: *obligations,
                 panics_ruled_out: *panics_ruled_out,
             }),
-            FnOutcome::Failed { kind, detail } => Some(Cached::Failed {
-                kind: kind.clone(),
-                detail: detail.clone(),
-            }),
+            FnOutcome::Failed { kind, detail } => {
+                Some(Cached::Failed { kind: kind.clone(), detail: detail.clone() })
+            }
             _ => None,
         }
     }

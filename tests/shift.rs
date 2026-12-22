@@ -173,7 +173,9 @@ fn a_wider_shift_amount_is_read_at_its_own_width() {
                 let vmask = if value_w >= 64 { u64::MAX } else { (1u64 << value_w) - 1 };
                 let amask = if amount_w >= 64 { u64::MAX } else { (1u64 << amount_w) - 1 };
                 for x in [0u64, 1, 3, vmask, vmask & 0xAA] {
-                    for n in [0u64, 1, value_w as u64 - 1, value_w as u64, value_w as u64 + 1, amask] {
+                    for n in
+                        [0u64, 1, value_w as u64 - 1, value_w as u64, value_w as u64 + 1, amask]
+                    {
                         // The expectation must be computed from the value *as the
                         // word holds it*: `3` at one bit is `1`, and shifting the
                         // unmasked `3` would compare against a value the model
@@ -185,14 +187,18 @@ fn a_wider_shift_amount_is_read_at_its_own_width() {
                             let shl = smt::evaluate(smt::shift_var(Shift::Left, xv, nv), |_| None);
                             let want = if n >= value_w as u64 { 0 } else { (xm << n) & vmask };
                             assert_eq!(
-                                shl, Some(want),
+                                shl,
+                                Some(want),
                                 "{value_w}-bit {xm} << {n} with a {amount_w}-bit amount"
                             );
                             let lshr =
-                                smt::evaluate(smt::shift_var(Shift::LogicalRight, xv, nv), |_| None);
+                                smt::evaluate(smt::shift_var(Shift::LogicalRight, xv, nv), |_| {
+                                    None
+                                });
                             let want = if n >= value_w as u64 { 0 } else { xm >> n };
                             assert_eq!(
-                                lshr, Some(want),
+                                lshr,
+                                Some(want),
                                 "{value_w}-bit {xm} >> {n} with a {amount_w}-bit amount"
                             );
                         });
@@ -305,22 +311,13 @@ fn arithmetic_right_shift_replicates_the_sign_bit() {
         let max = (1u64 << w) - 1;
         for (x, n) in [(max, 0u64), (max, 1), (max, w as u64 - 1), (1, 1), (0, max)] {
             smt::with_fresh(|| {
-                let got =
-                    smt::shift_var(Shift::ArithmeticRight, smt::word(x, w), smt::word(n, w));
+                let got = smt::shift_var(Shift::ArithmeticRight, smt::word(x, w), smt::word(n, w));
                 let got = smt::evaluate(got, |_| None);
                 // Reinterpret the width as two's complement: a set top bit means
                 // the value is negative and the fill is ones.
-                let signed = if x >> (w - 1) == 1 {
-                    (x as i64) - (1i64 << w)
-                } else {
-                    x as i64
-                };
+                let signed = if x >> (w - 1) == 1 { (x as i64) - (1i64 << w) } else { x as i64 };
                 let want = if n >= w as u64 {
-                    if signed < 0 {
-                        max
-                    } else {
-                        0
-                    }
+                    if signed < 0 { max } else { 0 }
                 } else {
                     ((signed >> n) as u64) & max
                 };

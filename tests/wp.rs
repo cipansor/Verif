@@ -7,8 +7,8 @@
 //!    clause instead of just reporting `false`.
 
 use verif::prelude::*;
-use verif::smt::{self, var, Verdict};
-use verif::wp::{self, enumerate_counterexample, verify, Established, Rule, Stmt};
+use verif::smt::{self, Verdict, var};
+use verif::wp::{self, Established, Rule, Stmt, enumerate_counterexample, verify};
 
 /// A clamp, the canonical safety-critical shape: `y := min(max(x, lo), hi)`.
 /// Written with nested `if`s so the verifier has to consider both branches.
@@ -73,16 +73,8 @@ fn a_too_tight_bound_is_refuted_and_execution_agrees() {
         let then_lo = Stmt::Assign { var: y, expr: smt::word(20, 8) };
         let then_x = Stmt::Assign { var: y, expr: x };
         let else_hi = Stmt::Assign { var: y, expr: smt::word(200, 8) };
-        let inner = Stmt::If {
-            cond: smt::ult_const(x, 201),
-            then_: &then_x,
-            else_: &else_hi,
-        };
-        let outer = Stmt::If {
-            cond: smt::ult_const(x, 20),
-            then_: &then_lo,
-            else_: &inner,
-        };
+        let inner = Stmt::If { cond: smt::ult_const(x, 201), then_: &then_x, else_: &else_hi };
+        let outer = Stmt::If { cond: smt::ult_const(x, 20), then_: &then_lo, else_: &inner };
 
         // The clamp guarantees [20, 200]; claiming [0, 100] is too strong.
         let v = wp::verify_contract(&outer, smt::truth(true), y.le_val(100));
@@ -154,18 +146,13 @@ fn a_broken_invariant_is_caught_by_the_preservation_rule() {
         // i == 9 the body gives 11, which breaks i <= 10. So preservation fails.
         let init = Stmt::Assign { var: i, expr: smt::word(0, 8) };
         let step = Stmt::Assign { var: i, expr: i + 2u32 };
-        let loop_ = Stmt::While {
-            cond: i.lt_val(10),
-            invariant: i.le_val(10),
-            variant: None,
-            body: &step,
-        };
+        let loop_ =
+            Stmt::While { cond: i.lt_val(10), invariant: i.le_val(10), variant: None, body: &step };
         let prog = Stmt::Seq { first: &init, second: &loop_ };
 
         let report = verify_program(&prog, smt::truth(true), i.le_val(10));
-        let (ob, _v) = report
-            .first_failure()
-            .expect("i + 2 can push i past 10 while the guard still holds");
+        let (ob, _v) =
+            report.first_failure().expect("i + 2 can push i past 10 while the guard still holds");
         assert_eq!(ob.rule, Rule::LoopPreserve);
     });
 }
@@ -229,9 +216,7 @@ fn assertions_inside_a_body_are_obligations() {
         let prog = Stmt::Seq { first: &assign, second: &assertion };
 
         let report = verify_program(&prog, smt::truth(true), smt::truth(true));
-        let (ob, _v) = report
-            .first_failure()
-            .expect("x < y fails at x == 255 in u8");
+        let (ob, _v) = report.first_failure().expect("x < y fails at x == 255 in u8");
         assert_eq!(ob.rule, Rule::Assertion);
 
         // Excluding the wrap makes the same body verify.
@@ -258,11 +243,9 @@ fn substitution_matches_real_assignment_on_every_input() {
         while x < 256 {
             // Pin both variables to the concrete pre-state and decide the
             // rewritten predicate there.
-            let holds = smt::prove_implies(
-                smt::and(smt::eq_const(xs, x), smt::eq_const(ys, x)),
-                rewritten,
-            )
-            .is_proved();
+            let holds =
+                smt::prove_implies(smt::and(smt::eq_const(xs, x), smt::eq_const(ys, x)), rewritten)
+                    .is_proved();
             let exec_holds = (x as u8).wrapping_add(1) == x as u8;
             assert_eq!(holds, exec_holds, "mismatch at x = {}", x);
             x += 1;
@@ -296,11 +279,7 @@ fn the_exported_query_negates_the_goal() {
         let vars = [x];
         let q = Query::new(&vars, goal);
         let text = q.to_smtlib2();
-        assert!(
-            text.contains("(assert (not (bvule x0_8 (_ bv255 8))))"),
-            "{}",
-            text
-        );
+        assert!(text.contains("(assert (not (bvule x0_8 (_ bv255 8))))"), "{}", text);
     });
 }
 
@@ -328,12 +307,8 @@ fn a_variant_proves_the_loop_terminates() {
 
         // The variant obligation is present and is the one that carries the
         // termination argument.
-        let variant_obs: Vec<_> = report
-            .obligations
-            .iter()
-            .flatten()
-            .filter(|ob| ob.rule == Rule::LoopVariant)
-            .collect();
+        let variant_obs: Vec<_> =
+            report.obligations.iter().flatten().filter(|ob| ob.rule == Rule::LoopVariant).collect();
         assert_eq!(variant_obs.len(), 1, "expected exactly one variant rule");
         assert_eq!(variant_obs[0].discharge(), Verdict::Valid);
     });
@@ -358,9 +333,8 @@ fn a_variant_that_does_not_decrease_is_refuted() {
         let prog = Stmt::Seq { first: &init, second: &loop_ };
 
         let report = verify_program(&prog, smt::truth(true), i.le_val(10));
-        let (ob, _v) = report
-            .first_failure()
-            .expect("a loop that makes no progress cannot terminate");
+        let (ob, _v) =
+            report.first_failure().expect("a loop that makes no progress cannot terminate");
         assert_eq!(ob.rule, Rule::LoopVariant);
     });
 }
@@ -387,9 +361,8 @@ fn a_wrapping_variant_is_caught() {
         let prog = Stmt::Seq { first: &init, second: &loop_ };
 
         let report = verify_program(&prog, smt::truth(true), i.le_val(255));
-        let (ob, verdict) = report
-            .first_failure()
-            .expect("the measure wraps, so it is not a variant");
+        let (ob, verdict) =
+            report.first_failure().expect("the measure wraps, so it is not a variant");
         assert_eq!(ob.rule, Rule::LoopVariant);
 
         // The witness is the state where the wrap makes the measure grow.
@@ -411,11 +384,7 @@ fn the_variant_is_evaluated_through_a_conditional_body() {
         let i = var(8);
         let then_ = Stmt::Assign { var: i, expr: i + 2u32 };
         let else_ = Stmt::Assign { var: i, expr: i + 1u32 };
-        let body = Stmt::If {
-            cond: i.lt_val(5),
-            then_: &then_,
-            else_: &else_,
-        };
+        let body = Stmt::If { cond: i.lt_val(5), then_: &then_, else_: &else_ };
         let loop_ = Stmt::While {
             cond: i.lt_val(10),
             invariant: i.le_val(10),
@@ -460,11 +429,7 @@ fn variant_after_is_symbolic_evaluation_not_weakest_precondition() {
         // The same through an if: the value is the ite of the two branches.
         let t = Stmt::Assign { var: x, expr: smt::word(3, 8) };
         let e = Stmt::Assign { var: x, expr: smt::word(7, 8) };
-        let branch = Stmt::If {
-            cond: x.lt_val(4),
-            then_: &t,
-            else_: &e,
-        };
+        let branch = Stmt::If { cond: x.lt_val(4), then_: &t, else_: &e };
         let after_if = wp::variant_after(&branch, x);
         let v = smt::prove_implies(x.lt_val(4), smt::eq(after_if, smt::word(3, 8)));
         assert!(v.is_proved(), "then-branch value wrong: {}", v);
@@ -495,12 +460,8 @@ fn the_report_says_whether_termination_was_proved() {
     let partial = smt::with_fresh(|| {
         let i = var(8);
         let step = Stmt::Assign { var: i, expr: i + 1u32 };
-        let loop_ = Stmt::While {
-            cond: i.lt_val(10),
-            invariant: i.le_val(10),
-            variant: None,
-            body: &step,
-        };
+        let loop_ =
+            Stmt::While { cond: i.lt_val(10), invariant: i.le_val(10), variant: None, body: &step };
         verify_program(&loop_, i.le_val(10), i.le_val(10))
     });
     assert!(partial.is_verified(), "still a valid partial-correctness proof");
@@ -615,12 +576,8 @@ fn establishes_answers_both_halves_at_once() {
         assert_eq!(r.establishes(), wp::Established::Total);
 
         // Verified without a variant: partial.
-        let no_variant = Stmt::While {
-            cond: i.lt_val(10),
-            invariant: i.le_val(10),
-            variant: None,
-            body: &step,
-        };
+        let no_variant =
+            Stmt::While { cond: i.lt_val(10), invariant: i.le_val(10), variant: None, body: &step };
         let prog = Stmt::Seq { first: &init, second: &no_variant };
         let r = verify_program(&prog, smt::truth(true), smt::truth(true));
         assert_eq!(r.establishes(), wp::Established::Partial);
@@ -650,10 +607,8 @@ fn too_many_obligations_is_reported_not_swallowed() {
     // a dropped obligation is now a failure rather than a silence.
     smt::with_fresh(|| {
         let i = var(8);
-        let init: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assign {
-            var: i,
-            expr: smt::word(0, 8),
-        }));
+        let init: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Assign { var: i, expr: smt::word(0, 8) }));
         // The loop exits at i == 10, so `i <= 10` is preserved but `100 <= i` is false
         // at exit. Only `LoopExit` can report a failure.
         let step: &'static Stmt<'static> =
@@ -664,16 +619,13 @@ fn too_many_obligations_is_reported_not_swallowed() {
             variant: None,
             body: step,
         }));
-        let program: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Seq {
-            first: init,
-            second: loop_,
-        }));
+        let program: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Seq { first: init, second: loop_ }));
 
         // Filler assertions after the loop, enough to overrun the buffer.
         let mut node = program;
         for _ in 0..16 {
-            let leaf: &'static Stmt<'static> =
-                Box::leak(Box::new(Stmt::Assert(smt::truth(true))));
+            let leaf: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assert(smt::truth(true))));
             node = Box::leak(Box::new(Stmt::Seq { first: node, second: leaf }));
         }
 
@@ -718,10 +670,8 @@ fn a_complete_obligation_set_reports_itself_complete() {
         let i = var(8);
         let step: &'static Stmt<'static> =
             Box::leak(Box::new(Stmt::Assign { var: i, expr: i + 1u32 }));
-        let init: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assign {
-            var: i,
-            expr: smt::word(0, 8),
-        }));
+        let init: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Assign { var: i, expr: smt::word(0, 8) }));
         let loop_: &'static Stmt<'static> = Box::leak(Box::new(Stmt::While {
             cond: smt::ult_const(i, 10),
             invariant: smt::ule_const(i, 10),
@@ -746,35 +696,26 @@ fn a_report_that_fits_is_unaffected_by_the_reserved_slot() {
         let i = var(8);
         let step: &'static Stmt<'static> =
             Box::leak(Box::new(Stmt::Assign { var: i, expr: i + 1u32 }));
-        let init: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assign {
-            var: i,
-            expr: smt::word(0, 8),
-        }));
+        let init: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Assign { var: i, expr: smt::word(0, 8) }));
         let loop_: &'static Stmt<'static> = Box::leak(Box::new(Stmt::While {
             cond: smt::ult_const(i, 10),
             invariant: smt::ule_const(i, 10),
             variant: None,
             body: step,
         }));
-        let mut node: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Seq {
-            first: init,
-            second: loop_,
-        }));
+        let mut node: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Seq { first: init, second: loop_ }));
         // 10 assertions plus the loop's two obligations: comfortably inside the buffer.
         for _ in 0..10 {
-            let leaf: &'static Stmt<'static> =
-                Box::leak(Box::new(Stmt::Assert(smt::truth(true))));
+            let leaf: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assert(smt::truth(true))));
             node = Box::leak(Box::new(Stmt::Seq { first: node, second: leaf }));
         }
         let report = wp::verify(node, smt::truth(true), smt::ule_const(i, 10));
         assert!(report.is_verified(), "{:?}", report.first_failure());
         assert_eq!(report.establishes(), wp::Established::Partial);
         assert!(
-            !report
-                .obligations
-                .iter()
-                .flatten()
-                .any(|ob| ob.rule == Rule::ObligationOverflow),
+            !report.obligations.iter().flatten().any(|ob| ob.rule == Rule::ObligationOverflow),
             "a program that fits must not be flagged as overflowing"
         );
     });
@@ -878,9 +819,7 @@ fn an_unreachable_precondition_is_not_a_proof() {
             !report.is_verified(),
             "an unsatisfiable precondition must not produce a verified report"
         );
-        let (ob, _) = report
-            .first_failure()
-            .expect("a vacuous precondition is a failure");
+        let (ob, _) = report.first_failure().expect("a vacuous precondition is a failure");
         assert_eq!(
             ob.rule,
             Rule::VacuousPrecondition,
@@ -907,11 +846,7 @@ fn a_reachable_precondition_is_still_proved() {
             "a reachable precondition and a valid contract must still verify"
         );
         assert!(
-            !report
-                .obligations
-                .iter()
-                .flatten()
-                .any(|ob| ob.rule == Rule::VacuousPrecondition),
+            !report.obligations.iter().flatten().any(|ob| ob.rule == Rule::VacuousPrecondition),
             "a satisfiable precondition must not be flagged as vacuous"
         );
     });
@@ -947,10 +882,7 @@ fn an_unsatisfiable_invariant_is_not_vacuously_proved() {
         };
         let post = smt::eq_const(k, 77);
         let report = wp::verify(&loop_, pre, post);
-        assert!(
-            !report.is_verified(),
-            "an unsatisfiable invariant must not verify vacuously"
-        );
+        assert!(!report.is_verified(), "an unsatisfiable invariant must not verify vacuously");
         assert_eq!(report.establishes(), wp::Established::Nothing);
     });
 }
@@ -1064,10 +996,7 @@ fn a_report_does_not_change_its_verdict_after_a_reset() {
                 matches!(report.establishes(), Established::Nothing),
                 "a stale report establishes nothing"
             );
-            assert!(
-                report.first_failure().is_some(),
-                "a stale report has a failure to report"
-            );
+            assert!(report.first_failure().is_some(), "a stale report has a failure to report");
         });
     }
 }
@@ -1359,11 +1288,7 @@ fn an_assertion_is_checked_under_the_guard_that_reaches_it() {
     smt::with_fresh(|| {
         let x = var(8);
         let guard = x.eq_val(1);
-        let s = Stmt::If {
-            cond: guard,
-            then_: &Stmt::Assert(guard),
-            else_: &Stmt::Skip,
-        };
+        let s = Stmt::If { cond: guard, then_: &Stmt::Assert(guard), else_: &Stmt::Skip };
         let r = verify_program(&s, smt::truth(true), smt::truth(true));
         assert!(r.is_verified(), "a guarded assertion must not be refused");
     });
@@ -1391,11 +1316,8 @@ fn a_false_assertion_inside_a_branch_is_still_caught() {
     // must not be substituted into the guard either.
     smt::with_fresh(|| {
         let x = var(8);
-        let s = Stmt::If {
-            cond: x.eq_val(1),
-            then_: &Stmt::Assert(x.eq_val(2)),
-            else_: &Stmt::Skip,
-        };
+        let s =
+            Stmt::If { cond: x.eq_val(1), then_: &Stmt::Assert(x.eq_val(2)), else_: &Stmt::Skip };
         let r = verify_program(&s, smt::truth(true), smt::truth(true));
         assert!(!r.is_verified(), "a false assertion must not verify");
         assert_eq!(r.first_failure().unwrap().0.rule, Rule::Assertion);
@@ -1409,11 +1331,7 @@ fn a_false_assertion_inside_a_branch_is_still_caught() {
             first: &Stmt::Assign { var: x, expr: smt::word(5, 8) },
             second: &Stmt::Assert(x.eq_val(1)),
         };
-        let s = Stmt::If {
-            cond: x.eq_val(1),
-            then_: &inner,
-            else_: &Stmt::Skip,
-        };
+        let s = Stmt::If { cond: x.eq_val(1), then_: &inner, else_: &Stmt::Skip };
         let r = verify_program(&s, smt::truth(true), smt::truth(true));
         assert!(!r.is_verified(), "the guard must not be rewritten by the branch");
     });
@@ -1424,19 +1342,13 @@ fn a_dominating_assume_is_context_for_a_later_assertion() {
     smt::with_fresh(|| {
         let x = var(8);
         let fact = x.eq_val(7);
-        let s = Stmt::Seq {
-            first: &Stmt::Assume(fact),
-            second: &Stmt::Assert(fact),
-        };
+        let s = Stmt::Seq { first: &Stmt::Assume(fact), second: &Stmt::Assert(fact) };
         let r = verify_program(&s, smt::truth(true), smt::truth(true));
         assert!(r.is_verified(), "an assumed fact may be asserted");
 
         // And the reverse order must not: the assertion runs before the assume, so the
         // assume cannot reach back and justify it.
-        let s = Stmt::Seq {
-            first: &Stmt::Assert(fact),
-            second: &Stmt::Assume(fact),
-        };
+        let s = Stmt::Seq { first: &Stmt::Assert(fact), second: &Stmt::Assume(fact) };
         let r = verify_program(&s, smt::truth(true), smt::truth(true));
         assert!(!r.is_verified(), "an assume must not justify an earlier assertion");
     });
@@ -1448,24 +1360,16 @@ fn an_assertion_in_a_loop_body_sees_the_invariant_and_guard() {
         let i = var(8);
         // while i < 10 invariant i <= 10 { assert i <= 10 }
         let body = Stmt::Assert(i.le_val(10));
-        let s = Stmt::While {
-            cond: i.lt_val(10),
-            invariant: i.le_val(10),
-            variant: None,
-            body: &body,
-        };
+        let s =
+            Stmt::While { cond: i.lt_val(10), invariant: i.le_val(10), variant: None, body: &body };
         let r = verify(&s, i.le_val(10), i.le_val(10));
         assert!(r.is_verified(), "the invariant is the context of the body");
 
         // Teeth: an assertion the invariant does not imply must still fail, even though
         // the loop obligations themselves are fine.
         let bad = Stmt::Assert(i.le_val(3));
-        let s = Stmt::While {
-            cond: i.lt_val(10),
-            invariant: i.le_val(10),
-            variant: None,
-            body: &bad,
-        };
+        let s =
+            Stmt::While { cond: i.lt_val(10), invariant: i.le_val(10), variant: None, body: &bad };
         let r = verify(&s, i.le_val(10), i.le_val(10));
         assert!(!r.is_verified(), "an unimplied assertion must not verify");
     });
@@ -1484,18 +1388,13 @@ fn an_assertion_after_an_if_sees_the_if() {
             then_: &Stmt::Assign { var: x, expr: smt::word(1, 8) },
             else_: &Stmt::Assign { var: x, expr: smt::word(2, 8) },
         };
-        let s = Stmt::Seq {
-            first: &branch,
-            second: &Stmt::Assert(smt::or(x.eq_val(1), x.eq_val(2))),
-        };
+        let s =
+            Stmt::Seq { first: &branch, second: &Stmt::Assert(smt::or(x.eq_val(1), x.eq_val(2))) };
         let r = verify_program(&s, smt::truth(true), smt::truth(true));
         assert!(r.is_verified(), "the `if` must reach the assertion after it");
 
         // Teeth: a claim the branches do not both establish must still fail.
-        let s = Stmt::Seq {
-            first: &branch,
-            second: &Stmt::Assert(x.eq_val(1)),
-        };
+        let s = Stmt::Seq { first: &branch, second: &Stmt::Assert(x.eq_val(1)) };
         let r = verify_program(&s, smt::truth(true), smt::truth(true));
         assert!(!r.is_verified(), "one branch leaves x == 2, so x == 1 fails");
     });
@@ -1513,16 +1412,9 @@ fn an_assertion_after_a_loop_sees_the_loop() {
     smt::with_fresh(|| {
         let x = var(8);
         let body = Stmt::Assign { var: x, expr: smt::add(x, smt::word(1, 8)) };
-        let l = Stmt::While {
-            cond: x.lt_val(3),
-            invariant: x.le_val(3),
-            variant: None,
-            body: &body,
-        };
-        let s = Stmt::Seq {
-            first: &l,
-            second: &Stmt::Assert(x.ge_val(3)),
-        };
+        let l =
+            Stmt::While { cond: x.lt_val(3), invariant: x.le_val(3), variant: None, body: &body };
+        let s = Stmt::Seq { first: &l, second: &Stmt::Assert(x.ge_val(3)) };
         let r = verify_program(&s, x.le_val(3), x.le_val(3));
         assert!(
             r.is_verified(),
@@ -1532,19 +1424,13 @@ fn an_assertion_after_a_loop_sees_the_loop() {
 
         // Teeth: a claim the loop's exit does not establish must still fail. `x <= 3` is the
         // invariant, so `x < 3` is not implied by the exit state `x == 3`.
-        let s = Stmt::Seq {
-            first: &l,
-            second: &Stmt::Assert(x.lt_val(3)),
-        };
+        let s = Stmt::Seq { first: &l, second: &Stmt::Assert(x.lt_val(3)) };
         let r = verify_program(&s, x.le_val(3), x.le_val(3));
         assert!(!r.is_verified(), "the loop exits at x == 3, so x < 3 fails");
 
         // And the exit context is the *invariant* plus the failed guard, not the guard
         // itself: `x >= 3` holds at the exit even though nothing else does.
-        let s = Stmt::Seq {
-            first: &l,
-            second: &Stmt::Assert(x.le_val(3)),
-        };
+        let s = Stmt::Seq { first: &l, second: &Stmt::Assert(x.le_val(3)) };
         let r = verify_program(&s, x.le_val(3), x.le_val(3));
         assert!(r.is_verified(), "the invariant still holds after the loop");
     });
@@ -1561,17 +1447,10 @@ fn a_claim_after_a_loop_inside_a_branch_is_still_checked() {
     smt::with_fresh(|| {
         let x = var(8);
         let body = Stmt::Assign { var: x, expr: smt::add(x, smt::word(1, 8)) };
-        let l = Stmt::While {
-            cond: x.lt_val(3),
-            invariant: x.le_val(3),
-            variant: None,
-            body: &body,
-        };
+        let l =
+            Stmt::While { cond: x.lt_val(3), invariant: x.le_val(3), variant: None, body: &body };
         // if x == 0 { while x < 3 inv x <= 3 { x := x + 1 }; assert x >= 3 } else skip
-        let inner = Stmt::Seq {
-            first: &l,
-            second: &Stmt::Assert(x.ge_val(3)),
-        };
+        let inner = Stmt::Seq { first: &l, second: &Stmt::Assert(x.ge_val(3)) };
         let prog = Stmt::If { cond: x.eq_val(0), then_: &inner, else_: &Stmt::Skip };
         let r = verify_program(&prog, x.le_val(3), x.le_val(3));
         assert!(r.is_verified(), "nested loop claim must verify; got {:?}", r.first_failure());
@@ -1579,16 +1458,10 @@ fn a_claim_after_a_loop_inside_a_branch_is_still_checked() {
         // Teeth: a false claim inside the branch must still fail. It is caught by `LoopExit`
         // (`x == 5` is not implied by the exit state `x == 3`), so this also checks that the
         // loop rewrite did not weaken `LoopExit` while making the assertion pass.
-        let bad = Stmt::Seq {
-            first: &l,
-            second: &Stmt::Assert(x.eq_val(5)),
-        };
+        let bad = Stmt::Seq { first: &l, second: &Stmt::Assert(x.eq_val(5)) };
         let prog = Stmt::If { cond: x.eq_val(0), then_: &bad, else_: &Stmt::Skip };
         let r = verify_program(&prog, x.le_val(3), x.le_val(3));
-        assert!(
-            !r.is_verified(),
-            "x == 5 is not implied by the loop exit, so it must fail"
-        );
+        assert!(!r.is_verified(), "x == 5 is not implied by the loop exit, so it must fail");
     });
 }
 
@@ -1607,10 +1480,7 @@ fn a_nested_if_reaches_an_assertion_after_both() {
             else_: &inner,
         };
         let g = smt::or(x.eq_val(1), smt::or(x.eq_val(2), x.eq_val(3)));
-        let s = Stmt::Seq {
-            first: &outer,
-            second: &Stmt::Assert(g),
-        };
+        let s = Stmt::Seq { first: &outer, second: &Stmt::Assert(g) };
         let r = verify_program(&s, smt::truth(true), smt::truth(true));
         assert!(r.is_verified(), "nesting must compose");
     });

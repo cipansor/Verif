@@ -12,7 +12,7 @@
 // arena has moved on.
 use verif::prelude::*;
 use verif::smt;
-use verif::wp::{verify, Stmt};
+use verif::wp::{Stmt, verify};
 
 fn main() {
     let report = smt::with_fresh(|| {
@@ -31,11 +31,17 @@ fn main() {
                 let _ = smt::truth(true);
             }
             let v = report.contract.discharge();
-            println!("filler {:>2}        : is_verified() = {}  (verif = {:?})",
-                     n, report.is_verified(),
-                     match v { smt::Verdict::Valid => "Valid", smt::Verdict::Unsat => "Unsat",
-                               smt::Verdict::Counterexample(_) => "Counterexample",
-                               smt::Verdict::Unknown => "Unknown" });
+            println!(
+                "filler {:>2}        : is_verified() = {}  (verif = {:?})",
+                n,
+                report.is_verified(),
+                match v {
+                    smt::Verdict::Valid => "Valid",
+                    smt::Verdict::Unsat => "Unsat",
+                    smt::Verdict::Counterexample(_) => "Counterexample",
+                    smt::Verdict::Unknown => "Unknown",
+                }
+            );
         });
     }
     println!("--- a stale report now fails, in every arena, instead of flipping to Valid");

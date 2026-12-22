@@ -30,7 +30,7 @@
 //! A generator cannot invent the *shape* of a mistake it was not told about, so each
 //! family is biased towards a shape that had already gone wrong.
 
-use verif::smt::{self, var, Var};
+use verif::smt::{self, Var, var};
 use verif::wp::{self, Proc, Stmt};
 
 // ---------------------------------------------------------------------------
@@ -269,11 +269,7 @@ fn run_case(seed: u64, case_no: u32) -> bool {
     };
     // The callee must verify, or nothing downstream is meaningful.
     // The helper must verify too, since the callee assumes its contract.
-    assert!(
-        wp::verify_proc(&helper).is_verified(),
-        "case {}: the helper must verify",
-        case_no
-    );
+    assert!(wp::verify_proc(&helper).is_verified(), "case {}: the helper must verify", case_no);
     let callee_report = wp::verify_proc(&callee);
     assert!(
         callee_report.is_verified(),
@@ -302,10 +298,10 @@ fn run_case(seed: u64, case_no: u32) -> bool {
     // The declared frame: correct, generous, or a lie. The lie is the case that used
     // to make the engine prove a falsehood.
     let declared: Vec<Var> = match rng.below(4) {
-        0 => vec![rr],          // correct when there is no scratch
-        1 => vec![rr, sc],      // generous
-        2 => vec![rr, sc, x],   // over-declared
-        _ => Vec::new(),        // a lie
+        0 => vec![rr],        // correct when there is no scratch
+        1 => vec![rr, sc],    // generous
+        2 => vec![rr, sc, x], // over-declared
+        _ => Vec::new(),      // a lie
     };
 
     let call = Stmt::Call { proc_: &callee, actuals: &actuals, writes: &declared };
@@ -322,10 +318,7 @@ fn run_case(seed: u64, case_no: u32) -> bool {
     let seed_result = !alias_result;
     let seed_t = Stmt::Assign { var: result_target, expr: smt::word(seed_value, 8) };
     let prog = if seed_result {
-        Stmt::Seq {
-            first: &seed_b,
-            second: &Stmt::Seq { first: &seed_t, second: &call },
-        }
+        Stmt::Seq { first: &seed_b, second: &Stmt::Seq { first: &seed_t, second: &call } }
     } else {
         Stmt::Seq { first: &seed_b, second: &call }
     };
@@ -586,28 +579,18 @@ fn run_loop_case(seed: u64, case_no: u32) -> (bool, bool) {
         // fails to advance.
         Stmt::Seq { first: &call, second: &copy_back }
     } else {
-        Stmt::Seq {
-            first: &call,
-            second: &Stmt::Seq { first: &copy_back, second: &advance },
-        }
+        Stmt::Seq { first: &call, second: &Stmt::Seq { first: &copy_back, second: &advance } }
     };
 
-    let inv = smt::and(
-        smt::ule_const(k, n),
-        smt::eq(a, c + smt::truncate(k, 8)),
-    );
+    let inv = smt::and(smt::ule_const(k, n), smt::eq(a, c + smt::truncate(k, 8)));
     let variant = if diverges || wrong_variant {
         // A measure that does not decrease, or none at all.
         Some(k)
     } else {
         Some(smt::sub(smt::word(n, 3), k))
     };
-    let loop_ = Stmt::While {
-        cond: smt::ult_const(k, n),
-        invariant: inv,
-        variant,
-        body: &loop_body,
-    };
+    let loop_ =
+        Stmt::While { cond: smt::ult_const(k, n), invariant: inv, variant, body: &loop_body };
 
     let init_k = Stmt::Assign { var: k, expr: smt::word(0, 3) };
     let init_a = Stmt::Assign { var: a, expr: c };
@@ -732,17 +715,12 @@ fn a_total_claim_is_not_made_for_a_divergent_loop() {
         };
         let init_k = Stmt::Assign { var: k, expr: smt::word(0, 3) };
         let init_a = Stmt::Assign { var: a, expr: c };
-        let prog = Stmt::Seq {
-            first: &init_k,
-            second: &Stmt::Seq { first: &init_a, second: &loop_ },
-        };
+        let prog =
+            Stmt::Seq { first: &init_k, second: &Stmt::Seq { first: &init_a, second: &loop_ } };
 
         let report = wp::verify(&prog, smt::truth(true), smt::eq(a, c));
         assert!(report.is_verified(), "{:?}", report.first_failure());
-        assert!(
-            !report.terminates(),
-            "a divergent loop must not be reported as terminating"
-        );
+        assert!(!report.terminates(), "a divergent loop must not be reported as terminating");
         assert_eq!(report.correctness(), wp::Correctness::Partial);
         assert_eq!(report.establishes(), wp::Established::Partial);
 
@@ -762,14 +740,10 @@ fn a_total_claim_is_not_made_for_a_divergent_loop() {
             variant: Some(k),
             body: &body,
         };
-        let prog2 = Stmt::Seq {
-            first: &init_k,
-            second: &Stmt::Seq { first: &init_a, second: &bad },
-        };
+        let prog2 =
+            Stmt::Seq { first: &init_k, second: &Stmt::Seq { first: &init_a, second: &bad } };
         let report2 = wp::verify(&prog2, smt::truth(true), smt::eq(a, c));
-        let (ob, _) = report2
-            .first_failure()
-            .expect("a non-decreasing measure must fail");
+        let (ob, _) = report2.first_failure().expect("a non-decreasing measure must fail");
         assert_eq!(ob.rule, wp::Rule::LoopVariant);
     });
 }
@@ -796,10 +770,8 @@ fn a_total_claim_is_not_made_for_a_divergent_loop() {
 fn run_padded_case(padding: u32, case_no: u32) -> bool {
     smt::with_fresh(|| {
         let i = smt::var(8);
-        let init: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assign {
-            var: i,
-            expr: smt::word(0, 8),
-        }));
+        let init: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Assign { var: i, expr: smt::word(0, 8) }));
         let step: &'static Stmt<'static> =
             Box::leak(Box::new(Stmt::Assign { var: i, expr: i + 1u32 }));
         let loop_: &'static Stmt<'static> = Box::leak(Box::new(Stmt::While {
@@ -808,17 +780,14 @@ fn run_padded_case(padding: u32, case_no: u32) -> bool {
             variant: None,
             body: step,
         }));
-        let core: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Seq {
-            first: init,
-            second: loop_,
-        }));
+        let core: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Seq { first: init, second: loop_ }));
 
         // Padding after the loop, so a right-to-left walk fills the buffer before it
         // reaches the loop.
         let mut node = core;
         for _ in 0..padding {
-            let leaf: &'static Stmt<'static> =
-                Box::leak(Box::new(Stmt::Assert(smt::truth(true))));
+            let leaf: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assert(smt::truth(true))));
             node = Box::leak(Box::new(Stmt::Seq { first: node, second: leaf }));
         }
 
@@ -877,10 +846,8 @@ fn crossing_the_cap_is_observable() {
     // is the overflow, and the rule named changes.
     smt::with_fresh(|| {
         let i = smt::var(8);
-        let init: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assign {
-            var: i,
-            expr: smt::word(0, 8),
-        }));
+        let init: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Assign { var: i, expr: smt::word(0, 8) }));
         let step: &'static Stmt<'static> =
             Box::leak(Box::new(Stmt::Assign { var: i, expr: i + 1u32 }));
         let loop_: &'static Stmt<'static> = Box::leak(Box::new(Stmt::While {
@@ -889,10 +856,8 @@ fn crossing_the_cap_is_observable() {
             variant: None,
             body: step,
         }));
-        let core: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Seq {
-            first: init,
-            second: loop_,
-        }));
+        let core: &'static Stmt<'static> =
+            Box::leak(Box::new(Stmt::Seq { first: init, second: loop_ }));
         let post = smt::not(smt::ult_const(i, 100));
 
         // No padding: the loop's own obligations fit, and `LoopExit` is what fails.
@@ -904,8 +869,7 @@ fn crossing_the_cap_is_observable() {
         // stops claiming to have checked the loop at all.
         let mut node = core;
         for _ in 0..wp::MAX_OBLIGATIONS {
-            let leaf: &'static Stmt<'static> =
-                Box::leak(Box::new(Stmt::Assert(smt::truth(true))));
+            let leaf: &'static Stmt<'static> = Box::leak(Box::new(Stmt::Assert(smt::truth(true))));
             node = Box::leak(Box::new(Stmt::Seq { first: node, second: leaf }));
         }
         let report = wp::verify(node, smt::truth(true), post);
@@ -979,21 +943,10 @@ fn gen_ops(rng: &mut Rng, len: usize) -> Vec<Op> {
     for _ in 0..len {
         let which = rng.below(4);
         let op = match which {
-            0 => Op::StoreConst {
-                addr: mem_pick_cell(rng),
-                val: mem_pick_val(rng),
-            },
-            1 => Op::StoreCopy {
-                dst: mem_pick_cell(rng),
-                src: mem_pick_cell(rng),
-            },
-            2 => Op::SwapCells {
-                x: mem_pick_cell(rng),
-                y: mem_pick_cell(rng),
-            },
-            _ => Op::StoreAtSymbolic {
-                src: mem_pick_cell(rng),
-            },
+            0 => Op::StoreConst { addr: mem_pick_cell(rng), val: mem_pick_val(rng) },
+            1 => Op::StoreCopy { dst: mem_pick_cell(rng), src: mem_pick_cell(rng) },
+            2 => Op::SwapCells { x: mem_pick_cell(rng), y: mem_pick_cell(rng) },
+            _ => Op::StoreAtSymbolic { src: mem_pick_cell(rng) },
         };
         ops.push(op);
     }
@@ -1033,11 +986,7 @@ fn eval_post(post: Post, a: usize, m: [u8; 4]) -> bool {
 }
 
 /// Build the symbolic program for `ops`. `a` is the symbolic address variable.
-fn build_mem_program(
-    ops: &[Op],
-    a: Var,
-    m: &verif::mem::Mem<'_>,
-) -> &'static Stmt<'static> {
+fn build_mem_program(ops: &[Op], a: Var, m: &verif::mem::Mem<'_>) -> &'static Stmt<'static> {
     fn binds_of(b: &[(Var, Var)]) -> &'static [(Var, Var)] {
         Box::leak(b.to_vec().into_boxed_slice())
     }
@@ -1048,40 +997,27 @@ fn build_mem_program(
             Op::StoreConst { addr, val } => {
                 let mut b = [(Var::SENTINEL, Var::SENTINEL); verif::mem::MAX_CELLS];
                 let n = m.store_binds(const_addr(addr), smt::word(val as u64, 8), &mut b);
-                stmts.push(Box::leak(Box::new(Stmt::AssignMany {
-                    binds: binds_of(&b[..n]),
-                })));
+                stmts.push(Box::leak(Box::new(Stmt::AssignMany { binds: binds_of(&b[..n]) })));
             }
             Op::StoreCopy { dst, src } => {
                 let mut b = [(Var::SENTINEL, Var::SENTINEL); verif::mem::MAX_CELLS];
                 let n = m.store_binds(const_addr(dst), m.read_const(src), &mut b);
-                stmts.push(Box::leak(Box::new(Stmt::AssignMany {
-                    binds: binds_of(&b[..n]),
-                })));
+                stmts.push(Box::leak(Box::new(Stmt::AssignMany { binds: binds_of(&b[..n]) })));
             }
             Op::SwapCells { x, y } => {
                 let t = smt::var(8);
-                stmts.push(Box::leak(Box::new(Stmt::Assign {
-                    var: t,
-                    expr: m.read_const(x),
-                })));
+                stmts.push(Box::leak(Box::new(Stmt::Assign { var: t, expr: m.read_const(x) })));
                 let mut b = [(Var::SENTINEL, Var::SENTINEL); verif::mem::MAX_CELLS];
                 let n = m.store_binds(const_addr(x), m.read_const(y), &mut b);
-                stmts.push(Box::leak(Box::new(Stmt::AssignMany {
-                    binds: binds_of(&b[..n]),
-                })));
+                stmts.push(Box::leak(Box::new(Stmt::AssignMany { binds: binds_of(&b[..n]) })));
                 let mut b = [(Var::SENTINEL, Var::SENTINEL); verif::mem::MAX_CELLS];
                 let n = m.store_binds(const_addr(y), t, &mut b);
-                stmts.push(Box::leak(Box::new(Stmt::AssignMany {
-                    binds: binds_of(&b[..n]),
-                })));
+                stmts.push(Box::leak(Box::new(Stmt::AssignMany { binds: binds_of(&b[..n]) })));
             }
             Op::StoreAtSymbolic { src } => {
                 let mut b = [(Var::SENTINEL, Var::SENTINEL); verif::mem::MAX_CELLS];
                 let n = m.store_binds(a, m.read_const(src), &mut b);
-                stmts.push(Box::leak(Box::new(Stmt::AssignMany {
-                    binds: binds_of(&b[..n]),
-                })));
+                stmts.push(Box::leak(Box::new(Stmt::AssignMany { binds: binds_of(&b[..n]) })));
             }
         }
     }
@@ -1138,10 +1074,8 @@ fn a_memory_proof_never_outruns_the_array() {
         let len = 1 + rng.below(4) as usize;
         let ops = gen_ops(&mut rng, len);
         let post = gen_post(&mut rng);
-        symbolic_store_ops += ops
-            .iter()
-            .filter(|o| matches!(o, Op::StoreAtSymbolic { .. }))
-            .count();
+        symbolic_store_ops +=
+            ops.iter().filter(|o| matches!(o, Op::StoreAtSymbolic { .. })).count();
         swap_ops += ops.iter().filter(|o| matches!(o, Op::SwapCells { .. })).count();
         if matches!(post, Post::BelowConst(_)) {
             below_posts += 1;
@@ -1181,7 +1115,10 @@ fn a_memory_proof_never_outruns_the_array() {
                 violations > 0,
                 "seed {}: verdict {:?} is not a proof, yet no sampled input violates {:?} \
                  after {:?}",
-                seed, verdict, post, ops
+                seed,
+                verdict,
+                post,
+                ops
             );
             falsified_cases += 1;
         }
@@ -1189,14 +1126,8 @@ fn a_memory_proof_never_outruns_the_array() {
 
     // Non-vacuity in both directions: the sample must contain programs the engine proves
     // and programs it refutes, or the comparison above checks nothing.
-    assert!(
-        verified_cases > 0,
-        "no case was proved; the memory family is vacuous"
-    );
-    assert!(
-        falsified_cases > 0,
-        "no case was refuted; the memory family cannot detect a bad rule"
-    );
+    assert!(verified_cases > 0, "no case was proved; the memory family is vacuous");
+    assert!(falsified_cases > 0, "no case was refuted; the memory family cannot detect a bad rule");
     // The shapes that exercise the non-trivial rules must actually appear.
     assert!(
         symbolic_store_ops > 0,
@@ -1343,11 +1274,7 @@ fn pos_seq(stmts: Vec<&'static Stmt<'static>>) -> &'static Stmt<'static> {
     node
 }
 
-fn pos_store(
-    m: &verif::mem::Mem<'_>,
-    addr: Var,
-    val: Var,
-) -> &'static Stmt<'static> {
+fn pos_store(m: &verif::mem::Mem<'_>, addr: Var, val: Var) -> &'static Stmt<'static> {
     let mut b = [(Var::SENTINEL, Var::SENTINEL); verif::mem::MAX_CELLS];
     let n = m.store_binds(addr, val, &mut b);
     let binds: &'static [(Var, Var)] = Box::leak(b[..n].to_vec().into_boxed_slice());
@@ -1395,15 +1322,9 @@ fn build_pos(
             for k in 0..n {
                 stmts.push(pos_store(m, caddr(k), w8(val)));
             }
-            let post = m.forall_below(
-                bound,
-                |c| {
-                    smt::eq(
-                        c,
-                        if mutate { w8(val.wrapping_add(1)) } else { w8(val) },
-                    )
-                },
-            );
+            let post = m.forall_below(bound, |c| {
+                smt::eq(c, if mutate { w8(val.wrapping_add(1)) } else { w8(val) })
+            });
             // The bound must be the fill count, or the quantifier ranges over cells that
             // were never written. It needs to hold `len`, so it is wider than the address.
             (smt::eq_const(bound, n as u64), pos_seq(stmts), post)
@@ -1417,25 +1338,15 @@ fn build_pos(
             let save_t = pos_assign(t, oi);
             let wr_x = pos_store(m, caddr(x), oj);
             let wr_y = pos_store(m, caddr(y), t);
-            let (e0, e1) = if mutate {
-                (w8(0), w8(0))
-            } else {
-                (oj, oi)
-            };
-            let post = smt::and(
-                smt::eq(m.read_const(x), e0),
-                smt::eq(m.read_const(y), e1),
-            );
+            let (e0, e1) = if mutate { (w8(0), w8(0)) } else { (oj, oi) };
+            let post = smt::and(smt::eq(m.read_const(x), e0), smt::eq(m.read_const(y), e1));
             (smt::truth(true), pos_seq(vec![save_x, save_y, save_t, wr_x, wr_y]), post)
         }
         Pos::Copy { dst, src } => {
             let old = var(8);
             let save = pos_assign(old, m.read_const(src));
             let store = pos_store(m, caddr(dst), m.read_const(src));
-            let post = smt::eq(
-                m.read_const(dst),
-                if mutate { w8(0) } else { old },
-            );
+            let post = smt::eq(m.read_const(dst), if mutate { w8(0) } else { old });
             (smt::truth(true), pos_seq(vec![save, store]), post)
         }
     }
@@ -1623,11 +1534,7 @@ fn gen_edesc(rng: &mut Rng) -> EDesc {
 
 fn gen_pdesc(rng: &mut Rng, depth: u32) -> PDesc {
     if depth == 0 || rng.below(3) == 0 {
-        return if rng.below(2) == 0 {
-            PDesc::EqK(rng.below(4))
-        } else {
-            PDesc::LtK(rng.below(4))
-        };
+        return if rng.below(2) == 0 { PDesc::EqK(rng.below(4)) } else { PDesc::LtK(rng.below(4)) };
     }
     match rng.below(3) {
         0 => PDesc::Not(Box::new(gen_pdesc(rng, depth - 1))),

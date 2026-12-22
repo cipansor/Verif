@@ -22,11 +22,7 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 /// `Cargo.toml` rather than a loose file.
 fn scratch_crate(lib_rs: &str) -> PathBuf {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "verif-cargo-verif-{}-{}",
-        std::process::id(),
-        n
-    ));
+    let dir = std::env::temp_dir().join(format!("verif-cargo-verif-{}-{}", std::process::id(), n));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).expect("create scratch crate");
     std::fs::write(
@@ -63,7 +59,11 @@ fn run(args: &[&str], file: &Path) -> (i32, String) {
 /// with none. Reported, not silently passed.
 fn have_rustc() -> bool {
     if let Ok(rustc) = std::env::var("VERIF_RUSTC") {
-        return Command::new(rustc).arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+        return Command::new(rustc)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
     }
     Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
@@ -227,7 +227,9 @@ fn a_multi_module_crate_is_verified_through_its_root() {
 #[test]
 fn a_function_filter_accepts_a_module_function_by_its_short_name() {
     if !have_rustc() {
-        eprintln!("skipping a_function_filter_accepts_a_module_function_by_its_short_name: no rustc");
+        eprintln!(
+            "skipping a_function_filter_accepts_a_module_function_by_its_short_name: no rustc"
+        );
         return;
     }
     let dir = scratch_crate("pub mod a;\n");
@@ -281,11 +283,8 @@ fn a_crate_with_a_dependency_is_verified() {
         "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
-    std::fs::write(
-        root.join("dep").join("src").join("lib.rs"),
-        "pub struct Wrapper(pub u32);\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("dep").join("src").join("lib.rs"), "pub struct Wrapper(pub u32);\n")
+        .unwrap();
     std::fs::write(
         root.join("app").join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
@@ -303,11 +302,7 @@ fn a_crate_with_a_dependency_is_verified() {
     // Build so the dependency's rlib exists, with the compiler the frontend will use
     // (an rlib from another toolchain is unreadable -- `E0514`).
     let mut build = Command::new("cargo");
-    build
-        .current_dir(root.join("app"))
-        .arg("build")
-        .arg("--offline")
-        .arg("-q");
+    build.current_dir(root.join("app")).arg("build").arg("--offline").arg("-q");
     if let Ok(rustc) = std::env::var("VERIF_RUSTC") {
         build.env("RUSTC", rustc);
     }
@@ -383,10 +378,7 @@ fn an_associated_function_call_resolves_in_a_multi_file_crate() {
     for name in ["caller_root", "a::caller_mod", "new", "cnew"] {
         assert!(out.contains(name), "the report must name `{name}`: {out}");
     }
-    assert!(
-        !out.contains("unmodelled function"),
-        "no call may be unmodelled here: {out}"
-    );
+    assert!(!out.contains("unmodelled function"), "no call may be unmodelled here: {out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -401,7 +393,9 @@ fn an_associated_function_call_resolves_in_a_multi_file_crate() {
 #[test]
 fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
     if !have_rustc() {
-        eprintln!("skipping a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes: no rustc");
+        eprintln!(
+            "skipping a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes: no rustc"
+        );
         return;
     }
     let body = |ensures: &str| {
@@ -437,10 +431,7 @@ fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
     // "0 skipped, 0 missing" whatever happened, and a missing body prints `MISSING`
     // in upper case -- so the line is selected by its `name:line` prefix and the
     // verdict word is required, not merely the absence of the others.
-    let line = out
-        .lines()
-        .find(|l| l.trim_start().starts_with("pick:"))
-        .unwrap_or("");
+    let line = out.lines().find(|l| l.trim_start().starts_with("pick:")).unwrap_or("");
     // The report spells a refutation `FAILED:` and an undecided run `incomplete`, so
     // the comparison is case-folded -- a lowercase-only search rejected exactly the
     // verdict it wanted, the same trap as `MISSING` one round earlier.
@@ -461,7 +452,9 @@ fn a_match_on_an_enum_typed_field_decides_and_a_false_one_refutes() {
 #[test]
 fn an_inlined_destructor_with_a_128_bit_local_is_refused_not_panicked() {
     if !have_rustc() {
-        eprintln!("skipping an_inlined_destructor_with_a_128_bit_local_is_refused_not_panicked: no rustc");
+        eprintln!(
+            "skipping an_inlined_destructor_with_a_128_bit_local_is_refused_not_panicked: no rustc"
+        );
         return;
     }
     let dir = scratch_crate(
@@ -483,10 +476,7 @@ fn an_inlined_destructor_with_a_128_bit_local_is_refused_not_panicked() {
     // The width message alone. The earlier form accepted `not modelled` too, and
     // that arm is satisfied when the destructor was never *found* -- so the test
     // could pass without ever reaching the guard it exists to check.
-    assert!(
-        out.contains("64-bit engine"),
-        "the refusal must name the engine's width limit: {out}"
-    );
+    assert!(out.contains("64-bit engine"), "the refusal must name the engine's width limit: {out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -579,7 +569,10 @@ fn a_field_write_updates_the_tag_a_match_reads() {
         // `1`, not merely "non-zero": exit 2 is "the tool could not run" (a missing
         // target, an unreadable file), which would make a *broken* run look like a
         // refused claim.
-        assert_eq!(code, 1, "`{f}` claims the pre-write arm and must be refused or refuted:\n{out}");
+        assert_eq!(
+            code, 1,
+            "`{f}` claims the pre-write arm and must be refused or refuted:\n{out}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -748,14 +741,8 @@ fn a_payload_match_on_a_module_enum_is_read() {
     // and the tally contains the word "verified" whatever happened. The line is
     // selected by its `name:line` prefix -- a bare `contains("payload")` matched the
     // `verifying <path>` header whenever the temp directory was named `payload`.
-    let line = out
-        .lines()
-        .find(|l| l.trim_start().starts_with("payload:"))
-        .unwrap_or("");
-    assert!(
-        line.contains("verified"),
-        "the report must show `payload` verified, output:\n{out}"
-    );
+    let line = out.lines().find(|l| l.trim_start().starts_with("payload:")).unwrap_or("");
+    assert!(line.contains("verified"), "the report must show `payload` verified, output:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -946,10 +933,7 @@ fn a_helper_write_to_an_enum_field_is_never_proved() {
     let dir = scratch_crate(HELPER_FIELD_WRITE);
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&[], &lib);
-    assert_eq!(
-        code, 1,
-        "the `B` arm is reachable through the helper's write, so no proof:\n{out}"
-    );
+    assert_eq!(code, 1, "the `B` arm is reachable through the helper's write, so no proof:\n{out}");
     let line = out
         .lines()
         .find(|l| l.trim_start().starts_with("helper_write_then_match_bad:"))
@@ -1012,10 +996,7 @@ fn a_dependency_is_resolvable_and_a_call_into_it_is_not_proved() {
         code, 1,
         "a call into a dependency has no body in the dump, so it must not be proved:\n{out}"
     );
-    let line = out
-        .lines()
-        .find(|l| l.trim_start().starts_with("uses_dep:"))
-        .unwrap_or("");
+    let line = out.lines().find(|l| l.trim_start().starts_with("uses_dep:")).unwrap_or("");
     assert!(
         line.to_lowercase().contains("incomplete"),
         "the verdict must name the unmodelled call, output:\n{out}"
@@ -1024,7 +1005,14 @@ fn a_dependency_is_resolvable_and_a_call_into_it_is_not_proved() {
 }
 
 /// Build a dependency rlib with the same compiler the frontend runs.
-fn build_rlib(rustc: &str, name: &str, src: &str, out: &Path, search: Option<&Path>, leaf: Option<(&str, &Path)>) {
+fn build_rlib(
+    rustc: &str,
+    name: &str,
+    src: &str,
+    out: &Path,
+    search: Option<&Path>,
+    leaf: Option<(&str, &Path)>,
+) {
     let dir = out.parent().expect("an output directory");
     std::fs::create_dir_all(dir).expect("create the output directory");
     let src_path = dir.join(format!("{name}.rs"));
@@ -1095,10 +1083,7 @@ fn a_manual_extern_replaces_the_probed_one() {
     // ... and the probed artifact's expansion must *not* be, which a verdict of
     // "verified" for the other claim would contradict.
     let (code, out) = run(&[&extern_arg, "--function", "wants_four"], &lib);
-    assert_eq!(
-        code, 1,
-        "the probed artifact must be replaced, not merely tolerated:\n{out}"
-    );
+    assert_eq!(code, 1, "the probed artifact must be replaced, not merely tolerated:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1150,10 +1135,7 @@ fn a_search_path_does_not_replace_a_direct_dependency() {
     let lib = dir.join("src").join("lib.rs");
     let path_arg = format!("--search-path={}", foreign_dir.display());
     let (code, out) = run(&[&path_arg, "--function", "wants_four"], &lib);
-    assert_eq!(
-        code, 0,
-        "the crate's own artifact must still be the one verified:\n{out}"
-    );
+    assert_eq!(code, 0, "the crate's own artifact must still be the one verified:\n{out}");
     let (code, out) = run(&[&path_arg, "--function", "wants_five"], &lib);
     assert_eq!(
         code, 1,
@@ -1203,10 +1185,7 @@ fn a_search_path_reaches_the_probe() {
     // The negative half: without the directory the run cannot start at all, which is
     // what makes the assertion above evidence rather than a happy path.
     let (code, out) = run(&["--function", "pure"], &lib);
-    assert_eq!(
-        code, 2,
-        "without the directory the dependency's own crate is unresolvable:\n{out}"
-    );
+    assert_eq!(code, 2, "without the directory the dependency's own crate is unresolvable:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1224,14 +1203,14 @@ fn an_option_like_separate_value_is_refused() {
     let lib = dir.join("src").join("lib.rs");
     let (code, out) = run(&["--search-path", "--format=json"], &lib);
     assert_eq!(code, 2, "a missing path must be refused, not taken as the next flag:\n{out}");
-    assert!(
-        out.contains("looks like an option"),
-        "the refusal must say what happened:\n{out}"
-    );
+    assert!(out.contains("looks like an option"), "the refusal must say what happened:\n{out}");
     // The attached form is unambiguous: `--my-dir` really is the value, and the run
     // proceeds (rustc tolerates a `-L` directory that does not exist).
     let (code, out) = run(&["--search-path=--my-dir", "--format=json"], &lib);
-    assert_eq!(code, 1, "an attached value must be accepted (TWO_FNS has a false contract):\n{out}");
+    assert_eq!(
+        code, 1,
+        "an attached value must be accepted (TWO_FNS has a false contract):\n{out}"
+    );
     assert!(out.trim_start().starts_with('{'), "and --format=json must still be honoured:\n{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1537,10 +1516,8 @@ pub fn boom(x: u8) -> u8 { x + 1 }
         out.contains("cargo test --profile dev"),
         "the reproduction must name the dev profile, not `cargo test`'s test profile:\n{out}"
     );
-    let (code, out) = run(
-        &["--profile", "release", "--function", "boom", "--emit-test", "boom"],
-        &lib,
-    );
+    let (code, out) =
+        run(&["--profile", "release", "--function", "boom", "--emit-test", "boom"], &lib);
     assert_eq!(
         code, 2,
         "release without checks does not panic, so there is nothing to emit (exit 2, \

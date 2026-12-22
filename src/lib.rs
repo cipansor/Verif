@@ -219,24 +219,24 @@ pub use verif_arithmetic as arith;
 /// The names you almost always want: the prover entry points, the symbolic
 /// constructors, and the verification macros.
 pub mod prelude {
-    pub use crate::contract::{Contract, ContractError};
     pub use crate::arith::prove::{self as arithmetic_proofs, Verdict as ProofVerdict};
+    pub use crate::contract::{Contract, ContractError};
     pub use crate::exhaustive::{
         find_violation_u8, find_violation_u8_2, for_all_u8, for_all_u8_2, for_all_u16,
     };
     pub use crate::logic::Fixed;
-    pub use crate::primitives::{safe_add, safe_div, safe_mul, safe_rem, safe_sub, Bounded};
+    pub use crate::mem::{Mem, declare as declare_memory};
+    pub use crate::primitives::{Bounded, safe_add, safe_div, safe_mul, safe_rem, safe_sub};
     pub use crate::proof::{Certificate, Implication};
     pub use crate::smt::{
-        self, all_ones, and, bits, eq, eq_const, find_model, iff, implies, index, ite, mul, not, or, prove,
-        prove_equiv, prove_implies, ule, ule_const, ult, ult_const, var, var_named, word, Cex, Pred,
-        Var, Verdict,
+        self, Cex, Pred, Var, Verdict, all_ones, and, bits, eq, eq_const, find_model, iff, implies,
+        index, ite, mul, not, or, prove, prove_equiv, prove_implies, ule, ule_const, ult,
+        ult_const, var, var_named, word,
     };
-    pub use crate::vc::{ensures, invariant, requires, verify_body, verify_contract, Verified};
-    pub use crate::mem::{declare as declare_memory, Mem};
     pub use crate::smtscript::Query;
+    pub use crate::vc::{Verified, ensures, invariant, requires, verify_body, verify_contract};
     pub use crate::wp::{
-        verify as verify_program, verify_modular, verify_proc, Correctness, Proc, Rule, Stmt,
+        Correctness, Proc, Rule, Stmt, verify as verify_program, verify_modular, verify_proc,
     };
 
     // Macros live at the crate root; re-export them so `use prelude::*` is enough.

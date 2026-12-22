@@ -8,7 +8,7 @@
 //!
 //! Run with: `cargo run --features std --example contracts`
 
-use verif::smt::{self, var, Verdict};
+use verif::smt::{self, Verdict, var};
 use verif::wp::{self, Proc, Rule, Stmt};
 
 /// `sat_inc`: requires `x <= 20`, ensures `r <= 20 && (x < 20 => r == x + 1)`.
@@ -21,10 +21,8 @@ fn main() {
     smt::with_fresh(|| {
         let x = var(8);
         let r = var(8);
-        let body = Stmt::Assign {
-            var: r,
-            expr: smt::ite(x.lt_val(20), x + 1u32, smt::word(20, 8)),
-        };
+        let body =
+            Stmt::Assign { var: r, expr: smt::ite(x.lt_val(20), x + 1u32, smt::word(20, 8)) };
         let sat_inc = Proc {
             name: "sat_inc",
             requires: smt::ule_const(x, 20),
@@ -84,10 +82,8 @@ fn main() {
     smt::with_fresh(|| {
         let x = var(8);
         let r = var(8);
-        let body = Stmt::Assign {
-            var: r,
-            expr: smt::ite(x.lt_val(20), x + 1u32, smt::word(20, 8)),
-        };
+        let body =
+            Stmt::Assign { var: r, expr: smt::ite(x.lt_val(20), x + 1u32, smt::word(20, 8)) };
         let sat_inc = Proc {
             name: "sat_inc",
             requires: smt::ule_const(x, 20),
@@ -117,10 +113,8 @@ fn main() {
             let call = Stmt::Call { proc_, actuals: &actuals, writes: &writes };
             let copy_back = Stmt::Assign { var: a, expr: tmp };
             let step = Stmt::Assign { var: k, expr: k + 1u32 };
-            let loop_body = Stmt::Seq {
-                first: &call,
-                second: &Stmt::Seq { first: &copy_back, second: &step },
-            };
+            let loop_body =
+                Stmt::Seq { first: &call, second: &Stmt::Seq { first: &copy_back, second: &step } };
             let inv = smt::and(smt::ule_const(a, 20), smt::ule_const(k, 4));
             let loop_ = Stmt::While {
                 cond: smt::ult_const(k, 4),
@@ -130,10 +124,8 @@ fn main() {
             };
             let init_a = Stmt::Assign { var: a, expr: smt::word(0, 8) };
             let init_k = Stmt::Assign { var: k, expr: smt::word(0, 3) };
-            let prog = Stmt::Seq {
-                first: &init_a,
-                second: &Stmt::Seq { first: &init_k, second: &loop_ },
-            };
+            let prog =
+                Stmt::Seq { first: &init_a, second: &Stmt::Seq { first: &init_k, second: &loop_ } };
             let report = wp::verify(&prog, smt::truth(true), smt::ule_const(a, 20));
             (report.is_verified(), report.first_failure().map(|(ob, _)| ob.rule))
         };
@@ -149,7 +141,9 @@ fn main() {
         match why_weak {
             Some(Rule::LoopPreserve) => {
                 println!("  failed: LoopPreserve -- and that is the point.");
-                println!("  The invariant is preserved only because the callee promises `r <= 20`.");
+                println!(
+                    "  The invariant is preserved only because the callee promises `r <= 20`."
+                );
                 println!("  The caller never reads the body, so that bound is the entire reason");
                 println!("  the proof goes through. Drop it and the loop stops being provable.");
             }
@@ -185,10 +179,7 @@ fn main() {
         let prog = Stmt::Seq { first: &init, second: &call };
         let rep = wp::verify(&prog, smt::truth(true), smt::truth(true));
         println!("callee writes `r`, caller never names it:");
-        println!(
-            "  failed   : {:?}",
-            rep.first_failure().map(|(ob, _)| ob.rule)
-        );
+        println!("  failed   : {:?}", rep.first_failure().map(|(ob, _)| ob.rule));
         println!("             the call is unmodelled, so the caller's state is unknown\n");
 
         // 2. A write landing on a variable the call also reads.
@@ -197,20 +188,14 @@ fn main() {
         let prog = Stmt::Seq { first: &init, second: &call };
         let rep = wp::verify(&prog, smt::truth(true), smt::truth(true));
         println!("`x -> a, r -> a`, so the write lands on a read variable:");
-        println!(
-            "  failed   : {:?}",
-            rep.first_failure().map(|(ob, _)| ob.rule)
-        );
+        println!("  failed   : {:?}", rep.first_failure().map(|(ob, _)| ob.rule));
         println!("             otherwise the assumed postcondition would be `a == a + a`,");
         println!("             which silently forces a == 0 and proves anything\n");
 
         // 3. Two writes onto one variable.
         let two_writes = [r, x];
         println!("two writes onto one variable:");
-        println!(
-            "  rejected : {}",
-            !Stmt::frame(&double, &aliased, &two_writes)
-        );
+        println!("  rejected : {}", !Stmt::frame(&double, &aliased, &two_writes));
         println!("             an order-dependent assignment is what simultaneity rules out\n");
 
         // 4. The well-formed call, for contrast.
@@ -248,14 +233,26 @@ fn main() {
         let actuals = [(x, a), (r, c), (scratch, s)];
 
         let derived = wp::writes(&body);
-        println!("dbl's body writes {} variable(s); derived frame covers `scratch`: {}",
-                 derived.len(), derived.contains(&scratch));
+        println!(
+            "dbl's body writes {} variable(s); derived frame covers `scratch`: {}",
+            derived.len(),
+            derived.contains(&scratch)
+        );
         let empty: [verif::smt::Var; 0] = [];
-        println!("declaring an empty frame        : accepted = {}", Stmt::frame(&dbl, &actuals, &empty));
+        println!(
+            "declaring an empty frame        : accepted = {}",
+            Stmt::frame(&dbl, &actuals, &empty)
+        );
         println!("  -> rejected, so the false proof is unreachable");
         let honest = [r, scratch];
-        println!("declaring the truth (r, scratch): accepted = {}", Stmt::frame(&dbl, &actuals, &honest));
-        println!("declaring extra (r, scratch, x) : accepted = {}", Stmt::frame(&dbl, &actuals, &[r, scratch, x]));
+        println!(
+            "declaring the truth (r, scratch): accepted = {}",
+            Stmt::frame(&dbl, &actuals, &honest)
+        );
+        println!(
+            "declaring extra (r, scratch, x) : accepted = {}",
+            Stmt::frame(&dbl, &actuals, &[r, scratch, x])
+        );
         println!("  -> over-declaring is fine: the frame rule is conservative\n");
     });
 
@@ -288,8 +285,14 @@ fn main() {
         let call = Stmt::Call { proc_: &bump, actuals: &actuals, writes: &declared };
 
         println!("bump: requires x <= 10, ensures r == x + 1");
-        println!("  unchanged(a)?  {}  <- the argument is read-only", wp::unchanged(&bump, &actuals, a));
-        println!("  unchanged(c)?  {}  <- the result is written", wp::unchanged(&bump, &actuals, c));
+        println!(
+            "  unchanged(a)?  {}  <- the argument is read-only",
+            wp::unchanged(&bump, &actuals, a)
+        );
+        println!(
+            "  unchanged(c)?  {}  <- the result is written",
+            wp::unchanged(&bump, &actuals, c)
+        );
 
         // a := 5; old_a := a; c := bump(a); assert c == old_a + 1 && a == old_a
         let init_a = Stmt::Assign { var: a, expr: smt::word(5, 8) };
@@ -306,10 +309,8 @@ fn main() {
 
         // The control: a written variable's old value is not recoverable.
         let init_c = Stmt::Assign { var: c, expr: smt::word(99, 8) };
-        let prog2 = Stmt::Seq {
-            first: &init_a,
-            second: &Stmt::Seq { first: &init_c, second: &call },
-        };
+        let prog2 =
+            Stmt::Seq { first: &init_a, second: &Stmt::Seq { first: &init_c, second: &call } };
         let rep2 = wp::verify(&prog2, smt::truth(true), smt::eq_const(c, 99));
         println!("the control: c := 99; c := bump(a); assert c == 99");
         println!("  verified : {}  <- correct, the old value is gone", rep2.is_verified());

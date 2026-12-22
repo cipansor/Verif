@@ -326,12 +326,7 @@ mod tests {
         assert_eq!(Fixed::from_bits(i32::MAX).to_int(), 32767);
         // Matches the language's own cast, which is the definition of "toward zero".
         for bits in [i32::MIN, -70000, -65536, -32768, -1, 0, 1, 32768, 65535, i32::MAX] {
-            assert_eq!(
-                Fixed::from_bits(bits).to_int(),
-                bits / 65536,
-                "bits {}",
-                bits
-            );
+            assert_eq!(Fixed::from_bits(bits).to_int(), bits / 65536, "bits {}", bits);
         }
     }
 

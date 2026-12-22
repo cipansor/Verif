@@ -130,10 +130,7 @@ fn the_min_conjunct_is_load_bearing() {
         }
         a += 1;
     }
-    assert!(
-        refuted,
-        "without the min conjunct the claim must be falsifiable at (11, 10)"
-    );
+    assert!(refuted, "without the min conjunct the claim must be falsifiable at (11, 10)");
 }
 
 /// The underflow gate in `bounded_sub_is_total` is load-bearing. Without it, a
@@ -160,10 +157,7 @@ fn the_underflow_gate_is_load_bearing() {
         }
         a += 1;
     }
-    assert!(
-        refuted,
-        "without the underflow gate a wrapping difference is accepted"
-    );
+    assert!(refuted, "without the underflow gate a wrapping difference is accepted");
 }
 
 /// The `ite` that saturates is load-bearing: the *wrapping* sum violates the
@@ -258,11 +252,7 @@ fn a_refuted_obligation_carries_a_witness() {
 
 #[test]
 fn a_witness_is_constructible_and_named() {
-    let w = Witness {
-        a: 1,
-        b: 2,
-        len: 2,
-    };
+    let w = Witness { a: 1, b: 2, len: 2 };
     assert_eq!(w.len, 2);
 }
 
@@ -294,10 +284,7 @@ fn runtime_behaviour_matches_the_proof() {
     assert_eq!(a.saturating_mul_int(2), Fixed::from_int(6));
     assert_eq!(a.checked_div_int(0), None);
     assert_eq!(Fixed::MIN.checked_div_int(-1), None);
-    assert_eq!(
-        Fixed::from_bits(i32::MIN).checked_div_int(2),
-        Some(Fixed(i32::MIN / 2))
-    );
+    assert_eq!(Fixed::from_bits(i32::MIN).checked_div_int(2), Some(Fixed(i32::MIN / 2)));
 }
 
 #[test]
@@ -309,18 +296,7 @@ fn fixed_to_int_truncates_toward_zero() {
     assert_eq!(Fixed::from_bits(65535).to_int(), 0);
     assert_eq!(Fixed::from_bits(i32::MIN).to_int(), -32768);
     assert_eq!(Fixed::from_bits(i32::MAX).to_int(), 32767);
-    for bits in [
-        i32::MIN,
-        -70000,
-        -65536,
-        -32768,
-        -1,
-        0,
-        1,
-        32768,
-        65535,
-        i32::MAX,
-    ] {
+    for bits in [i32::MIN, -70000, -65536, -32768, -1, 0, 1, 32768, 65535, i32::MAX] {
         assert_eq!(Fixed::from_bits(bits).to_int(), bits / 65536, "bits {}", bits);
     }
 }
@@ -493,11 +469,7 @@ fn runtime_ops_match_their_proved_statements() {
         (u32::MAX, u32::MAX),
     ] {
         let wrapped = a.wrapping_add(b);
-        assert_eq!(
-            wrapped < a,
-            wrapped < b,
-            "the two overflow tests must agree at ({a}, {b})"
-        );
+        assert_eq!(wrapped < a, wrapped < b, "the two overflow tests must agree at ({a}, {b})");
         assert_eq!(
             checked_add(a, b).is_none(),
             wrapped < a,
@@ -508,13 +480,7 @@ fn runtime_ops_match_their_proved_statements() {
 
     // `saturating_add_bounds`: the saturating sum is never below an operand, and it
     // equals the true sum whenever that sum did not wrap.
-    for (a, b) in [
-        (0u32, 0u32),
-        (200, 55),
-        (1000, 1000),
-        (1 << 31, 1 << 31),
-        (u32::MAX, 1),
-    ] {
+    for (a, b) in [(0u32, 0u32), (200, 55), (1000, 1000), (1 << 31, 1 << 31), (u32::MAX, 1)] {
         let sat = saturating_add(a, b);
         assert!(sat >= a && sat >= b, "sat below an operand at ({a}, {b})");
         match checked_add(a, b) {
@@ -532,11 +498,7 @@ fn runtime_ops_match_their_proved_statements() {
     // `scale_identity` / `fixed_roundtrip`: the Q16.16 round-trip is lossless over
     // the integer range the type holds, and it saturates outside that range.
     for k in [0i32, 1, -1, 32767, -32768] {
-        assert_eq!(
-            Fixed::from_int(k).to_int(),
-            k,
-            "the round-trip must be lossless at {k}"
-        );
+        assert_eq!(Fixed::from_int(k).to_int(), k, "the round-trip must be lossless at {k}");
     }
     assert_eq!(Fixed::from_int(32768), Fixed::MAX, "from_int saturates at the top");
     assert_eq!(Fixed::from_int(-32769), Fixed::MIN, "and at the bottom");

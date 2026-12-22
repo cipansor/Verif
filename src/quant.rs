@@ -190,16 +190,15 @@ mod tests {
             let a = smt::var(8);
             let b = smt::var(8);
             // Quantifying over two different predicates equals their conjunction.
-            let p = forall_range(0, 2, |k| if k == 0 { smt::ult_const(a, 5) } else { smt::ult_const(b, 5) });
+            let p = forall_range(0, 2, |k| {
+                if k == 0 { smt::ult_const(a, 5) } else { smt::ult_const(b, 5) }
+            });
             let q = smt::and(smt::ult_const(a, 5), smt::ult_const(b, 5));
             assert_eq!(smt::prove_equiv(p, q), Verdict::Valid);
 
             // One bad index breaks the whole thing.
             let all = forall_range(0, 2, |_| smt::ult_const(a, 5));
-            assert!(matches!(
-                smt::prove(all),
-                Verdict::Counterexample(_)
-            ));
+            assert!(matches!(smt::prove(all), Verdict::Counterexample(_)));
         });
     }
 
@@ -208,7 +207,12 @@ mod tests {
         smt::with_fresh(|| {
             let a = smt::var(8);
             let b = smt::var(8);
-            let p = exists_range(0, 2, |k| if k == 0 { smt::eq_const(a, 3) } else { smt::eq_const(b, 7) });
+            let p =
+                exists_range(
+                    0,
+                    2,
+                    |k| if k == 0 { smt::eq_const(a, 3) } else { smt::eq_const(b, 7) },
+                );
             let q = smt::or(smt::eq_const(a, 3), smt::eq_const(b, 7));
             assert_eq!(smt::prove_equiv(p, q), Verdict::Valid);
 
@@ -249,7 +253,10 @@ mod tests {
             );
             // And with the bound at the top, both are constrained.
             let q = smt::implies(
-                smt::and(smt::eq_const(upto, 2), smt::and(smt::eq_const(a, 0), smt::eq_const(b, 0))),
+                smt::and(
+                    smt::eq_const(upto, 2),
+                    smt::and(smt::eq_const(a, 0), smt::eq_const(b, 0)),
+                ),
                 p,
             );
             assert_eq!(smt::prove(q), Verdict::Valid);

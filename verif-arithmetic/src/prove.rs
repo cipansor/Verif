@@ -233,11 +233,7 @@ pub fn restricted_domain_matches(w: u8, pre_bound: u64, rect_bound: u64) -> Verd
     // Name a point in exactly one of the sets: the first value of `b` above the
     // smaller bound is admitted by the larger one and not the smaller one. Both
     // bounds are below the domain here, so the point is a real input.
-    let witness = if pre_bound > rect_bound {
-        (0, rect_bound + 1)
-    } else {
-        (0, pre_bound + 1)
-    };
+    let witness = if pre_bound > rect_bound { (0, rect_bound + 1) } else { (0, pre_bound + 1) };
     Verdict::Counterexample(Witness::two(witness.0, witness.1))
 }
 
@@ -275,11 +271,7 @@ pub fn bounded_walk_covers_its_rectangle(w: u8, bound: u64) -> Verdict {
     // factor is read off `must_visit` so it cannot drift from the loop below.
     let side = bound + 1;
     let walks = must_visit.len() as u64 + 1;
-    if side
-        .checked_mul(side)
-        .and_then(|c| c.checked_mul(walks))
-        .is_none_or(|c| c > ENUM_BUDGET)
-    {
+    if side.checked_mul(side).and_then(|c| c.checked_mul(walks)).is_none_or(|c| c > ENUM_BUDGET) {
         return Verdict::Unknown;
     }
     for (pa, pb) in must_visit {

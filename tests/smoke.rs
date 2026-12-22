@@ -81,10 +81,7 @@ fn exceeding_max_vars_reports_unknown_not_a_proof() {
             "past MAX_VARS the answer must be Unknown, got {}",
             verdict
         );
-        assert!(
-            !verdict.is_proved(),
-            "an overflowed query must never be reported as proved"
-        );
+        assert!(!verdict.is_proved(), "an overflowed query must never be reported as proved");
     });
 }
 
@@ -99,10 +96,7 @@ fn a_query_within_max_vars_is_decided_normally() {
         }
         // `v == v` is a tautology; `v == 0` is not.
         let tautology = or(eq_const(last, 0), not(eq_const(last, 0)));
-        assert!(
-            prove(tautology).is_proved(),
-            "a tautology under the cap must still be proved"
-        );
+        assert!(prove(tautology).is_proved(), "a tautology under the cap must still be proved");
         assert!(
             matches!(prove(eq_const(last, 0)), Verdict::Counterexample(_)),
             "a satisfiable-but-not-valid statement under the cap must be refuted"
@@ -127,11 +121,7 @@ fn a_stale_variable_is_refused_not_misread() {
         // Do not assert the exact verdict's identity beyond Unknown: the point is that it
         // is not `Valid` and does not recurse forever.
         let v = prove(eq(x, x));
-        assert!(
-            matches!(v, Verdict::Unknown),
-            "a stale variable must be refused, got {}",
-            v
-        );
+        assert!(matches!(v, Verdict::Unknown), "a stale variable must be refused, got {}", v);
         assert!(!v.is_proved(), "a stale variable must never be reported as proved");
     });
 }
@@ -149,11 +139,7 @@ fn a_stale_memory_is_refused_not_misread() {
         let m = mem::Mem::new(&cells, 8);
         let r = m.read(var(2));
         let v = prove(eq(r, r));
-        assert!(
-            matches!(v, Verdict::Unknown),
-            "a stale memory must be refused, got {}",
-            v
-        );
+        assert!(matches!(v, Verdict::Unknown), "a stale memory must be refused, got {}", v);
     });
 }
 

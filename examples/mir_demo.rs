@@ -64,7 +64,6 @@ pub fn expectations() -> [(&'static str, Expect); 24] {
         // `ensures` is wrong, and a postcondition obligation catches that.
         // This is the case that shows the check is not only about panics.
         ("off_by_one_guard", Failed),
-
         // --- signed arithmetic ---------------------------------------------
         // These pin the signed/unsigned split. The unsigned cases above cannot
         // tell `<` on `i32` from `<` on `u32`, so a comparison that read the
@@ -87,7 +86,6 @@ pub fn expectations() -> [(&'static str, Expect); 24] {
         ("signed_mul_negative", Failed),
         // Negation guarded against `MIN`, the one input with no positive form.
         ("checked_neg", Verified),
-
         // --- a guard the programmer wrote -----------------------------------
         // `assert!` and `panic!` lower to a *diverging* call with no return arm.
         // The frontend used to read that as an unmodelled line and drop the path,

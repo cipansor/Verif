@@ -56,11 +56,7 @@ impl<const MIN: u64, const MAX: u64> Bounded<MIN, MAX> {
 
     /// Construct, or `None` when the value is outside the range.
     pub const fn new(v: u64) -> Option<Self> {
-        if MIN <= v && v <= MAX {
-            Some(Bounded(v))
-        } else {
-            None
-        }
+        if MIN <= v && v <= MAX { Some(Bounded(v)) } else { None }
     }
 
     /// The raw value. Always within `[MIN, MAX]` by construction.

@@ -65,10 +65,7 @@ impl Contract {
     /// precondition as the hazard it is, should ask
     /// [`Contract::precondition_satisfiability`] for the verdict instead.
     pub fn precondition_is_satisfiable(&self) -> bool {
-        matches!(
-            self.precondition_satisfiability(),
-            Verdict::Valid | Verdict::Counterexample(_)
-        )
+        matches!(self.precondition_satisfiability(), Verdict::Valid | Verdict::Counterexample(_))
     }
 
     /// The precondition's satisfiability as the engine's own verdict.
@@ -186,8 +183,7 @@ impl<T> Verified<T> {
     /// Wrap a value given a statement to prove. Returns `None` if the statement is not
     /// a theorem (refuted or unknown), so the wrapper cannot be built without a proof.
     pub fn new(value: T, statement: Pred) -> Option<Self> {
-        Certificate::discharge(statement)
-            .map(|cert| Verified { value, statement, _cert: cert })
+        Certificate::discharge(statement).map(|cert| Verified { value, statement, _cert: cert })
     }
 
     /// Wrap a value given an existing certificate.
@@ -202,8 +198,7 @@ impl<T> Verified<T> {
     /// different formula; wrapping a value with it would tag the value with a claim nobody
     /// proved.
     pub fn from_certificate(value: T, cert: Certificate) -> Option<Self> {
-        cert.statement()
-            .map(|statement| Verified { value, statement, _cert: cert })
+        cert.statement().map(|statement| Verified { value, statement, _cert: cert })
     }
 
     /// The statement this value is tagged with. It is a theorem.
@@ -270,7 +265,10 @@ mod tests {
         let (sat, unsat) = smt::with_fresh(|| {
             let x = smt::var(8);
             let good = ensures(requires(smt::ult_const(x, 16)), smt::truth(true));
-            let bad = ensures(requires(smt::and(smt::ult_const(x, 3), smt::ugt_const(x, 10))), smt::truth(true));
+            let bad = ensures(
+                requires(smt::and(smt::ult_const(x, 3), smt::ugt_const(x, 10))),
+                smt::truth(true),
+            );
             (good.precondition_satisfiability(), bad.precondition_satisfiability())
         });
         assert!(

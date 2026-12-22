@@ -71,10 +71,7 @@ fn fns_in(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
             pending_test = false;
             continue;
         };
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
+        let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
         if !name.is_empty() {
             if pending_test {
                 tests.insert(name);
@@ -131,13 +128,14 @@ fn backticked(cell: &str) -> Vec<String> {
 
 fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| {
-        if i == 4 || i == 7 {
-            true
-        } else {
-            c.is_ascii_digit()
-        }
-    })
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(
+            |(i, c)| {
+                if i == 4 || i == 7 { true } else { c.is_ascii_digit() }
+            },
+        )
 }
 
 #[test]
@@ -229,10 +227,7 @@ fn the_soundness_ledger_names_fixtures_that_are_tests() {
             // If the cell names a file, the test must be in it. This catches a
             // fixture that moved to another file while the cell kept the old one.
             for f in &files {
-                let want = f
-                    .strip_prefix("tests/")
-                    .or_else(|| f.strip_prefix("src/"))
-                    .unwrap_or(f);
+                let want = f.strip_prefix("tests/").or_else(|| f.strip_prefix("src/")).unwrap_or(f);
                 if known_in_file(&test_sources, &src_sources, tok, want).is_none() {
                     panic!(
                         "the soundness ledger names `{tok}` in `{f}`, but `{tok}` is not a \
@@ -242,10 +237,7 @@ fn the_soundness_ledger_names_fixtures_that_are_tests() {
             }
         }
     }
-    assert!(
-        checked >= 35,
-        "the ledger must name real fixtures, not only prose; checked {checked}"
-    );
+    assert!(checked >= 35, "the ledger must name real fixtures, not only prose; checked {checked}");
 }
 
 /// `Some(())` when `name` is a `#[test]` in the file whose relative path ends
@@ -317,10 +309,7 @@ fn no_ledger_date_is_in_the_future() {
             newest = d;
         }
     }
-    assert!(
-        !newest.is_empty(),
-        "the ledger must carry at least one dated row for the A1 clock"
-    );
+    assert!(!newest.is_empty(), "the ledger must carry at least one dated row for the A1 clock");
 }
 
 /// Today's date in UTC, from the system clock, as `YYYY-MM-DD`.
@@ -353,10 +342,7 @@ fn the_ledger_has_a_row_for_every_class_the_roadmap_names() {
     // The four classes are the vocabulary the ledger defines; a row that used an
     // undefined class would not be classifiable by a reader.
     for class in ["false proof", "false refutation", "lost proof", "wrong verdict"] {
-        assert!(
-            ledger.contains(class),
-            "the ledger must define and use the class `{class}`"
-        );
+        assert!(ledger.contains(class), "the ledger must define and use the class `{class}`");
     }
 }
 
@@ -445,8 +431,7 @@ fn the_tcb_names_files_that_exist() {
         eprintln!("soundness: packaged crate (no [workspace]); skipping the TCB path check");
         return;
     }
-    let doc = std::fs::read_to_string(root().join("docs/tcb.md"))
-        .expect("docs/tcb.md must exist");
+    let doc = std::fs::read_to_string(root().join("docs/tcb.md")).expect("docs/tcb.md must exist");
     let mut checked = 0usize;
     for raw in doc.split('`') {
         let p = raw.trim();
@@ -459,11 +444,7 @@ fn the_tcb_names_files_that_exist() {
             continue;
         }
         checked += 1;
-        assert!(
-            root().join(p).exists(),
-            "docs/tcb.md names `{p}`, which does not exist"
-        );
+        assert!(root().join(p).exists(), "docs/tcb.md names `{p}`, which does not exist");
     }
     assert!(checked >= 5, "docs/tcb.md must name at least 5 repository paths; found {checked}");
 }
-

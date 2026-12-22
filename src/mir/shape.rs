@@ -82,11 +82,7 @@ impl PanicKind {
     pub fn from_text_message(msg: &str) -> PanicKind {
         let has = |s: &str| msg.contains(s);
         if has("by zero") || has("divisor of zero") {
-            if has("remainder") {
-                PanicKind::RemByZero
-            } else {
-                PanicKind::DivByZero
-            }
+            if has("remainder") { PanicKind::RemByZero } else { PanicKind::DivByZero }
         } else if has("negate") {
             PanicKind::OverflowNeg
         } else if has("shift left") {
@@ -146,11 +142,7 @@ pub enum Polarity {
 impl Polarity {
     /// The polarity for a parsed leading `!`.
     pub const fn from_negated(negated: bool) -> Self {
-        if negated {
-            Polarity::Negated
-        } else {
-            Polarity::True
-        }
+        if negated { Polarity::Negated } else { Polarity::True }
     }
 }
 
@@ -202,10 +194,7 @@ pub fn of_text_mir(mir: &str) -> BTreeMap<String, Vec<FnShape>> {
             }
         }
         let key = f.name.rsplit("::").next().unwrap_or(&f.name).to_string();
-        out.entry(key).or_default().push(FnShape {
-            blocks: f.blocks.len(),
-            panics,
-        });
+        out.entry(key).or_default().push(FnShape { blocks: f.blocks.len(), panics });
     }
     out
 }
@@ -323,10 +312,7 @@ fn checked(_1: u32, _2: u32) -> u32 {{
         assert_eq!(i.panics[0].kind, PanicKind::OverflowAdd);
         assert_eq!(n.panics[0].polarity, Polarity::True);
         assert_eq!(i.panics[0].polarity, Polarity::Negated);
-        assert_ne!(
-            n, i,
-            "flipping the `!` must change the shape, or the oracle cannot see it"
-        );
+        assert_ne!(n, i, "flipping the `!` must change the shape, or the oracle cannot see it");
     }
 
     /// Two methods with the same bare name must both survive. The old single-slot

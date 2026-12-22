@@ -101,7 +101,9 @@ fn main() {
                     std::process::exit(2);
                 }
             },
-            "--search-path" | "-L" => search_paths.push(PathBuf::from(value("--search-path", &mut args).unwrap())),
+            "--search-path" | "-L" => {
+                search_paths.push(PathBuf::from(value("--search-path", &mut args).unwrap()))
+            }
             "--profile" => match value("--profile", &mut args).as_deref() {
                 Some("debug") => profile = verify::Profile::Debug,
                 Some("release") => profile = verify::Profile::Release,
@@ -146,12 +148,7 @@ fn main() {
     }
 
     let file = file
-        .or_else(|| {
-            ["src/lib.rs", "src/main.rs"]
-                .iter()
-                .map(PathBuf::from)
-                .find(|p| p.exists())
-        })
+        .or_else(|| ["src/lib.rs", "src/main.rs"].iter().map(PathBuf::from).find(|p| p.exists()))
         .unwrap_or_else(|| {
             eprintln!("cargo-verif: no file given and neither src/lib.rs nor src/main.rs exists");
             std::process::exit(2);
@@ -221,8 +218,8 @@ fn main() {
                 || label.ends_with(&format!("::{want}"))
                 || label.rsplit("::").next() == Some(want.as_str())
         };
-        let named =
-            report.outcomes.iter().any(|(n, _)| matches(n)) || report.missing.iter().any(|m| matches(m));
+        let named = report.outcomes.iter().any(|(n, _)| matches(n))
+            || report.missing.iter().any(|m| matches(m));
         if !named {
             eprintln!(
                 "cargo-verif: `{want}` is not a function in {} (no contract and no body)",
@@ -383,7 +380,15 @@ fn print_sarif(file: &Path, report: &verify::FileReport) {
             FnOutcome::Verified { .. } => {}
             FnOutcome::Failed { kind, detail } => {
                 let (lf, ll) = loc(name);
-                push(&mut out, "verif.failed", "error", name, &format!("{kind} — {detail}"), &lf, ll);
+                push(
+                    &mut out,
+                    "verif.failed",
+                    "error",
+                    name,
+                    &format!("{kind} — {detail}"),
+                    &lf,
+                    ll,
+                );
             }
             FnOutcome::Incomplete { reasons, .. } => {
                 let (lf, ll) = loc(name);
@@ -397,7 +402,15 @@ fn print_sarif(file: &Path, report: &verify::FileReport) {
     }
     for m in &report.missing {
         let (lf, ll) = loc(m);
-        push(&mut out, "verif.missing", "warning", m, "contract carried, but no MIR body found", &lf, ll);
+        push(
+            &mut out,
+            "verif.missing",
+            "warning",
+            m,
+            "contract carried, but no MIR body found",
+            &lf,
+            ll,
+        );
     }
     out.push_str("]}]}");
     println!("{out}");

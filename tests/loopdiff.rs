@@ -13,7 +13,7 @@
 
 use verif::prelude::*;
 use verif::smt::{self, var};
-use verif::wp::{verify, Established, Stmt};
+use verif::wp::{Established, Stmt, verify};
 
 struct Lcg(u64);
 impl Lcg {
@@ -133,11 +133,18 @@ fn gen_with(r: &mut Lcg, depth: u32, n: usize, claims: bool) -> Vec<Step> {
         .map(|_| match r.below(top) {
             0 if depth > 0 => {
                 let (nt, ne) = (r.below(3) as usize, r.below(3) as usize);
-                Step::If { cond_lt: 1 + r.below(250) as u8, then_: gen_with(r, depth - 1, nt, claims), else_: gen_with(r, depth - 1, ne, claims) }
+                Step::If {
+                    cond_lt: 1 + r.below(250) as u8,
+                    then_: gen_with(r, depth - 1, nt, claims),
+                    else_: gen_with(r, depth - 1, ne, claims),
+                }
             }
             1 if depth > 0 => {
                 let nb = r.below(3) as usize;
-                Step::While { guard_lt: 1 + r.below(250) as u8, body: gen_with(r, depth - 1, nb, claims) }
+                Step::While {
+                    guard_lt: 1 + r.below(250) as u8,
+                    body: gen_with(r, depth - 1, nb, claims),
+                }
             }
             2 => Step::AddVar,
             3 => {
@@ -306,8 +313,17 @@ impl Act {
     }
     fn name(self) -> &'static str {
         match self {
-            Act::Add(k) => match k { 1 => "Add(1)", 2 => "Add(2)", _ => "Add(50)" },
-            Act::Set(k) => match k { 0 => "Set(0)", 10 => "Set(10)", 100 => "Set(100)", _ => "Set(255)" },
+            Act::Add(k) => match k {
+                1 => "Add(1)",
+                2 => "Add(2)",
+                _ => "Add(50)",
+            },
+            Act::Set(k) => match k {
+                0 => "Set(0)",
+                10 => "Set(10)",
+                100 => "Set(100)",
+                _ => "Set(255)",
+            },
             Act::Skip => "Skip",
         }
     }
@@ -413,7 +429,8 @@ fn a_total_report_means_the_nested_loop_terminates() {
     let mut total = 0u32;
     let mut divergent = 0u32;
     let outer_acts = [Act::Add(1), Act::Add(2), Act::Add(50), Act::Set(0), Act::Skip];
-    let inner_acts = [Act::Add(1), Act::Add(2), Act::Set(10), Act::Set(100), Act::Set(0), Act::Skip];
+    let inner_acts =
+        [Act::Add(1), Act::Add(2), Act::Set(10), Act::Set(100), Act::Set(0), Act::Skip];
     let inner_on_i = [None, Some(Act::Set(0)), Some(Act::Add(1))];
     for &outer_guard in &[10u8, 100] {
         for &inner_guard in &[10u8, 100, 255] {
@@ -421,7 +438,15 @@ fn a_total_report_means_the_nested_loop_terminates() {
                 for &inner in &inner_acts {
                     for &on_i in &inner_on_i {
                         for &(start_i, start_j) in &[(0u8, 0u8), (1, 0), (50, 5)] {
-                            let p = Nested { outer_guard, outer, inner_guard, inner, inner_on_i: on_i, start_i, start_j };
+                            let p = Nested {
+                                outer_guard,
+                                outer,
+                                inner_guard,
+                                inner,
+                                inner_on_i: on_i,
+                                start_i,
+                                start_j,
+                            };
                             let terminates = run_nested(&p);
                             if terminates.is_none() {
                                 divergent += 1;
@@ -430,7 +455,8 @@ fn a_total_report_means_the_nested_loop_terminates() {
                                 let i = var(8);
                                 let j = var(8);
                                 let prog = build_nested(&p);
-                                let pre = smt::and(i.eq_val(start_i as u64), j.eq_val(start_j as u64));
+                                let pre =
+                                    smt::and(i.eq_val(start_i as u64), j.eq_val(start_j as u64));
                                 let report = verify(&prog, pre, smt::truth(true));
                                 if report.establishes() == Established::Total {
                                     total += 1;
@@ -439,8 +465,13 @@ fn a_total_report_means_the_nested_loop_terminates() {
                                         "the report says Total, but the program diverges: \
                                          outer_guard={}, outer={}, inner_guard={}, inner={}, \
                                          inner_on_i={:?}, start=({}, {})",
-                                        outer_guard, outer.name(), inner_guard, inner.name(),
-                                        on_i.map(Act::name), start_i, start_j
+                                        outer_guard,
+                                        outer.name(),
+                                        inner_guard,
+                                        inner.name(),
+                                        on_i.map(Act::name),
+                                        start_i,
+                                        start_j
                                     );
                                 }
                             });
@@ -451,8 +482,5 @@ fn a_total_report_means_the_nested_loop_terminates() {
         }
     }
     assert!(total > 20, "too few Total reports to be meaningful: {}", total);
-    assert!(
-        divergent > 0,
-        "the family must contain a divergent program, or it proves nothing"
-    );
+    assert!(divergent > 0, "the family must contain a divergent program, or it proves nothing");
 }

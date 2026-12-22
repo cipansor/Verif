@@ -7,8 +7,8 @@
 //! respected. A modular verifier that only ever says yes would be worthless, so
 //! every positive test here has a matching negative one.
 
-use verif::smt::{self, var, Var, Verdict};
-use verif::wp::{self, Proc, Rule, Stmt, MAX_CALL_ARGS, MAX_WRITES};
+use verif::smt::{self, Var, Verdict, var};
+use verif::wp::{self, MAX_CALL_ARGS, MAX_WRITES, Proc, Rule, Stmt};
 
 /// `double`: requires `x <= 100`, ensures `r == x + x`.
 ///
@@ -99,11 +99,7 @@ fn a_caller_that_breaks_the_precondition_is_caught() {
 
         let report = wp::verify(&prog, smt::truth(true), smt::eq_const(c, 10));
         let (ob, _) = report.first_failure().expect("200 is out of range");
-        assert_eq!(
-            ob.rule,
-            Rule::CallRequires,
-            "the fault is the caller's, not the callee's"
-        );
+        assert_eq!(ob.rule, Rule::CallRequires, "the fault is the caller's, not the callee's");
     });
 }
 
@@ -129,9 +125,7 @@ fn an_unmodelled_call_is_reported_rather_than_assumed() {
         let prog = Stmt::Seq { first: &init, second: &call };
 
         let report = wp::verify(&prog, smt::truth(true), smt::truth(true));
-        let (ob, _) = report
-            .first_failure()
-            .expect("an unframed call cannot be assumed away");
+        let (ob, _) = report.first_failure().expect("an unframed call cannot be assumed away");
         assert_eq!(ob.rule, Rule::CallFrame);
         // And it is a reported obligation, not a panic: the whole program can be
         // checked in one run.
@@ -171,10 +165,7 @@ fn a_rename_that_is_not_a_function_is_rejected() {
         // A repeated global is not a rename. Rejected.
         let c = var(8);
         let repeated = [(x, a), (x, c), (r, c)];
-        assert!(
-            !Stmt::frame(&p, &repeated, &writes),
-            "a repeated global must not be accepted"
-        );
+        assert!(!Stmt::frame(&p, &repeated, &writes), "a repeated global must not be accepted");
 
         // The well-formed version is accepted.
         let proper = [(x, a), (r, c)];
@@ -210,10 +201,7 @@ fn the_frame_check_is_about_shape_only() {
         let init = Stmt::Assign { var: a, expr: smt::word(5, 8) };
         let prog = Stmt::Seq { first: &init, second: &call };
         let report = wp::verify(&prog, smt::truth(true), smt::eq_const(right, 10));
-        assert!(
-            !report.is_verified(),
-            "the engine must not pretend the write landed on `right`"
-        );
+        assert!(!report.is_verified(), "the engine must not pretend the write landed on `right`");
     });
 }
 
@@ -281,10 +269,8 @@ fn a_call_inside_a_loop_body_verifies() {
     smt::with_fresh(|| {
         let x = var(8);
         let r = var(8);
-        let body = Stmt::Assign {
-            var: r,
-            expr: smt::ite(x.lt_val(20), x + 1u32, smt::word(20, 8)),
-        };
+        let body =
+            Stmt::Assign { var: r, expr: smt::ite(x.lt_val(20), x + 1u32, smt::word(20, 8)) };
         let sat_inc = Proc {
             name: "sat_inc",
             requires: smt::ule_const(x, 20),
@@ -306,13 +292,8 @@ fn a_call_inside_a_loop_body_verifies() {
         let call = Stmt::Call { proc_: &sat_inc, actuals: &actuals, writes: &writes };
         let copy_back = Stmt::Assign { var: a, expr: tmp };
         let step = Stmt::Assign { var: k, expr: k + 1u32 };
-        let loop_body = Stmt::Seq {
-            first: &call,
-            second: &Stmt::Seq {
-                first: &copy_back,
-                second: &step,
-            },
-        };
+        let loop_body =
+            Stmt::Seq { first: &call, second: &Stmt::Seq { first: &copy_back, second: &step } };
 
         let inv = smt::and(smt::ule_const(a, 20), smt::ule_const(k, 4));
         let loop_ = Stmt::While {
@@ -323,10 +304,8 @@ fn a_call_inside_a_loop_body_verifies() {
         };
         let init_a = Stmt::Assign { var: a, expr: smt::word(0, 8) };
         let init_k = Stmt::Assign { var: k, expr: smt::word(0, 3) };
-        let prog = Stmt::Seq {
-            first: &init_a,
-            second: &Stmt::Seq { first: &init_k, second: &loop_ },
-        };
+        let prog =
+            Stmt::Seq { first: &init_a, second: &Stmt::Seq { first: &init_k, second: &loop_ } };
 
         let report = wp::verify(&prog, smt::truth(true), smt::ule_const(a, 20));
         assert!(report.is_verified(), "{:?}", report.first_failure());
@@ -366,10 +345,8 @@ fn dropping_the_bound_from_the_postcondition_breaks_the_loop() {
     smt::with_fresh(|| {
         let x = var(8);
         let r = var(8);
-        let body = Stmt::Assign {
-            var: r,
-            expr: smt::ite(x.lt_val(20), x + 1u32, smt::word(20, 8)),
-        };
+        let body =
+            Stmt::Assign { var: r, expr: smt::ite(x.lt_val(20), x + 1u32, smt::word(20, 8)) };
         let weak = Proc {
             name: "sat_inc_weak",
             requires: smt::ule_const(x, 20),
@@ -386,13 +363,8 @@ fn dropping_the_bound_from_the_postcondition_breaks_the_loop() {
         let call = Stmt::Call { proc_: &weak, actuals: &actuals, writes: &writes };
         let copy_back = Stmt::Assign { var: a, expr: tmp };
         let step = Stmt::Assign { var: k, expr: k + 1u32 };
-        let loop_body = Stmt::Seq {
-            first: &call,
-            second: &Stmt::Seq {
-                first: &copy_back,
-                second: &step,
-            },
-        };
+        let loop_body =
+            Stmt::Seq { first: &call, second: &Stmt::Seq { first: &copy_back, second: &step } };
         let inv = smt::and(smt::ule_const(a, 20), smt::ule_const(k, 4));
         let loop_ = Stmt::While {
             cond: smt::ult_const(k, 4),
@@ -402,15 +374,12 @@ fn dropping_the_bound_from_the_postcondition_breaks_the_loop() {
         };
         let init_a = Stmt::Assign { var: a, expr: smt::word(0, 8) };
         let init_k = Stmt::Assign { var: k, expr: smt::word(0, 3) };
-        let prog = Stmt::Seq {
-            first: &init_a,
-            second: &Stmt::Seq { first: &init_k, second: &loop_ },
-        };
+        let prog =
+            Stmt::Seq { first: &init_a, second: &Stmt::Seq { first: &init_k, second: &loop_ } };
 
         let report = wp::verify(&prog, smt::truth(true), smt::ule_const(a, 20));
-        let (ob, _) = report
-            .first_failure()
-            .expect("without `r <= 20` the invariant cannot be preserved");
+        let (ob, _) =
+            report.first_failure().expect("without `r <= 20` the invariant cannot be preserved");
         assert_eq!(ob.rule, Rule::LoopPreserve);
     });
 }
@@ -431,10 +400,7 @@ fn verify_proc_and_verify_agree() {
         let via_verify = wp::verify(&body, smt::ule_const(x, 100), smt::eq(r, x + x));
         assert_eq!(via_proc.is_verified(), via_verify.is_verified());
         assert_eq!(via_proc.count, via_verify.count);
-        assert_eq!(
-            via_proc.contract.discharge(),
-            via_verify.contract.discharge()
-        );
+        assert_eq!(via_proc.contract.discharge(), via_verify.contract.discharge());
     });
 }
 
@@ -527,9 +493,7 @@ fn under_declaring_the_frame_is_rejected() {
         let init = Stmt::Assign { var: s, expr: smt::word(7, 8) };
         let prog = Stmt::Seq { first: &init, second: &call };
         let report = wp::verify(&prog, smt::truth(true), smt::eq_const(s, 7));
-        let (ob, _) = report
-            .first_failure()
-            .expect("the under-declared frame must not verify");
+        let (ob, _) = report.first_failure().expect("the under-declared frame must not verify");
         assert_eq!(ob.rule, Rule::CallFrame);
 
         // Declaring the truth is accepted.
@@ -556,11 +520,7 @@ fn the_derived_frame_covers_branches_and_loops() {
         // if x < 10 { y := 1 } else { z := 2 }
         let then_ = Stmt::Assign { var: y, expr: smt::word(1, 8) };
         let else_ = Stmt::Assign { var: z, expr: smt::word(2, 8) };
-        let branch = Stmt::If {
-            cond: smt::ult_const(x, 10),
-            then_: &then_,
-            else_: &else_,
-        };
+        let branch = Stmt::If { cond: smt::ult_const(x, 10), then_: &then_, else_: &else_ };
         let found = wp::writes(&branch);
         assert!(found.contains(&y));
         assert!(found.contains(&z));
@@ -610,15 +570,8 @@ fn a_nested_call_contributes_its_callees_writes() {
         let or_ = var(8);
         let actuals = [(ix, ox), (ir, or_)];
         let writes_inner = [ir];
-        let call = Stmt::Call {
-            proc_: &inner,
-            actuals: &actuals,
-            writes: &writes_inner,
-        };
-        let outer_body = Stmt::Seq {
-            first: &call,
-            second: &Stmt::Skip,
-        };
+        let call = Stmt::Call { proc_: &inner, actuals: &actuals, writes: &writes_inner };
+        let outer_body = Stmt::Seq { first: &call, second: &Stmt::Skip };
 
         // `outer` writes `or_`, because that is where `inner`'s `ir` lands.
         let found = wp::writes(&outer_body);
@@ -726,10 +679,7 @@ fn two_state_specs_via_a_caller_snapshot() {
 
         // The two-state postcondition: the result follows the entry value, and the
         // argument itself is unchanged across the call.
-        let post = smt::and(
-            smt::eq(c, snapshot + 1u32),
-            smt::eq(a, snapshot),
-        );
+        let post = smt::and(smt::eq(c, snapshot + 1u32), smt::eq(a, snapshot));
         let report = wp::verify(&prog, smt::truth(true), post);
         assert!(report.is_verified(), "{:?}", report.first_failure());
     });
@@ -765,17 +715,12 @@ fn the_snapshot_discipline_is_needed_for_written_variables() {
         let call = Stmt::Call { proc_: &bump, actuals: &actuals, writes: &declared };
         let init_a = Stmt::Assign { var: a, expr: smt::word(5, 8) };
         let init_c = Stmt::Assign { var: c, expr: smt::word(99, 8) };
-        let prog = Stmt::Seq {
-            first: &init_a,
-            second: &Stmt::Seq { first: &init_c, second: &call },
-        };
+        let prog =
+            Stmt::Seq { first: &init_a, second: &Stmt::Seq { first: &init_c, second: &call } };
         // "c still holds what it held before the call" is false, and the engine says
         // so rather than quietly accepting it.
         let report = wp::verify(&prog, smt::truth(true), smt::eq_const(c, 99));
-        assert!(
-            !report.is_verified(),
-            "a written variable's old value is not recoverable"
-        );
+        assert!(!report.is_verified(), "a written variable's old value is not recoverable");
         // The query agrees: `c` does not survive.
         assert!(!wp::unchanged(&bump, &actuals, c));
     });
@@ -832,10 +777,7 @@ fn an_over_long_body_is_unmodelled_not_partially_modelled() {
         }
         let mut body = nodes.pop().unwrap();
         while let Some(nd) = nodes.pop() {
-            body = Stmt::Seq {
-                first: Box::leak(Box::new(nd)),
-                second: Box::leak(Box::new(body)),
-            };
+            body = Stmt::Seq { first: Box::leak(Box::new(nd)), second: Box::leak(Box::new(body)) };
         }
         let body: &'static Stmt<'static> = Box::leak(Box::new(body));
 
@@ -848,12 +790,8 @@ fn an_over_long_body_is_unmodelled_not_partially_modelled() {
              not a truncated set"
         );
 
-        let callee = Proc {
-            name: "wide",
-            requires: smt::truth(true),
-            ensures: smt::truth(true),
-            body,
-        };
+        let callee =
+            Proc { name: "wide", requires: smt::truth(true), ensures: smt::truth(true), body };
 
         // The caller names every write, so nothing else can reject the call.
         let ca = var(8);
@@ -887,11 +825,7 @@ fn an_over_long_body_is_unmodelled_not_partially_modelled() {
         // And the false proof is unreachable: the call is rejected, so the caller's
         // `victim == 9` cannot be established.
         let init = Stmt::Assign { var: victim, expr: smt::word(9, 8) };
-        let call = Stmt::Call {
-            proc_: &callee,
-            actuals: &actuals,
-            writes: &declared,
-        };
+        let call = Stmt::Call { proc_: &callee, actuals: &actuals, writes: &declared };
         let prog = Stmt::Seq { first: &init, second: &call };
         let report = wp::verify(&prog, smt::truth(true), smt::eq_const(victim, 9));
         assert!(
@@ -910,16 +844,11 @@ fn a_body_at_exactly_the_cap_is_still_modelled() {
     smt::with_fresh(|| {
         let x = var(8);
         let targets: Vec<Var> = (0..MAX_WRITES).map(|_| var(8)).collect();
-        let mut nodes: Vec<Stmt> = targets
-            .iter()
-            .map(|t| Stmt::Assign { var: *t, expr: x + 1u32 })
-            .collect();
+        let mut nodes: Vec<Stmt> =
+            targets.iter().map(|t| Stmt::Assign { var: *t, expr: x + 1u32 }).collect();
         let mut body = nodes.pop().unwrap();
         while let Some(nd) = nodes.pop() {
-            body = Stmt::Seq {
-                first: Box::leak(Box::new(nd)),
-                second: Box::leak(Box::new(body)),
-            };
+            body = Stmt::Seq { first: Box::leak(Box::new(nd)), second: Box::leak(Box::new(body)) };
         }
         let body: &'static Stmt<'static> = Box::leak(Box::new(body));
 
@@ -930,12 +859,8 @@ fn a_body_at_exactly_the_cap_is_still_modelled() {
             "exactly MAX_WRITES writes is the whole truth, not a truncation"
         );
 
-        let callee = Proc {
-            name: "at_cap",
-            requires: smt::truth(true),
-            ensures: smt::truth(true),
-            body,
-        };
+        let callee =
+            Proc { name: "at_cap", requires: smt::truth(true), ensures: smt::truth(true), body };
         let cx = var(8);
         let mut actuals: Vec<(Var, Var)> = vec![(x, cx)];
         let caller_targets: Vec<Var> = (0..MAX_WRITES).map(|_| var(8)).collect();
@@ -988,12 +913,8 @@ fn a_declared_frame_longer_than_the_cap_is_refused() {
         let r = var(8);
         let body: &'static Stmt<'static> =
             Box::leak(Box::new(Stmt::Assign { var: r, expr: x + 1u32 }));
-        let callee = Proc {
-            name: "one",
-            requires: smt::truth(true),
-            ensures: smt::truth(true),
-            body,
-        };
+        let callee =
+            Proc { name: "one", requires: smt::truth(true), ensures: smt::truth(true), body };
         // `r` plus `MAX_CALL_ARGS` extras: `MAX_CALL_ARGS + 1` declared writes.
         let extra: Vec<Var> = (0..MAX_CALL_ARGS).map(|_| var(8)).collect();
         let cx = var(8);
@@ -1147,10 +1068,7 @@ fn an_assertion_after_a_call_sees_the_call() {
             },
         };
         let r = wp::verify(&s, smt::truth(true), smt::truth(true));
-        assert!(
-            !r.is_verified(),
-            "the call writes `c`, so its pre-call value 99 must not survive"
-        );
+        assert!(!r.is_verified(), "the call writes `c`, so its pre-call value 99 must not survive");
     });
 }
 
@@ -1194,10 +1112,7 @@ fn a_call_to_a_never_returning_proc_is_not_total() {
         );
         // `correctness` asks about termination alone, so it must refuse this too rather
         // than seeing `loops == variants == 0` and calling it `Total`.
-        assert!(
-            !report.terminates(),
-            "a divergent call is not a termination proof"
-        );
+        assert!(!report.terminates(), "a divergent call is not a termination proof");
     });
 }
 
@@ -1254,11 +1169,8 @@ fn an_over_cap_callee_body_makes_the_frame_check_refuse() {
 
         // A declaration naming exactly the recorded prefix, with an image for each.
         let caller: Vec<Var> = (0..MAX_WRITES).map(|_| var(8)).collect();
-        let actuals: Vec<(Var, Var)> = big[..MAX_WRITES]
-            .iter()
-            .zip(caller.iter())
-            .map(|(g, l)| (*g, *l))
-            .collect();
+        let actuals: Vec<(Var, Var)> =
+            big[..MAX_WRITES].iter().zip(caller.iter()).map(|(g, l)| (*g, *l)).collect();
         let declared = &big[..MAX_WRITES];
         assert!(
             !Stmt::frame(&proc_, &actuals, declared),
@@ -1292,11 +1204,7 @@ fn a_call_to_an_over_cap_callee_makes_the_caller_frame_incomplete() {
         let l = var(8);
         let actuals = [(big[0], l)];
         let writes = [big[0]];
-        let call = Stmt::Call {
-            proc_: &big_proc,
-            actuals: &actuals,
-            writes: &writes,
-        };
+        let call = Stmt::Call { proc_: &big_proc, actuals: &actuals, writes: &writes };
         let frame = wp::writes(&call);
         assert_eq!(frame.len(), 1, "the named image is recorded");
         assert!(

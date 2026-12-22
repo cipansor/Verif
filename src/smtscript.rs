@@ -47,11 +47,7 @@ pub struct Query<'a> {
 impl<'a> Query<'a> {
     /// Build a query with no assumptions: "can `goal` be falsified at all?".
     pub const fn new(vars: &'a [Var], goal: Pred) -> Query<'a> {
-        Query {
-            vars,
-            assumptions: &[],
-            goal,
-        }
+        Query { vars, assumptions: &[], goal }
     }
 
     /// Add assumptions. The result is a new query; nothing is mutated.
@@ -83,12 +79,7 @@ impl<'a> Query<'a> {
         writeln!(out, "(set-logic QF_BV)")?;
         writeln!(out, "(set-option :produce-models true)")?;
         for v in self.vars {
-            writeln!(
-                out,
-                "(declare-fun {} () (_ BitVec {}))",
-                var_name(*v),
-                smt::bits(*v)
-            )?;
+            writeln!(out, "(declare-fun {} () (_ BitVec {}))", var_name(*v), smt::bits(*v))?;
         }
         for a in self.assumptions {
             writeln!(out, "(assert {})", as_bool(*a))?;
@@ -222,25 +213,13 @@ impl fmt::Display for Bits {
             // valid when the result is *no wider* than the source. Emitting it for a
             // widening `truncate` produced `((_ extract 15 0) x0_8)` -- extracting bit 15
             // from an 8-bit vector, which is ill-sorted. Widening is `zero_extend`.
-            Op::Trunc if w > n.b as u8 => write!(
-                f,
-                "((_ zero_extend {}) {})",
-                w - n.b as u8,
-                Bits(Term(n.a))
-            ),
-            Op::Trunc => write!(
-                f,
-                "((_ extract {} 0) {})",
-                w.saturating_sub(1),
-                Bits(Term(n.a))
-            ),
-            Op::Ite => write!(
-                f,
-                "(ite {} {} {})",
-                Bool(Term(n.a)),
-                Bits(Term(n.b)),
-                Bits(Term(n.c))
-            ),
+            Op::Trunc if w > n.b as u8 => {
+                write!(f, "((_ zero_extend {}) {})", w - n.b as u8, Bits(Term(n.a)))
+            }
+            Op::Trunc => write!(f, "((_ extract {} 0) {})", w.saturating_sub(1), Bits(Term(n.a))),
+            Op::Ite => {
+                write!(f, "(ite {} {} {})", Bool(Term(n.a)), Bits(Term(n.b)), Bits(Term(n.c)))
+            }
         }
     }
 }
@@ -365,11 +344,7 @@ mod tests {
             let shifted = smt::ule(smt::lshr(a, 4), a);
             let vars = [a];
             let text = Query::new(&vars, shifted).to_smtlib2();
-            assert!(
-                text.contains("(bvlshr x0_16 (_ bv4 16))"),
-                "unexpected shift text: {}",
-                text
-            );
+            assert!(text.contains("(bvlshr x0_16 (_ bv4 16))"), "unexpected shift text: {}", text);
         });
     }
 
@@ -416,7 +391,7 @@ mod tests {
         smt::with_fresh(|| {
             let a = var(8);
             let b = var(8);
-            let t = smt::ult(a, b);          // a Pred: boolean-sorted
+            let t = smt::ult(a, b); // a Pred: boolean-sorted
             let one = smt::word(1, 1);
             let zero = smt::word(0, 1);
             // `ite(t, one, zero)` forces both branches to one bit, and `t` to a word.
@@ -484,10 +459,7 @@ mod tests {
 
     impl FixedBuf {
         fn new() -> Self {
-            FixedBuf {
-                buf: [0; 512],
-                len: 0,
-            }
+            FixedBuf { buf: [0; 512], len: 0 }
         }
         fn contents(&self) -> &str {
             core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")

@@ -265,10 +265,7 @@ fn target_refusal(rustc: &str, args: &[OsString]) -> Option<String> {
         }
     }
     let target = target?;
-    let out = Command::new(rustc)
-        .args(["--print", "cfg", "--target", &target])
-        .output()
-        .ok()?;
+    let out = Command::new(rustc).args(["--print", "cfg", "--target", &target]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let (mut ptr, mut endian) = (None, None);
     for line in text.lines() {
@@ -306,14 +303,22 @@ mod tests {
     fn invocation_externs_reads_two_arg_l_search_paths() {
         use std::ffi::OsString;
         let args: Vec<OsString> = [
-            "--crate-name", "app", "-L", "dependency=/tmp/verif-x", "-L", "all=/tmp/verif-y",
+            "--crate-name",
+            "app",
+            "-L",
+            "dependency=/tmp/verif-x",
+            "-L",
+            "all=/tmp/verif-y",
             "-Ldependency=/tmp/verif-z",
         ]
         .iter()
         .map(OsString::from)
         .collect();
         let (_, paths) = invocation_externs(&args);
-        assert!(paths.iter().any(|p| p.ends_with("verif-x")), "two-arg dependency path, got {paths:?}");
+        assert!(
+            paths.iter().any(|p| p.ends_with("verif-x")),
+            "two-arg dependency path, got {paths:?}"
+        );
         assert!(paths.iter().any(|p| p.ends_with("verif-y")), "two-arg all path, got {paths:?}");
         assert!(paths.iter().any(|p| p.ends_with("verif-z")), "joined path, got {paths:?}");
         assert!(
@@ -377,16 +382,26 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let lib = dir.join("library.rust");
         std::fs::write(&lib, "\n").unwrap();
-        let args = vec![OsString::from("--edition"), OsString::from("2024"), lib.clone().into_os_string()];
+        let args =
+            vec![OsString::from("--edition"), OsString::from("2024"), lib.clone().into_os_string()];
         let picked = source_arg(&args).expect("an input");
-        assert_eq!(Path::new(&picked), lib.as_path(), "a custom-extension input is found by is_file");
+        assert_eq!(
+            Path::new(&picked),
+            lib.as_path(),
+            "a custom-extension input is found by is_file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_32_bit_target_is_refused_and_the_host_is_not() {
         // The probe needs a real `rustc`; skip if there is none.
-        if Command::new("rustc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        if Command::new("rustc")
+            .arg("--version")
+            .output()
+            .map(|o| !o.status.success())
+            .unwrap_or(true)
+        {
             eprintln!("verif-wrap: no rustc; skipping target_refusal test");
             return;
         }
@@ -394,9 +409,6 @@ mod tests {
         assert!(target_refusal("rustc", &[]).is_none(), "the host target is modelled");
         // A 32-bit target's pointer width is not.
         let args = vec![OsString::from("--target"), OsString::from("i686-unknown-linux-gnu")];
-        assert!(
-            target_refusal("rustc", &args).is_some(),
-            "a 32-bit pointer width must be refused"
-        );
+        assert!(target_refusal("rustc", &args).is_some(), "a 32-bit pointer width must be refused");
     }
 }

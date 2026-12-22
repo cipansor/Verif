@@ -35,18 +35,8 @@ use verif::smt;
 
 /// Both engines agree the statement is true.
 fn both_prove(name: &str, enumerated: EnumVerdict, symbolic: smt::Verdict) {
-    assert!(
-        enumerated.is_proved(),
-        "{}: enumeration did not prove it: {:?}",
-        name,
-        enumerated
-    );
-    assert!(
-        symbolic.is_proved(),
-        "{}: symbolic engine did not prove it: {}",
-        name,
-        symbolic
-    );
+    assert!(enumerated.is_proved(), "{}: enumeration did not prove it: {:?}", name, enumerated);
+    assert!(symbolic.is_proved(), "{}: symbolic engine did not prove it: {}", name, symbolic);
 }
 
 // ---------------------------------------------------------------------------
@@ -55,11 +45,7 @@ fn both_prove(name: &str, enumerated: EnumVerdict, symbolic: smt::Verdict) {
 
 #[test]
 fn checked_add_agrees() {
-    both_prove(
-        "checked_add_is_total",
-        prove::checked_add_is_total(),
-        verify_checked_add(),
-    );
+    both_prove("checked_add_is_total", prove::checked_add_is_total(), verify_checked_add());
 }
 
 #[test]

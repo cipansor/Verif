@@ -43,9 +43,5 @@ pub const fn mul_div(a: u32, b: u32, d: u32) -> Option<u32> {
     }
     let wide = (a as u64) * (b as u64);
     let q = wide / (d as u64);
-    if q > u32::MAX as u64 {
-        None
-    } else {
-        Some(q as u32)
-    }
+    if q > u32::MAX as u64 { None } else { Some(q as u32) }
 }

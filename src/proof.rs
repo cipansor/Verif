@@ -157,7 +157,9 @@ pub fn conj_right<P: Theorem, Q: Theorem>(p: AndProof<P::Proof, Q::Proof>) -> Q:
 }
 
 /// Introduce an implication from a function that maps proofs to proofs.
-pub fn imp_intro<P: Theorem, Q: Theorem>(f: fn(P::Proof) -> Q::Proof) -> ImpProof<P::Proof, Q::Proof> {
+pub fn imp_intro<P: Theorem, Q: Theorem>(
+    f: fn(P::Proof) -> Q::Proof,
+) -> ImpProof<P::Proof, Q::Proof> {
     ImpProof { run: f }
 }
 
@@ -218,11 +220,7 @@ impl Certificate {
     /// there is no statement to hand back. This is the safe reading of a stale handle,
     /// not a limitation — the alternative is a formula the certificate never proved.
     pub fn statement(&self) -> Option<Pred> {
-        if self.is_current() {
-            Some(self.statement)
-        } else {
-            None
-        }
+        if self.is_current() { Some(self.statement) } else { None }
     }
 
     /// True if this certificate still refers to the arena that produced it.
@@ -252,9 +250,7 @@ impl Certificate {
             return None;
         }
         match smt::prove_implies(self.statement, weaker) {
-            Verdict::Valid => {
-                Some(Certificate { statement: weaker, generation: self.generation })
-            }
+            Verdict::Valid => Some(Certificate { statement: weaker, generation: self.generation }),
             _ => None,
         }
     }
@@ -275,9 +271,7 @@ impl Implication {
     /// Discharge `pre => post` symbolically.
     pub fn discharge(pre: Pred, post: Pred) -> Option<Implication> {
         match smt::prove_implies(pre, post) {
-            Verdict::Valid => {
-                Some(Implication { pre, post, generation: smt::generation() })
-            }
+            Verdict::Valid => Some(Implication { pre, post, generation: smt::generation() }),
             _ => None,
         }
     }
@@ -289,20 +283,12 @@ impl Implication {
 
     /// The antecedent, or `None` if the arena has been reset since.
     pub fn antecedent(&self) -> Option<Pred> {
-        if self.is_current() {
-            Some(self.pre)
-        } else {
-            None
-        }
+        if self.is_current() { Some(self.pre) } else { None }
     }
 
     /// The consequent, or `None` if the arena has been reset since.
     pub fn consequent(&self) -> Option<Pred> {
-        if self.is_current() {
-            Some(self.post)
-        } else {
-            None
-        }
+        if self.is_current() { Some(self.post) } else { None }
     }
 
     /// Modus ponens for formulas: given a certificate for the antecedent,
@@ -313,10 +299,9 @@ impl Implication {
             return None;
         }
         match smt::prove_equiv(premise.statement, self.pre) {
-            Verdict::Valid => Some(Certificate {
-                statement: self.post,
-                generation: self.generation,
-            }),
+            Verdict::Valid => {
+                Some(Certificate { statement: self.post, generation: self.generation })
+            }
             _ => None,
         }
     }
@@ -327,11 +312,9 @@ impl Implication {
             return None;
         }
         match smt::prove_equiv(self.post, next.pre) {
-            Verdict::Valid => Some(Implication {
-                pre: self.pre,
-                post: next.post,
-                generation: self.generation,
-            }),
+            Verdict::Valid => {
+                Some(Implication { pre: self.pre, post: next.post, generation: self.generation })
+            }
             _ => None,
         }
     }

@@ -48,7 +48,6 @@ fn main() {
         for (k, v) in &specs.enums {
             eprintln!("enum {k}: {:?}", v.variants);
         }
-
     }
     let mir = std::fs::read_to_string(&mir_path).unwrap();
     let names = verify::function_names(&mir);
@@ -87,10 +86,9 @@ fn main() {
         let (tag, detail) = match outcome {
             FnOutcome::Verified { .. } => ("verified".to_string(), String::new()),
             FnOutcome::Failed { kind, .. } => ("failed".to_string(), kind.clone()),
-            FnOutcome::Incomplete { reasons, .. } => (
-                "incomplete".to_string(),
-                reasons.first().cloned().unwrap_or_default(),
-            ),
+            FnOutcome::Incomplete { reasons, .. } => {
+                ("incomplete".to_string(), reasons.first().cloned().unwrap_or_default())
+            }
             FnOutcome::Skipped { reason } => ("skipped".to_string(), reason.clone()),
         };
         *tally.entry(tag.clone()).or_default() += 1;

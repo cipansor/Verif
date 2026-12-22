@@ -85,9 +85,7 @@ fn readme_two_ways_on_target_snippet_proves_and_computes() {
     // the assert above is a real discharge rather than a tautology.
     let refuted = verif::smt::with_fresh(|| {
         let x = var(32);
-        verif::smt::ite(x.gt_val(100), verif::smt::word(100, 32), x)
-            .lt_val(50)
-            .prove()
+        verif::smt::ite(x.gt_val(100), verif::smt::word(100, 32), x).lt_val(50).prove()
     });
     assert!(!refuted.is_proved(), "a false bound must not be proved");
 }

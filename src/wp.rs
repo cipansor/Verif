@@ -412,10 +412,7 @@ fn collect<'a>(
             for slot in out[start..*n].iter_mut() {
                 if let Some(ob) = slot {
                     if ob.rule == Rule::Assertion || ob.rule == Rule::CallRequires {
-                        *slot = Some(Obligation::new(
-                            ob.rule,
-                            smt::substitute(ob.goal, binds),
-                        ));
+                        *slot = Some(Obligation::new(ob.rule, smt::substitute(ob.goal, binds)));
                     }
                 }
             }
@@ -494,10 +491,8 @@ fn collect<'a>(
                     if let Some(ob) = slot {
                         if ob.rule == Rule::Assertion || ob.rule == Rule::CallRequires {
                             let goal = smt::substitute(ob.goal, &havoc[..n_havoc]);
-                            *slot = Some(Obligation::new(
-                                ob.rule,
-                                smt::implies(renamed_ensures, goal),
-                            ));
+                            *slot =
+                                Some(Obligation::new(ob.rule, smt::implies(renamed_ensures, goal)));
                         }
                     }
                 }
@@ -733,10 +728,7 @@ impl<'a> Stmt<'a> {
         // frame above already relies on to be meaningful.
         let writes = declared;
         // 1. Every write has a target in the caller.
-        if !writes
-            .iter()
-            .all(|w| actuals.iter().any(|(global, _)| *global == *w))
-        {
+        if !writes.iter().all(|w| actuals.iter().any(|(global, _)| *global == *w)) {
             return false;
         }
         // 2. The rename is a function.
@@ -1133,11 +1125,7 @@ pub fn unchanged(proc_: &Proc<'_>, actuals: &[(Var, Var)], g: Var) -> bool {
     if !derived.complete() {
         return false;
     }
-    !derived.vars().iter().any(|w| {
-        actuals
-            .iter()
-            .any(|(global, local)| global == w && *local == g)
-    })
+    !derived.vars().iter().any(|w| actuals.iter().any(|(global, local)| global == w && *local == g))
 }
 
 /// The variables a statement may write, derived from its syntax.
@@ -1295,11 +1283,7 @@ impl Report {
             }
         }
         let v = self.contract.discharge();
-        if v.is_proved() {
-            None
-        } else {
-            Some((self.contract, v))
-        }
+        if v.is_proved() { None } else { Some((self.contract, v)) }
     }
 
     /// True when every obligation, including the contract itself, was proved.
@@ -1355,11 +1339,7 @@ impl Report {
     /// establish if they all held. Check [`Report::is_verified`] first, or use
     /// [`Report::establishes`], which asks both questions at once.
     pub fn correctness(&self) -> Correctness {
-        if self.terminates() {
-            Correctness::Total
-        } else {
-            Correctness::Partial
-        }
+        if self.terminates() { Correctness::Total } else { Correctness::Partial }
     }
 
     /// The single question a caller usually means to ask: what, if anything, did this
@@ -1641,11 +1621,7 @@ mod tests {
             // if x < 100 { y := x } else { y := 100 }  ;  post: y <= 100
             let then_ = Stmt::Assign { var: y, expr: x };
             let else_ = Stmt::Assign { var: y, expr: smt::word(100, 8) };
-            let body = Stmt::If {
-                cond: x.lt_val(100),
-                then_: &then_,
-                else_: &else_,
-            };
+            let body = Stmt::If { cond: x.lt_val(100), then_: &then_, else_: &else_ };
             let v = verify_contract(&body, smt::truth(true), y.le_val(100));
             assert!(v.is_proved(), "got {}", v);
         });
@@ -1671,11 +1647,7 @@ mod tests {
             // condition is the contract's own `pre => I`, so it is discharged as
             // part of `contract`, not as a separate rule.
             assert_eq!(r.count, 3, "expected preserve, exit and variant");
-            assert!(r
-                .obligations
-                .iter()
-                .flatten()
-                .any(|ob| ob.rule == Rule::LoopVariant));
+            assert!(r.obligations.iter().flatten().any(|ob| ob.rule == Rule::LoopVariant));
             assert!(r.is_verified(), "loop should verify");
         });
     }
@@ -1712,10 +1684,7 @@ mod tests {
             let s1 = Stmt::Assign { var: x, expr: x + 1u32 };
             let s2 = Stmt::Assign { var: y, expr: x + 1u32 };
             let s3 = Stmt::Assign { var: z, expr: y + 1u32 };
-            let body = Stmt::Seq {
-                first: &s1,
-                second: &Stmt::Seq { first: &s2, second: &s3 },
-            };
+            let body = Stmt::Seq { first: &s1, second: &Stmt::Seq { first: &s2, second: &s3 } };
             let v = verify_contract(&body, x.eq_val(7), z.eq_val(10));
             assert!(v.is_proved(), "got {}", v);
         });

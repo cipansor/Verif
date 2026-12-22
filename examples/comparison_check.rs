@@ -133,11 +133,8 @@ const CLAMP_CONTRACT: Contract = Contract {
     ],
     invariants: &[],
 };
-const SUM_TO_CONTRACT: Contract = Contract {
-    requires: &["n <= 8"],
-    ensures: &["ret == n"],
-    invariants: &["i <= n && s == i"],
-};
+const SUM_TO_CONTRACT: Contract =
+    Contract { requires: &["n <= 8"], ensures: &["ret == n"], invariants: &["i <= n && s == i"] };
 
 /// The fixtures, as data, so the driver and the shell script cannot disagree
 /// about which files are checked or what each one must do.
@@ -154,26 +151,17 @@ fn fixtures() -> Vec<Fixture> {
         },
         Fixture {
             path: "bugs/target.rs",
-            want: Want::Failed {
-                function: "sat_add",
-                kind: OVERFLOW_ADD,
-            },
+            want: Want::Failed { function: "sat_add", kind: OVERFLOW_ADD },
             why: "swapped branches, so the guarded `+` is the one that can overflow",
         },
         Fixture {
             path: "bugs/clamp.rs",
-            want: Want::Failed {
-                function: "clamp",
-                kind: "postcondition",
-            },
+            want: Want::Failed { function: "clamp", kind: "postcondition" },
             why: "returns `hi` below the range, so the contract's first disjunct is false",
         },
         Fixture {
             path: "bugs/loop.rs",
-            want: Want::Failed {
-                function: "sum_to",
-                kind: "loop invariant preserved",
-            },
+            want: Want::Failed { function: "sum_to", kind: "loop invariant preserved" },
             why: "the loop body adds two, so the invariant is not preserved",
         },
     ]
@@ -279,10 +267,7 @@ fn check_verified(
     let report =
         verify::verify_mir_text(&mir, &specs, &wanted).map_err(|e| format!("driver error: {e}"))?;
     if !report.missing.is_empty() {
-        return Err(format!(
-            "contracted but absent from the MIR: {:?}",
-            report.missing
-        ));
+        return Err(format!("contracted but absent from the MIR: {:?}", report.missing));
     }
     // One outcome per expected function: fewer means one was not checked, more
     // means the request matched something it should not have.
@@ -292,11 +277,7 @@ fn check_verified(
             expected.len(),
             expected.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
             report.outcomes.len(),
-            report
-                .outcomes
-                .iter()
-                .map(|(n, _)| n.as_str())
-                .collect::<Vec<_>>()
+            report.outcomes.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()
         ));
     }
     for (want, _) in expected {
@@ -310,9 +291,7 @@ fn check_verified(
             // that could not be read and "incomplete" is a budget or an unmodelled
             // construct, and neither is evidence that the code is right *or* wrong.
             FnOutcome::Failed { kind, detail } => {
-                return Err(format!(
-                    "{name}: expected Verified, got FAILED ({kind} — {detail})"
-                ));
+                return Err(format!("{name}: expected Verified, got FAILED ({kind} — {detail})"));
             }
             FnOutcome::Incomplete { reasons, .. } => {
                 return Err(format!(
@@ -345,20 +324,13 @@ fn check_failed(
     let report =
         verify::verify_mir_text(&mir, &specs, &only).map_err(|e| format!("driver error: {e}"))?;
     if !report.missing.is_empty() {
-        return Err(format!(
-            "contracted but absent from the MIR: {:?}",
-            report.missing
-        ));
+        return Err(format!("contracted but absent from the MIR: {:?}", report.missing));
     }
     if report.outcomes.len() != 1 {
         return Err(format!(
             "expected exactly one outcome for `{function}`, got {} ({:?})",
             report.outcomes.len(),
-            report
-                .outcomes
-                .iter()
-                .map(|(n, _)| n.as_str())
-                .collect::<Vec<_>>()
+            report.outcomes.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()
         ));
     }
     let (name, outcome) = &report.outcomes[0];
@@ -384,9 +356,9 @@ fn check_failed(
              not a caught defect ({})",
             reasons.join("; ")
         )),
-        FnOutcome::Verified { .. } => Err(format!(
-            "{name}: VERIFIED, so the defect was not caught at all"
-        )),
+        FnOutcome::Verified { .. } => {
+            Err(format!("{name}: VERIFIED, so the defect was not caught at all"))
+        }
     }
 }
 
@@ -413,11 +385,7 @@ fn resolve_contract<'a>(specs: &'a spec::Specs, name: &str) -> Option<&'a spec::
     if let Some(c) = specs.by_fn.get(name) {
         return Some(c);
     }
-    specs
-        .by_fn
-        .iter()
-        .find(|(k, _)| names_match(k, name))
-        .map(|(_, c)| c)
+    specs.by_fn.iter().find(|(k, _)| names_match(k, name)).map(|(_, c)| c)
 }
 
 /// Whether a report key names `want`, by the same rules `verify::select` uses: an
@@ -464,10 +432,8 @@ fn write_scratch(name: &str, src: &str) -> PathBuf {
     // the scratch fixture gets one too and exercises the manifest-resolution path
     // rather than the override. The directory is unique per call for the same
     // reason the file is: two gates running at once must not share a path.
-    let dir = std::env::temp_dir().join(format!(
-        "verif-comparison-{}-{seq}-{name}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("verif-comparison-{}-{seq}-{name}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     std::fs::write(
         dir.join("Cargo.toml"),

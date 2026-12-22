@@ -2,10 +2,10 @@
 //! agree. This is the test that makes the whole approach trustworthy — if the
 //! BDD engine ever disagreed with reality, this file would catch it.
 
-use verif::exhaustive::{for_all_u8, for_all_u8_2, find_violation_u8};
+use verif::exhaustive::{find_violation_u8, for_all_u8, for_all_u8_2};
 use verif::prelude::*;
-use verif::smtscript::Query;
 use verif::smt::{self, Verdict};
+use verif::smtscript::Query;
 use verif::wp;
 
 /// For a predicate over one 8-bit variable, symbolic proof and enumeration must
@@ -110,10 +110,7 @@ fn saturating_add_matches_execution_everywhere() {
 #[test]
 fn the_runtime_contract_vocabulary_matches_the_symbolic_one() {
     // Same statement, both halves: `x <= 100` for a concrete x, and for all x.
-    let runtime = contract::Contract::new(
-        contract::Pred::Le(100),
-        contract::Pred::Lt(200),
-    );
+    let runtime = contract::Contract::new(contract::Pred::Le(100), contract::Pred::Lt(200));
     assert!(runtime.check_pre(100).is_ok());
     assert!(runtime.check_pre(101).is_err());
 
@@ -147,11 +144,7 @@ fn truncation_agrees_with_a_rust_cast_on_every_input() {
                 .collect()
         });
         for (v, proved) in symbolic {
-            assert!(
-                proved,
-                "truncate to {} bits disagrees at input {}",
-                dst, v
-            );
+            assert!(proved, "truncate to {} bits disagrees at input {}", dst, v);
             // And the Rust cast says the same thing.
             assert_eq!((v as u64) & mask(dst), (v as u16 % (1u16 << dst)) as u64);
         }
@@ -184,11 +177,7 @@ fn widening_through_truncate_agrees_with_the_original_value() {
 }
 
 fn mask(width: u8) -> u64 {
-    if width >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << width) - 1
-    }
+    if width >= 64 { u64::MAX } else { (1u64 << width) - 1 }
 }
 
 // ---------------------------------------------------------------------------
@@ -224,9 +213,16 @@ fn the_evaluator_agrees_with_the_engine_on_every_operator() {
             let bi = smt::index(b);
             for x in [0u64, 1, 7, 100, 128, 200, 255] {
                 for y in [0u64, 1, 3, 99, 128, 254, 255] {
-                    let concrete =
-                        smt::evaluate(t, |i| if i == ai { Some(x) } else if i == bi { Some(y) } else { None })
-                            .expect("both inputs are known");
+                    let concrete = smt::evaluate(t, |i| {
+                        if i == ai {
+                            Some(x)
+                        } else if i == bi {
+                            Some(y)
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("both inputs are known");
                     // The engine, with both inputs pinned, must produce the same value.
                     let proved = smt::prove_implies(
                         smt::and(smt::eq_const(a, x), smt::eq_const(b, y)),
@@ -292,8 +288,8 @@ fn the_evaluator_handles_widths_truncation_and_shifts() {
             assert_eq!(r, x >> 2, "lshr at {}", x);
 
             // `Shr` is arithmetic: the sign bit replicates.
-            let sar = smt::evaluate(smt::ashr(a, 2), |i| if i == ai { Some(x) } else { None })
-                .unwrap();
+            let sar =
+                smt::evaluate(smt::ashr(a, 2), |i| if i == ai { Some(x) } else { None }).unwrap();
             let expected = ((x as i8) >> 2) as u8 as u64;
             assert_eq!(sar, expected, "shr at {}", x);
         }
@@ -304,8 +300,14 @@ fn the_evaluator_handles_widths_truncation_and_shifts() {
         assert_eq!(smt::evaluate(a + 1u32, |_| None), None);
 
         // Predicates evaluate to booleans.
-        assert_eq!(smt::evaluate_pred(smt::ult_const(a, 10), |i| if i == ai { Some(9) } else { None }), Some(true));
-        assert_eq!(smt::evaluate_pred(smt::ult_const(a, 10), |i| if i == ai { Some(10) } else { None }), Some(false));
+        assert_eq!(
+            smt::evaluate_pred(smt::ult_const(a, 10), |i| if i == ai { Some(9) } else { None }),
+            Some(true)
+        );
+        assert_eq!(
+            smt::evaluate_pred(smt::ult_const(a, 10), |i| if i == ai { Some(10) } else { None }),
+            Some(false)
+        );
     });
 }
 
@@ -401,11 +403,7 @@ fn a_model_that_fits_is_complete() {
 // ---------------------------------------------------------------------------
 
 fn width_mask(w: u8) -> u64 {
-    if w >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << w) - 1
-    }
+    if w >= 64 { u64::MAX } else { (1u64 << w) - 1 }
 }
 
 /// `op(a, b)` blasted must equal Rust's `rust(a, b)` for every input pair, and a
@@ -456,16 +454,12 @@ fn every_shift_matches_rust() {
                 let (shl_want, lshr_want, ashr_want) = if w >= 64 {
                     (a.wrapping_shl(k), a.wrapping_shr(k), ((a as i64) >> k.min(63)) as u64)
                 } else {
-                    (
-                        (a << k) & m,
-                        if k >= w as u32 { 0 } else { (a >> k) & m },
-                        {
-                            // Arithmetic shift on a `w`-bit two's-complement value.
-                            let sign_bit = 1u64 << (w - 1);
-                            let signed = if a & sign_bit != 0 { (a | !m) as i64 } else { a as i64 };
-                            (signed >> k.min(63)) as u64 & m
-                        },
-                    )
+                    ((a << k) & m, if k >= w as u32 { 0 } else { (a >> k) & m }, {
+                        // Arithmetic shift on a `w`-bit two's-complement value.
+                        let sign_bit = 1u64 << (w - 1);
+                        let signed = if a & sign_bit != 0 { (a | !m) as i64 } else { a as i64 };
+                        (signed >> k.min(63)) as u64 & m
+                    })
                 };
                 // Through `prove`, so the *blasting* is what is checked. Using
                 // `evaluate` here would test `eval_term` instead, and a mutation to the
@@ -613,11 +607,35 @@ impl FuzzExpr {
             FuzzExpr::Or(x, y) => x.eval(a, b) | y.eval(a, b),
             FuzzExpr::Xor(x, y) => x.eval(a, b) ^ y.eval(a, b),
             // The crate zeroes on an over-wide shift; Rust's `<<` would mask instead.
-            FuzzExpr::Shl(x, k) => if *k >= 8 { 0 } else { x.eval(a, b) << k },
-            FuzzExpr::Shr(x, k) => if *k >= 8 { 0 } else { x.eval(a, b) >> k },
+            FuzzExpr::Shl(x, k) => {
+                if *k >= 8 {
+                    0
+                } else {
+                    x.eval(a, b) << k
+                }
+            }
+            FuzzExpr::Shr(x, k) => {
+                if *k >= 8 {
+                    0
+                } else {
+                    x.eval(a, b) >> k
+                }
+            }
             FuzzExpr::Not(x) => !x.eval(a, b),
-            FuzzExpr::Trunc(x, w) => if *w >= 8 { x.eval(a, b) } else { x.eval(a, b) & ((1u8 << w) - 1) },
-            FuzzExpr::Ite(c, t, e) => if c.eval(a, b) { t.eval(a, b) } else { e.eval(a, b) },
+            FuzzExpr::Trunc(x, w) => {
+                if *w >= 8 {
+                    x.eval(a, b)
+                } else {
+                    x.eval(a, b) & ((1u8 << w) - 1)
+                }
+            }
+            FuzzExpr::Ite(c, t, e) => {
+                if c.eval(a, b) {
+                    t.eval(a, b)
+                } else {
+                    e.eval(a, b)
+                }
+            }
         }
     }
 
@@ -825,10 +843,7 @@ fn same_width_operations_still_decide() {
         let a = var(8);
         smt::prove(smt::eq(a, smt::add(a, smt::word(1, 8))))
     });
-    assert!(
-        !refuted.is_proved(),
-        "a false same-width equation must not be proved"
-    );
+    assert!(!refuted.is_proved(), "a false same-width equation must not be proved");
 }
 
 // ---------------------------------------------------------------------------
@@ -952,7 +967,11 @@ fn random_predicates_agree_with_enumeration() {
             }
             Verdict::Unsat => {
                 decided += 1;
-                assert!(!concrete_valid, "claimed Unsat but `{}` holds for every input", p.render());
+                assert!(
+                    !concrete_valid,
+                    "claimed Unsat but `{}` holds for every input",
+                    p.render()
+                );
             }
             Verdict::Counterexample(_) => {
                 decided += 1;
@@ -999,10 +1018,7 @@ fn build_wp_steps(steps: &[WpStep], acc: Var, x: Var) -> &'static Stmt<'static> 
                 else_: build_wp_steps(e, acc, x),
             },
         };
-        seq = Stmt::Seq {
-            first: Box::leak(Box::new(one)),
-            second: Box::leak(Box::new(seq)),
-        };
+        seq = Stmt::Seq { first: Box::leak(Box::new(one)), second: Box::leak(Box::new(seq)) };
     }
     Box::leak(Box::new(seq))
 }
@@ -1012,11 +1028,8 @@ fn run_wp_steps(steps: &[WpStep], mut acc: u8, x: u8) -> u8 {
         match s {
             WpStep::Assign(e) => acc = e.eval(acc, x),
             WpStep::If(c, t, e) => {
-                acc = if c.eval(acc, x) {
-                    run_wp_steps(t, acc, x)
-                } else {
-                    run_wp_steps(e, acc, x)
-                };
+                acc =
+                    if c.eval(acc, x) { run_wp_steps(t, acc, x) } else { run_wp_steps(e, acc, x) };
             }
         }
     }
@@ -1076,11 +1089,7 @@ fn wp_matches_concrete_execution() {
             for v in 0..=255u8 {
                 // `acc` starts at `x`; both name the same input.
                 let env = |i: u32| {
-                    if i == ix || i == ia {
-                        Some(v as u64)
-                    } else {
-                        None
-                    }
+                    if i == ix || i == ia { Some(v as u64) } else { None }
                 };
                 let got = smt::evaluate_pred(w, env);
                 let want = post.eval(run_wp_steps(&steps, v, v), v);
@@ -1187,18 +1196,20 @@ enum E {
 }
 
 fn bit_mask(w: u8) -> u64 {
-    if w >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << w) - 1
-    }
+    if w >= 64 { u64::MAX } else { (1u64 << w) - 1 }
 }
 
 impl E {
     fn sort(&self) -> Sort {
         match self {
-            E::BoolConst(_) | E::Not(_) | E::And(..) | E::Or(..) | E::Xor(..) | E::Eq(..)
-            | E::BvUlt(..) | E::BvUle(..) => Sort::Bool,
+            E::BoolConst(_)
+            | E::Not(_)
+            | E::And(..)
+            | E::Or(..)
+            | E::Xor(..)
+            | E::Eq(..)
+            | E::BvUlt(..)
+            | E::BvUle(..) => Sort::Bool,
             E::BvConst(_, w) => Sort::Bv(*w),
             E::Var(_, w) => Sort::Bv(*w),
             E::BvNot(x) => x.sort(),
@@ -1272,11 +1283,7 @@ impl E {
                 let sh = y.eval(a, b).w().0;
                 let sign = (v >> (w - 1)) & 1 == 1;
                 let r = if sh >= w as u64 {
-                    if sign {
-                        bit_mask(w)
-                    } else {
-                        0
-                    }
+                    if sign { bit_mask(w) } else { 0 }
                 } else if sign {
                     (v >> sh) | !(bit_mask(w) >> sh)
                 } else {
@@ -1335,10 +1342,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(s: &'a str) -> Self {
-        Reader {
-            s: s.as_bytes(),
-            i: 0,
-        }
+        Reader { s: s.as_bytes(), i: 0 }
     }
 
     fn skip_ws(&mut self) {
@@ -1379,24 +1383,15 @@ impl<'a> Reader<'a> {
     }
 
     fn width_of(&self, name: &str) -> Result<u8, String> {
-        let rest = name
-            .strip_prefix('x')
-            .ok_or_else(|| format!("unknown symbol {}", name))?;
-        let (_idx, w) = rest
-            .split_once('_')
-            .ok_or_else(|| format!("bad symbol {}", name))?;
+        let rest = name.strip_prefix('x').ok_or_else(|| format!("unknown symbol {}", name))?;
+        let (_idx, w) = rest.split_once('_').ok_or_else(|| format!("bad symbol {}", name))?;
         w.parse::<u8>().map_err(|_| format!("bad width in {}", name))
     }
 
     fn index_of(&self, name: &str) -> Result<u32, String> {
-        let rest = name
-            .strip_prefix('x')
-            .ok_or_else(|| format!("unknown symbol {}", name))?;
-        let (idx, _w) = rest
-            .split_once('_')
-            .ok_or_else(|| format!("bad symbol {}", name))?;
-        idx.parse::<u32>()
-            .map_err(|_| format!("bad index in {}", name))
+        let rest = name.strip_prefix('x').ok_or_else(|| format!("unknown symbol {}", name))?;
+        let (idx, _w) = rest.split_once('_').ok_or_else(|| format!("bad symbol {}", name))?;
+        idx.parse::<u32>().map_err(|_| format!("bad index in {}", name))
     }
 
     fn term(&mut self) -> Result<E, String> {
@@ -1458,10 +1453,7 @@ impl<'a> Reader<'a> {
                 if b.eval(0, 0).w().0 != 0 {
                     return Err("distinct with a nonzero constant".into());
                 }
-                E::Not(Box::new(E::Eq(
-                    Box::new(a),
-                    Box::new(E::BvConst(0, b.eval(0, 0).w().1)),
-                )))
+                E::Not(Box::new(E::Eq(Box::new(a), Box::new(E::BvConst(0, b.eval(0, 0).w().1)))))
             }
             "bvnot" => E::BvNot(Box::new(self.bv_arg()?)),
             "bvand" => {
@@ -1554,13 +1546,8 @@ impl<'a> Reader<'a> {
         self.eat(b'_')?;
         let head = self.token()?;
         if let Some(num) = head.strip_prefix("bv") {
-            let v: u128 = num
-                .parse()
-                .map_err(|_| format!("bad bv literal {}", num))?;
-            let w: u8 = self
-                .token()?
-                .parse()
-                .map_err(|_| "bad bv width".to_string())?;
+            let v: u128 = num.parse().map_err(|_| format!("bad bv literal {}", num))?;
+            let w: u8 = self.token()?.parse().map_err(|_| "bad bv width".to_string())?;
             self.eat(b')')?;
             if w < 64 && v >= (1u128 << w) {
                 return Err(format!("(_ bv{} {}) does not fit {} bits", v, w, w));
@@ -1569,21 +1556,12 @@ impl<'a> Reader<'a> {
         }
         let (hi, lo) = match head.as_str() {
             "extract" => {
-                let h: u8 = self
-                    .token()?
-                    .parse()
-                    .map_err(|_| "bad extract hi".to_string())?;
-                let l: u8 = self
-                    .token()?
-                    .parse()
-                    .map_err(|_| "bad extract lo".to_string())?;
+                let h: u8 = self.token()?.parse().map_err(|_| "bad extract hi".to_string())?;
+                let l: u8 = self.token()?.parse().map_err(|_| "bad extract lo".to_string())?;
                 (h, l)
             }
             "zero_extend" => {
-                let n: u8 = self
-                    .token()?
-                    .parse()
-                    .map_err(|_| "bad zero_extend".to_string())?;
+                let n: u8 = self.token()?.parse().map_err(|_| "bad zero_extend".to_string())?;
                 (n, 0)
             }
             other => return Err(format!("unknown indexed operator {}", other)),
@@ -1627,12 +1605,7 @@ impl<'a> Reader<'a> {
 
 fn same_width(a: &E, b: &E, who: &str) -> Result<(), String> {
     if a.sort() != b.sort() {
-        Err(format!(
-            "{} on different widths: {:?} vs {:?}",
-            who,
-            a.sort(),
-            b.sort()
-        ))
+        Err(format!("{} on different widths: {:?} vs {:?}", who, a.sort(), b.sort()))
     } else {
         Ok(())
     }
@@ -1767,8 +1740,9 @@ fn the_export_clamps_an_oversized_shift_amount() {
             out
         });
         // Every emitted literal must be a legal one; the reader enforces `v < 2^w`.
-        let parsed = parse_exported(&text)
-            .unwrap_or_else(|e| panic!("shift by {} did not export a legal literal ({}):\n{}", k, e, text));
+        let parsed = parse_exported(&text).unwrap_or_else(|e| {
+            panic!("shift by {} did not export a legal literal ({}):\n{}", k, e, text)
+        });
         assert_eq!(parsed.sort(), Sort::Bool);
         // The parsed text is the *conjunction* of the three negated goals, so it must be
         // false exactly when all three goals hold. `shl`/`lshr` by at least the width give
@@ -1867,29 +1841,17 @@ impl WE {
             WE::Xor(x, y) => x.eval(a, b, 8) ^ y.eval(a, b, 8),
             WE::Shl(x, k) => {
                 let v = x.eval(a, b, 8);
-                if *k >= 8 {
-                    0
-                } else {
-                    v << k
-                }
+                if *k >= 8 { 0 } else { v << k }
             }
             WE::LShr(x, k) => {
                 let v = x.eval(a, b, 8);
-                if *k >= 8 {
-                    0
-                } else {
-                    v >> k
-                }
+                if *k >= 8 { 0 } else { v >> k }
             }
             WE::Ashr(x, k) => {
                 let v = x.eval(a, b, 8) & 0xff;
                 let sign = (v >> 7) & 1 == 1;
                 if *k >= 8 {
-                    if sign {
-                        0xff
-                    } else {
-                        0
-                    }
+                    if sign { 0xff } else { 0 }
                 } else if sign {
                     (v >> k) | (!(0xffu64 >> k) & 0xff)
                 } else {
@@ -1900,11 +1862,7 @@ impl WE {
             WE::Ite(_, t, e) => {
                 let tv = t.eval(a, b, 8);
                 let ev = e.eval(a, b, 8);
-                if tv < ev {
-                    tv
-                } else {
-                    ev
-                }
+                if tv < ev { tv } else { ev }
             }
         };
         raw & bit_mask(w)
@@ -2006,9 +1964,14 @@ fn the_export_handles_truncate_ite_and_ashr_inner() {
             for y in 0..256u64 {
                 let got = parsed.eval(x, y).b();
                 assert_eq!(
-                    got, want[x as usize][y as usize],
+                    got,
+                    want[x as usize][y as usize],
                     "export disagrees at (a, b) = ({}, {}) for {} (width {})\n{}",
-                    x, y, we_render(&e), w, text
+                    x,
+                    y,
+                    we_render(&e),
+                    w,
+                    text
                 );
             }
         }
@@ -2047,15 +2010,9 @@ fn the_export_prints_assumptions_as_extra_asserts() {
     let asserts: Vec<&str> = text.lines().filter(|l| l.starts_with("(assert")).collect();
     assert_eq!(asserts.len(), 2, "one assert per assumption plus the goal:\n{}", text);
     for line in asserts {
-        let inner = line
-            .trim()
-            .strip_prefix("(assert")
-            .and_then(|x| x.strip_suffix(')'))
-            .unwrap();
+        let inner = line.trim().strip_prefix("(assert").and_then(|x| x.strip_suffix(')')).unwrap();
         let mut rd = Reader::new(inner);
-        let e = rd
-            .term()
-            .unwrap_or_else(|err| panic!("ill-sorted assert ({}): {}", err, line));
+        let e = rd.term().unwrap_or_else(|err| panic!("ill-sorted assert ({}): {}", err, line));
         assert_eq!(e.sort(), Sort::Bool, "an assert must be a boolean: {}", line);
         rd.skip_ws();
         assert_eq!(rd.i, rd.s.len(), "trailing text in {}", line);

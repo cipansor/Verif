@@ -1095,11 +1095,7 @@ impl Solver {
                         return Sat::Unknown;
                     }
                     self.trail_lim[self.n_levels] = self.trail_n as u32;
-                    let lit = if self.phase[v.0 as usize] {
-                        Lit::pos(v)
-                    } else {
-                        Lit::neg(v)
-                    };
+                    let lit = if self.phase[v.0 as usize] { Lit::pos(v) } else { Lit::neg(v) };
                     if !self.enqueue(lit, NO_CLAUSE) {
                         return Sat::Unknown;
                     }
@@ -1299,11 +1295,7 @@ mod reduce_db_tests {
     fn first_bad_level(s: &Solver) -> Option<(usize, usize)> {
         for lvl in 1..=s.n_levels {
             let lo = s.trail_lim[lvl] as usize;
-            let hi = if lvl < s.n_levels {
-                s.trail_lim[lvl + 1] as usize
-            } else {
-                s.trail_n
-            };
+            let hi = if lvl < s.n_levels { s.trail_lim[lvl + 1] as usize } else { s.trail_n };
             let mut reasonless = 0usize;
             let mut first_is_reasonless = false;
             for t in lo..hi {
@@ -1466,14 +1458,8 @@ mod reduce_db_tests {
         // justification: the clause contains the propagated literal and every other
         // literal in it is false. A dropped reason shows up as `NO_CLAUSE`, which turns the
         // propagated literal into a phantom decision.
-        assert_ne!(
-            s.reason[2], NO_CLAUSE,
-            "reduce_db dropped the clause justifying x2"
-        );
-        assert_ne!(
-            s.reason[4], NO_CLAUSE,
-            "reduce_db dropped the clause justifying x4"
-        );
+        assert_ne!(s.reason[2], NO_CLAUSE, "reduce_db dropped the clause justifying x2");
+        assert_ne!(s.reason[4], NO_CLAUSE, "reduce_db dropped the clause justifying x4");
         assert_eq!(
             first_unjustified(&s),
             None,
@@ -1517,18 +1503,12 @@ mod reduce_db_tests {
         let r2 = s.reason[2];
         let r4 = s.reason[4];
         assert_ne!(r2, r4, "the fixture's two reasons must be different clauses");
-        assert!(
-            clause_is(&s, r2, &reason_x2_lits()),
-            "clause {r2} should be the x2 reason"
-        );
+        assert!(clause_is(&s, r2, &reason_x2_lits()), "clause {r2} should be the x2 reason");
         assert!(
             !clause_is(&s, r2, &reason_x4_lits()),
             "clause {r2} must not also look like the x4 reason"
         );
-        assert!(
-            clause_is(&s, r4, &reason_x4_lits()),
-            "clause {r4} should be the x4 reason"
-        );
+        assert!(clause_is(&s, r4, &reason_x4_lits()), "clause {r4} should be the x4 reason");
         assert!(
             !clause_is(&s, r4, &reason_x2_lits()),
             "clause {r4} must not also look like the x2 reason"

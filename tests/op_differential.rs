@@ -74,11 +74,7 @@ fn agree_at(w: u8, x: u64, y: u64, name: &str, op: fn(smt::Var, smt::Var) -> smt
         Verdict::Valid,
         "{w}-bit {x} {name} {y}: blast disagreed with {want} (evaluate folded {folded:?})"
     );
-    assert_eq!(
-        folded,
-        Some(want),
-        "{w}-bit {x} {name} {y}: evaluate disagreed with Rust's {want}"
-    );
+    assert_eq!(folded, Some(want), "{w}-bit {x} {name} {y}: evaluate disagreed with Rust's {want}");
 }
 
 /// Sweep a binary operator over the whole domain at `w`, both operands symbolic.
@@ -89,7 +85,12 @@ fn agree_at(w: u8, x: u64, y: u64, name: &str, op: fn(smt::Var, smt::Var) -> smt
 /// adder dropped a carry, because `var * var` never reaches that arm. `sweep_const`
 /// below is the other half, and the two are kept separate so that a reader can see
 /// which arm each one is evidence about.
-fn sweep(w: u8, name: &str, op: fn(smt::Var, smt::Var) -> smt::Var, want: fn(u64, u64, u64) -> u64) {
+fn sweep(
+    w: u8,
+    name: &str,
+    op: fn(smt::Var, smt::Var) -> smt::Var,
+    want: fn(u64, u64, u64) -> u64,
+) {
     let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
     for x in 0..=mask {
         for y in 0..=mask {
@@ -104,14 +105,21 @@ fn sweep(w: u8, name: &str, op: fn(smt::Var, smt::Var) -> smt::Var, want: fn(u64
 /// `smt::word` builds a `Const`, so the term here is `op(var, Const)` and `blast` takes
 /// whichever specialised arm exists for that. Both operand orders are swept, because a
 /// fast path that only checks one side is a real bug shape.
-fn sweep_const(w: u8, name: &str, op: fn(smt::Var, smt::Var) -> smt::Var, want: fn(u64, u64, u64) -> u64) {
+fn sweep_const(
+    w: u8,
+    name: &str,
+    op: fn(smt::Var, smt::Var) -> smt::Var,
+    want: fn(u64, u64, u64) -> u64,
+) {
     let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
     for x in 0..=mask {
         for c in 0..=mask {
             let wnt = want(x, c, mask);
             // `op(x, c)`
             let folded = smt::with_fresh(|| {
-                smt::evaluate(op(smt::var(w), smt::word(c, w)), |i| Some(if i == 0 { x } else { 0 }))
+                smt::evaluate(op(smt::var(w), smt::word(c, w)), |i| {
+                    Some(if i == 0 { x } else { 0 })
+                })
             });
             let verdict = smt::with_fresh(|| {
                 let a = smt::var(w);
@@ -280,11 +288,8 @@ fn sign_extend_agrees_between_the_two_evaluators() {
             for x in 0..16u64 {
                 // The sign bit of a 4-bit value is bit 3, so the extension is
                 // `x` or `x | (high bits)`, depending on that bit.
-                let want = if x & 0b1000 != 0 {
-                    (x | !0b1111u64) & ((1u64 << wide) - 1)
-                } else {
-                    x
-                };
+                let want =
+                    if x & 0b1000 != 0 { (x | !0b1111u64) & ((1u64 << wide) - 1) } else { x };
                 agree_unary(4, wide, x, "sign_extend", want, |a| smt::sign_extend(a, wide));
             }
         }
@@ -303,9 +308,7 @@ fn agree_pred_at(
     let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
     let (x, y) = (x & mask, y & mask);
     let folded = smt::with_fresh(|| {
-        smt::evaluate_pred(pred(smt::var(w), smt::var(w)), |i| {
-            Some(if i == 0 { x } else { y })
-        })
+        smt::evaluate_pred(pred(smt::var(w), smt::var(w)), |i| Some(if i == 0 { x } else { y }))
     });
     let verdict = smt::with_fresh(|| {
         let a = smt::var(w);
@@ -544,8 +547,8 @@ fn constant_power_of_two_division_is_exact() {
                         // a point means substituting into the same context that built them.
                         let (got_q, got_r) = smt::with_fresh(|| {
                             let v = smt::var(w);
-                            let (q, r) = smt::sdivmod_pow2(v, c, w)
-                                .expect("a power of two must be handled");
+                            let (q, r) =
+                                smt::sdivmod_pow2(v, c, w).expect("a power of two must be handled");
                             let pin = smt::eq(v, smt::word((x as u64) & mask, w));
                             (
                                 smt::prove(smt::implies(
@@ -658,11 +661,7 @@ fn division_agrees_with_rusts_own() {
                     // rather than calling `checked_div` -- the zero case is a *defined*
                     // value here, not an absent one, and `checked_div` would only say
                     // the case is absent.
-                    let (want_q, want_r) = if y == 0 {
-                        (mask, x)
-                    } else {
-                        (x / y, x % y)
-                    };
+                    let (want_q, want_r) = if y == 0 { (mask, x) } else { (x / y, x % y) };
                     let (q, r) = smt::with_fresh(|| {
                         let a = smt::var(w);
                         let b = smt::var(w);

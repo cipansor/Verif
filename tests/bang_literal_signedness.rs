@@ -14,9 +14,9 @@
 //! readings differ (`>>`, `/`, `%`, an ordering comparison, a widening cast), the
 //! shape is refused rather than guessed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use verif::mir::spec;
 use verif::smt;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Parse an `ensures:` clause for a function returning `i8`, with `x` an `i8`
 /// argument in scope. Returns `Ok(predicate)` or the refusal.

@@ -6,9 +6,9 @@
 //! property is a lemma, it is proved for all inputs; where it is a program, the
 //! program is verified and then executed on concrete data.
 
-use verif::mem::{declare, Mem, MAX_CELLS};
+use verif::mem::{MAX_CELLS, Mem, declare};
 use verif::prelude::*;
-use verif::smt::{self, var, Verdict};
+use verif::smt::{self, Verdict, var};
 use verif::wp::{self, Stmt};
 
 /// A 4-cell, 8-bit memory over a caller-owned buffer.
@@ -154,10 +154,7 @@ fn a_swap_through_a_temporary_is_verified_and_executed() {
                 first: &save_j,
                 second: &Stmt::Seq {
                     first: &save_t,
-                    second: &Stmt::Seq {
-                        first: &write_i,
-                        second: &write_j,
-                    },
+                    second: &Stmt::Seq { first: &write_i, second: &write_j },
                 },
             },
         };
@@ -167,11 +164,7 @@ fn a_swap_through_a_temporary_is_verified_and_executed() {
         // cell.
         let post = smt::and(smt::eq(m.read(i), oj), smt::eq(m.read(j), oi));
         let report = wp::verify(&prog, smt::truth(true), post);
-        assert!(
-            report.is_verified(),
-            "the swap should verify: {:?}",
-            report.first_failure()
-        );
+        assert!(report.is_verified(), "the swap should verify: {:?}", report.first_failure());
 
         // And the frame part: a cell that is neither i nor j keeps its value.
         // Both addresses have to be excluded. The first version of this test only
@@ -228,13 +221,7 @@ fn a_memset_loop_is_verified_with_an_invariant() {
         let w3 = Stmt::AssignMany { binds: &binds_storage[3][..counts[3]] };
         let prog = Stmt::Seq {
             first: &w0,
-            second: &Stmt::Seq {
-                first: &w1,
-                second: &Stmt::Seq {
-                    first: &w2,
-                    second: &w3,
-                },
-            },
+            second: &Stmt::Seq { first: &w1, second: &Stmt::Seq { first: &w2, second: &w3 } },
         };
 
         // Postcondition: every cell is zero.
@@ -245,11 +232,7 @@ fn a_memset_loop_is_verified_with_an_invariant() {
             smt::eq_const(m.read_const(3), 0),
         ]);
         let report = wp::verify(&prog, smt::truth(true), post);
-        assert!(
-            report.is_verified(),
-            "memset should verify: {:?}",
-            report.first_failure()
-        );
+        assert!(report.is_verified(), "memset should verify: {:?}", report.first_failure());
     });
 
     // Execution: the same four writes on a real array, from dirty contents.
@@ -270,10 +253,7 @@ fn two_memories_are_equal_cellwise() {
 
         // Cellwise equality is exactly the conjunction of the cell equalities,
         // and its negation is the disjunction of the differences.
-        assert_eq!(
-            smt::prove(smt::iff(a.equals(&b), smt::not(a.differs(&b)))),
-            Verdict::Valid
-        );
+        assert_eq!(smt::prove(smt::iff(a.equals(&b), smt::not(a.differs(&b)))), Verdict::Valid);
 
         // Pinning the cells makes the two memories equal.
         let mut pre = smt::truth(true);
@@ -368,20 +348,14 @@ fn a_bound_the_same_width_as_the_address_is_rejected() {
                 smt::eq_const(m.read_const(0), 0),
                 smt::and(
                     smt::eq_const(m.read_const(1), 0),
-                    smt::and(
-                        smt::eq_const(m.read_const(2), 0),
-                        smt::eq_const(m.read_const(3), 0),
-                    ),
+                    smt::and(smt::eq_const(m.read_const(2), 0), smt::eq_const(m.read_const(3), 0)),
                 ),
             ),
         );
         assert_eq!(smt::prove_implies(pre, post), Verdict::Valid);
         // And it is *sensitive*: change one cell and it fails. A vacuously true property
         // would prove here too, which is exactly what the narrow bound did.
-        let bad = smt::and(
-            smt::eq_const(wide, 4),
-            smt::not(smt::eq_const(m.read_const(2), 0)),
-        );
+        let bad = smt::and(smt::eq_const(wide, 4), smt::not(smt::eq_const(m.read_const(2), 0)));
         assert!(
             !smt::prove_implies(bad, post).is_proved(),
             "the property must be sensitive to the cells it quantifies over"

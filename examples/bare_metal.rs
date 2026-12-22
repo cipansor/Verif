@@ -29,7 +29,7 @@
 
 #![no_std]
 
-use verif::smt::{self, var, word, Verdict};
+use verif::smt::{self, Verdict, var, word};
 
 /// The command limit an actuator path is built around.
 pub const MAX_COMMAND: u16 = 3000;
@@ -102,10 +102,7 @@ mod tests {
         // The same function the bare-metal build compiles, decided here so the
         // *verdict* is checked somewhere even though the target has no harness.
         let v = verify_actuator_chain();
-        assert!(
-            v.is_proved(),
-            "the clamp/rate-limit obligation must be proved, got {v:?}"
-        );
+        assert!(v.is_proved(), "the clamp/rate-limit obligation must be proved, got {v:?}");
     }
 
     #[test]

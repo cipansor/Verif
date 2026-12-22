@@ -357,10 +357,7 @@ pub fn params_used(e: &PExpr) -> Vec<usize> {
                 word(x, seen);
                 word(y, seen);
             }
-            PExpr::And(x, y)
-            | PExpr::Or(x, y)
-            | PExpr::Xor(x, y)
-            | PExpr::Iff(x, y) => {
+            PExpr::And(x, y) | PExpr::Or(x, y) | PExpr::Xor(x, y) | PExpr::Iff(x, y) => {
                 pred(x, seen);
                 pred(y, seen);
             }
@@ -568,8 +565,7 @@ pub fn identity_corpus() -> Vec<(&'static str, PExpr)> {
     let pp = |e: PExpr| Box::new(e);
     vec![
         ("add_comm", Eq(w(Add(p(0), p(1))), w(Add(p(1), p(0))))),
-        ("add_assoc",
-         Eq(w(Add(w(Add(p(0), p(1))), p(2))), w(Add(p(0), w(Add(p(1), p(2))))))),
+        ("add_assoc", Eq(w(Add(w(Add(p(0), p(1))), p(2))), w(Add(p(0), w(Add(p(1), p(2))))))),
         ("sub_self", Eq(w(Sub(p(0), p(0))), c(0))),
         ("add_sub_cancel", Eq(w(Sub(w(Add(p(0), p(1))), p(1))), p(0))),
         ("sub_zero", Eq(w(Sub(p(0), c(0))), p(0))),
@@ -585,11 +581,13 @@ pub fn identity_corpus() -> Vec<(&'static str, PExpr)> {
         // De Morgan as an equivalence. A bare `Not(And(..))` is *not* a tautology (it fails
         // at `a=0,b=1,c=2`), which the first corpus got wrong; the engine correctly refuted
         // it and the harness blamed the engine. The law needs both sides.
-        ("demorgan",
-         Iff(
-            pp(Not(pp(And(pp(Ult(p(0), p(1))), pp(Ult(p(1), p(2))))))),
-            pp(Or(pp(Not(pp(Ult(p(0), p(1))))), pp(Not(pp(Ult(p(1), p(2))))))),
-         )),
+        (
+            "demorgan",
+            Iff(
+                pp(Not(pp(And(pp(Ult(p(0), p(1))), pp(Ult(p(1), p(2))))))),
+                pp(Or(pp(Not(pp(Ult(p(0), p(1))))), pp(Not(pp(Ult(p(1), p(2))))))),
+            ),
+        ),
         ("shl_zero", Eq(w(Shl(p(0), 0)), p(0))),
         ("lshr_zero", Eq(w(Lshr(p(0), 0)), p(0))),
         ("ashr_zero", Eq(w(Ashr(p(0), 0)), p(0))),
@@ -608,13 +606,14 @@ pub fn identity_corpus() -> Vec<(&'static str, PExpr)> {
         // `ite` selects the branch the guard picks -- as an *implication*, not an
         // equivalence. `guard <=> ite(guard,a,b)==a` is false at `a==b`, the second corpus
         // mistake the engine correctly refuted.
-        ("ite_guard",
-         Or(
-            pp(Not(pp(Ult(p(0), p(1))))),
-            pp(Eq(w(Ite(pp(Ult(p(0), p(1))), p(0), p(1))), p(0))),
-         )),
-        ("add_band_distrib_lo",
-         Eq(w(Band(w(Add(p(0), p(1))), c(1))), w(Band(w(Bxor(p(0), p(1))), c(1))))),
+        (
+            "ite_guard",
+            Or(pp(Not(pp(Ult(p(0), p(1))))), pp(Eq(w(Ite(pp(Ult(p(0), p(1))), p(0), p(1))), p(0)))),
+        ),
+        (
+            "add_band_distrib_lo",
+            Eq(w(Band(w(Add(p(0), p(1))), c(1))), w(Band(w(Bxor(p(0), p(1))), c(1)))),
+        ),
     ]
 }
 
@@ -738,10 +737,7 @@ pub fn tally_backend(
             Some(false) => {
                 if case.ours.is_proved() {
                     t.mismatch += 1;
-                    eprintln!(
-                        "[{label}] MISMATCH {}: engine=Valid backend=REFUTED",
-                        case.name
-                    );
+                    eprintln!("[{label}] MISMATCH {}: engine=Valid backend=REFUTED", case.name);
                 } else {
                     t.agree += 1;
                 }

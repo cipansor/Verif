@@ -92,8 +92,6 @@ pub mod fixed;
 pub mod prove;
 
 pub use bounded::{Bounded, safe_add, safe_div, safe_mul, safe_rem, safe_sub};
-pub use checked::{
-    checked_add, checked_mul, checked_sub, mul_div, saturating_add, saturating_sub,
-};
+pub use checked::{checked_add, checked_mul, checked_sub, mul_div, saturating_add, saturating_sub};
 pub use fixed::Fixed;
 pub use prove::Verdict;

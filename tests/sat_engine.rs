@@ -73,11 +73,7 @@ fn solver_agrees_with_brute_force_on_random_cnfs() {
                     .iter()
                     .map(|&l| {
                         let base = vars[(l >> 1) as usize];
-                        if l & 1 == 1 {
-                            base.not()
-                        } else {
-                            base
-                        }
+                        if l & 1 == 1 { base.not() } else { base }
                     })
                     .collect();
                 cnf.add_clause(&lits);
@@ -108,13 +104,19 @@ fn solver_agrees_with_brute_force_on_random_cnfs() {
                     for c in &clauses {
                         txt.push_str("  (");
                         for (i, &l) in c.iter().enumerate() {
-                            if i > 0 { txt.push_str(" | "); }
-                            if l & 1 == 1 { txt.push('!'); }
+                            if i > 0 {
+                                txt.push_str(" | ");
+                            }
+                            if l & 1 == 1 {
+                                txt.push('!');
+                            }
                             txt.push_str(&format!("x{}", l >> 1));
                         }
                         txt.push_str(")\n");
                     }
-                    panic!("trial {trial}: claimed Unsat for a satisfiable CNF (nvars={nvars}):\n{txt}");
+                    panic!(
+                        "trial {trial}: claimed Unsat for a satisfiable CNF (nvars={nvars}):\n{txt}"
+                    );
                 }
             }
         }

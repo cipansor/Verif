@@ -191,7 +191,13 @@ fn contract_expressions_evaluate() {
     smt::with_fresh(|| {
         let mut args = std::collections::BTreeMap::new();
         args.insert("b".to_string(), smt::var_named(2, 32));
-        let p = spec::eval_requires("b != 0", &args, &std::collections::BTreeSet::new(), &spec::FieldEnv::default()).expect("should parse");
+        let p = spec::eval_requires(
+            "b != 0",
+            &args,
+            &std::collections::BTreeSet::new(),
+            &spec::FieldEnv::default(),
+        )
+        .expect("should parse");
         // `b != 0` is satisfiable but not valid: some b violates it.
         assert!(!smt::prove(p).is_proved());
     });
@@ -205,7 +211,13 @@ fn a_contradictory_contract_is_refused_or_vacuous() {
         args.insert("b".to_string(), smt::var_named(2, 32));
         // `b < 3 && b > 10` describes no input. The parser should read it, and
         // the engine should say the precondition is unsatisfiable.
-        let p = spec::eval_requires("b < 3 && b > 10", &args, &std::collections::BTreeSet::new(), &spec::FieldEnv::default()).expect("should parse");
+        let p = spec::eval_requires(
+            "b < 3 && b > 10",
+            &args,
+            &std::collections::BTreeSet::new(),
+            &spec::FieldEnv::default(),
+        )
+        .expect("should parse");
         assert_eq!(smt::find_model(p), smt::Verdict::Unsat);
     });
 }
@@ -217,11 +229,35 @@ fn refuses_a_contract_it_cannot_read() {
         let args = std::collections::BTreeMap::new();
         // A function call is not in the grammar, so it must be refused rather
         // than approximated.
-        assert!(spec::eval_requires("foo(b) < 3", &args, &std::collections::BTreeSet::new(), &spec::FieldEnv::default()).is_err());
+        assert!(
+            spec::eval_requires(
+                "foo(b) < 3",
+                &args,
+                &std::collections::BTreeSet::new(),
+                &spec::FieldEnv::default()
+            )
+            .is_err()
+        );
         // A cast is not in the grammar either.
-        assert!(spec::eval_requires("b as u64 < 3", &args, &std::collections::BTreeSet::new(), &spec::FieldEnv::default()).is_err());
+        assert!(
+            spec::eval_requires(
+                "b as u64 < 3",
+                &args,
+                &std::collections::BTreeSet::new(),
+                &spec::FieldEnv::default()
+            )
+            .is_err()
+        );
         // An unknown name is not an argument.
-        assert!(spec::eval_requires("zzz < 3", &args, &std::collections::BTreeSet::new(), &spec::FieldEnv::default()).is_err());
+        assert!(
+            spec::eval_requires(
+                "zzz < 3",
+                &args,
+                &std::collections::BTreeSet::new(),
+                &spec::FieldEnv::default()
+            )
+            .is_err()
+        );
     });
 }
 
@@ -463,29 +499,16 @@ fn guarded_functions_verify() {
         "clamp_bounds",
     ] {
         let o = outcome(&report, name);
-        assert!(
-            o.is_verified(),
-            "{name} should verify, got: {o}\n{}",
-            report_source_hint()
-        );
+        assert!(o.is_verified(), "{name} should verify, got: {o}\n{}", report_source_hint());
     }
 }
 
 #[test]
 fn unchecked_functions_are_refuted() {
     let Some(report) = verify_all() else { return };
-    for name in [
-        "unchecked_add",
-        "unchecked_sub",
-        "unchecked_div",
-        "unchecked_mul",
-        "shift_left",
-    ] {
+    for name in ["unchecked_add", "unchecked_sub", "unchecked_div", "unchecked_mul", "shift_left"] {
         let o = outcome(&report, name);
-        assert!(
-            matches!(o, FnOutcome::Failed { .. }),
-            "{name} must be refuted, got: {o}"
-        );
+        assert!(matches!(o, FnOutcome::Failed { .. }), "{name} must be refuted, got: {o}");
     }
 }
 
@@ -539,10 +562,18 @@ fn counterexamples_really_panic() {
         let a = a.unwrap_or(0);
         let b = b.unwrap_or(0);
         let panicked = match name {
-            "unchecked_add" => std::panic::catch_unwind(|| unchecked_add(a as u16, b as u16)).is_err(),
-            "unchecked_sub" => std::panic::catch_unwind(|| unchecked_sub(a as u16, b as u16)).is_err(),
-            "unchecked_div" => std::panic::catch_unwind(|| unchecked_div(a as u32, b as u32)).is_err(),
-            "unchecked_mul" => std::panic::catch_unwind(|| unchecked_mul(a as u8, b as u8)).is_err(),
+            "unchecked_add" => {
+                std::panic::catch_unwind(|| unchecked_add(a as u16, b as u16)).is_err()
+            }
+            "unchecked_sub" => {
+                std::panic::catch_unwind(|| unchecked_sub(a as u16, b as u16)).is_err()
+            }
+            "unchecked_div" => {
+                std::panic::catch_unwind(|| unchecked_div(a as u32, b as u32)).is_err()
+            }
+            "unchecked_mul" => {
+                std::panic::catch_unwind(|| unchecked_mul(a as u8, b as u8)).is_err()
+            }
             "shift_left" => std::panic::catch_unwind(|| shift_left(a as u16, b as u16)).is_err(),
             "unchecked_div_signed" => {
                 std::panic::catch_unwind(|| unchecked_div_signed(a as i16, b as i16)).is_err()
@@ -707,10 +738,7 @@ fn verified_functions_do_not_panic_concretely() {
         }
     }
     std::panic::set_hook(prev);
-    assert!(
-        violations.is_empty(),
-        "sat_add was verified but panics on {violations:?}"
-    );
+    assert!(violations.is_empty(), "sat_add was verified but panics on {violations:?}");
 }
 
 #[test]
@@ -785,10 +813,7 @@ fn signed_arithmetic_is_not_verified_as_unsigned() {
 fn the_min_constant_is_the_top_bit() {
     let Some(report) = verify_all() else { return };
     let o = outcome(&report, "checked_neg");
-    assert!(
-        o.is_verified(),
-        "checked_neg excludes i8::MIN and should verify, got: {o}"
-    );
+    assert!(o.is_verified(), "checked_neg excludes i8::MIN and should verify, got: {o}");
     // Replay the guard's own boundary against the real function: `-128` really
     // does panic under debug overflow checks, which is why excluding it matters.
     let prev = std::panic::take_hook();
@@ -824,10 +849,7 @@ fn verified_signed_functions_do_not_panic_concretely() {
         }
     }
     std::panic::set_hook(prev);
-    assert!(
-        violations.is_empty(),
-        "signed_add_guarded was verified but panics on {violations:?}"
-    );
+    assert!(violations.is_empty(), "signed_add_guarded was verified but panics on {violations:?}");
 }
 
 /// A contract naming a function that is not in the MIR must be reported, not
@@ -839,10 +861,7 @@ fn a_missing_contracted_function_is_reported() {
     let only = vec!["no_such_function".to_string()];
     let report = verify::verify_file_with(&rustc, std::path::Path::new(TARGET), &only)
         .expect("the file itself should still parse");
-    assert!(
-        report.outcomes.is_empty(),
-        "nothing should have been verified for an absent function"
-    );
+    assert!(report.outcomes.is_empty(), "nothing should have been verified for an absent function");
 }
 
 // ---------------------------------------------------------------------------
@@ -927,10 +946,7 @@ fn an_inlined_call_does_not_clobber_the_caller() {
     let Some(report) = verify_all() else { return };
 
     let good = outcome(&report, "inline_saves_arg");
-    assert!(
-        good.is_verified(),
-        "returning the caller's saved argument must verify, got: {good}"
-    );
+    assert!(good.is_verified(), "returning the caller's saved argument must verify, got: {good}");
 
     let bad = outcome(&report, "inline_clobber_would_pass");
     assert!(
@@ -951,10 +967,7 @@ fn a_boolean_return_is_checked_against_its_postcondition() {
     );
 
     let good = outcome(&report, "bool_ret_true");
-    assert!(
-        good.is_verified(),
-        "`ret == true` for the same function must verify, got: {good}"
-    );
+    assert!(good.is_verified(), "`ret == true` for the same function must verify, got: {good}");
 }
 
 /// A redundant parenthesis pair must not make a contract unreadable.
@@ -962,10 +975,7 @@ fn a_boolean_return_is_checked_against_its_postcondition() {
 fn nested_predicate_parentheses_parse() {
     let Some(report) = verify_all() else { return };
     let o = outcome(&report, "nested_parens");
-    assert!(
-        o.is_verified(),
-        "`requires: ((a == 0))` must parse and verify, got: {o}"
-    );
+    assert!(o.is_verified(), "`requires: ((a == 0))` must parse and verify, got: {o}");
 }
 
 /// A scoped `debug` alias must not rename a parameter.
@@ -982,9 +992,11 @@ fn a_scoped_debug_alias_does_not_rename_a_parameter() {
         .expect("emit MIR for the target file");
     // The parameter is named `a`, and the `ensures` names it, so the contract
     // must be readable. A skip here is the bug.
-    let report = verify::verify_file_with(&rustc, std::path::Path::new(TARGET), &[
-        "inline_saves_arg".to_string(),
-    ])
+    let report = verify::verify_file_with(
+        &rustc,
+        std::path::Path::new(TARGET),
+        &["inline_saves_arg".to_string()],
+    )
     .expect("verify");
     let (_, o) = report.outcomes.first().expect("one outcome");
     assert!(
@@ -1011,17 +1023,14 @@ fn an_unreadable_ensures_is_reported_not_ignored() {
         "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == nonsense_name,\n}\npub fn f(a: u8) -> u8 { a }\n",
     )
     .expect("write source");
-    let report =
-        verify::verify_file_with_opts(&rustc, &src, &["f".to_string()], &probe_opts()).expect("verify");
+    let report = verify::verify_file_with_opts(&rustc, &src, &["f".to_string()], &probe_opts())
+        .expect("verify");
     let (_, o) = report.outcomes.first().expect("one outcome");
     assert!(
         matches!(o, FnOutcome::Skipped { .. }),
         "an unreadable `ensures` must be reported as skipped, got: {o}"
     );
-    assert!(
-        !report.is_clean(),
-        "a report with a skipped function must not be clean"
-    );
+    assert!(!report.is_clean(), "a report with a skipped function must not be clean");
 }
 
 /// An unsatisfiable precondition is a finding, not a pass.
@@ -1059,10 +1068,7 @@ fn a_panic_obligation_that_is_valid_is_a_failure() {
         matches!(o, FnOutcome::Failed { .. }),
         "a divide by an always-zero divisor must be a failure, got: {o}"
     );
-    assert!(
-        o.to_string().contains("panic"),
-        "the failure must name the panic, got: {o}"
-    );
+    assert!(o.to_string().contains("panic"), "the failure must name the panic, got: {o}");
 }
 
 /// A panic that happens on *every* input must be a failure, not a proof.
@@ -1203,11 +1209,8 @@ fn the_independent_corpus_does_not_regress() {
          belongs in a tripwire fixture, not here. (A panic or unreachable failure is a \
          legitimate finding and is allowed.)"
     );
-    let verified = report
-        .outcomes
-        .iter()
-        .filter(|(_, o)| matches!(o, FnOutcome::Verified { .. }))
-        .count();
+    let verified =
+        report.outcomes.iter().filter(|(_, o)| matches!(o, FnOutcome::Verified { .. })).count();
     assert!(
         verified >= 17,
         "everyday.rs verified {verified} of {} functions, down from 17 (81%); a regression \
@@ -1278,20 +1281,17 @@ fn the_independent_corpus_does_not_regress() {
 fn every_edition_compiles_the_corpus_to_the_same_verdicts() {
     use verify::Edition;
     let Some(rustc) = rustc() else { return };
-    let editions =
-        [Edition::Rust2015, Edition::Rust2018, Edition::Rust2021, Edition::Rust2024];
+    let editions = [Edition::Rust2015, Edition::Rust2018, Edition::Rust2021, Edition::Rust2024];
     let mut baseline: Option<Vec<(String, String)>> = None;
     for ed in editions {
         let opts = verify::MirOptions { edition: Some(ed), ..Default::default() };
-        let report = verify::verify_file_with_opts(&rustc, std::path::Path::new(TARGET), &[], &opts)
-            .unwrap_or_else(|e| panic!("frontend failed under {}: {e}", ed.as_str()));
+        let report =
+            verify::verify_file_with_opts(&rustc, std::path::Path::new(TARGET), &[], &opts)
+                .unwrap_or_else(|e| panic!("frontend failed under {}: {e}", ed.as_str()));
         // The verdict *shape*, so a `Failed { kind }` change is caught too, not
         // only a `Verified`/`Failed` flip.
-        let shape: Vec<(String, String)> = report
-            .outcomes
-            .iter()
-            .map(|(n, o)| (n.clone(), format!("{o:?}")))
-            .collect();
+        let shape: Vec<(String, String)> =
+            report.outcomes.iter().map(|(n, o)| (n.clone(), format!("{o:?}"))).collect();
         match &baseline {
             None => baseline = Some(shape),
             Some(base) => assert_eq!(
@@ -1370,11 +1370,8 @@ fn a_package_that_omits_an_edition_is_verified_as_2015() {
     let dir = std::env::temp_dir().join(format!("verif-pkg2015-{}-{seq}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     // A manifest with no `edition`, exactly as the review describes.
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
-    )
-    .expect("write manifest");
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n")
+        .expect("write manifest");
     let file = dir.join("probe.rs");
     std::fs::write(&file, "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    ensures: ret == x,\n}\npub fn f(x: u8) -> u8 { x }\n")
         .expect("write probe");
@@ -1423,10 +1420,9 @@ fn a_panicking_diverging_call_is_labelled_a_panic() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    ensures: ret == 1,\n}\npub fn f(x: u8) -> u8 { if x == 0 { panic!(\"boom\"); } 1 }\n";
     let Some(o) = verify_src("f", src) else { return };
     match o {
-        FnOutcome::Failed { kind, .. } => assert!(
-            kind.contains("panic"),
-            "a real panic must be labelled `panic`: got `{kind}`"
-        ),
+        FnOutcome::Failed { kind, .. } => {
+            assert!(kind.contains("panic"), "a real panic must be labelled `panic`: got `{kind}`")
+        }
         other => panic!("an unguarded panic must fail, got: {other}"),
     }
 }
@@ -1599,10 +1595,7 @@ fn a_write_cannot_prove_a_stale_contract() {
     // The requirement is the same -- never `Verified`.
     let Some(report) = verify_realistic(&["struct_reassign_then_field_read"]) else { return };
     let o = outcome(&report, "struct_reassign_then_field_read");
-    assert!(
-        !o.is_verified(),
-        "`struct_reassign_then_field_read` proves a stale field; got: {o}"
-    );
+    assert!(!o.is_verified(), "`struct_reassign_then_field_read` proves a stale field; got: {o}");
 }
 
 /// Stage 2: the newly modelled rvalues, each with its tripwire.
@@ -1685,7 +1678,6 @@ fn a_u16_product_is_decided_end_to_end() {
         panic!("`u16_product_unguarded_tripwire` is false and must be refuted, got: {o}");
     };
 }
-
 
 /// The complement bit counts `count_zeros`, `leading_ones` and `trailing_ones`,
 /// each pinned by a true half and a tripwire.
@@ -2199,7 +2191,9 @@ fn a_local_trait_named_from_does_not_answer_the_std_trait() {
     for name in refuted {
         let o = outcome(&report, name);
         let FnOutcome::Failed { kind, .. } = o else {
-            panic!("`{name}` claims the local body's answer for a library call and must be refuted, got: {o}");
+            panic!(
+                "`{name}` claims the local body's answer for a library call and must be refuted, got: {o}"
+            );
         };
         assert_eq!(kind, "postcondition", "`{name}` got: {o}");
     }
@@ -2944,10 +2938,9 @@ fn a_tuple_struct_field_that_does_not_exist_is_refused() {
     ]) else {
         return;
     };
-    for name in [
-        "tuple_struct_out_of_range_field_is_refused",
-        "nested_path_off_the_layout_is_refused",
-    ] {
+    for name in
+        ["tuple_struct_out_of_range_field_is_refused", "nested_path_off_the_layout_is_refused"]
+    {
         let o = outcome(&report, name);
         assert!(
             !o.is_verified(),
@@ -3155,8 +3148,7 @@ fn a_nested_seed_is_invalidated_by_a_write_and_carried_by_a_copy() {
         through.is_verified(),
         "a returned nested aggregate must keep its fields; got: {through}"
     );
-    let through_stale =
-        outcome(&report, "nested_aggregate_argument_is_not_the_stale_destination");
+    let through_stale = outcome(&report, "nested_aggregate_argument_is_not_the_stale_destination");
     assert!(
         matches!(through_stale, FnOutcome::Failed { .. }),
         "a returned nested aggregate must not keep a stale field; got: {through_stale}"
@@ -3166,10 +3158,7 @@ fn a_nested_seed_is_invalidated_by_a_write_and_carried_by_a_copy() {
     // have to be re-rooted. The positive verdict is the value that crossed; the twin claims a
     // different leaf and must be refuted.
     let field = outcome(&report, "nested_return_carries_the_field");
-    assert!(
-        field.is_verified(),
-        "a returned struct's field must keep its parts; got: {field}"
-    );
+    assert!(field.is_verified(), "a returned struct's field must keep its parts; got: {field}");
     let field_stale = outcome(&report, "nested_return_is_not_the_stale_field");
     assert!(
         matches!(field_stale, FnOutcome::Failed { .. }),
@@ -3194,13 +3183,13 @@ fn a_helpers_write_through_a_mutable_reference_reaches_the_caller() {
     ]) else {
         return;
     };
-    for name in
-        ["helper_field_write_reaches_the_caller", "helper_scalar_write_reaches_the_caller"]
+    for name in ["helper_field_write_reaches_the_caller", "helper_scalar_write_reaches_the_caller"]
     {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "the helper's write must reach the caller; got: {o}");
     }
-    for name in ["a_stale_caller_field_cannot_prove_this", "a_stale_caller_scalar_cannot_prove_this"]
+    for name in
+        ["a_stale_caller_field_cannot_prove_this", "a_stale_caller_scalar_cannot_prove_this"]
     {
         let o = outcome(&report, name);
         assert!(
@@ -3239,10 +3228,7 @@ fn a_field_array_element_is_one_word_for_contract_and_body() {
         "the pre-write seed must not prove a contract the body refutes; got: {seed}"
     );
     let sibling = outcome(&report, "a_sibling_field_array_is_untouched");
-    assert!(
-        sibling.is_verified(),
-        "writing `x.a[0]` must leave `x.b[0]` alone; got: {sibling}"
-    );
+    assert!(sibling.is_verified(), "writing `x.a[0]` must leave `x.b[0]` alone; got: {sibling}");
 }
 
 /// A *nested* array field is the same word on both sides, and the false direction is
@@ -3467,10 +3453,9 @@ fn a_returned_reference_to_an_element_reaches_the_caller() {
     // direction must not be proved (the write must not be aimed at a caller local
     // that shares the callee index's number), and the true direction must not be
     // proved either (dropping the write must not leave the seed readable).
-    for name in [
-        "a_shifted_symbolic_element_cannot_prove_this",
-        "a_shifted_symbolic_element_is_not_proved",
-    ] {
+    for name in
+        ["a_shifted_symbolic_element_cannot_prove_this", "a_shifted_symbolic_element_is_not_proved"]
+    {
         let o = outcome(&report, name);
         assert!(
             !o.is_verified(),
@@ -3499,7 +3484,10 @@ fn a_helpers_nested_and_read_modify_write_through_a_reference_are_modelled() {
         return;
     };
     let nested = outcome(&report, "helper_nested_write_reaches_the_caller");
-    assert!(nested.is_verified(), "a nested write through a `&mut` must reach the caller; got: {nested}");
+    assert!(
+        nested.is_verified(),
+        "a nested write through a `&mut` must reach the caller; got: {nested}"
+    );
     let stale = outcome(&report, "a_stale_caller_nested_cannot_prove_this");
     assert!(
         matches!(stale, FnOutcome::Failed { .. }),
@@ -3652,17 +3640,14 @@ fn a_method_is_inlined_by_its_tail_and_a_shared_tail_resolves_by_type() {
     }
     // A reborrow (`&mut *r`) and a tuple component (`&mut t.0`) are sub-place targets
     // too, and both land on the caller's storage.
-    for name in [
-        "a_reborrow_target_reaches_the_caller",
-        "a_tuple_component_target_reaches_the_caller",
-    ] {
+    for name in
+        ["a_reborrow_target_reaches_the_caller", "a_tuple_component_target_reaches_the_caller"]
+    {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "a sub-place target must reach the caller; got: {o}");
     }
-    for name in [
-        "a_stale_reborrow_cannot_prove_this",
-        "a_stale_tuple_component_cannot_prove_this",
-    ] {
+    for name in ["a_stale_reborrow_cannot_prove_this", "a_stale_tuple_component_cannot_prove_this"]
+    {
         let o = outcome(&report, name);
         assert!(
             matches!(o, FnOutcome::Failed { .. }),
@@ -3809,11 +3794,9 @@ fn a_reference_crosses_a_call_in_both_directions() {
     ]) else {
         return;
     };
-    for name in [
-        "a_two_frame_chain",
-        "a_two_frame_constant",
-        "a_write_through_a_returned_reference",
-    ] {
+    for name in
+        ["a_two_frame_chain", "a_two_frame_constant", "a_write_through_a_returned_reference"]
+    {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "a forwarded reference must reach its target; got: {o}");
     }
@@ -4020,10 +4003,9 @@ fn a_scalar_field_crosses_a_reference_argument() {
     ]) else {
         return;
     };
-    for name in [
-        "a_scalar_field_read_through_a_reference",
-        "a_scalar_field_write_through_a_reference",
-    ] {
+    for name in
+        ["a_scalar_field_read_through_a_reference", "a_scalar_field_write_through_a_reference"]
+    {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "a scalar field must cross a reference argument; got: {o}");
     }
@@ -4217,10 +4199,9 @@ fn a_reference_to_a_reference_crosses_a_frame_only_when_refused() {
     ]) else {
         return;
     };
-    for name in [
-        "a_copy_between_two_reference_targets",
-        "a_write_through_a_double_reference_to_a_struct",
-    ] {
+    for name in
+        ["a_copy_between_two_reference_targets", "a_write_through_a_double_reference_to_a_struct"]
+    {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "a local reference chain must be modelled; got: {o}");
     }
@@ -4622,7 +4603,10 @@ fn a_clause_shaped_doc_comment_that_is_not_a_clause_is_refused() {
     // `variant:` is a *supported* clause, so it is no longer a near miss. A
     // measure with no invariant is still refused, because the invariant is what
     // locates the loop the measure is about.
-    let orphan = verify_src("g", "/// variant: n\n/// ensures: ret == 5\npub fn g(n: u32) -> u32 { let _ = n; 5 }\n");
+    let orphan = verify_src(
+        "g",
+        "/// variant: n\n/// ensures: ret == 5\npub fn g(n: u32) -> u32 { let _ = n; 5 }\n",
+    );
     let Some(o) = orphan else { return };
     assert!(!o.is_verified(), "an orphan measure must not pass silently; got: {o}");
     assert!(o.to_string().contains("variant"), "the refusal names it; got: {o}");
@@ -5063,16 +5047,12 @@ fn a_forward_referenced_const_is_resolved() {
 /// and the verdicts still arrive.
 #[test]
 fn an_unused_i128_expression_const_does_not_abort_the_run() {
-    let Some(report) =
-        verify_realistic(&["a_file_with_an_unused_i128_const_still_verifies"])
+    let Some(report) = verify_realistic(&["a_file_with_an_unused_i128_const_still_verifies"])
     else {
         return;
     };
     let o = outcome(&report, "a_file_with_an_unused_i128_const_still_verifies");
-    assert!(
-        o.is_verified(),
-        "an unused i128 const must not abort the parse; got: {o}"
-    );
+    assert!(o.is_verified(), "an unused i128 const must not abort the parse; got: {o}");
 }
 
 /// A function-local `const` is not in scope in another function.
@@ -5283,26 +5263,17 @@ fn a_deep_term_walk_is_refused_not_allowed_to_overflow_the_stack() {
     // acceptable -- the general divider is a documented scaling wall -- and the
     // unacceptable one is a false proof. Reaching this assertion at all is the fix.
     let deep = outcome(&report, "a_symbolic_division_by_a_non_power_of_two_at_i64");
-    assert!(
-        !deep.is_verified(),
-        "the general divider must not be reported verified: {deep}"
-    );
+    assert!(!deep.is_verified(), "the general divider must not be reported verified: {deep}");
     // The *pinned* shape is now decided: the precondition leaves one dividend, the fold
     // collapses the divider to a literal, and the false contract is refuted. This is the
     // positive evidence that the fold, not a tighter budget, is what closed it -- a depth
     // bound that refused both shapes would pass the assertion above and be useless.
     let pinned = outcome(&report, "a_signed_division_by_a_non_power_of_two_at_i64");
-    assert!(
-        pinned.is_verified(),
-        "the pinned divider must be decided by the fold, got: {pinned}"
-    );
+    assert!(pinned.is_verified(), "the pinned divider must be decided by the fold, got: {pinned}");
     // The power-of-two fast path is shallow and must still be *decided*, so the depth
     // bound cannot be so tight that it refuses the queries the engine already answers.
     let shallow = outcome(&report, "a_signed_constant_division_at_i64");
-    assert!(
-        shallow.is_verified(),
-        "the power-of-two fast path must still verify: {shallow}"
-    );
+    assert!(shallow.is_verified(), "the power-of-two fast path must still verify: {shallow}");
 }
 
 /// A pin applies to an aggregate *part*, not only to a whole argument.
@@ -5635,12 +5606,8 @@ fn a_tuple_component_read_cannot_prove_the_wrong_component() {
 /// sign-extend-everything rule would instead prove `255u8 as u16 == 65535`.
 #[test]
 fn a_widening_cast_respects_the_sources_signedness() {
-    let names = [
-        "widen_signed_true",
-        "widen_signed_false",
-        "widen_unsigned_true",
-        "widen_unsigned_false",
-    ];
+    let names =
+        ["widen_signed_true", "widen_signed_false", "widen_unsigned_true", "widen_unsigned_false"];
     let Some(report) = verify_realistic(&names) else { return };
     for name in ["widen_signed_true", "widen_unsigned_true"] {
         let o = outcome(&report, name);
@@ -5771,8 +5738,9 @@ fn the_field_rewrite_does_not_fire_inside_a_longer_name() {
     // `myc` is *not* a declared aggregate, so its `.lo` is left alone and the
     // parser refuses the unknown name `myc`. The point is that it was not
     // rewritten into the binding that belongs to `c`.
-    let err = spec::eval_requires("myc.lo <= 3", &args, &std::collections::BTreeSet::new(), &fields)
-        .expect_err("`myc.lo` must not be rewritten to the binding for `c.lo`");
+    let err =
+        spec::eval_requires("myc.lo <= 3", &args, &std::collections::BTreeSet::new(), &fields)
+            .expect_err("`myc.lo` must not be rewritten to the binding for `c.lo`");
     let msg = err.to_string();
     assert!(
         msg.contains("unknown name") || msg.contains("expected a comparison"),
@@ -5872,10 +5840,7 @@ fn a_contract_error_quotes_the_source_text() {
         &std::collections::BTreeMap::new(),
     )
     .expect_err("`a[j]` has no chain and must be refused");
-    assert_eq!(
-        err.text, src,
-        "the error must quote the source contract, not the rewritten one"
-    );
+    assert_eq!(err.text, src, "the error must quote the source contract, not the rewritten one");
     assert!(
         !err.text.contains("__"),
         "no mangled name may leak into the quoted text: {}",
@@ -5900,10 +5865,7 @@ fn a_symbolic_index_through_a_local_alias_is_resolved() {
     let o = outcome(&report, "array_local_index_through_alias");
     assert!(o.is_verified(), "`array_local_index_through_alias` must verify, got: {o}");
     let t = outcome(&report, "array_local_index_tripwire");
-    assert!(
-        !t.is_verified(),
-        "the alias tripwire must be refuted, got: {t}"
-    );
+    assert!(!t.is_verified(), "the alias tripwire must be refuted, got: {t}");
 }
 
 /// The alias rule is not a licence to follow a reassigned argument.
@@ -5946,10 +5908,7 @@ fn a_symbolic_index_resolves_under_every_spelling() {
     let o = outcome(&report, "array_two_spellings_of_one_index");
     assert!(o.is_verified(), "`array_two_spellings_of_one_index` must verify, got: {o}");
     let t = outcome(&report, "array_two_spellings_tripwire");
-    assert!(
-        !t.is_verified(),
-        "the two-spellings tripwire must be refuted, got: {t}"
-    );
+    assert!(!t.is_verified(), "the two-spellings tripwire must be refuted, got: {t}");
 }
 
 /// A subscript by a name that is *shadowed* is refused.
@@ -6844,11 +6803,9 @@ fn a_bool_conversion_is_the_zero_extended_bit() {
     let Some(report) = verify_realistic(&names) else {
         return;
     };
-    for name in [
-        "bool_to_u8_is_zero_or_one",
-        "bool_to_u8_of_true_is_one",
-        "bool_to_u32_is_zero_or_one",
-    ] {
+    for name in
+        ["bool_to_u8_is_zero_or_one", "bool_to_u8_of_true_is_one", "bool_to_u32_is_zero_or_one"]
+    {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "`{name}` must verify, got: {o}");
     }
@@ -6892,10 +6849,7 @@ fn a_trailing_comment_on_a_variant_keeps_the_layout() {
         return;
     };
     let o = outcome(&report, "enum_trailing_comment_keeps_the_layout");
-    assert!(
-        o.is_verified(),
-        "`enum_trailing_comment_keeps_the_layout` must verify, got: {o}"
-    );
+    assert!(o.is_verified(), "`enum_trailing_comment_keeps_the_layout` must verify, got: {o}");
     let t = outcome(&report, "enum_trailing_comment_tripwire");
     assert!(!t.is_verified(), "the trailing-comment tripwire must be refuted, got: {t}");
 }
@@ -7018,18 +6972,13 @@ fn verify_src(name: &str, src: &str) -> Option<FnOutcome> {
     // processes.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir()
-        .join(format!("verif-{name}-{}-{seq}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("verif-{name}-{}-{seq}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("probe.rs");
     std::fs::write(&file, src).expect("write probe");
-    let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts())
-        .expect("frontend");
-    let o = report
-        .outcomes
-        .into_iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, o)| o);
+    let report =
+        verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
+    let o = report.outcomes.into_iter().find(|(n, _)| n == name).map(|(_, o)| o);
     let _ = std::fs::remove_dir_all(&dir);
     assert_not_dropped(name, src, o.is_some(), &report.missing);
     o
@@ -7112,10 +7061,7 @@ fn a_nested_comment_and_a_quoted_comment_do_not_hide_what_follows() {
                /// ensures: ret == 1\n\
                pub fn pick(m: E) -> u8 {\n    match m { E::A => 0, E::B => 1, E::C => 2 }\n}\n";
     let Some(t) = verify_src("pick", src) else { return };
-    assert!(
-        matches!(&t, FnOutcome::Verified { .. }),
-        "`E::B` is tag 1, so `pick` returns 1: {t}"
-    );
+    assert!(matches!(&t, FnOutcome::Verified { .. }), "`E::B` is tag 1, so `pick` returns 1: {t}");
 
     let Some(t) = verify_src(
         "after_quote_comment",
@@ -7295,10 +7241,7 @@ fn a_block_comment_spanning_lines_is_not_a_variant() {
     ) else {
         return;
     };
-    assert!(
-        matches!(t, FnOutcome::Verified { .. }),
-        "`Y::B` must select the `B` arm, got {t}"
-    );
+    assert!(matches!(t, FnOutcome::Verified { .. }), "`Y::B` must select the `B` arm, got {t}");
 }
 
 /// A trailing block comment on a variant is not part of the declaration. With it
@@ -7315,10 +7258,7 @@ fn a_trailing_block_comment_keeps_a_variants_tag() {
     ) else {
         return;
     };
-    assert!(
-        matches!(t, FnOutcome::Verified { .. }),
-        "`E::B` must select the `B` arm, got {t}"
-    );
+    assert!(matches!(t, FnOutcome::Verified { .. }), "`E::B` must select the `B` arm, got {t}");
 }
 
 /// A write through a `Box` pointer (`*b = v`) reaches the boxed store, so a later `*b`
@@ -7333,24 +7273,35 @@ fn a_write_through_a_box_pointer_is_seen_by_a_later_read() {
         "/// requires: true\n/// ensures: ret == 7\npub fn bw_true() -> u8 { let mut b = Box::new(3u8); *b = 7; *b }",
     );
     let Some(t) = t else { return };
-    assert!(matches!(t, FnOutcome::Verified { .. }), "the box write must be seen (ret == 7), got {t}");
+    assert!(
+        matches!(t, FnOutcome::Verified { .. }),
+        "the box write must be seen (ret == 7), got {t}"
+    );
     let f = verify_src(
         "bw_false",
         "/// requires: true\n/// ensures: ret == 0\npub fn bw_false() -> u8 { let mut b = Box::new(3u8); *b = 7; *b }",
     );
     let Some(f) = f else { return };
-    assert!(matches!(f, FnOutcome::Failed { .. }), "the stale box value must be refuted (ret == 0), got {f}");
+    assert!(
+        matches!(f, FnOutcome::Failed { .. }),
+        "the stale box value must be refuted (ret == 0), got {f}"
+    );
 }
 
 /// `Vec::clear` destroys its elements; with a panicking `Drop` that is a real panic, so
 /// the reset must be refused rather than reported panic-free.
 #[test]
 fn clearing_a_vec_of_droppable_elements_is_not_proved_panic_free() {
-    let Some(o) = verify_src("reset", r#"
+    let Some(o) = verify_src(
+        "reset",
+        r#"
 struct Boom;
 impl Drop for Boom { fn drop(&mut self) { panic!("boom"); } }
 pub fn reset(v: &mut Vec<Boom>) { v.clear(); }
-"#) else { return };
+"#,
+    ) else {
+        return;
+    };
     assert!(
         !matches!(o, FnOutcome::Verified { .. }),
         "clearing a Vec<Boom> must not be reported panic-free, got {o}"
@@ -7363,31 +7314,46 @@ pub fn reset(v: &mut Vec<Boom>) { v.clear(); }
 /// and returned `true`, so `ensures: ret == true` was proved.
 #[test]
 fn iterator_adapter_shortcuts_are_refused_not_mis_modelled() {
-    let Some(o) = verify_src("pfilt", r#"
+    let Some(o) = verify_src(
+        "pfilt",
+        r#"
 /// requires: xs.len() == 3
 /// ensures: ret == true
 pub fn pfilt(xs: &[u8]) -> bool { xs.iter().filter(|x| **x > 10).next().is_some() }
-"#) else { return };
+"#,
+    ) else {
+        return;
+    };
     assert!(
         !matches!(o, FnOutcome::Verified { .. }),
         "`filter(..).next()` must be refused, got {o}"
     );
 
-    let Some(o) = verify_src("pmapc", r#"
+    let Some(o) = verify_src(
+        "pmapc",
+        r#"
 /// requires: xs.len() == 2
 /// ensures: ret == xs[0] + xs[1]
 pub fn pmapc(xs: &[u8]) -> u8 { xs.iter().copied().map(|x| { let y = x + 1; y * 2 }).sum::<u8>() }
-"#) else { return };
+"#,
+    ) else {
+        return;
+    };
     assert!(
         !matches!(o, FnOutcome::Verified { .. }),
         "a compound map closure must be refused, got {o}"
     );
 
-    let Some(o) = verify_src("prev", r#"
+    let Some(o) = verify_src(
+        "prev",
+        r#"
 /// requires: xs.len() == 3
 /// ensures: ret == xs[0] + xs[1] + xs[2]
 pub fn prev(xs: &[i8]) -> i8 { xs.iter().rev().copied().sum::<i8>() }
-"#) else { return };
+"#,
+    ) else {
+        return;
+    };
     assert!(
         !matches!(o, FnOutcome::Verified { .. }),
         "a reversed checked sum must be refused, got {o}"
@@ -7457,30 +7423,21 @@ fn an_in_code_contract_can_name_verif_through_an_extern() {
 
     let mut rlibs = Vec::new();
     walk(profile, 6, &mut rlibs);
-    let mut search: Vec<std::path::PathBuf> = rlibs
-        .iter()
-        .filter_map(|p| p.parent().map(|d| d.to_path_buf()))
-        .collect();
+    let mut search: Vec<std::path::PathBuf> =
+        rlibs.iter().filter_map(|p| p.parent().map(|d| d.to_path_buf())).collect();
     search.sort();
     search.dedup();
     let mut verif_rlibs: Vec<std::path::PathBuf> = rlibs
         .into_iter()
         .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("libverif-"))
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("libverif-"))
         })
         .collect();
     verif_rlibs.sort();
     verif_rlibs.dedup();
-    verif_rlibs.sort_by_key(|p| {
-        std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok())
-    });
-    assert!(
-        !verif_rlibs.is_empty(),
-        "an rlib of `verif` must exist under {}",
-        profile.display()
-    );
+    verif_rlibs
+        .sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+    assert!(!verif_rlibs.is_empty(), "an rlib of `verif` must exist under {}", profile.display());
 
     let src = "use verif::spec;\n\nspec! {\n    requires: n <= 200,\n    ensures: ret == n + 1,\n}\npub fn inc(n: u8) -> u8 { n + 1 }\n";
 
@@ -7580,8 +7537,9 @@ pub fn counted(n: u8) -> u8 {
     match &o {
         FnOutcome::Incomplete { reasons, .. } => {
             assert!(
-                reasons.iter().any(|r| r.contains("time budget")
-                    && r.contains("VERIF_TIME_BUDGET_MS")),
+                reasons
+                    .iter()
+                    .any(|r| r.contains("time budget") && r.contains("VERIF_TIME_BUDGET_MS")),
                 "the refusal must name the budget and how to raise it: {reasons:?}"
             );
             // Zero paths: the clock is checked *before* the first query, so an
@@ -7636,9 +7594,9 @@ pub fn first(a: [u8; 4], i: usize) -> u8 {
             reasons.iter().any(|r| r.contains("time budget")),
             "the timeout must be the reported reason: {reasons:?}"
         ),
-        FnOutcome::Skipped { reason } => panic!(
-            "the index bound was proved before the clock was consulted: {reason}"
-        ),
+        FnOutcome::Skipped { reason } => {
+            panic!("the index bound was proved before the clock was consulted: {reason}")
+        }
         other => panic!("an expired budget must refuse, not decide: {other:?}"),
     }
 }
@@ -7664,17 +7622,12 @@ fn verify_src_with(name: &str, src: &str, opts: &verify::MirOptions) -> Option<F
     let rustc = rustc()?;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir()
-        .join(format!("verif-{name}-{}-{seq}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("verif-{name}-{}-{seq}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("probe.rs");
     std::fs::write(&file, src).expect("write probe");
     let report = verify::verify_file_with_opts(&rustc, &file, &[], opts).expect("frontend");
-    let o = report
-        .outcomes
-        .into_iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, o)| o);
+    let o = report.outcomes.into_iter().find(|(n, _)| n == name).map(|(_, o)| o);
     let _ = std::fs::remove_dir_all(&dir);
     assert_not_dropped(name, src, o.is_some(), &report.missing);
     o
@@ -7691,7 +7644,8 @@ fn verify_all_outcomes(src: &str) -> (Vec<(String, FnOutcome)>, Vec<String>) {
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("probe.rs");
     std::fs::write(&file, src).expect("write probe");
-    let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
+    let report =
+        verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
     (report.outcomes, report.missing)
 }
@@ -7707,7 +7661,12 @@ fn verify_all_outcomes(src: &str) -> (Vec<(String, FnOutcome)>, Vec<String>) {
 #[test]
 #[should_panic(expected = "was dropped")]
 fn a_dropped_contracted_function_fails_even_when_missing_names_it() {
-    assert_not_dropped("ghost", "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    ensures: true,\n}\npub fn ghost() {}", false, &["ghost".to_string()]);
+    assert_not_dropped(
+        "ghost",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    ensures: true,\n}\npub fn ghost() {}",
+        false,
+        &["ghost".to_string()],
+    );
 }
 
 /// The guard is not a blanket refusal: a function present in the report passes,
@@ -7715,7 +7674,12 @@ fn a_dropped_contracted_function_fails_even_when_missing_names_it() {
 /// frontend drop).
 #[test]
 fn a_present_function_passes_the_drop_guard() {
-    assert_not_dropped("f", "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    ensures: true,\n}\npub fn f() {}", true, &[]);
+    assert_not_dropped(
+        "f",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    ensures: true,\n}\npub fn f() {}",
+        true,
+        &[],
+    );
     assert_not_dropped("f", "pub fn f() {}", false, &[]);
 }
 
@@ -8010,11 +7974,28 @@ pub fn arg_first_bad(v: &Vec<u8>) -> u8 { *v.first().unwrap() }
 spec! { requires: v.len() == 0, ensures: true, }
 pub fn index_empty_panics(v: &Vec<u8>) -> u8 { v[0] }
 "#;
-    for name in ["index_ok", "second_ok", "first_ok", "get_ok", "pop_ok", "as_slice_ok", "arg_index_ok", "arg_first_ok"] {
+    for name in [
+        "index_ok",
+        "second_ok",
+        "first_ok",
+        "get_ok",
+        "pop_ok",
+        "as_slice_ok",
+        "arg_index_ok",
+        "arg_first_ok",
+    ] {
         let Some(o) = verify_src(name, src) else { return };
         assert!(o.is_verified(), "`{name}` must verify; got: {o}");
     }
-    for name in ["index_bad", "second_bad", "first_bad", "get_bad", "pop_bad", "arg_index_bad", "arg_first_bad"] {
+    for name in [
+        "index_bad",
+        "second_bad",
+        "first_bad",
+        "get_bad",
+        "pop_bad",
+        "arg_index_bad",
+        "arg_first_bad",
+    ] {
         let Some(o) = verify_src(name, src) else { return };
         assert!(
             matches!(o, FnOutcome::Failed { .. }),
@@ -8231,9 +8212,9 @@ pub fn iter_sum_bad(xs: &[u8]) -> u8 { let mut s = 0u8; for &x in xs.iter() { s 
                 kind.contains("postcondition"),
                 "`{name}` must fail on its postcondition; got `{kind}`"
             ),
-            other => panic!(
-                "`{name}` claims the sum is one element and must be refuted, got: {other}"
-            ),
+            other => {
+                panic!("`{name}` claims the sum is one element and must be refuted, got: {other}")
+            }
         }
     }
 }
@@ -8378,13 +8359,7 @@ pub fn max_symbolic(xs: &[u8]) -> u8 { *xs.iter().max().unwrap() }
         let Some(o) = verify_src(name, src) else { return };
         assert!(o.is_verified(), "`{name}` must verify; got: {o}");
     }
-    for name in [
-        "last_slice_bad",
-        "nth_slice_bad",
-        "max_arr_bad",
-        "min_arr_bad",
-        "smax_arr_bad",
-    ] {
+    for name in ["last_slice_bad", "nth_slice_bad", "max_arr_bad", "min_arr_bad", "smax_arr_bad"] {
         let Some(o) = verify_src(name, src) else { return };
         match o {
             FnOutcome::Failed { kind, .. } => assert!(
@@ -8401,7 +8376,6 @@ pub fn max_symbolic(xs: &[u8]) -> u8 { *xs.iter().max().unwrap() }
         "a symbolic-length `max` must be refused, got: {o}"
     );
 }
-
 
 /// `enumerate()` is a cursor identity whose `next` yields `Option<(usize, &T)>`.
 ///
@@ -8450,10 +8424,7 @@ pub fn idx_symbolic(xs: &[u8]) -> u8 { let mut s = 0u8; for (i, _) in xs.iter().
     }
     // A symbolic-length enumerate loop must be unwound to a constant and is refused.
     let Some(o) = verify_src("idx_symbolic", src) else { return };
-    assert!(
-        !o.is_verified(),
-        "a symbolic-length enumerate loop must not be verified, got: {o}"
-    );
+    assert!(!o.is_verified(), "a symbolic-length enumerate loop must not be verified, got: {o}");
 }
 
 /// `String` is modelled by its **length** only: `new` is `0`, `push_str` adds the
@@ -8549,10 +8520,7 @@ spec! {
 pub fn model_would_say_zero() -> usize { let v = Vec::new(); v.len() }
 "#;
     let Some(o) = verify_src("body_wins", src) else { return };
-    assert!(
-        o.is_verified(),
-        "a user `Vec` method must be answered by its own body; got: {o}"
-    );
+    assert!(o.is_verified(), "a user `Vec` method must be answered by its own body; got: {o}");
     let Some(o) = verify_src("model_would_say_zero", src) else { return };
     assert!(
         matches!(o, FnOutcome::Failed { .. }),
@@ -8686,10 +8654,7 @@ spec! {
 pub fn read_cannot_prove_this(s: &str) -> u8 { s.value }
 "#;
     let Some(o) = verify_src("read", src) else { return };
-    assert!(
-        o.is_verified(),
-        "a field of a user `str` must resolve; got: {o}"
-    );
+    assert!(o.is_verified(), "a field of a user `str` must resolve; got: {o}");
     let Some(o) = verify_src("read_cannot_prove_this", src) else { return };
     assert!(
         matches!(o, FnOutcome::Failed { .. }),
@@ -8895,10 +8860,7 @@ pub fn get_symbolic_index_is_refused(xs: &[u8], i: usize) -> u8 {
          must be refuted, not proved; got: {o}"
     );
     let Some(o) = verify_src("first_is_none_when_empty", src) else { return };
-    assert!(
-        o.is_verified(),
-        "`first` is `None` exactly when the slice is empty; got: {o}"
-    );
+    assert!(o.is_verified(), "`first` is `None` exactly when the slice is empty; got: {o}");
     let Some(o) = verify_src("get_reads_the_indexed_element", src) else { return };
     assert!(
         o.is_verified(),
@@ -8939,8 +8901,7 @@ pub fn get_symbolic_index_is_refused(xs: &[u8], i: usize) -> u8 {
     // rather than guessed -- a wrong value would be worse than a missing one.
     let Some(o) = verify_src("get_symbolic_index_is_refused", src) else { return };
     assert!(
-        !o.is_verified()
-            && matches!(&o, FnOutcome::Incomplete { .. } | FnOutcome::Skipped { .. }),
+        !o.is_verified() && matches!(&o, FnOutcome::Incomplete { .. } | FnOutcome::Skipped { .. }),
         "`xs.get(i)` for a symbolic `i` must be refused, not modelled; got: {o}"
     );
 }
@@ -9006,10 +8967,7 @@ pub fn element_cannot_prove_this<T: Copy>(v: &[T], d: T) -> T {
         "`v.len()` on a `&[T]` reads only the length, which is modelled; got: {o}"
     );
     let Some(o) = verify_src("empty_of", src) else { return };
-    assert!(
-        o.is_verified(),
-        "`v.is_empty()` is `len == 0`, decided by the length alone; got: {o}"
-    );
+    assert!(o.is_verified(), "`v.is_empty()` is `len == 0`, decided by the length alone; got: {o}");
     let Some(o) = verify_src("first_or_of", src) else { return };
     assert!(
         o.is_verified(),
@@ -9168,7 +9126,8 @@ pub fn chain_must_be_read(a: [u8; 4], i: usize) -> u8 {
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("chain.rs");
     std::fs::write(&file, src).expect("write probe");
-    let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
+    let report =
+        verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
     let o = outcome(&report, "chain_must_be_read");
     match o {
         FnOutcome::Failed { detail, .. } => assert!(
@@ -9255,7 +9214,9 @@ fn a_locally_constructed_variant_has_a_known_tag() {
 /// about the value the construction wrote -- not about a fresh input.
 #[test]
 fn a_constructed_variants_payload_is_read_through_the_downcast() {
-    let Some(report) = verify_realistic(&["enum_constructed_payload_reads_through"]) else { return };
+    let Some(report) = verify_realistic(&["enum_constructed_payload_reads_through"]) else {
+        return;
+    };
     let o = outcome(&report, "enum_constructed_payload_reads_through");
     assert!(o.is_verified(), "`enum_constructed_payload_reads_through` must verify, got: {o}");
 }
@@ -9284,10 +9245,8 @@ fn a_unit_variant_has_no_payload_to_name() {
 /// top of the count's range would not decide. Both entries must verify.
 #[test]
 fn count_ones_is_modelled_and_widens_its_result() {
-    let Some(report) = verify_realistic(&[
-        "popcount_of_nonzero",
-        "popcount_bounded_by_width",
-    ]) else {
+    let Some(report) = verify_realistic(&["popcount_of_nonzero", "popcount_bounded_by_width"])
+    else {
         return;
     };
     for name in ["popcount_of_nonzero", "popcount_bounded_by_width"] {
@@ -9302,10 +9261,9 @@ fn count_ones_is_modelled_and_widens_its_result() {
 /// contradicted; a decision at all is the evidence it is modelled.
 #[test]
 fn the_count_ones_tripwires_are_refuted_not_skipped() {
-    let Some(report) = verify_realistic(&[
-        "popcount_of_nonzero_tripwire",
-        "popcount_bounded_by_width_tripwire",
-    ]) else {
+    let Some(report) =
+        verify_realistic(&["popcount_of_nonzero_tripwire", "popcount_bounded_by_width_tripwire"])
+    else {
         return;
     };
     for name in ["popcount_of_nonzero_tripwire", "popcount_bounded_by_width_tripwire"] {
@@ -9354,10 +9312,9 @@ fn wrapping_abs_is_modelled_unary_and_signed() {
 /// name is not modelled at all.
 #[test]
 fn the_zero_counts_are_modelled() {
-    let Some(report) = verify_realistic(&[
-        "leading_zeros_of_a_small_value",
-        "trailing_zeros_of_a_top_bit_value",
-    ]) else {
+    let Some(report) =
+        verify_realistic(&["leading_zeros_of_a_small_value", "trailing_zeros_of_a_top_bit_value"])
+    else {
         return;
     };
     for name in ["leading_zeros_of_a_small_value", "trailing_zeros_of_a_top_bit_value"] {
@@ -9371,10 +9328,9 @@ fn the_zero_counts_are_modelled() {
     ]) else {
         return;
     };
-    for name in [
-        "leading_zeros_of_a_small_value_tripwire",
-        "trailing_zeros_of_a_top_bit_value_tripwire",
-    ] {
+    for name in
+        ["leading_zeros_of_a_small_value_tripwire", "trailing_zeros_of_a_top_bit_value_tripwire"]
+    {
         let o = outcome(&report, name);
         let FnOutcome::Failed { kind, .. } = o else {
             panic!("`{name}` must FAIL: a `Skipped` means the name is not modelled, got: {o}");
@@ -9386,10 +9342,7 @@ fn the_zero_counts_are_modelled() {
     // witness instead.
     let o = outcome(&report, "leading_zeros_of_a_small_value_tripwire");
     let FnOutcome::Failed { detail, .. } = o else { panic!("got: {o}") };
-    assert!(
-        detail.contains("= 0"),
-        "the `leading_zeros` witness should be x == 0, got: {detail}"
-    );
+    assert!(detail.contains("= 0"), "the `leading_zeros` witness should be x == 0, got: {detail}");
 }
 
 /// The four `pow` families are modelled, and the exponent is a `u32` *beside* a
@@ -10015,10 +9968,22 @@ fn a_contract_cast_to_128_bits_is_refused() {
 #[test]
 fn contract_operators_parse_in_isolation() {
     let cases: &[(&str, &str)] = &[
-        ("shr", "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x >> 1,\n}\npub fn shr(x: u8) -> u8 { x >> 1 }"),
-        ("shl", "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x << 2,\n}\npub fn shl(x: u8) -> u8 { x << 2 }"),
-        ("udiv", "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x / 3,\n}\npub fn udiv(x: u32) -> u32 { x / 3 }"),
-        ("urem", "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x % 10,\n}\npub fn urem(x: u32) -> u32 { x % 10 }"),
+        (
+            "shr",
+            "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x >> 1,\n}\npub fn shr(x: u8) -> u8 { x >> 1 }",
+        ),
+        (
+            "shl",
+            "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x << 2,\n}\npub fn shl(x: u8) -> u8 { x << 2 }",
+        ),
+        (
+            "udiv",
+            "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x / 3,\n}\npub fn udiv(x: u32) -> u32 { x / 3 }",
+        ),
+        (
+            "urem",
+            "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x % 10,\n}\npub fn urem(x: u32) -> u32 { x % 10 }",
+        ),
         (
             "prec",
             "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x & 1 + 1,\n}\npub fn prec(x: u8) -> u8 { x & 2 }",
@@ -10329,10 +10294,7 @@ fn a_folded_constant_is_read_as_a_constant() {
     ) else {
         return;
     };
-    assert!(
-        o.is_verified(),
-        "a folded non-zero divisor must be read and modelled, got: {o}"
-    );
+    assert!(o.is_verified(), "a folded non-zero divisor must be read and modelled, got: {o}");
 
     // And the *body* folds the same way: `x >> 1 + 1` lowers to a constant shift,
     // not a barrel shifter, so the query is decided rather than left incomplete.
@@ -10480,10 +10442,7 @@ fn an_out_of_range_literal_is_refused_not_wrapped() {
 /// entries pin. Both are sensitive: removing either sign record makes them verify.
 #[test]
 fn a_signed_element_is_read_as_signed_in_the_contract() {
-    let refuted = [
-        "signed_slice_element_ensures_tripwire",
-        "signed_array_chain_ensures_tripwire",
-    ];
+    let refuted = ["signed_slice_element_ensures_tripwire", "signed_array_chain_ensures_tripwire"];
     let Some(report) = verify_realistic(&refuted) else { return };
     for name in refuted {
         let o = outcome(&report, name);
@@ -10496,10 +10455,7 @@ fn a_signed_element_is_read_as_signed_in_the_contract() {
         assert_eq!(kind, "postcondition", "`{name}` got: {o}");
         // The witness is `128`, the bit pattern of `i8::MIN`. Under the unsigned
         // reading the comparison is trivially true and there is no witness at all.
-        assert!(
-            detail.contains("= 128"),
-            "the witness should be `128` (`i8::MIN`), got: {detail}"
-        );
+        assert!(detail.contains("= 128"), "the witness should be `128` (`i8::MIN`), got: {detail}");
     }
 }
 
@@ -10531,10 +10487,11 @@ fn a_bang_binds_by_rusts_precedence_in_the_corpus() {
     };
     let o = outcome(&report, "contract_bang_binds_tighter_than_eq_control");
     let FnOutcome::Failed { .. } = o else {
-        panic!("`contract_bang_binds_tighter_than_eq_control` is false and must be refuted, got: {o}");
+        panic!(
+            "`contract_bang_binds_tighter_than_eq_control` is false and must be refuted, got: {o}"
+        );
     };
 }
-
 
 /// A contract above a struct or enum belongs to that item, not the next function.
 ///
@@ -10605,7 +10562,8 @@ fn a_mixed_signedness_comparison_is_refused_and_the_same_signedness_pair_reads()
 /// control fixes the reading with a typed operand and must still verify.
 #[test]
 fn an_untyped_complement_equality_is_refused_and_a_typed_partner_reads() {
-    let Some(report) = verify_realistic(&["contract_untyped_complement_equality_is_refused"]) else {
+    let Some(report) = verify_realistic(&["contract_untyped_complement_equality_is_refused"])
+    else {
         return;
     };
     let o = outcome(&report, "contract_untyped_complement_equality_is_refused");
@@ -10648,10 +10606,9 @@ fn a_complement_of_an_out_of_range_literal_is_refused() {
         "`y <= !128` for an `i8` is a rustc range error; it must be refused, never given a \
          verdict, got: {o}"
     );
-    for name in [
-        "contract_fitting_complement_still_reads",
-        "contract_complement_reads_at_a_wider_operand",
-    ] {
+    for name in
+        ["contract_fitting_complement_still_reads", "contract_complement_reads_at_a_wider_operand"]
+    {
         let o = outcome(&report, name);
         assert!(
             !matches!(o, FnOutcome::Skipped { .. }),
@@ -10698,7 +10655,10 @@ fn a_literal_widened_to_a_signed_operand_zero_fills() {
         return;
     };
     let o = outcome(&report, "contract_literal_widened_to_signed_tripwire");
-    assert!(matches!(o, FnOutcome::Failed { .. }), "`254` is neither reading and must FAIL, got: {o}");
+    assert!(
+        matches!(o, FnOutcome::Failed { .. }),
+        "`254` is neither reading and must FAIL, got: {o}"
+    );
 }
 
 /// Every literal and every constant `+ - *` intermediate is range-checked against
@@ -10730,10 +10690,9 @@ fn a_literal_inside_a_constant_fold_is_range_checked_too() {
             "`{name}` is a rustc range error and must be refused, never given a verdict, got: {o}"
         );
     }
-    for name in [
-        "contract_fold_literals_in_range_still_read",
-        "contract_bare_negated_bound_still_reads",
-    ] {
+    for name in
+        ["contract_fold_literals_in_range_still_read", "contract_bare_negated_bound_still_reads"]
+    {
         let Some(report) = verify_realistic(&[name]) else { return };
         let o = outcome(&report, name);
         assert!(o.is_verified(), "{name} fits the type it meets and must verify, got: {o}");
@@ -10978,10 +10937,7 @@ fn an_untyped_fold_overflow_is_refused_but_a_fitting_fold_reads() {
         );
     }
     let o = outcome(&report, "contract_fitting_fold_still_reads");
-    assert!(
-        o.is_verified(),
-        "`200 + 100` is width-independent and must verify, got: {o}"
-    );
+    assert!(o.is_verified(), "`200 + 100` is width-independent and must verify, got: {o}");
 }
 
 /// A shift of an *untyped* constant whose width Rust infers is refused when it is
@@ -11019,10 +10975,7 @@ fn an_untyped_shift_that_needs_a_wider_operand_is_refused_but_a_fitting_shift_re
              be refused, got: {o}"
         );
     }
-    for name in [
-        "contract_fitting_untyped_shift_still_reads",
-        "contract_typed_shift_still_reads",
-    ] {
+    for name in ["contract_fitting_untyped_shift_still_reads", "contract_typed_shift_still_reads"] {
         let o = outcome(&report, name);
         assert!(
             o.is_verified(),
@@ -11142,8 +11095,11 @@ fn a_typed_constant_mask_keeps_its_type() {
         "contract_unsigned_mask_vs_signed_is_refused",
     ] {
         let o = outcome(&report, name);
-        assert!(!o.is_verified(), "{name} pairs a typed mask with the other signedness \
-                                    (`E0308`) and must be refused, got: {o}");
+        assert!(
+            !o.is_verified(),
+            "{name} pairs a typed mask with the other signedness \
+                                    (`E0308`) and must be refused, got: {o}"
+        );
     }
     for name in [
         "contract_signed_mask_with_signed_partner_reads",
@@ -11270,7 +11226,8 @@ fn a_recursive_body_that_does_not_establish_its_postcondition_is_refuted() {
 /// verify.
 #[test]
 fn a_recursive_call_without_a_decreasing_measure_is_not_assumed() {
-    let Some(report) = verify_realistic(&["a_recursive_call_that_does_not_decrease_cannot_prove_this"])
+    let Some(report) =
+        verify_realistic(&["a_recursive_call_that_does_not_decrease_cannot_prove_this"])
     else {
         return;
     };
@@ -11290,8 +11247,7 @@ fn a_recursive_call_without_a_decreasing_measure_is_not_assumed() {
 /// never promised anything about.
 #[test]
 fn a_recursive_call_must_satisfy_its_own_precondition() {
-    let Some(report) =
-        verify_realistic(&["a_recursive_call_out_of_range_cannot_prove_this"])
+    let Some(report) = verify_realistic(&["a_recursive_call_out_of_range_cannot_prove_this"])
     else {
         return;
     };
@@ -11407,7 +11363,10 @@ fn a_free_recursion_named_like_an_intrinsic_still_recurses() {
 fn a_method_named_like_an_intrinsic_still_recurses() {
     let Some(report) = verify_realistic(&["wrapping_sub"]) else { return };
     let o = outcome(&report, "wrapping_sub");
-    assert!(o.is_verified(), "a method named like an intrinsic that recurses must verify; got: {o}");
+    assert!(
+        o.is_verified(),
+        "a method named like an intrinsic that recurses must verify; got: {o}"
+    );
 }
 
 /// F4: a recursive call evaluates the callee's contract with the entry `const`
@@ -11441,10 +11400,7 @@ fn a_recursive_contract_naming_a_const_is_resolved() {
 fn a_contract_only_const_is_resolved() {
     let Some(report) = verify_realistic(&["a_contract_only_const_is_resolved"]) else { return };
     let o = outcome(&report, "a_contract_only_const_is_resolved");
-    assert!(
-        o.is_verified(),
-        "a crate-level const named only by a contract must resolve; got: {o}"
-    );
+    assert!(o.is_verified(), "a crate-level const named only by a contract must resolve; got: {o}");
 }
 
 /// F2: a string literal that spells `const NAME` must not leak a function-local
@@ -11465,8 +11421,7 @@ fn a_contract_only_const_is_resolved() {
 /// reproduce the shape.
 #[test]
 fn a_string_literal_does_not_leak_a_local_const() {
-    let Some(report) =
-        verify_realistic(&["a_string_literal_must_not_leak_a_unique_local_const"])
+    let Some(report) = verify_realistic(&["a_string_literal_must_not_leak_a_unique_local_const"])
     else {
         return;
     };
@@ -11572,10 +11527,7 @@ pub fn from_char_is_unmodelled(c: char) -> u32 {
 }
 "#;
     let Some(o) = verify_src("from_char_is_unmodelled", src) else { return };
-    assert!(
-        !o.is_verified(),
-        "a conversion the model does not hold must not verify; got: {o}"
-    );
+    assert!(!o.is_verified(), "a conversion the model does not hold must not verify; got: {o}");
     let FnOutcome::Incomplete { .. } = o else {
         panic!("an unmodelled conversion must be `Incomplete`, got: {o}");
     };
@@ -11600,7 +11552,8 @@ pub fn from_char_is_unmodelled(c: char) -> u32 {
 /// conversion, and the local `from` is not consulted at all.
 #[test]
 fn an_external_static_call_is_not_answered_by_a_local_method() {
-    let Some(report) = verify_realistic(&["a_static_call_resolves_to_its_own_impl_cannot_prove_this"])
+    let Some(report) =
+        verify_realistic(&["a_static_call_resolves_to_its_own_impl_cannot_prove_this"])
     else {
         return;
     };
@@ -11662,7 +11615,10 @@ fn two_impls_with_a_shared_method_tail_do_not_conflate_contracts() {
         let FnOutcome::Failed { kind, .. } = o else {
             panic!("{key} must be refuted by its own postcondition, got: {o}");
         };
-        assert_eq!(kind, "postcondition", "{key}: the failure must be the postcondition, got `{kind}`");
+        assert_eq!(
+            kind, "postcondition",
+            "{key}: the failure must be the postcondition, got `{kind}`"
+        );
     }
 }
 
@@ -11745,7 +11701,8 @@ fn a_cfg_excluded_contract_does_not_steal_a_compiled_body() {
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("probe.rs");
     std::fs::write(&file, src).expect("write probe");
-    let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
+    let report =
+        verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         report.outcomes.is_empty(),
@@ -12275,26 +12232,22 @@ fn verify_all_src(src: &str) -> Option<Vec<(String, FnOutcome)>> {
     let rustc = rustc()?;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir()
-        .join(format!("verif-all-{}-{seq}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("verif-all-{}-{seq}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("probe.rs");
     std::fs::write(&file, src).expect("write probe");
-    let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
+    let report =
+        verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
     Some(report.outcomes)
 }
 
 /// The outcome for `name` out of a multi-function run.
 fn pick<'a>(outcomes: &'a [(String, FnOutcome)], name: &str) -> &'a FnOutcome {
-    outcomes
-        .iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, o)| o)
-        .unwrap_or_else(|| {
-            let seen: Vec<&str> = outcomes.iter().map(|(n, _)| n.as_str()).collect();
-            panic!("`{name}` missing from {seen:?}")
-        })
+    outcomes.iter().find(|(n, _)| n == name).map(|(_, o)| o).unwrap_or_else(|| {
+        let seen: Vec<&str> = outcomes.iter().map(|(n, _)| n.as_str()).collect();
+        panic!("`{name}` missing from {seen:?}")
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -12379,10 +12332,7 @@ fn a_callee_with_no_postcondition_is_not_assumed_to_promise_everything() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nunsafe extern \"C\" {\n    spec! {\n        requires: n <= 10,\n    }\n    fn ext_no_post(n: u32) -> u32;\n}\n\nspec! {\n    requires: x <= 10,\n    ensures: ret <= 11,\n}\npub fn caller_of_silent(x: u32) -> u32 { unsafe { ext_no_post(x) } }\n";
     let Some(all) = verify_all_src(src) else { return };
     let o = pick(&all, "caller_of_silent");
-    assert!(
-        !o.is_verified(),
-        "a callee with no `ensures` gives nothing to assume, got: {o}"
-    );
+    assert!(!o.is_verified(), "a callee with no `ensures` gives nothing to assume, got: {o}");
     match o {
         FnOutcome::Incomplete { reasons, .. } => assert!(
             reasons.iter().any(|r| r.contains("no `ensures`")),
@@ -12432,10 +12382,7 @@ fn a_call_passing_a_reference_to_a_bodyless_callee_is_refused() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nunsafe extern \"C\" {\n    spec! {\n        requires: *r <= 10,\n        ensures: true,\n    }\n    fn ext_take(r: &mut u32);\n}\n\nspec! {\n    requires: x <= 10,\n    ensures: ret <= 10,\n}\npub fn caller_by_ref(x: u32) -> u32 {\n    let mut y = x;\n    unsafe { ext_take(&mut y) };\n    y\n}\n";
     let Some(all) = verify_all_src(src) else { return };
     let o = pick(&all, "caller_by_ref");
-    assert!(
-        !o.is_verified(),
-        "a reference argument needs the aliasing model, got: {o}"
-    );
+    assert!(!o.is_verified(), "a reference argument needs the aliasing model, got: {o}");
     match o {
         FnOutcome::Incomplete { reasons, .. } => assert!(
             reasons.iter().any(|r| r.contains("passes a reference")),
@@ -12488,7 +12435,10 @@ fn a_callee_with_a_body_is_inlined_rather_than_answered_from_its_contract() {
 fn an_inherited_contract_binds_parameters_by_position_not_by_name() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub trait T {\nspec! {\n    ensures: ret == a,\n}\nfn f(&self, a: u8, b: u8) -> u8;\n}\npub struct S;\nimpl T for S { fn f(&self, b: u8, a: u8) -> u8 { a } }\n";
     let (outcomes, missing) = verify_all_outcomes(src);
-    assert!(missing.is_empty(), "the impl carries the declaration's contract, so nothing is missing: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "the impl carries the declaration's contract, so nothing is missing: {missing:?}"
+    );
     let o = pick(&outcomes, "f");
     assert!(
         !o.is_verified(),
@@ -12718,10 +12668,7 @@ fn a_helper_call_in_a_measured_loop_keeps_the_termination_measure() {
     let (outcomes, missing) = verify_all_outcomes(src);
     assert!(missing.is_empty(), "both bodies are present: {missing:?}");
     let o = pick(&outcomes, "f");
-    assert!(
-        o.is_verified(),
-        "the helper call must not erase the loop's measure, got: {o}"
-    );
+    assert!(o.is_verified(), "the helper call must not erase the loop's measure, got: {o}");
 }
 
 // ---------------------------------------------------------------------------
@@ -13102,7 +13049,8 @@ fn abs_diff_and_rotations_are_modelled_with_their_boundaries() {
 
     // The tripwires must be refuted on the *postcondition*, not by an unrelated
     // refusal, so the model cannot pass by answering a constant.
-    for name in ["abs_diff_is_symmetric_cannot_prove_this", "rotate_is_not_a_shift_cannot_prove_this"]
+    for name in
+        ["abs_diff_is_symmetric_cannot_prove_this", "rotate_is_not_a_shift_cannot_prove_this"]
     {
         let o = outcome(&report, name);
         match o {
@@ -13593,16 +13541,16 @@ fn an_iterator_can_be_taken() {
 /// cannot be unrolled and is refused.
 #[test]
 fn a_symbolic_length_sum_is_bounded_by_its_precondition() {
-    let names = [
-        "symbolic_sum_no_overflow",
-        "symbolic_sum_tripwire",
-        "symbolic_sum_unbounded_refused",
-    ];
+    let names =
+        ["symbolic_sum_no_overflow", "symbolic_sum_tripwire", "symbolic_sum_unbounded_refused"];
     let Some(report) = verify_realistic(&names) else { return };
     let o = outcome(&report, "symbolic_sum_no_overflow");
     assert!(o.is_verified(), "`symbolic_sum_no_overflow` must verify, got: {o}");
     let o = outcome(&report, "symbolic_sum_tripwire");
-    assert!(matches!(o, FnOutcome::Failed { .. }), "`symbolic_sum_tripwire` must be refuted, got: {o}");
+    assert!(
+        matches!(o, FnOutcome::Failed { .. }),
+        "`symbolic_sum_tripwire` must be refuted, got: {o}"
+    );
     let o = outcome(&report, "symbolic_sum_unbounded_refused");
     assert!(!o.is_verified(), "`symbolic_sum_unbounded_refused` must not verify, got: {o}");
 }
@@ -13679,11 +13627,7 @@ fn an_iterator_can_be_folded_with_a_closure() {
 /// and the tripwire that claims the pre-clear length is refuted.
 #[test]
 fn container_clear_resets_the_length() {
-    let names = [
-        "vec_clear_reads_zero",
-        "vec_clear_tripwire",
-        "string_clear_reads_zero",
-    ];
+    let names = ["vec_clear_reads_zero", "vec_clear_tripwire", "string_clear_reads_zero"];
     let Some(report) = verify_realistic(&names) else { return };
     for name in ["vec_clear_reads_zero", "string_clear_reads_zero"] {
         let o = outcome(&report, name);
@@ -13715,18 +13659,11 @@ fn the_drop_fixtures_decide_and_the_false_ones_are_refuted() {
     ];
     let Some(report) = verify_realistic(&names) else { return };
 
-    for name in [
-        "guard_is_dropped_cleanly",
-        "guard_guarded",
-        "destructor_panic_guarded",
-    ] {
+    for name in ["guard_is_dropped_cleanly", "guard_guarded", "destructor_panic_guarded"] {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "`{name}` must verify, got: {o}");
     }
-    for name in [
-        "guard_misguarded_cannot_prove_this",
-        "destructor_panic_cannot_prove_this",
-    ] {
+    for name in ["guard_misguarded_cannot_prove_this", "destructor_panic_cannot_prove_this"] {
         let o = outcome(&report, name);
         match o {
             FnOutcome::Failed { kind, .. } => assert!(
@@ -14012,7 +13949,11 @@ pub fn for_too_few() -> u32 {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("member")).unwrap();
         std::fs::create_dir_all(dir.join("ws")).unwrap();
-        std::fs::write(dir.join("ws/Cargo.toml"), "[workspace]\n[workspace.package]\nedition = \"2021\"\n").unwrap();
+        std::fs::write(
+            dir.join("ws/Cargo.toml"),
+            "[workspace]\n[workspace.package]\nedition = \"2021\"\n",
+        )
+        .unwrap();
         std::fs::write(
             dir.join("member/Cargo.toml"),
             "[package]\nname = \"m\"\n\"edition\" = \"2024\"\n",
@@ -14718,10 +14659,7 @@ pub fn panics_on_drop() -> u8 {
 }
 "#;
         let Some(o) = verify_src("unit_drop", src) else { return };
-        assert!(
-            o.is_verified(),
-            "a unit struct with a no-op destructor must verify, got: {o}"
-        );
+        assert!(o.is_verified(), "a unit struct with a no-op destructor must verify, got: {o}");
         let Some(p) = verify_src("panics_on_drop", src) else { return };
         assert!(
             !p.is_verified(),
@@ -14742,13 +14680,17 @@ pub fn panics_on_drop() -> u8 {
 #[test]
 fn a_comment_before_a_clause_colon_is_whitespace_not_a_dropped_clause() {
     let macros = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n\n";
-    let true_src = format!("{macros}spec! {{\n    requires/**/: n > 0,\n    ensures/**/: ret == n,\n}}\npub fn f(n: u8) -> u8 {{ n }}\n");
+    let true_src = format!(
+        "{macros}spec! {{\n    requires/**/: n > 0,\n    ensures/**/: ret == n,\n}}\npub fn f(n: u8) -> u8 {{ n }}\n"
+    );
     let outcome = verify_src("f", &true_src).expect("the function must be reported");
     assert!(
         matches!(outcome, FnOutcome::Verified { .. }),
         "a comment before the colon must not drop the clause, got: {outcome:?}"
     );
-    let false_src = format!("{macros}spec! {{\n    requires/**/: n > 0,\n    ensures/**/: ret == n + 1,\n}}\npub fn g(n: u8) -> u8 {{ n }}\n");
+    let false_src = format!(
+        "{macros}spec! {{\n    requires/**/: n > 0,\n    ensures/**/: ret == n + 1,\n}}\npub fn g(n: u8) -> u8 {{ n }}\n"
+    );
     let bad = verify_src("g", &false_src).expect("the function must be reported");
     assert!(
         matches!(bad, FnOutcome::Failed { .. }),
@@ -14838,7 +14780,13 @@ fn a_counterexample_becomes_a_failing_then_fixed_test() {
 }
 
 /// Compile a `#[test]`-bearing source with `rustc --test` into an executable.
-fn compile_emitted_test(rustc: &str, dir: &std::path::Path, name: &str, src: &str, out: &std::path::Path) {
+fn compile_emitted_test(
+    rustc: &str,
+    dir: &std::path::Path,
+    name: &str,
+    src: &str,
+    out: &std::path::Path,
+) {
     let path = dir.join(name);
     std::fs::write(&path, src).expect("write test source");
     let status = std::process::Command::new(rustc)
@@ -14886,12 +14834,8 @@ fn the_proof_cache_reuses_a_decided_verdict_and_a_change_is_a_miss() {
     let r1 = verify::verify_file_with_opts(&rustc, &file, &[], &opts).expect("verify");
     assert_eq!(kind(&r1, "id"), Some("verified"), "id holds");
     assert_eq!(kind(&r1, "wrong"), Some("failed"), "wrong is refuted");
-    let entry = std::fs::read_dir(&cache)
-        .expect("cache dir")
-        .next()
-        .expect("one entry")
-        .unwrap()
-        .path();
+    let entry =
+        std::fs::read_dir(&cache).expect("cache dir").next().expect("one entry").unwrap().path();
 
     // Second run: same verdicts (reused or recomputed, the answers must agree).
     let r2 = verify::verify_file_with_opts(&rustc, &file, &[], &opts).expect("verify");
@@ -15028,7 +14972,8 @@ fn a_replay_call_uses_the_real_declaration_not_a_comment() {
     )
     .expect("fixture");
     let report = verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("verify");
-    let emitted = verify::emit_test_source(&file, &report, "bad", verify::Profile::Debug).expect("a panic counterexample");
+    let emitted = verify::emit_test_source(&file, &report, "bad", verify::Profile::Debug)
+        .expect("a panic counterexample");
     assert!(
         emitted.contains("bad(0, 1)"),
         "the real parameter order (a, b) must be used, not the comment's; got:\n{emitted}"
@@ -15047,25 +14992,37 @@ fn an_enumerate_index_counts_from_the_enumerates_start() {
         "/// requires: xs.len() == 2\n/// ensures: ret == 0\npub fn ei_skip(xs: &[u8]) -> usize { match xs.iter().skip(1).enumerate().next() { Some((i, _)) => i, None => 99 } }",
     );
     let Some(skip) = skip else { return };
-    assert!(matches!(skip, FnOutcome::Verified { .. }), "skip(1).enumerate().next().0 is 0, got {skip}");
+    assert!(
+        matches!(skip, FnOutcome::Verified { .. }),
+        "skip(1).enumerate().next().0 is 0, got {skip}"
+    );
     let old = verify_src(
         "ei_old",
         "/// requires: xs.len() == 2\n/// ensures: ret == 1\npub fn ei_old(xs: &[u8]) -> usize { match xs.iter().skip(1).enumerate().next() { Some((i, _)) => i, None => 99 } }",
     );
     let Some(old) = old else { return };
-    assert!(matches!(old, FnOutcome::Failed { .. }), "1 is the raw slice position, not the enumerate index; must be refuted, got {old}");
+    assert!(
+        matches!(old, FnOutcome::Failed { .. }),
+        "1 is the raw slice position, not the enumerate index; must be refuted, got {old}"
+    );
     let after = verify_src(
         "ei_after",
         "/// requires: xs.len() == 2\n/// ensures: ret == 1\npub fn ei_after(xs: &[u8]) -> usize { match xs.iter().enumerate().skip(1).next() { Some((i, _)) => i, None => 99 } }",
     );
     let Some(after) = after else { return };
-    assert!(matches!(after, FnOutcome::Verified { .. }), "enumerate().skip(1).next().0 is 1, got {after}");
+    assert!(
+        matches!(after, FnOutcome::Verified { .. }),
+        "enumerate().skip(1).next().0 is 1, got {after}"
+    );
     let rev = verify_src(
         "ei_rev",
         "/// requires: xs.len() == 2\n/// ensures: ret == 0\npub fn ei_rev(xs: &[u8]) -> usize { match xs.iter().rev().enumerate().next() { Some((i, _)) => i, None => 99 } }",
     );
     let Some(rev) = rev else { return };
-    assert!(matches!(rev, FnOutcome::Verified { .. }), "rev().enumerate().next().0 is 0, got {rev}");
+    assert!(
+        matches!(rev, FnOutcome::Verified { .. }),
+        "rev().enumerate().next().0 is 0, got {rev}"
+    );
 }
 
 /// A mapped sum over a *symbolic*-length slice must apply the `map` to the real
@@ -15103,18 +15060,31 @@ fn a_mapped_symbolic_sum_does_not_include_the_padding() {
 #[test]
 fn chained_same_adapters_compose() {
     let ok = |name: &str, body: &str, n: u64| {
-        verify_src(name, &format!("/// requires: xs.len() == 5\n/// ensures: ret == {n}\npub fn {name}(xs: &[u8]) -> usize {{ {body} }}"))
+        verify_src(
+            name,
+            &format!(
+                "/// requires: xs.len() == 5\n/// ensures: ret == {n}\npub fn {name}(xs: &[u8]) -> usize {{ {body} }}"
+            ),
+        )
     };
     // take composes by min: 2, and the 3 is refuted (the teeth).
     assert!(ok("ct", "xs.iter().take(2).take(3).count()", 2).is_some_and(|o| o.is_verified()));
-    assert!(matches!(ok("ctf", "xs.iter().take(2).take(3).count()", 3), Some(FnOutcome::Failed { .. })));
+    assert!(matches!(
+        ok("ctf", "xs.iter().take(2).take(3).count()", 3),
+        Some(FnOutcome::Failed { .. })
+    ));
     // skip composes additively: skip 3 of 5 -> 2.
     assert!(ok("cs", "xs.iter().skip(1).skip(2).count()", 2).is_some_and(|o| o.is_verified()));
     // step_by composes multiplicatively: step 6 of len 6 -> index 0 only -> 1.
-    let step = verify_src("cst", "/// requires: xs.len() == 6\n/// ensures: ret == 1\npub fn cst(xs: &[u8]) -> usize { xs.iter().step_by(2).step_by(3).count() }");
-    assert!(step.as_ref().is_some_and(|o| o.is_verified()), "step_by(2).step_by(3) of len 6 is 1 element, got {step:?}");
+    let step = verify_src(
+        "cst",
+        "/// requires: xs.len() == 6\n/// ensures: ret == 1\npub fn cst(xs: &[u8]) -> usize { xs.iter().step_by(2).step_by(3).count() }",
+    );
+    assert!(
+        step.as_ref().is_some_and(|o| o.is_verified()),
+        "step_by(2).step_by(3) of len 6 is 1 element, got {step:?}"
+    );
 }
-
 
 #[test]
 fn step_by_composes_with_skip_and_take() {
@@ -15122,43 +15092,74 @@ fn step_by_composes_with_skip_and_take() {
     // `pos + n` / `pos + k` under-counts after `step_by` (a false refutation of a true
     // count). All of `xs.len() == 10`.
     let ok = |name: &str, body: &str, n: u64| {
-        verify_src(name, &format!("/// requires: xs.len() == 10\n/// ensures: ret == {n}\npub fn {name}(xs: &[u8]) -> usize {{ {body} }}"))
+        verify_src(
+            name,
+            &format!(
+                "/// requires: xs.len() == 10\n/// ensures: ret == {n}\npub fn {name}(xs: &[u8]) -> usize {{ {body} }}"
+            ),
+        )
     };
     assert!(ok("st", "xs.iter().step_by(3).take(2).count()", 2).is_some_and(|o| o.is_verified()));
     assert!(ok("ss", "xs.iter().step_by(3).skip(2).count()", 2).is_some_and(|o| o.is_verified()));
     assert!(ok("ts", "xs.iter().take(2).step_by(3).count()", 1).is_some_and(|o| o.is_verified()));
     assert!(ok("sk", "xs.iter().skip(2).step_by(3).count()", 3).is_some_and(|o| o.is_verified()));
-    assert!(ok("rst", "xs.iter().rev().step_by(3).take(2).count()", 2).is_some_and(|o| o.is_verified()));
-    assert!(ok("rss", "xs.iter().rev().step_by(3).skip(2).count()", 2).is_some_and(|o| o.is_verified()));
+    assert!(
+        ok("rst", "xs.iter().rev().step_by(3).take(2).count()", 2).is_some_and(|o| o.is_verified())
+    );
+    assert!(
+        ok("rss", "xs.iter().rev().step_by(3).skip(2).count()", 2).is_some_and(|o| o.is_verified())
+    );
     // Teeth: before the fix (base offset) `step_by(3).take(2)` of len 10 counted 1, so
     // `== 1` verified and `== 2` was refuted. Now the reverse: `== 1` is the refutation.
     assert!(
-        matches!(ok("stf", "xs.iter().step_by(3).take(2).count()", 1), Some(FnOutcome::Failed { .. })),
+        matches!(
+            ok("stf", "xs.iter().step_by(3).take(2).count()", 1),
+            Some(FnOutcome::Failed { .. })
+        ),
         "step_by(3).take(2) of len 10 is 2, so == 1 must be refuted"
     );
     assert!(
-        matches!(ok("ssf", "xs.iter().step_by(3).skip(2).count()", 3), Some(FnOutcome::Failed { .. })),
+        matches!(
+            ok("ssf", "xs.iter().step_by(3).skip(2).count()", 3),
+            Some(FnOutcome::Failed { .. })
+        ),
         "step_by(3).skip(2) of len 10 is 2, so == 3 must be refuted"
     );
 }
 
-
 #[test]
 fn take_cap_is_respected_by_last_and_count() {
     let last = |name: &str, body: &str, b: bool| {
-        verify_src(name, &format!("/// requires: xs.len() == 5\n/// ensures: ret == {b}\npub fn {name}(xs: &[u8]) -> bool {{ {body} }}"))
+        verify_src(
+            name,
+            &format!(
+                "/// requires: xs.len() == 5\n/// ensures: ret == {b}\npub fn {name}(xs: &[u8]) -> bool {{ {body} }}"
+            ),
+        )
     };
     let cnt = |name: &str, body: &str, n: u64| {
-        verify_src(name, &format!("/// requires: xs.len() == 5\n/// ensures: ret == {n}\npub fn {name}(xs: &[u8]) -> usize {{ {body} }}"))
+        verify_src(
+            name,
+            &format!(
+                "/// requires: xs.len() == 5\n/// ensures: ret == {n}\npub fn {name}(xs: &[u8]) -> usize {{ {body} }}"
+            ),
+        )
     };
     // take(0) exhausts the cursor: last() is None, count() is 0. `last`'s tag used
     // `pos < len` and ignored the take cap, so `is_none() == false` was a false proof.
-    assert!(last("l0", "xs.iter().take(0).last().is_none()", true).is_some_and(|o| o.is_verified()));
     assert!(
-        matches!(last("l0f", "xs.iter().take(0).last().is_none()", false), Some(FnOutcome::Failed { .. })),
+        last("l0", "xs.iter().take(0).last().is_none()", true).is_some_and(|o| o.is_verified())
+    );
+    assert!(
+        matches!(
+            last("l0f", "xs.iter().take(0).last().is_none()", false),
+            Some(FnOutcome::Failed { .. })
+        ),
         "take(0).last() is None, so is_none()==false must be refuted (was a false proof)"
     );
-    assert!(last("l2", "xs.iter().take(2).last().is_some()", true).is_some_and(|o| o.is_verified()));
+    assert!(
+        last("l2", "xs.iter().take(2).last().is_some()", true).is_some_and(|o| o.is_verified())
+    );
     assert!(cnt("c0", "xs.iter().take(0).count()", 0).is_some_and(|o| o.is_verified()));
     assert!(cnt("c2", "xs.iter().take(2).count()", 2).is_some_and(|o| o.is_verified()));
 }
@@ -15169,7 +15170,12 @@ fn nth_advances_by_step() {
     // advance by `(k+1)*step`. A bare `+1` under-advanced after `step_by`, so a later
     // `count()` miscounted (a false proof of the wrong count).
     let f = |name: &str, n: u64| {
-        verify_src(name, &format!("/// requires: xs.len() == 12\n/// ensures: ret == {n}\npub fn {name}(xs: &[u8]) -> usize {{ let mut it = xs.iter().step_by(3); let _ = it.nth(1); it.count() }}"))
+        verify_src(
+            name,
+            &format!(
+                "/// requires: xs.len() == 12\n/// ensures: ret == {n}\npub fn {name}(xs: &[u8]) -> usize {{ let mut it = xs.iter().step_by(3); let _ = it.nth(1); it.count() }}"
+            ),
+        )
     };
     // step_by(3) over len 12 yields 0,3,6,9; nth(1) takes base 3, leaving 6,9 -> 2.
     assert!(f("nc", 2).is_some_and(|o| o.is_verified()));
@@ -15186,16 +15192,33 @@ fn rev_last_and_take_last_name_the_right_element() {
     // cap, so `rev().take(2).last()` returned base 0 (10) instead of base n-2 (40) --
     // a false refutation of the true 40 and a false proof of 10.
     let f = |name: &str, e: u64, body: &str| {
-        verify_src(name, &format!("/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> u8 {{ {body} }}"))
+        verify_src(
+            name,
+            &format!(
+                "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> u8 {{ {body} }}"
+            ),
+        )
     };
-    assert!(f("rl", 10, "xs.iter().rev().last().copied().unwrap_or(0)").is_some_and(|o| o.is_verified()));
-    assert!(f("rtl", 40, "xs.iter().rev().take(2).last().copied().unwrap_or(0)").is_some_and(|o| o.is_verified()));
+    assert!(
+        f("rl", 10, "xs.iter().rev().last().copied().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
+    assert!(
+        f("rtl", 40, "xs.iter().rev().take(2).last().copied().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
     // `rev().step_by(3).last()` = [50,40,30,20,10] stride 3 -> [50,20] -> last 20 (base 1).
     // A stride of 2 lands on base 0, the same as no stride, so it would not exercise `step`.
-    assert!(f("rsl", 20, "xs.iter().rev().step_by(3).last().copied().unwrap_or(0)").is_some_and(|o| o.is_verified()));
+    assert!(
+        f("rsl", 20, "xs.iter().rev().step_by(3).last().copied().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
     // Teeth: the pre-fix value of rev().take(2).last() was 10; it is 40, so == 10 is refuted.
     assert!(
-        matches!(f("rtlf", 10, "xs.iter().rev().take(2).last().copied().unwrap_or(0)"), Some(FnOutcome::Failed { .. })),
+        matches!(
+            f("rtlf", 10, "xs.iter().rev().take(2).last().copied().unwrap_or(0)"),
+            Some(FnOutcome::Failed { .. })
+        ),
         "rev().take(2).last() is 40, so == 10 must be refuted"
     );
 }
@@ -15206,14 +15229,30 @@ fn extreme_folds_the_reversed_prefix() {
     // folded the forward prefix [10, 20] -> 20, refuting the true 50 (a false proof of
     // 20 in the other direction).
     let f = |name: &str, e: u64, body: &str| {
-        verify_src(name, &format!("/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> u8 {{ {body} }}"))
+        verify_src(
+            name,
+            &format!(
+                "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> u8 {{ {body} }}"
+            ),
+        )
     };
-    assert!(f("rtm", 50, "xs.iter().rev().take(2).copied().max().unwrap_or(0)").is_some_and(|o| o.is_verified()));
-    assert!(f("rtn", 40, "xs.iter().rev().take(2).copied().min().unwrap_or(0)").is_some_and(|o| o.is_verified()));
-    assert!(f("rx", 50, "xs.iter().rev().copied().max().unwrap_or(0)").is_some_and(|o| o.is_verified()));
+    assert!(
+        f("rtm", 50, "xs.iter().rev().take(2).copied().max().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
+    assert!(
+        f("rtn", 40, "xs.iter().rev().take(2).copied().min().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
+    assert!(
+        f("rx", 50, "xs.iter().rev().copied().max().unwrap_or(0)").is_some_and(|o| o.is_verified())
+    );
     // Teeth: the pre-fix forward-prefix max was 20, so == 20 must now be refuted.
     assert!(
-        matches!(f("rtmf", 20, "xs.iter().rev().take(2).copied().max().unwrap_or(0)"), Some(FnOutcome::Failed { .. })),
+        matches!(
+            f("rtmf", 20, "xs.iter().rev().take(2).copied().max().unwrap_or(0)"),
+            Some(FnOutcome::Failed { .. })
+        ),
         "rev().take(2).max() is 50, so == 20 must be refuted"
     );
 }
@@ -15225,13 +15264,24 @@ fn all_any_fold_the_reversed_prefix() {
     // proved and the true one refuted -- the same `rev`-mapping bug `slice_extreme` had.
     let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
     let b = |name: &str, e: bool, body: &str| {
-        verify_src(name, &format!("{pre}/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> bool {{ {body} }}"))
+        verify_src(
+            name,
+            &format!("{pre}/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> bool {{ {body} }}"),
+        )
     };
-    assert!(b("rta", false, "xs.iter().rev().take(3).any(|x| *x == 20)").is_some_and(|o| o.is_verified()));
-    assert!(b("rtl", true, "xs.iter().rev().take(3).all(|x| *x > 25)").is_some_and(|o| o.is_verified()));
+    assert!(
+        b("rta", false, "xs.iter().rev().take(3).any(|x| *x == 20)")
+            .is_some_and(|o| o.is_verified())
+    );
+    assert!(
+        b("rtl", true, "xs.iter().rev().take(3).all(|x| *x > 25)").is_some_and(|o| o.is_verified())
+    );
     // Teeth: the pre-fix (forward) `any` found 20 -> true; it is false, so == true is refuted.
     assert!(
-        matches!(b("rtaf", true, "xs.iter().rev().take(3).any(|x| *x == 20)"), Some(FnOutcome::Failed { .. })),
+        matches!(
+            b("rtaf", true, "xs.iter().rev().take(3).any(|x| *x == 20)"),
+            Some(FnOutcome::Failed { .. })
+        ),
         "rev().take(3).any(==20) is false, so == true must be refuted"
     );
 }
@@ -15243,22 +15293,38 @@ fn take_rev_and_rev_take_reverse_different_prefixes() {
     // (`rev, end=Some(2)`), so `base_of` must read the take/rev order (`taken_forward`).
     let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
     let u8f = |name: &str, e: u64, body: &str| {
-        verify_src(name, &format!("{pre}/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> u8 {{ {body} }}"))
+        verify_src(
+            name,
+            &format!("{pre}/// ensures: ret == {e}\npub fn {name}(xs: &[u8]) -> u8 {{ {body} }}"),
+        )
     };
     // take(2).rev(): [20,10] -> last 10, max 20.
-    assert!(u8f("a1", 10, "xs.iter().take(2).rev().last().copied().unwrap_or(0)").is_some_and(|o| o.is_verified()));
-    assert!(u8f("a2", 20, "xs.iter().take(2).rev().copied().max().unwrap_or(0)").is_some_and(|o| o.is_verified()));
+    assert!(
+        u8f("a1", 10, "xs.iter().take(2).rev().last().copied().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
+    assert!(
+        u8f("a2", 20, "xs.iter().take(2).rev().copied().max().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
     // rev().take(2): [50,40] -> last 40, max 50 (the earlier fix's regression).
-    assert!(u8f("a5", 40, "xs.iter().rev().take(2).last().copied().unwrap_or(0)").is_some_and(|o| o.is_verified()));
-    assert!(u8f("a6", 50, "xs.iter().rev().take(2).copied().max().unwrap_or(0)").is_some_and(|o| o.is_verified()));
+    assert!(
+        u8f("a5", 40, "xs.iter().rev().take(2).last().copied().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
+    assert!(
+        u8f("a6", 50, "xs.iter().rev().take(2).copied().max().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified())
+    );
     // Teeth: take(2).rev().max() is 20, so == 50 (the rev().take(2) answer) must be refuted.
     assert!(
-        matches!(u8f("a2f", 50, "xs.iter().take(2).rev().copied().max().unwrap_or(0)"), Some(FnOutcome::Failed { .. })),
+        matches!(
+            u8f("a2f", 50, "xs.iter().take(2).rev().copied().max().unwrap_or(0)"),
+            Some(FnOutcome::Failed { .. })
+        ),
         "take(2).rev().max() is 20, so == 50 must be refuted"
     );
 }
-
-
 
 #[test]
 fn skip_or_take_with_rev_is_refused_not_mis_windowed() {
@@ -15273,7 +15339,10 @@ fn skip_or_take_with_rev_is_refused_not_mis_windowed() {
     ] {
         let src = format!("{pre}/// ensures: ret == 30\npub fn {n}(xs: &[u8]) -> u8 {{ {body} }}");
         let o = verify_src(n, &src).expect("an outcome");
-        assert!(matches!(o, FnOutcome::Incomplete { .. }), "`{n}` must be refused (Incomplete), got {o:?}");
+        assert!(
+            matches!(o, FnOutcome::Incomplete { .. }),
+            "`{n}` must be refused (Incomplete), got {o:?}"
+        );
     }
 }
 
@@ -15282,10 +15351,20 @@ fn a_rebound_slice_reads_the_callers_entry_length() {
     // `mut xs: &[u8]; xs = ys` changes which slice the *body* sees, not the caller's
     // one-element slice -- so `xs.len()` is the entry length (1), not `ys`'s (2).
     let pre = "/// requires: xs.len() == 1 && ys.len() == 2\n";
-    let t = format!("{pre}/// ensures: xs.len() == 1\npub fn rb_true<'a>(mut xs: &'a [u8], ys: &'a [u8]) -> u8 {{ xs = ys; 0 }}");
-    assert!(verify_src("rb_true", &t).is_some_and(|o| o.is_verified()), "the caller's slice keeps length 1");
-    let f = format!("{pre}/// ensures: xs.len() == 2\npub fn rb_false<'a>(mut xs: &'a [u8], ys: &'a [u8]) -> u8 {{ xs = ys; 0 }}");
-    assert!(matches!(verify_src("rb_false", &f), Some(FnOutcome::Failed { .. })), "the caller's slice is still length 1, so == 2 must be refuted");
+    let t = format!(
+        "{pre}/// ensures: xs.len() == 1\npub fn rb_true<'a>(mut xs: &'a [u8], ys: &'a [u8]) -> u8 {{ xs = ys; 0 }}"
+    );
+    assert!(
+        verify_src("rb_true", &t).is_some_and(|o| o.is_verified()),
+        "the caller's slice keeps length 1"
+    );
+    let f = format!(
+        "{pre}/// ensures: xs.len() == 2\npub fn rb_false<'a>(mut xs: &'a [u8], ys: &'a [u8]) -> u8 {{ xs = ys; 0 }}"
+    );
+    assert!(
+        matches!(verify_src("rb_false", &f), Some(FnOutcome::Failed { .. })),
+        "the caller's slice is still length 1, so == 2 must be refuted"
+    );
 }
 
 #[test]
@@ -15297,15 +15376,26 @@ fn a_rebound_mut_vec_length_is_refused_but_push_is_seen() {
     // `v.push(1); v = w` (the caller's Vec has length 1, the entry value 0).
     let pre = "/// requires: v.len() == 1 && w.len() == 2\n";
     for (n, e) in [("vr_true", 1u64), ("vr_false", 2u64)] {
-        let src = format!("{pre}/// ensures: v.len() == {e}\npub fn {n}<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) -> u8 {{ v = w; 0 }}");
-        assert!(matches!(verify_src(n, &src), Some(FnOutcome::Incomplete { .. })), "`{n}`: a rebound &mut Vec's length must be refused (Incomplete)");
+        let src = format!(
+            "{pre}/// ensures: v.len() == {e}\npub fn {n}<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) -> u8 {{ v = w; 0 }}"
+        );
+        assert!(
+            matches!(verify_src(n, &src), Some(FnOutcome::Incomplete { .. })),
+            "`{n}`: a rebound &mut Vec's length must be refused (Incomplete)"
+        );
     }
     // The push case is still seen (the entry length 0 becomes 1).
     let p = "/// requires: v.len() == 0\n/// ensures: ret == 1\npub fn vp(v: &mut Vec<u8>) -> usize { v.push(1); v.len() }";
-    assert!(verify_src("vp", p).is_some_and(|o| o.is_verified()), "a push must be reflected in the final length");
+    assert!(
+        verify_src("vp", p).is_some_and(|o| o.is_verified()),
+        "a push must be reflected in the final length"
+    );
     // A push *then* rebind is refused, not proved against the entry length.
     let pr = "/// requires: v.len() == 0 && w.len() == 1\n/// ensures: v.len() == 0\npub fn pr0<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>) -> u8 { v.push(1); v = w; 0 }";
-    assert!(matches!(verify_src("pr0", pr), Some(FnOutcome::Incomplete { .. })), "push-then-rebind must refuse the length, not prove the entry value");
+    assert!(
+        matches!(verify_src("pr0", pr), Some(FnOutcome::Incomplete { .. })),
+        "push-then-rebind must refuse the length, not prove the entry value"
+    );
 }
 
 #[test]
@@ -15316,8 +15406,13 @@ fn a_skip_on_a_reversed_prefix_cannot_be_reversed_again() {
     // now refused (the single `take.rev.skip.next` is still correct).
     let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
     for (n, e) in [("trsr10", 10u64), ("trsr20", 20u64)] {
-        let src = format!("{pre}/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ xs.iter().take(3).rev().skip(1).rev().next().copied().unwrap_or(0) }}");
-        assert!(matches!(verify_src(n, &src), Some(FnOutcome::Incomplete { .. })), "`{n}` must be refused");
+        let src = format!(
+            "{pre}/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ xs.iter().take(3).rev().skip(1).rev().next().copied().unwrap_or(0) }}"
+        );
+        assert!(
+            matches!(verify_src(n, &src), Some(FnOutcome::Incomplete { .. })),
+            "`{n}` must be refused"
+        );
     }
 }
 
@@ -15326,11 +15421,19 @@ fn chained_map_and_filter_are_refused() {
     // A single `map` is modelled; a second (or mixed) adapter is refused, because
     // `map(f).map(g)` was modelled as `g` alone (a false proof: it returned 6, not 7).
     let single = "/// requires: xs.len() == 1 && xs[0] == 5\n/// ensures: ret == 6\npub fn single_map(xs: &[u8]) -> u8 { xs.iter().copied().map(|x| x.wrapping_add(1)).sum::<u8>() }";
-    assert!(verify_src("single_map", single).is_some_and(|o| o.is_verified()), "a single map is still modelled");
+    assert!(
+        verify_src("single_map", single).is_some_and(|o| o.is_verified()),
+        "a single map is still modelled"
+    );
     for (n, e) in [("mm_true", 7u64), ("mm_false", 6u64)] {
-        let src = format!("/// requires: xs.len() == 1 && xs[0] == 5\n/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ xs.iter().copied().map(|x| x.wrapping_add(1)).map(|x| x.wrapping_add(1)).sum::<u8>() }}");
+        let src = format!(
+            "/// requires: xs.len() == 1 && xs[0] == 5\n/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ xs.iter().copied().map(|x| x.wrapping_add(1)).map(|x| x.wrapping_add(1)).sum::<u8>() }}"
+        );
         let o = verify_src(n, &src).expect("an outcome");
-        assert!(matches!(o, FnOutcome::Incomplete { .. }), "`{n}` must be refused (Incomplete), got {o:?}");
+        assert!(
+            matches!(o, FnOutcome::Incomplete { .. }),
+            "`{n}` must be refused (Incomplete), got {o:?}"
+        );
     }
 }
 
@@ -15339,11 +15442,30 @@ fn take_rev_rev_cancels_to_the_forward_take() {
     // `take(k).rev().rev()` is the forward `take(k)` again; a third `rev` is
     // `take(k).rev()`. Refusing it (the old behaviour) lost a proof.
     let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
-    let v = |n: &str, e: u64, body: &str| verify_src(n, &format!("{pre}/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ {body} }}"));
-    assert!(v("trr2", 10, "xs.iter().take(2).rev().rev().next().copied().unwrap_or(0)").is_some_and(|o| o.is_verified()), "take(2).rev().rev() is the forward take(2), first 10");
-    assert!(v("trr3", 20, "xs.iter().take(2).rev().rev().rev().next().copied().unwrap_or(0)").is_some_and(|o| o.is_verified()), "a third rev is take(2).rev(), first 20");
+    let v = |n: &str, e: u64, body: &str| {
+        verify_src(
+            n,
+            &format!("{pre}/// ensures: ret == {e}\npub fn {n}(xs: &[u8]) -> u8 {{ {body} }}"),
+        )
+    };
+    assert!(
+        v("trr2", 10, "xs.iter().take(2).rev().rev().next().copied().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified()),
+        "take(2).rev().rev() is the forward take(2), first 10"
+    );
+    assert!(
+        v("trr3", 20, "xs.iter().take(2).rev().rev().rev().next().copied().unwrap_or(0)")
+            .is_some_and(|o| o.is_verified()),
+        "a third rev is take(2).rev(), first 20"
+    );
     // Teeth: == 20 on the double-rev (which is 10) must be refuted.
-    assert!(matches!(v("trr2f", 20, "xs.iter().take(2).rev().rev().next().copied().unwrap_or(0)"), Some(FnOutcome::Failed { .. })), "take(2).rev().rev() is 10, so == 20 must be refuted");
+    assert!(
+        matches!(
+            v("trr2f", 20, "xs.iter().take(2).rev().rev().next().copied().unwrap_or(0)"),
+            Some(FnOutcome::Failed { .. })
+        ),
+        "take(2).rev().rev() is 10, so == 20 must be refuted"
+    );
 }
 
 #[test]
@@ -15357,7 +15479,10 @@ fn compound_closures_and_rev_folds_are_refused() {
     ] {
         let src = format!("{pre}/// ensures: ret == 0\npub fn {n}(xs: &[u8]) -> u8 {{ {body} }}");
         let o = verify_src(n, &src).expect("an outcome");
-        assert!(matches!(o, FnOutcome::Incomplete { .. }), "`{n}` must be refused (Incomplete), got {o:?}");
+        assert!(
+            matches!(o, FnOutcome::Incomplete { .. }),
+            "`{n}` must be refused (Incomplete), got {o:?}"
+        );
     }
 }
 
@@ -15367,7 +15492,10 @@ fn vec_clear_with_drop_glue_and_box_write_are_refused() {
     // panic); resetting the length alone would be a false proof. And `*b = v` on a Box
     // hits the null-check refusal before the store, so neither can be verified.
     let vc = "pub struct Boom;\nimpl Drop for Boom { fn drop(&mut self) { assert!(false); } }\n/// requires: v.len() == 1\n/// ensures: ret == 0\npub fn vc(v: &mut Vec<Boom>) -> usize { v.clear(); v.len() }";
-    assert!(matches!(verify_src("vc", vc), Some(FnOutcome::Incomplete { .. })), "Vec::clear on a drop-glue element must be refused");
+    assert!(
+        matches!(verify_src("vc", vc), Some(FnOutcome::Incomplete { .. })),
+        "Vec::clear on a drop-glue element must be refused"
+    );
 }
 
 #[test]
@@ -15375,11 +15503,16 @@ fn map_or_all_then_a_terminal_is_refused() {
     // `map().next()` and `all()` followed by `next()` on the same iterator are refused
     // (the terminal consumes or discards the cursor), never mis-modelled.
     let mn = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n/// ensures: ret == 11\npub fn mn(xs: &[u8]) -> u8 { xs.iter().copied().map(|x| x.wrapping_add(1)).next().unwrap_or(0) }";
-    assert!(matches!(verify_src("mn", mn), Some(FnOutcome::Incomplete { .. })), "map().next() must be refused");
+    assert!(
+        matches!(verify_src("mn", mn), Some(FnOutcome::Incomplete { .. })),
+        "map().next() must be refused"
+    );
     let an = "/// requires: xs.len() == 5\n/// ensures: ret == 10\npub fn an(xs: &[u8]) -> u8 { let mut it = xs.iter(); let _ = it.all(|x| *x < 100); it.next().copied().unwrap_or(0) }";
-    assert!(matches!(verify_src("an", an), Some(FnOutcome::Incomplete { .. })), "all() then next() must be refused");
+    assert!(
+        matches!(verify_src("an", an), Some(FnOutcome::Incomplete { .. })),
+        "all() then next() must be refused"
+    );
 }
-
 
 #[test]
 fn a_multifile_method_contract_is_verified_or_refuted_by_original_location() {
@@ -15396,25 +15529,48 @@ fn a_multifile_method_contract_is_verified_or_refuted_by_original_location() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("lib.rs"), "pub mod m;\npub struct Root;\nimpl Root {\n    /// ensures: ret == 7\n    pub fn rok(&self) -> u8 { 7 }\n    /// ensures: ret == 7\n    pub fn rbad(&self) -> u8 { 8 }\n}\n").unwrap();
     std::fs::write(dir.join("m.rs"), "pub struct Foo;\nimpl Foo {\n    /// ensures: ret == 1\n    pub fn ok(&self) -> u8 { 1 }\n    /// ensures: ret == 1\n    pub fn bad(&self) -> u8 { 2 }\n}\n").unwrap();
-    let report = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts()).expect("frontend");
+    let report = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts())
+        .expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
     let get = |n: &str| report.outcomes.iter().find(|(k, _)| k == n).map(|(_, o)| o);
-    assert!(matches!(get("ok"), Some(FnOutcome::Verified { .. })), "module method, true contract -> Verified, got {:?}", get("ok"));
-    assert!(matches!(get("bad"), Some(FnOutcome::Failed { .. })), "module method, false contract -> Failed, got {:?}", get("bad"));
-    assert!(matches!(get("rok"), Some(FnOutcome::Verified { .. })), "root method below `mod m;`, true contract -> Verified, got {:?}", get("rok"));
-    assert!(matches!(get("rbad"), Some(FnOutcome::Failed { .. })), "root method, false contract -> Failed, got {:?}", get("rbad"));
+    assert!(
+        matches!(get("ok"), Some(FnOutcome::Verified { .. })),
+        "module method, true contract -> Verified, got {:?}",
+        get("ok")
+    );
+    assert!(
+        matches!(get("bad"), Some(FnOutcome::Failed { .. })),
+        "module method, false contract -> Failed, got {:?}",
+        get("bad")
+    );
+    assert!(
+        matches!(get("rok"), Some(FnOutcome::Verified { .. })),
+        "root method below `mod m;`, true contract -> Verified, got {:?}",
+        get("rok")
+    );
+    assert!(
+        matches!(get("rbad"), Some(FnOutcome::Failed { .. })),
+        "root method, false contract -> Failed, got {:?}",
+        get("rbad")
+    );
     assert!(report.missing.is_empty(), "no method should be missing now: {:?}", report.missing);
     // Item 2: the report's `(file, line)` points at the module file, not the root, so a
     // SARIF finding lands in the file that actually holds the function.
     match report.lines.get("ok") {
         Some((Some(f), line)) => {
-            assert!(f.to_string_lossy().ends_with("m.rs"), "module method's report file must be m.rs, got {f:?}");
+            assert!(
+                f.to_string_lossy().ends_with("m.rs"),
+                "module method's report file must be m.rs, got {f:?}"
+            );
             assert_eq!(*line, 4, "`fn ok` is at m.rs line 4");
         }
         other => panic!("report.lines[ok] must be (Some(m.rs), 4), got {other:?}"),
     }
     match report.lines.get("rok") {
-        Some((Some(f), _)) => assert!(f.to_string_lossy().ends_with("lib.rs"), "root method's report file must be lib.rs, got {f:?}"),
+        Some((Some(f), _)) => assert!(
+            f.to_string_lossy().ends_with("lib.rs"),
+            "root method's report file must be lib.rs, got {f:?}"
+        ),
         other => panic!("report.lines[rok] must be (Some(lib.rs), ..), got {other:?}"),
     }
 }
@@ -15436,10 +15592,23 @@ fn a_same_named_method_in_two_same_basename_files_is_paired_by_file() {
     std::fs::write(dir.join("a.rs"), "pub mod m;\n").unwrap();
     std::fs::write(dir.join("b.rs"), "pub mod m;\n").unwrap();
     std::fs::write(dir.join("c.rs"), "pub mod m;\n").unwrap();
-    std::fs::write(dir.join("a/m.rs"), "pub struct A;\nimpl A {\n    /// ensures: ret == 1\n    pub fn f(&self) -> u8 { 1 }\n}\n").unwrap();
-    std::fs::write(dir.join("b/m.rs"), "pub struct B;\nimpl B {\n    /// ensures: ret == 2\n    pub fn f(&self) -> u8 { 2 }\n}\n").unwrap();
-    std::fs::write(dir.join("c/m.rs"), "pub struct C;\nimpl C {\n    /// ensures: ret == 9\n    pub fn f(&self) -> u8 { 1 }\n}\n").unwrap();
-    let report = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts()).expect("frontend");
+    std::fs::write(
+        dir.join("a/m.rs"),
+        "pub struct A;\nimpl A {\n    /// ensures: ret == 1\n    pub fn f(&self) -> u8 { 1 }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b/m.rs"),
+        "pub struct B;\nimpl B {\n    /// ensures: ret == 2\n    pub fn f(&self) -> u8 { 2 }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("c/m.rs"),
+        "pub struct C;\nimpl C {\n    /// ensures: ret == 9\n    pub fn f(&self) -> u8 { 1 }\n}\n",
+    )
+    .unwrap();
+    let report = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts())
+        .expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
     // A::f (body 1, ret==1) and B::f (body 2, ret==2) both verify *only* when each gets
     // its own contract and body; a body swap or a contract swap makes BOTH fail.
@@ -15447,12 +15616,24 @@ fn a_same_named_method_in_two_same_basename_files_is_paired_by_file() {
     let b = report.outcomes.iter().find(|(k, _)| k.contains("B::")).map(|(_, o)| o);
     // `Verified { obligations: 0 }` means a dropped contract, which also reads as
     // success -- so require a non-zero obligation count, not merely `Verified`.
-    assert!(matches!(a, Some(FnOutcome::Verified { obligations, .. }) if *obligations > 0), "A::f (ret==1 body 1) must verify with a real obligation; outcomes {:?}", report.outcomes);
-    assert!(matches!(b, Some(FnOutcome::Verified { obligations, .. }) if *obligations > 0), "B::f (ret==2 body 2) must verify with a real obligation; a swap breaks both; outcomes {:?}", report.outcomes);
+    assert!(
+        matches!(a, Some(FnOutcome::Verified { obligations, .. }) if *obligations > 0),
+        "A::f (ret==1 body 1) must verify with a real obligation; outcomes {:?}",
+        report.outcomes
+    );
+    assert!(
+        matches!(b, Some(FnOutcome::Verified { obligations, .. }) if *obligations > 0),
+        "B::f (ret==2 body 2) must verify with a real obligation; a swap breaks both; outcomes {:?}",
+        report.outcomes
+    );
     // A third method with a FALSE contract (ret==9 on a body of 1) must be refuted, so
     // the test cannot pass on two empty `Verified { obligations: 0 }` rows.
     let c = report.outcomes.iter().find(|(k, _)| k.contains("C::")).map(|(_, o)| o);
-    assert!(matches!(c, Some(FnOutcome::Failed { .. })), "C::f (ret==9 body 1) must be refuted on its postcondition; outcomes {:?}", report.outcomes);
+    assert!(
+        matches!(c, Some(FnOutcome::Failed { .. })),
+        "C::f (ret==9 body 1) must be refuted on its postcondition; outcomes {:?}",
+        report.outcomes
+    );
 }
 
 #[test]
@@ -15468,12 +15649,20 @@ fn a_multifile_method_with_two_contracts_is_refused() {
     let dir = std::env::temp_dir().join(format!("verif-mfc-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("lib.rs"), "pub trait Bump {\n    /// ensures: ret == 9\n    fn bump(&self) -> u8;\n}\npub mod m;\n").unwrap();
+    std::fs::write(
+        dir.join("lib.rs"),
+        "pub trait Bump {\n    /// ensures: ret == 9\n    fn bump(&self) -> u8;\n}\npub mod m;\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("m.rs"), "use crate::Bump;\npub struct S;\nimpl Bump for S {\n    /// ensures: ret == 7\n    fn bump(&self) -> u8 { 7 }\n}\n").unwrap();
-    let report = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts()).expect("frontend");
+    let report = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts())
+        .expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
     let o = report.outcomes.iter().find(|(k, _)| k == "bump").map(|(_, o)| o);
-    assert!(matches!(o, Some(FnOutcome::Skipped { .. })), "a module method with its own and an inherited contract must be refused (Skipped), got {o:?}");
+    assert!(
+        matches!(o, Some(FnOutcome::Skipped { .. })),
+        "a module method with its own and an inherited contract must be refused (Skipped), got {o:?}"
+    );
 }
 
 #[test]
@@ -15491,13 +15680,30 @@ fn a_same_basename_module_does_not_cross_match() {
     std::fs::write(dir.join("lib.rs"), "pub mod a;\npub mod b;\n").unwrap();
     std::fs::write(dir.join("a.rs"), "pub mod m;\n").unwrap();
     std::fs::write(dir.join("b.rs"), "pub mod m;\n").unwrap();
-    std::fs::write(dir.join("a/m.rs"), "pub struct S;\nimpl S {\n    /// ensures: ret == 1\n    pub fn af(&self) -> u8 { 1 }\n}\n").unwrap();
-    std::fs::write(dir.join("b/m.rs"), "pub struct S;\nimpl S {\n    /// ensures: ret == 2\n    pub fn bf(&self) -> u8 { 1 }\n}\n").unwrap();
-    let report = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts()).expect("frontend");
+    std::fs::write(
+        dir.join("a/m.rs"),
+        "pub struct S;\nimpl S {\n    /// ensures: ret == 1\n    pub fn af(&self) -> u8 { 1 }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b/m.rs"),
+        "pub struct S;\nimpl S {\n    /// ensures: ret == 2\n    pub fn bf(&self) -> u8 { 1 }\n}\n",
+    )
+    .unwrap();
+    let report = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts())
+        .expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
     let get = |n: &str| report.outcomes.iter().find(|(k, _)| k == n).map(|(_, o)| o);
-    assert!(matches!(get("af"), Some(FnOutcome::Verified { .. })), "a::m::af (contract 1, body 1) must verify, got {:?}", get("af"));
-    assert!(matches!(get("bf"), Some(FnOutcome::Failed { .. })), "b::m::bf (contract 2, body 1) must be refuted, got {:?} (a basename cross-match would wrongly verify it)", get("bf"));
+    assert!(
+        matches!(get("af"), Some(FnOutcome::Verified { .. })),
+        "a::m::af (contract 1, body 1) must verify, got {:?}",
+        get("af")
+    );
+    assert!(
+        matches!(get("bf"), Some(FnOutcome::Failed { .. })),
+        "b::m::bf (contract 2, body 1) must be refuted, got {:?} (a basename cross-match would wrongly verify it)",
+        get("bf")
+    );
 }
 
 #[test]
@@ -15522,19 +15728,37 @@ fn iterator_chain_differential_agrees_with_rustc() {
     ];
     let pre = "/// requires: xs.len() == 5 && xs[0] == 10 && xs[1] == 20 && xs[2] == 30 && xs[3] == 40 && xs[4] == 50\n";
     for (i, (body, expected)) in cases.iter().enumerate() {
-        let prog = format!("fn main() {{ let xs: [u8; 5] = [10, 20, 30, 40, 50]; let v: u8 = {{ {body} }}; println!(\"{{}}\", v); }}");
+        let prog = format!(
+            "fn main() {{ let xs: [u8; 5] = [10, 20, 30, 40, 50]; let v: u8 = {{ {body} }}; println!(\"{{}}\", v); }}"
+        );
         let dir = std::env::temp_dir().join(format!("verif-itdiff-{}-{i}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let f = dir.join("main.rs");
         std::fs::write(&f, &prog).unwrap();
         let bin = dir.join("main");
-        let out = std::process::Command::new(&rustc).arg("--edition").arg("2024").arg("-o").arg(&bin).arg(&f).output().expect("rustc");
-        assert!(out.status.success(), "rustc failed on `{body}`: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new(&rustc)
+            .arg("--edition")
+            .arg("2024")
+            .arg("-o")
+            .arg(&bin)
+            .arg(&f)
+            .output()
+            .expect("rustc");
+        assert!(
+            out.status.success(),
+            "rustc failed on `{body}`: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let ran = std::process::Command::new(&bin).output().expect("run");
         let real: u8 = String::from_utf8_lossy(&ran.stdout).trim().parse().expect("a value");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(real, *expected, "the differential case's own expected value is wrong for `{body}`");
-        let src = format!("{pre}/// ensures: ret == {expected}\npub fn f{i}(xs: &[u8]) -> u8 {{ {body} }}");
+        assert_eq!(
+            real, *expected,
+            "the differential case's own expected value is wrong for `{body}`"
+        );
+        let src = format!(
+            "{pre}/// ensures: ret == {expected}\npub fn f{i}(xs: &[u8]) -> u8 {{ {body} }}"
+        );
         if let Some(o) = verify_src(&format!("f{i}"), &src) {
             // A true postcondition must not be *refuted* (a false refutation): the
             // verifier may prove it or refuse it, but a `Failed` on a contract that
@@ -15545,20 +15769,25 @@ fn iterator_chain_differential_agrees_with_rustc() {
                 "verifier REFUTED a TRUE postcondition (`{body} == {expected}`, real computes {real})"
             );
             if o.is_verified() {
-                assert_eq!(real, *expected, "verifier Verified `{body} == {expected}` but rustc computes {real}");
+                assert_eq!(
+                    real, *expected,
+                    "verifier Verified `{body} == {expected}` but rustc computes {real}"
+                );
             }
         }
         // The harness's own teeth: a FALSE postcondition must never be Verified, or a
         // verifier that proves everything would pass the true check above alone.
         let wrong = expected.wrapping_add(1);
-        let fsrc = format!("{pre}/// ensures: ret == {wrong}\npub fn f{i}b(xs: &[u8]) -> u8 {{ {body} }}");
+        let fsrc =
+            format!("{pre}/// ensures: ret == {wrong}\npub fn f{i}b(xs: &[u8]) -> u8 {{ {body} }}");
         if let Some(o) = verify_src(&format!("f{i}b"), &fsrc) {
-            assert!(!o.is_verified(), "verifier Verified a FALSE postcondition (`{body} == {wrong}`, real {real})");
+            assert!(
+                !o.is_verified(),
+                "verifier Verified a FALSE postcondition (`{body} == {wrong}`, real {real})"
+            );
         }
     }
 }
-
-
 
 #[test]
 fn the_second_review_duplicate_and_const_len_findings_are_refused() {
@@ -15566,7 +15795,9 @@ fn the_second_review_duplicate_and_const_len_findings_are_refused() {
     // #3: a `const out__len` must NOT hijack a *refused* Vec length. Real `out` length
     // is 1 (one push); the postcondition is refused (Incomplete), never the constant.
     for (n, e) in [("sr_c3_0", 0u64), ("sr_c3_1", 1u64)] {
-        let src = format!("const out__len: usize = 0;\n/// requires: v.len() == 0 && w.len() == 1 && out.len() == 0\n/// ensures: out.len() == {e}\npub fn {n}<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>, out: &'a mut Vec<u8>) -> u8 {{ v.push(1); v = w; out.push(1); 0 }}");
+        let src = format!(
+            "const out__len: usize = 0;\n/// requires: v.len() == 0 && w.len() == 1 && out.len() == 0\n/// ensures: out.len() == {e}\npub fn {n}<'a>(mut v: &'a mut Vec<u8>, w: &'a mut Vec<u8>, out: &'a mut Vec<u8>) -> u8 {{ v.push(1); v = w; out.push(1); 0 }}"
+        );
         assert!(
             matches!(verify_src(n, &src), Some(FnOutcome::Incomplete { .. })),
             "`{n}`: a refused Vec length must not resolve to `const out__len`"
@@ -15578,8 +15809,13 @@ fn the_second_review_duplicate_and_const_len_findings_are_refused() {
     let dir = std::env::temp_dir().join(format!("verif-sr-cfg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a_unix.rs"), "spec! { ensures: ret == 1, }\npub fn f() -> u8 { 1 }\n").unwrap();
-    std::fs::write(dir.join("a_other.rs"), "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 2 }\n").unwrap();
+    std::fs::write(dir.join("a_unix.rs"), "spec! { ensures: ret == 1, }\npub fn f() -> u8 { 1 }\n")
+        .unwrap();
+    std::fs::write(
+        dir.join("a_other.rs"),
+        "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 2 }\n",
+    )
+    .unwrap();
     let lib = dir.join("lib.rs");
     std::fs::write(&lib, "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n#[cfg(unix)]\n#[path = \"a_unix.rs\"]\npub mod platform;\n#[cfg(not(unix))]\n#[path = \"a_other.rs\"]\npub mod platform;\n").unwrap();
     let rep = verify::verify_file_with_opts(&rustc, &lib, &[], &probe_opts()).expect("verify");
@@ -15602,21 +15838,30 @@ fn a_reexported_trait_contract_across_inclusions_is_refused_not_verified() {
     let dir = std::env::temp_dir().join(format!("verif-reexport-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("lib.rs"), concat!(
-        "pub trait T {\n    /// ensures: ret == 9\n    fn value(&self) -> u8;\n}\n",
-        "pub struct Direct;\nimpl T for Direct { fn value(&self) -> u8 { 9 } }\n",
-        "#[cfg(unix)]\n#[path = \"shared.rs\"]\npub mod disabled;\n",
-        "#[cfg(not(unix))]\n#[path = \"shared.rs\"]\npub mod active;\n",
-    )).unwrap();
-    std::fs::write(dir.join("shared.rs"), concat!(
-        "pub use super::T;\n",
-        "pub struct Shared;\n",
-        "impl self::T for Shared {\n",
-        "    /// ensures: ret == 7\n",
-        "    fn value(&self) -> u8 { 7 }\n",
-        "}\n",
-    )).unwrap();
-    let rep = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts()).expect("verify");
+    std::fs::write(
+        dir.join("lib.rs"),
+        concat!(
+            "pub trait T {\n    /// ensures: ret == 9\n    fn value(&self) -> u8;\n}\n",
+            "pub struct Direct;\nimpl T for Direct { fn value(&self) -> u8 { 9 } }\n",
+            "#[cfg(unix)]\n#[path = \"shared.rs\"]\npub mod disabled;\n",
+            "#[cfg(not(unix))]\n#[path = \"shared.rs\"]\npub mod active;\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("shared.rs"),
+        concat!(
+            "pub use super::T;\n",
+            "pub struct Shared;\n",
+            "impl self::T for Shared {\n",
+            "    /// ensures: ret == 7\n",
+            "    fn value(&self) -> u8 { 7 }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let rep = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts())
+        .expect("verify");
     let _ = std::fs::remove_dir_all(&dir);
     let find = |want: &str| {
         rep.outcomes
@@ -15682,7 +15927,10 @@ fn an_enum_tag_built_by_a_caller_reaches_the_callee() {
                /// ensures: ret == 1\n\
                pub fn outer_tripwire(x: u8) -> u8 { let e = E::A(x); inner(&e) }\n";
     let Some(ok) = verify_src("outer", src) else { return };
-    assert!(matches!(ok, FnOutcome::Verified { .. }), "the caller's tag must reach the callee, got {ok}");
+    assert!(
+        matches!(ok, FnOutcome::Verified { .. }),
+        "the caller's tag must reach the callee, got {ok}"
+    );
     let Some(bad) = verify_src("outer_tripwire", src) else { return };
     assert!(
         matches!(bad, FnOutcome::Failed { .. }),
@@ -16139,10 +16387,9 @@ pub fn divmod100_weak_precondition(value: u32) -> (u32, u32) {
     ] {
         let Some(out) = verify_src(name, src) else { return };
         match out {
-            FnOutcome::Failed { kind, detail } => assert!(
-                kind == want,
-                "{why}: expected kind `{want}`, got `{kind}` ({detail})"
-            ),
+            FnOutcome::Failed { kind, detail } => {
+                assert!(kind == want, "{why}: expected kind `{want}`, got `{kind}` ({detail})")
+            }
             other => panic!("{why}, got {other:?}"),
         }
     }

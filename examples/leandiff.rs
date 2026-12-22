@@ -88,11 +88,7 @@ fn lean_bin() -> String {
 }
 
 fn lean_available(bin: &str) -> bool {
-    Command::new(bin)
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    Command::new(bin).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 /// A verdict for one case, or the reason there is none.
@@ -137,8 +133,7 @@ fn run_lean(
                 // Two wordings, one meaning. `bv_decide` says "The prover found a
                 // counterexample"; `decide` says the proposition "is false". Both are a
                 // refutation, and both come from kernel-checked tactics.
-                let refuted =
-                    message.contains("counterexample") || message.contains("is false");
+                let refuted = message.contains("counterexample") || message.contains("is false");
                 let v = if refuted { Verdict::Refuted } else { Verdict::Hard(message) };
                 verdicts.insert(name.clone(), v);
             }
@@ -242,18 +237,22 @@ fn main() {
     // the agreement above would be worthless.
     let control_ok = {
         let name = "NEGATIVE_CONTROL_sub_comm";
-        let ours_refuted = cases
-            .iter()
-            .find(|c| c.name == name)
-            .map(|c| !c.ours.is_proved())
-            .unwrap_or(false);
+        let ours_refuted =
+            cases.iter().find(|c| c.name == name).map(|c| !c.ours.is_proved()).unwrap_or(false);
         let lean_refuted = matches!(verdicts.get(name), Some(Verdict::Refuted));
         ours_refuted && lean_refuted
     };
     println!(
         "cases={} proved_by_engine={} agree={} mismatch={} missing={} hard={} refuted_identity={} undecided_identity={} control_ok={}",
-        cases.len(), proved_by_engine, t.agree, t.mismatch, t.missing, hard,
-        tally.refuted, tally.undecided, control_ok
+        cases.len(),
+        proved_by_engine,
+        t.agree,
+        t.mismatch,
+        t.missing,
+        hard,
+        tally.refuted,
+        tally.undecided,
+        control_ok
     );
 
     if t.mismatch > 0 || t.missing > 0 || hard > 0 || tally.refuted > 0 || !control_ok {

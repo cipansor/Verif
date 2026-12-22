@@ -34,11 +34,7 @@ fn scratch_crate(lib_rs: &str) -> PathBuf {
 }
 
 fn have_cargo() -> bool {
-    Command::new("cargo")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    Command::new("cargo").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 /// Build `dir` with `verif-wrap` as the wrapper into `target`; return `(exit code, output)`.
@@ -110,7 +106,10 @@ fn a_binary_that_imports_its_own_library_builds() {
     )
     .unwrap();
     let (code, text) = build_with_wrapper(&dir);
-    assert_eq!(code, 0, "a binary importing its own library must build (Cargo's --extern forwarded), output:\n{text}");
+    assert_eq!(
+        code, 0,
+        "a binary importing its own library must build (Cargo's --extern forwarded), output:\n{text}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -138,7 +137,10 @@ fn a_build_script_with_a_build_only_dependency_is_forwarded() {
     std::fs::write(dir.join("build.rs"), "fn main() { let _ = bdep::val(); }\n").unwrap();
     std::fs::write(dir.join("src").join("lib.rs"), "pub fn x() -> u8 { 2 }\n").unwrap();
     let (code, text) = build_with_wrapper(&dir);
-    assert_eq!(code, 0, "a build script with a build-only dependency must be forwarded, output:\n{text}");
+    assert_eq!(
+        code, 0,
+        "a build script with a build-only dependency must be forwarded, output:\n{text}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -219,17 +221,11 @@ fn a_dependencys_false_contract_does_not_fail_the_build() {
         "[package]\nname = \"wrap_dep\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
     )
     .expect("write dep manifest");
-    std::fs::write(
-        dir.join("dep").join("src").join("lib.rs"),
-        FALSE_CONTRACT,
-    )
-    .expect("write dep lib");
+    std::fs::write(dir.join("dep").join("src").join("lib.rs"), FALSE_CONTRACT)
+        .expect("write dep lib");
 
     let (code, text) = build_with_wrapper(&dir);
-    assert_eq!(
-        code, 0,
-        "a dependency's false contract must not fail the build, output:\n{text}"
-    );
+    assert_eq!(code, 0, "a dependency's false contract must not fail the build, output:\n{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

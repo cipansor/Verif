@@ -1167,7 +1167,15 @@ pub fn conversion_types(name: &str, kind: Conversion) -> Option<(Ty, Ty)> {
 pub fn is_modelled_int(ty: &Ty) -> bool {
     matches!(
         ty,
-        Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize | Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64
+        Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::Usize
+            | Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
             | Ty::Isize
     )
 }
@@ -1189,11 +1197,7 @@ pub fn int_width(ty: &Ty) -> Option<u8> {
 /// the source -- which a real `From` never is, but a malformed dump could spell --
 /// the value is truncated, so nothing here can build a term wider than `dst_w`.
 pub fn convert_value(x: Var, src_signed: bool, dst_w: u8) -> Var {
-    if src_signed {
-        smt::sign_extend(x, dst_w)
-    } else {
-        smt::truncate(x, dst_w)
-    }
+    if src_signed { smt::sign_extend(x, dst_w) } else { smt::truncate(x, dst_w) }
 }
 
 /// A bit count.
@@ -1497,7 +1501,7 @@ pub fn classify(name: &str) -> Option<Intrinsic> {
         match short {
             "unwrap_or" => return Some(Intrinsic::OptionMethod(OptionMethod::UnwrapOr)),
             "unwrap_or_default" => {
-                return Some(Intrinsic::OptionMethod(OptionMethod::UnwrapOrDefault))
+                return Some(Intrinsic::OptionMethod(OptionMethod::UnwrapOrDefault));
             }
             "unwrap" => return Some(Intrinsic::OptionMethod(OptionMethod::Unwrap)),
             "expect" => return Some(Intrinsic::OptionMethod(OptionMethod::Expect)),
@@ -1506,9 +1510,7 @@ pub fn classify(name: &str) -> Option<Intrinsic> {
             "ok_or" => return Some(Intrinsic::OptionMethod(OptionMethod::OkOr)),
             "or" => return Some(Intrinsic::OptionMethod(OptionMethod::Or)),
             "and" => return Some(Intrinsic::OptionMethod(OptionMethod::And)),
-            "copied" | "cloned" => {
-                return Some(Intrinsic::OptionMethod(OptionMethod::Copied))
-            }
+            "copied" | "cloned" => return Some(Intrinsic::OptionMethod(OptionMethod::Copied)),
             _ => {}
         }
     }
@@ -1516,7 +1518,7 @@ pub fn classify(name: &str) -> Option<Intrinsic> {
         match short {
             "unwrap_or" => return Some(Intrinsic::OptionMethod(OptionMethod::UnwrapOr)),
             "unwrap_or_default" => {
-                return Some(Intrinsic::OptionMethod(OptionMethod::UnwrapOrDefault))
+                return Some(Intrinsic::OptionMethod(OptionMethod::UnwrapOrDefault));
             }
             "unwrap" => return Some(Intrinsic::OptionMethod(OptionMethod::Unwrap)),
             "expect" => return Some(Intrinsic::OptionMethod(OptionMethod::Expect)),
@@ -1706,10 +1708,7 @@ pub fn classify(name: &str) -> Option<Intrinsic> {
         // on the *name* only -- the executor reads the argument's byte length.
         if short == "from" {
             if let Some((self_part, after_as)) = name.rsplit_once(" as ") {
-                let self_is_string = self_part
-                    .trim_start_matches('<')
-                    .trim()
-                    .ends_with("String");
+                let self_is_string = self_part.trim_start_matches('<').trim().ends_with("String");
                 let param_is_str = after_as.contains("str");
                 if self_is_string && param_is_str {
                     return Some(Intrinsic::StringMethod(StringMethod::From));
@@ -1944,8 +1943,7 @@ pub fn names_cmp_trait(name: &str) -> bool {
     let Some(path) = trait_path(name) else { return false };
     let Some(short) = name.rsplit("::").next() else { return false };
     let eq_trait = matches!(path, "PartialEq" | "core::cmp::PartialEq" | "std::cmp::PartialEq");
-    let ord_trait =
-        matches!(path, "PartialOrd" | "core::cmp::PartialOrd" | "std::cmp::PartialOrd");
+    let ord_trait = matches!(path, "PartialOrd" | "core::cmp::PartialOrd" | "std::cmp::PartialOrd");
     match short {
         "eq" | "ne" => eq_trait,
         "lt" | "le" | "gt" | "ge" => ord_trait,
@@ -2575,13 +2573,17 @@ pub fn is_modelled(op: Intrinsic, w: u8, signed: bool) -> bool {
             // and `wrapping_div`/`saturating_div` panic on zero outright.
             // Modelling any of them as total would hide that panic, so only
             // `checked_*` is admitted.
-            BinOp::Div | BinOp::Rem => {
-                matches!(op, Intrinsic::Checked(_)) && w <= DIV_MAX_WIDTH
-            }
+            BinOp::Div | BinOp::Rem => matches!(op, Intrinsic::Checked(_)) && w <= DIV_MAX_WIDTH,
             // A product needs the widened exact result to test, and to clamp.
             BinOp::Mul => w <= MUL_MAX_WIDTH,
             BinOp::Add | BinOp::Sub | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,
-            BinOp::Shl | BinOp::Shr | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt
+            BinOp::Shl
+            | BinOp::Shr
+            | BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
             | BinOp::Ge => false,
         },
         // `pow`. Unlike the families above it reads a `u32` exponent beside a
@@ -2998,7 +3000,10 @@ pub fn eval(op: Intrinsic, x: Var, y: Var, w: u8, signed: bool, result_w: u8) ->
                 return None;
             }
             let fails = unary_failure(UnOp::Abs, x, w, signed)?;
-            Outcome::ValueOrPanic { value: smt::truncate(unary_result(UnOp::Abs, x, w), result_w), fails }
+            Outcome::ValueOrPanic {
+                value: smt::truncate(unary_result(UnOp::Abs, x, w), result_w),
+                fails,
+            }
         }
         // The inherent `unsigned_abs`. Its value is the *same* `unary_result` the
         // families' `abs` uses -- `0 - x` where the operand is negative, `x`
@@ -3096,11 +3101,7 @@ pub fn eval(op: Intrinsic, x: Var, y: Var, w: u8, signed: bool, result_w: u8) ->
                 return None;
             }
             let fails = failure(BinOp::Div, x, y, w, signed)?;
-            let value = if signed {
-                div_euclid_value(x, y, w)
-            } else {
-                smt::udiv(x, y)
-            };
+            let value = if signed { div_euclid_value(x, y, w) } else { smt::udiv(x, y) };
             Outcome::ValueOrPanic { value: smt::truncate(value, result_w), fails }
         }
         // `rem_euclid`: `r = a % b`, adjusted by `+ |b|` when negative. Same
@@ -3111,11 +3112,7 @@ pub fn eval(op: Intrinsic, x: Var, y: Var, w: u8, signed: bool, result_w: u8) ->
                 return None;
             }
             let fails = failure(BinOp::Rem, x, y, w, signed)?;
-            let value = if signed {
-                rem_euclid_value(x, y, w)
-            } else {
-                smt::urem(x, y)
-            };
+            let value = if signed { rem_euclid_value(x, y, w) } else { smt::urem(x, y) };
             Outcome::ValueOrPanic { value: smt::truncate(value, result_w), fails }
         }
         // `div_ceil`: `q = a / b` rounded up when the remainder is nonzero.
@@ -3207,7 +3204,10 @@ pub fn eval(op: Intrinsic, x: Var, y: Var, w: u8, signed: bool, result_w: u8) ->
             if result_w != w {
                 return None;
             }
-            Outcome::ValueOrPanic { value: next_power_of_two_value(x, w), fails: next_power_of_two_fails(x, w) }
+            Outcome::ValueOrPanic {
+                value: next_power_of_two_value(x, w),
+                fails: next_power_of_two_fails(x, w),
+            }
         }
         // `checked_next_power_of_two`: the same value and the same condition, as an
         // `Option`. The tag is a *term* -- `1` where the value fits, `0` where it
@@ -3267,13 +3267,21 @@ pub fn rotate(x: Var, n: Var, w: u8, kind: RotateKind) -> Var {
         // that wrap in are zeros, not the sign.
         RotateKind::Left => {
             let hi = smt::shift_var(smt::Shift::Left, x, low);
-            let lo = smt::shift_var(smt::Shift::LogicalRight, x, smt::sub(smt::word(w as u64, smt::bits(n)), low));
+            let lo = smt::shift_var(
+                smt::Shift::LogicalRight,
+                x,
+                smt::sub(smt::word(w as u64, smt::bits(n)), low),
+            );
             smt::bor(hi, lo)
         }
         // The mirror image: `(x >> n) | (x << (w - n))`.
         RotateKind::Right => {
             let lo = smt::shift_var(smt::Shift::LogicalRight, x, low);
-            let hi = smt::shift_var(smt::Shift::Left, x, smt::sub(smt::word(w as u64, smt::bits(n)), low));
+            let hi = smt::shift_var(
+                smt::Shift::Left,
+                x,
+                smt::sub(smt::word(w as u64, smt::bits(n)), low),
+            );
             smt::bor(lo, hi)
         }
     }
@@ -3295,11 +3303,7 @@ pub fn wrapping_shift(x: Var, n: Var, w: u8, signed: bool, kind: ShiftKind) -> V
     match kind {
         ShiftKind::Left => smt::shift_var(smt::Shift::Left, x, low),
         ShiftKind::Right => {
-            let dir = if signed {
-                smt::Shift::ArithmeticRight
-            } else {
-                smt::Shift::LogicalRight
-            };
+            let dir = if signed { smt::Shift::ArithmeticRight } else { smt::Shift::LogicalRight };
             smt::shift_var(dir, x, low)
         }
     }
@@ -3546,11 +3550,7 @@ const POWERS_OF_TEN: [u64; 19] = [
 
 /// The largest value an unsigned `w`-bit word holds. `w >= 1`.
 fn max_of_width(w: u8) -> u64 {
-    if w >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << w) - 1
-    }
+    if w >= 64 { u64::MAX } else { (1u64 << w) - 1 }
 }
 
 /// The failure predicate of `ilog2`/`ilog10`: the argument is non-positive.
@@ -3561,11 +3561,7 @@ fn max_of_width(w: u8) -> u64 {
 /// 0)` on an unsigned one, so a negative *signed* argument is a failure rather
 /// than a huge positive index.
 fn ilog_fails(x: Var, signed: bool) -> Pred {
-    if signed {
-        smt::sle(x, smt::word(0, smt::bits(x)))
-    } else {
-        smt::eq_const(x, 0)
-    }
+    if signed { smt::sle(x, smt::word(0, smt::bits(x))) } else { smt::eq_const(x, 0) }
 }
 
 /// `iN::next_power_of_two`: the smallest power of two `>= x`, at `w` bits.
@@ -3658,11 +3654,7 @@ fn byte_order_value(x: Var, w: u8, kind: ByteOrderKind) -> Var {
         ByteOrderKind::Be => !big_endian,
         ByteOrderKind::Le => big_endian,
     };
-    if swap {
-        byte_swap(x, w)
-    } else {
-        x
-    }
+    if swap { byte_swap(x, w) } else { x }
 }
 
 /// `u8::to_ascii_uppercase`/`to_ascii_lowercase`.
@@ -3676,8 +3668,7 @@ fn ascii_case_value(x: Var, kind: AsciiCaseKind) -> Var {
         AsciiCaseKind::Upper => (b'a' as u64, b'z' as u64, -32i64),
         AsciiCaseKind::Lower => (b'A' as u64, b'Z' as u64, 32i64),
     };
-    let in_range =
-        smt::and(smt::ule_const(x, hi), smt::ule(smt::word(lo, w), x));
+    let in_range = smt::and(smt::ule_const(x, hi), smt::ule(smt::word(lo, w), x));
     let shifted = if delta < 0 {
         smt::sub(x, smt::word(delta.unsigned_abs(), w))
     } else {
@@ -3773,11 +3764,7 @@ fn bit_count(kind: BitKind, x: Var) -> Var {
         // shift (`x & all_ones == x`, and `x == 0` iff all `w` low bits are clear).
         BitKind::TrailingZeros => {
             for k in 1..=w {
-                let mask = if k == w {
-                    smt::all_ones(w)
-                } else {
-                    smt::word((1u64 << k) - 1, w)
-                };
+                let mask = if k == w { smt::all_ones(w) } else { smt::word((1u64 << k) - 1, w) };
                 let low = smt::band(x, mask);
                 acc = smt::add(acc, smt::ite(smt::eq_const(low, 0), one, zero));
             }
@@ -3960,14 +3947,12 @@ fn ascii_pred(kind: AsciiKind, x: Var) -> Pred {
         AsciiKind::Uppercase => in_range(b'A', b'Z'),
         AsciiKind::Lowercase => in_range(b'a', b'z'),
         AsciiKind::Alphabetic => smt::or(in_range(b'A', b'Z'), in_range(b'a', b'z')),
-        AsciiKind::Alphanumeric => smt::or(
-            in_range(b'0', b'9'),
-            smt::or(in_range(b'A', b'Z'), in_range(b'a', b'z')),
-        ),
-        AsciiKind::HexDigit => smt::or(
-            in_range(b'0', b'9'),
-            smt::or(in_range(b'A', b'F'), in_range(b'a', b'f')),
-        ),
+        AsciiKind::Alphanumeric => {
+            smt::or(in_range(b'0', b'9'), smt::or(in_range(b'A', b'Z'), in_range(b'a', b'z')))
+        }
+        AsciiKind::HexDigit => {
+            smt::or(in_range(b'0', b'9'), smt::or(in_range(b'A', b'F'), in_range(b'a', b'f')))
+        }
         // `core`'s list is space, tab, newline, form feed and carriage return --
         // not vertical tab (`0x0b`), which is why it is a disjunction of five
         // equalities rather than one range.
@@ -4436,12 +4421,12 @@ mod tests {
                         Some(to_bits(r)),
                         "{label} at ({x}, {y}): the model says {got_val:?}, Rust says {r}"
                     ),
-                    (Some(true), None) => panic!(
-                        "{label} at ({x}, {y}): the model says `Some`, Rust says `None`"
-                    ),
-                    (Some(false), Some(r)) => panic!(
-                        "{label} at ({x}, {y}): the model says `None`, Rust says `{r}`"
-                    ),
+                    (Some(true), None) => {
+                        panic!("{label} at ({x}, {y}): the model says `Some`, Rust says `None`")
+                    }
+                    (Some(false), Some(r)) => {
+                        panic!("{label} at ({x}, {y}): the model says `None`, Rust says `{r}`")
+                    }
                     (Some(false), None) => {}
                     // A plain value, checked against a total operation.
                     (None, Some(r)) => assert_eq!(
@@ -4449,7 +4434,9 @@ mod tests {
                         Some(to_bits(r)),
                         "{label} at ({x}, {y}): the model says {got_val:?}, Rust says {r}"
                     ),
-                    (None, None) => panic!("{label}: a plain outcome cannot match a failing oracle"),
+                    (None, None) => {
+                        panic!("{label}: a plain outcome cannot match a failing oracle")
+                    }
                 }
             });
         });
@@ -4537,14 +4524,7 @@ mod tests {
             e.push(p);
             e.push(p.wrapping_add(1));
         }
-        e.extend([
-            u32::MAX,
-            u32::MAX - 1,
-            u32::MAX / 2,
-            u32::MAX / 2 + 1,
-            1 << 30,
-            (1 << 24) + 1,
-        ]);
+        e.extend([u32::MAX, u32::MAX - 1, u32::MAX / 2, u32::MAX / 2 + 1, 1 << 30, (1 << 24) + 1]);
         e.sort_unstable();
         e.dedup();
         e
@@ -4616,11 +4596,7 @@ mod tests {
                         );
                         continue;
                     };
-                    assert_eq!(
-                        got_val,
-                        Some(base_to(wv)),
-                        "{label} at ({x}, {e}): value mismatch"
-                    );
+                    assert_eq!(got_val, Some(base_to(wv)), "{label} at ({x}, {e}): value mismatch");
                     // An `Option` outcome carries the flag in its tag, a `Tuple`
                     // in field 1; both are read above, so one assertion covers
                     // whichever shape this family produced.
@@ -4782,18 +4758,28 @@ mod tests {
                         let constant = smt::word(u64::from(e), 32);
                         for xb in 0..(1u64 << w) {
                             let read = |outcome: Outcome| match outcome {
-                                Outcome::Value(v) => (smt::evaluate(v, |i| {
-                                    if i == bi { Some(xb) } else { env(i) }
-                                }), None, None),
+                                Outcome::Value(v) => (
+                                    smt::evaluate(v, |i| if i == bi { Some(xb) } else { env(i) }),
+                                    None,
+                                    None,
+                                ),
                                 Outcome::Option { tag, payload } => (
-                                    smt::evaluate(payload, |i| if i == bi { Some(xb) } else { env(i) }),
+                                    smt::evaluate(
+                                        payload,
+                                        |i| if i == bi { Some(xb) } else { env(i) },
+                                    ),
                                     smt::evaluate(tag, |i| if i == bi { Some(xb) } else { env(i) }),
                                     None,
                                 ),
                                 Outcome::Tuple { value, overflowed } => (
-                                    smt::evaluate(value, |i| if i == bi { Some(xb) } else { env(i) }),
+                                    smt::evaluate(
+                                        value,
+                                        |i| if i == bi { Some(xb) } else { env(i) },
+                                    ),
                                     None,
-                                    smt::evaluate_pred(overflowed, |i| if i == bi { Some(xb) } else { env(i) }),
+                                    smt::evaluate_pred(overflowed, |i| {
+                                        if i == bi { Some(xb) } else { env(i) }
+                                    }),
                                 ),
                                 // `pow` is never a `bool`; the arm keeps the
                                 // match total.
@@ -4802,8 +4788,9 @@ mod tests {
                                     unreachable!("`pow` is not a value-or-panic shape")
                                 }
                             };
-                            let from_const = eval(Intrinsic::Pow(family), base, constant, w, signed, w)
-                                .unwrap_or_else(|| panic!("{family:?} const must be modelled"));
+                            let from_const =
+                                eval(Intrinsic::Pow(family), base, constant, w, signed, w)
+                                    .unwrap_or_else(|| panic!("{family:?} const must be modelled"));
                             let from_sym = eval(Intrinsic::Pow(family), base, sym, w, signed, w)
                                 .unwrap_or_else(|| panic!("{family:?} symbolic must be modelled"));
                             assert_eq!(
@@ -4839,24 +4826,28 @@ mod tests {
         assert!(!is_modelled(Intrinsic::Pow(Family::Wrapping), POW_MAX_WIDTH + 1, false));
         // A width a two-operand product admits is still refused for `pow`.
         assert!(!is_modelled(Intrinsic::Pow(Family::Wrapping), MUL_MAX_WIDTH, false));
-        assert!(eval(
-            Intrinsic::Pow(Family::Overflowing),
-            smt::var(POW_MAX_WIDTH),
-            smt::var(32),
-            POW_MAX_WIDTH,
-            false,
-            POW_MAX_WIDTH
-        )
-        .is_some());
-        assert!(eval(
-            Intrinsic::Pow(Family::Overflowing),
-            smt::var(POW_MAX_WIDTH + 1),
-            smt::var(32),
-            POW_MAX_WIDTH + 1,
-            false,
-            POW_MAX_WIDTH + 1
-        )
-        .is_none());
+        assert!(
+            eval(
+                Intrinsic::Pow(Family::Overflowing),
+                smt::var(POW_MAX_WIDTH),
+                smt::var(32),
+                POW_MAX_WIDTH,
+                false,
+                POW_MAX_WIDTH
+            )
+            .is_some()
+        );
+        assert!(
+            eval(
+                Intrinsic::Pow(Family::Overflowing),
+                smt::var(POW_MAX_WIDTH + 1),
+                smt::var(32),
+                POW_MAX_WIDTH + 1,
+                false,
+                POW_MAX_WIDTH + 1
+            )
+            .is_none()
+        );
         // The fold runs 32 steps, so a `u32` exponent is the whole domain and a
         // wider one would be silently truncated.
         assert!(pow_exponent_fits(32));
@@ -4931,10 +4922,7 @@ mod tests {
         // `next_power_of_two` is modelled now, but the prefix split must not read
         // it as a `pow`: it is its own shape, not `Intrinsic::Pow`.
         assert_eq!(classify("next_power_of_two"), Some(Intrinsic::NextPowerOfTwo));
-        assert_eq!(
-            classify("checked_next_power_of_two"),
-            Some(Intrinsic::CheckedNextPowerOfTwo)
-        );
+        assert_eq!(classify("checked_next_power_of_two"), Some(Intrinsic::CheckedNextPowerOfTwo));
     }
 
     /// The `Option`/`Result` method names classify, and a *user* type spelled
@@ -5660,7 +5648,10 @@ mod tests {
         });
         // A `u64` product is past the widened test (`2w == 128` cannot be held), so
         // the model declines rather than building a term the blaster cannot take.
-        assert!(eval(Intrinsic::Saturating(BinOp::Mul), smt::var(64), smt::var(64), 64, false, 64).is_none());
+        assert!(
+            eval(Intrinsic::Saturating(BinOp::Mul), smt::var(64), smt::var(64), 64, false, 64)
+                .is_none()
+        );
         assert!(!is_modelled(Intrinsic::Saturating(BinOp::Mul), 64, false));
     }
 
@@ -5670,29 +5661,39 @@ mod tests {
     fn past_the_width_limits_the_model_declines() {
         // Multiplication needs a `2w`-bit product; past `MUL_MAX_WIDTH` it declines.
         let mw = MUL_MAX_WIDTH + 1;
-        assert!(eval(Intrinsic::Saturating(BinOp::Mul), smt::var(mw), smt::var(mw), mw, false, mw).is_none());
+        assert!(
+            eval(Intrinsic::Saturating(BinOp::Mul), smt::var(mw), smt::var(mw), mw, false, mw)
+                .is_none()
+        );
         // Division past `DIV_MAX_WIDTH` declines too.
         let dw = DIV_MAX_WIDTH + 1;
-        assert!(eval(Intrinsic::Checked(BinOp::Div), smt::var(dw), smt::var(dw), dw, false, dw).is_none());
+        assert!(
+            eval(Intrinsic::Checked(BinOp::Div), smt::var(dw), smt::var(dw), dw, false, dw)
+                .is_none()
+        );
         // And the limits themselves are still modelled.
-        assert!(eval(
-            Intrinsic::Saturating(BinOp::Mul),
-            smt::var(MUL_MAX_WIDTH),
-            smt::var(MUL_MAX_WIDTH),
-            MUL_MAX_WIDTH,
-            false,
-            MUL_MAX_WIDTH
-        )
-        .is_some());
-        assert!(eval(
-            Intrinsic::Checked(BinOp::Div),
-            smt::var(DIV_MAX_WIDTH),
-            smt::var(DIV_MAX_WIDTH),
-            DIV_MAX_WIDTH,
-            false,
-            DIV_MAX_WIDTH
-        )
-        .is_some());
+        assert!(
+            eval(
+                Intrinsic::Saturating(BinOp::Mul),
+                smt::var(MUL_MAX_WIDTH),
+                smt::var(MUL_MAX_WIDTH),
+                MUL_MAX_WIDTH,
+                false,
+                MUL_MAX_WIDTH
+            )
+            .is_some()
+        );
+        assert!(
+            eval(
+                Intrinsic::Checked(BinOp::Div),
+                smt::var(DIV_MAX_WIDTH),
+                smt::var(DIV_MAX_WIDTH),
+                DIV_MAX_WIDTH,
+                false,
+                DIV_MAX_WIDTH
+            )
+            .is_some()
+        );
     }
 
     /// Walk every `w`-bit value and compare a unary model against Rust.
@@ -5900,14 +5901,8 @@ mod tests {
     /// bit of each kind at each end), and a mixed pattern.
     #[test]
     fn the_64_bit_counts_agree_with_rust() {
-        let operands = [
-            0u64,
-            u64::MAX,
-            1,
-            1u64 << 63,
-            0x8000_0000_0000_0001,
-            0x0000_ffff_ffff_0000,
-        ];
+        let operands =
+            [0u64, u64::MAX, 1, 1u64 << 63, 0x8000_0000_0000_0001, 0x0000_ffff_ffff_0000];
         let check = |kind: BitKind, name: &str, oracle: fn(u64) -> u64| {
             smt::with_fresh(|| {
                 let a = smt::var(64);
@@ -5944,13 +5939,7 @@ mod tests {
     /// `is_power_of_two` read as its negation, or with the `x != 0` conjunct
     /// dropped, is a wrong *branch* -- the `if` that consumes it takes the other
     /// arm, and a proof built on it is a proof about the wrong program.
-    fn check_bool(
-        op: Intrinsic,
-        w: u8,
-        signed: bool,
-        oracle: impl Fn(u64) -> bool,
-        label: &str,
-    ) {
+    fn check_bool(op: Intrinsic, w: u8, signed: bool, oracle: impl Fn(u64) -> bool, label: &str) {
         smt::with_fresh(|| {
             let a = smt::var(w);
             let outcome = eval(op, a, a, w, signed, w)
@@ -6108,8 +6097,9 @@ mod tests {
         let p = |kind: AsciiKind, b: u64| {
             smt::with_fresh(|| {
                 let a = smt::var(8);
-                let Outcome::Bool(p) = eval(Intrinsic::Bool(BoolKind::Ascii(kind)), a, a, 8, false, 8)
-                    .expect("an ASCII class at 8 bits must be modelled")
+                let Outcome::Bool(p) =
+                    eval(Intrinsic::Bool(BoolKind::Ascii(kind)), a, a, 8, false, 8)
+                        .expect("an ASCII class at 8 bits must be modelled")
                 else {
                     panic!("an ASCII class must produce a `bool`");
                 };
@@ -6171,15 +6161,8 @@ mod tests {
     fn the_ascii_classes_agree_with_char_over_the_whole_domain() {
         // `is_ascii_digit` is true exactly for `0x30..=0x39`.
         let x = smt::var(32);
-        let digit = eval(
-            Intrinsic::Bool(BoolKind::Ascii(AsciiKind::Digit)),
-            x,
-            x,
-            32,
-            false,
-            32,
-        )
-        .expect("a `char` receiver is modelled");
+        let digit = eval(Intrinsic::Bool(BoolKind::Ascii(AsciiKind::Digit)), x, x, 32, false, 32)
+            .expect("a `char` receiver is modelled");
         let Outcome::Bool(p) = digit else {
             panic!("an ASCII class is a predicate");
         };
@@ -6203,8 +6186,10 @@ mod tests {
     fn is_power_of_two_is_refused_when_signed() {
         assert!(is_modelled(Intrinsic::Bool(BoolKind::PowerOfTwo), 8, false));
         assert!(!is_modelled(Intrinsic::Bool(BoolKind::PowerOfTwo), 8, true));
-        assert!(eval(Intrinsic::Bool(BoolKind::PowerOfTwo), smt::var(8), smt::var(8), 8, true, 8)
-            .is_none());
+        assert!(
+            eval(Intrinsic::Bool(BoolKind::PowerOfTwo), smt::var(8), smt::var(8), 8, true, 8)
+                .is_none()
+        );
     }
 
     /// Every unary operator in every family agrees with Rust over a whole `i8`.
@@ -6378,7 +6363,10 @@ mod tests {
     /// The bit-count names classify as counts and not as anything else.
     #[test]
     fn the_bit_count_names_classify() {
-        assert_eq!(classify("core::num::<impl u8>::count_ones"), Some(Intrinsic::Bits(BitKind::Ones)));
+        assert_eq!(
+            classify("core::num::<impl u8>::count_ones"),
+            Some(Intrinsic::Bits(BitKind::Ones))
+        );
         assert_eq!(classify("count_ones"), Some(Intrinsic::Bits(BitKind::Ones)));
         assert_eq!(classify("leading_zeros"), Some(Intrinsic::Bits(BitKind::LeadingZeros)));
         assert_eq!(classify("trailing_zeros"), Some(Intrinsic::Bits(BitKind::TrailingZeros)));
@@ -6421,10 +6409,7 @@ mod tests {
             classify("core::num::<impl u8>::is_ascii"),
             Some(Intrinsic::Bool(BoolKind::Ascii(AsciiKind::Ascii)))
         );
-        assert_ne!(
-            classify("is_ascii"),
-            Some(Intrinsic::Bool(BoolKind::Ascii(AsciiKind::Digit)))
-        );
+        assert_ne!(classify("is_ascii"), Some(Intrinsic::Bool(BoolKind::Ascii(AsciiKind::Digit))));
         // Near misses that stay refused. `is_power_of_two` on the signed types is
         // not a `core` method; the other `is_*` predicates are not modelled. The
         // sign predicates *are* modelled now (see `the_sign_predicates_agree_with_rust`),
@@ -6441,7 +6426,10 @@ mod tests {
         // A `Vec`'s methods are their own model, not a slice's length: the two
         // lengths are different variables. `new`/`push`/`len` are the modelled
         // surface; `str::len` is neither and stays refused.
-        assert_eq!(classify("alloc::vec::Vec<u8>::len"), Some(Intrinsic::VecMethod(VecMethod::Len)));
+        assert_eq!(
+            classify("alloc::vec::Vec<u8>::len"),
+            Some(Intrinsic::VecMethod(VecMethod::Len))
+        );
         assert_eq!(classify("Vec::<u8>::len"), Some(Intrinsic::VecMethod(VecMethod::Len)));
         assert_eq!(classify("Vec::<u8>::new"), Some(Intrinsic::VecMethod(VecMethod::New)));
         assert_eq!(classify("Vec::<u8>::push"), Some(Intrinsic::VecMethod(VecMethod::Push)));
@@ -6464,10 +6452,7 @@ mod tests {
             classify("<Vec<u8> as core::ops::Deref>::deref"),
             Some(Intrinsic::VecMethod(VecMethod::Deref))
         );
-        assert_eq!(
-            classify("Vec::<u8>::as_slice"),
-            Some(Intrinsic::VecMethod(VecMethod::AsSlice))
-        );
+        assert_eq!(classify("Vec::<u8>::as_slice"), Some(Intrinsic::VecMethod(VecMethod::AsSlice)));
         // A user type spelled `Vec` in a local module is not the standard one.
         assert!(classify("m::Vec::<u8>::len").is_none());
         assert!(classify("<m::Vec<u8> as Index<usize>>::index").is_none());
@@ -6515,10 +6500,7 @@ mod tests {
     /// must not be answered by the model, so each is checked as a near miss.
     #[test]
     fn slice_iteration_classifies_and_a_user_iterator_does_not() {
-        assert_eq!(
-            classify("<&[u8] as IntoIterator>::into_iter"),
-            Some(Intrinsic::SliceIntoIter)
-        );
+        assert_eq!(classify("<&[u8] as IntoIterator>::into_iter"), Some(Intrinsic::SliceIntoIter));
         assert_eq!(
             classify("<&[u8; 4] as IntoIterator>::into_iter"),
             Some(Intrinsic::SliceIntoIter)
@@ -6680,10 +6662,7 @@ mod tests {
         // The inherent `abs`/`unsigned_abs`: the same magnitude, one panicking at
         // `MIN` and one total, so they are distinct shapes rather than one.
         assert_eq!(classify("core::num::<impl i32>::abs"), Some(Intrinsic::Abs));
-        assert_eq!(
-            classify("core::num::<impl i32>::unsigned_abs"),
-            Some(Intrinsic::UnsignedAbs)
-        );
+        assert_eq!(classify("core::num::<impl i32>::unsigned_abs"), Some(Intrinsic::UnsignedAbs));
     }
 
     /// The unary shapes are `is_unary`; the two-operand families are not.
@@ -7062,7 +7041,10 @@ mod tests {
     /// byte, so an unsigned reading of `i8::MIN < 1` would be wrong.
     #[test]
     fn the_partial_cmp_methods_agree_with_the_operators() {
-        let run = |kind: PartialCmpKind, signed: bool, oracle: fn(i64, i64) -> bool, label: &str| {
+        let run = |kind: PartialCmpKind,
+                   signed: bool,
+                   oracle: fn(i64, i64) -> bool,
+                   label: &str| {
             smt::with_fresh(|| {
                 let a = smt::var(8);
                 let b = smt::var(8);
@@ -7223,11 +7205,7 @@ mod tests {
                 Intrinsic::WrappingShift(ShiftKind::Left),
                 8,
                 signed,
-                if signed {
-                    |b| i8::from_ne_bytes([b as u8]) as i64
-                } else {
-                    |b| b as i64
-                },
+                if signed { |b| i8::from_ne_bytes([b as u8]) as i64 } else { |b| b as i64 },
                 if signed { |v| v as u8 as u64 } else { |v| v as u64 },
                 move |x, n| {
                     let r = if signed {
@@ -7275,9 +7253,8 @@ mod tests {
         ] {
             let got = smt::with_fresh(|| {
                 let (a, b) = (smt::var(8), smt::var(32));
-                let Outcome::Value(v) =
-                    eval(Intrinsic::WrappingShift(kind), a, b, 8, signed, 8)
-                        .expect("a wrapping shift is modelled")
+                let Outcome::Value(v) = eval(Intrinsic::WrappingShift(kind), a, b, 8, signed, 8)
+                    .expect("a wrapping shift is modelled")
                 else {
                     panic!("a wrapping shift must produce a plain value");
                 };
@@ -7376,11 +7353,7 @@ mod tests {
                         None
                     }
                 };
-                assert_eq!(
-                    smt::evaluate_pred(p, env),
-                    Some(oracle(x, y)),
-                    "{label} at ({x}, {y})"
-                );
+                assert_eq!(smt::evaluate_pred(p, env), Some(oracle(x, y)), "{label} at ({x}, {y})");
             });
         });
     }
@@ -7731,18 +7704,14 @@ mod tests {
     ) {
         smt::with_fresh(|| {
             let a = smt::var(w);
-            let outcome = eval(op, a, a, w, signed, 32)
-                .unwrap_or_else(|| panic!("{label} must be modelled"));
+            let outcome =
+                eval(op, a, a, w, signed, 32).unwrap_or_else(|| panic!("{label} must be modelled"));
             let Outcome::ValueOrPanic { value, fails } = outcome else {
                 panic!("{label} must produce a value-or-panic outcome");
             };
             let ai = smt::index(a);
             let env = |i: u32| if i == ai { Some(bits) } else { None };
-            assert_eq!(
-                smt::evaluate_pred(fails, env),
-                Some(!defined),
-                "{label}: panic predicate"
-            );
+            assert_eq!(smt::evaluate_pred(fails, env), Some(!defined), "{label}: panic predicate");
             if defined {
                 assert_eq!(smt::evaluate(value, env), Some(want()), "{label}: value");
             }
@@ -7803,17 +7772,11 @@ mod tests {
     /// `None` the model's payload is unconstrained (a path that takes the `None`
     /// arm never reads it), so asserting it would be asserting something the
     /// model does not claim.
-    fn check_checked_log(
-        op: Intrinsic,
-        signed: bool,
-        bits: u64,
-        want: Option<u64>,
-        label: &str,
-    ) {
+    fn check_checked_log(op: Intrinsic, signed: bool, bits: u64, want: Option<u64>, label: &str) {
         smt::with_fresh(|| {
             let a = smt::var(8);
-            let outcome = eval(op, a, a, 8, signed, 32)
-                .unwrap_or_else(|| panic!("{label} must be modelled"));
+            let outcome =
+                eval(op, a, a, 8, signed, 32).unwrap_or_else(|| panic!("{label} must be modelled"));
             let Outcome::Option { tag, payload } = outcome else {
                 panic!("{label} must produce an `Option` outcome");
             };
@@ -7844,11 +7807,7 @@ mod tests {
             return Some(1);
         }
         let k = 64 - (x - 1).leading_zeros();
-        if k >= u32::from(w) {
-            None
-        } else {
-            Some(1u64 << k)
-        }
+        if k >= u32::from(w) { None } else { Some(1u64 << k) }
     }
 
     /// `next_power_of_two` and its `checked_` counterpart agree with Rust
@@ -7990,9 +7949,7 @@ mod tests {
                 },
                 "swap_bytes",
             );
-            for (kind, label) in
-                [(ByteOrderKind::Be, "to_be"), (ByteOrderKind::Le, "to_le")]
-            {
+            for (kind, label) in [(ByteOrderKind::Be, "to_be"), (ByteOrderKind::Le, "to_le")] {
                 check_unary(
                     Intrinsic::ByteOrder(kind),
                     w,
@@ -8051,35 +8008,59 @@ mod tests {
             classify("core::num::<impl i32>::cast_unsigned"),
             Some(Intrinsic::SignednessCast)
         );
-        assert_eq!(
-            classify("core::num::<impl u32>::cast_signed"),
-            Some(Intrinsic::SignednessCast)
-        );
+        assert_eq!(classify("core::num::<impl u32>::cast_signed"), Some(Intrinsic::SignednessCast));
         assert_eq!(classify("core::num::<impl i32>::div_euclid"), Some(Intrinsic::DivEuclid));
         assert_eq!(classify("core::num::<impl i32>::rem_euclid"), Some(Intrinsic::RemEuclid));
         assert_eq!(classify("core::num::<impl u32>::div_ceil"), Some(Intrinsic::DivCeil));
         assert_eq!(classify("core::num::<impl u8>::reverse_bits"), Some(Intrinsic::BitReverse));
         assert_eq!(classify("core::num::<impl u16>::swap_bytes"), Some(Intrinsic::ByteSwap));
-        assert_eq!(classify("core::num::<impl u32>::to_be"), Some(Intrinsic::ByteOrder(ByteOrderKind::Be)));
-        assert_eq!(classify("core::num::<impl u32>::to_le"), Some(Intrinsic::ByteOrder(ByteOrderKind::Le)));
+        assert_eq!(
+            classify("core::num::<impl u32>::to_be"),
+            Some(Intrinsic::ByteOrder(ByteOrderKind::Be))
+        );
+        assert_eq!(
+            classify("core::num::<impl u32>::to_le"),
+            Some(Intrinsic::ByteOrder(ByteOrderKind::Le))
+        );
         // `from_be`/`from_le` are the *associated functions* (`u16::from_be(x)`)
         // that invert `to_be`/`to_le` on the same target, so they classify to the
         // same byte-order shapes rather than being refused.
-        assert_eq!(classify("core::num::<impl u32>::from_be"), Some(Intrinsic::ByteOrder(ByteOrderKind::Be)));
-        assert_eq!(classify("core::num::<impl u32>::from_le"), Some(Intrinsic::ByteOrder(ByteOrderKind::Le)));
-        assert_eq!(classify("core::num::<impl u8>::to_ascii_uppercase"), Some(Intrinsic::AsciiCase(AsciiCaseKind::Upper)));
-        assert_eq!(classify("core::num::<impl u8>::to_ascii_lowercase"), Some(Intrinsic::AsciiCase(AsciiCaseKind::Lower)));
-        assert_eq!(classify("core::num::<impl u32>::is_multiple_of"), Some(Intrinsic::Bool(BoolKind::MultipleOf)));
+        assert_eq!(
+            classify("core::num::<impl u32>::from_be"),
+            Some(Intrinsic::ByteOrder(ByteOrderKind::Be))
+        );
+        assert_eq!(
+            classify("core::num::<impl u32>::from_le"),
+            Some(Intrinsic::ByteOrder(ByteOrderKind::Le))
+        );
+        assert_eq!(
+            classify("core::num::<impl u8>::to_ascii_uppercase"),
+            Some(Intrinsic::AsciiCase(AsciiCaseKind::Upper))
+        );
+        assert_eq!(
+            classify("core::num::<impl u8>::to_ascii_lowercase"),
+            Some(Intrinsic::AsciiCase(AsciiCaseKind::Lower))
+        );
+        assert_eq!(
+            classify("core::num::<impl u32>::is_multiple_of"),
+            Some(Intrinsic::Bool(BoolKind::MultipleOf))
+        );
         assert_eq!(classify("core::num::<impl u32>::midpoint"), Some(Intrinsic::Midpoint));
         assert_eq!(classify("core::num::<impl i32>::midpoint"), Some(Intrinsic::Midpoint));
-        assert_eq!(classify("core::num::<impl u32>::next_multiple_of"), Some(Intrinsic::NextMultipleOf));
+        assert_eq!(
+            classify("core::num::<impl u32>::next_multiple_of"),
+            Some(Intrinsic::NextMultipleOf)
+        );
         assert_eq!(
             classify("core::num::<impl u32>::checked_next_multiple_of"),
             Some(Intrinsic::CheckedNextMultipleOf)
         );
         assert_eq!(classify("core::num::<impl u32>::ilog2"), Some(Intrinsic::Ilog(LogKind::Ilog2)));
         assert_eq!(classify("core::num::<impl i32>::ilog2"), Some(Intrinsic::Ilog(LogKind::Ilog2)));
-        assert_eq!(classify("core::num::<impl u32>::ilog10"), Some(Intrinsic::Ilog(LogKind::Ilog10)));
+        assert_eq!(
+            classify("core::num::<impl u32>::ilog10"),
+            Some(Intrinsic::Ilog(LogKind::Ilog10))
+        );
         assert_eq!(
             classify("core::num::<impl u32>::checked_ilog2"),
             Some(Intrinsic::CheckedIlog(LogKind::Ilog2))
@@ -8088,7 +8069,10 @@ mod tests {
             classify("core::num::<impl i32>::checked_ilog10"),
             Some(Intrinsic::CheckedIlog(LogKind::Ilog10))
         );
-        assert_eq!(classify("core::num::<impl i32>::ilog10"), Some(Intrinsic::Ilog(LogKind::Ilog10)));
+        assert_eq!(
+            classify("core::num::<impl i32>::ilog10"),
+            Some(Intrinsic::Ilog(LogKind::Ilog10))
+        );
         // The `_bytes` forms return an array, so they are left unclassified rather
         // than modelled as a word.
         assert_eq!(classify("core::num::<impl u32>::to_be_bytes"), None);
@@ -8144,11 +8128,9 @@ mod tests {
         }
         // `signum`, the permutations and the orders are total at 64 bits too, but
         // the divider-backed shapes are not -- they are bounded at `DIV_MAX_WIDTH`.
-        for op in [
-            Intrinsic::BitReverse,
-            Intrinsic::ByteSwap,
-            Intrinsic::ByteOrder(ByteOrderKind::Le),
-        ] {
+        for op in
+            [Intrinsic::BitReverse, Intrinsic::ByteSwap, Intrinsic::ByteOrder(ByteOrderKind::Le)]
+        {
             assert!(is_modelled(op, 64, true));
             assert!(is_modelled(op, 64, false));
         }
@@ -8215,8 +8197,8 @@ mod tests {
         for w in [1u8, 4, 8, 16] {
             smt::with_fresh(|| {
                 let a = smt::var(w);
-                let outcome =
-                    eval(Intrinsic::UnsignedAbs, a, a, w, true, w).expect("unsigned_abs is modelled");
+                let outcome = eval(Intrinsic::UnsignedAbs, a, a, w, true, w)
+                    .expect("unsigned_abs is modelled");
                 let Outcome::Value(value) = outcome else {
                     panic!("unsigned_abs is total, so it must be a plain value, got a failure");
                 };
@@ -8330,19 +8312,17 @@ mod tests {
             classify("core::num::<impl i8>::wrapping_abs"),
             Some(Intrinsic::Unary(Family::Wrapping, UnOp::Abs))
         );
-        assert_eq!(classify("core::num::<impl i8>::checked_abs"),
-            Some(Intrinsic::Unary(Family::Checked, UnOp::Abs)));
+        assert_eq!(
+            classify("core::num::<impl i8>::checked_abs"),
+            Some(Intrinsic::Unary(Family::Checked, UnOp::Abs))
+        );
         // A name that merely ends in `abs` is not the method.
         assert_eq!(classify("core::num::<impl i8>::no_abs"), None);
     }
 
     /// The bit mask of a `w`-bit value, as a `u64`.
     fn mask_of(w: u8) -> u64 {
-        if w >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << w) - 1
-        }
+        if w >= 64 { u64::MAX } else { (1u64 << w) - 1 }
     }
 
     /// Reinterpret a `w`-bit pattern as the signed value it denotes.
@@ -8438,15 +8418,10 @@ mod tests {
             smt::with_fresh(|| {
                 let x = smt::var(src_w);
                 let xi = smt::index(x);
-                let Outcome::Value(v) = eval(
-                    Intrinsic::Conversion(Conversion::From),
-                    x,
-                    x,
-                    src_w,
-                    src_signed,
-                    dst_w,
-                )
-                .unwrap_or_else(|| panic!("{label}: must be modelled")) else {
+                let Outcome::Value(v) =
+                    eval(Intrinsic::Conversion(Conversion::From), x, x, src_w, src_signed, dst_w)
+                        .unwrap_or_else(|| panic!("{label}: must be modelled"))
+                else {
                     panic!("{label}: a conversion produces a plain value");
                 };
                 for bits in 0..(1u64 << src_w) {
@@ -8482,8 +8457,9 @@ mod tests {
         let u8_to_u32 = |bits: u64| u64::from(u32::from(bits as u8));
         check(8, 32, false, Ty::U8, Ty::U32, &u8_to_u32, "u32::from(u8)");
 
-        let i16_to_i32 =
-            |bits: u64| u64::from(i32::from(i16::from_ne_bytes((bits as u16).to_ne_bytes())) as u32);
+        let i16_to_i32 = |bits: u64| {
+            u64::from(i32::from(i16::from_ne_bytes((bits as u16).to_ne_bytes())) as u32)
+        };
         check(16, 32, true, Ty::I16, Ty::I32, &i16_to_i32, "i32::from(i16)");
 
         // The named points, so a failure names the value that broke. `-1` is the
@@ -8493,15 +8469,10 @@ mod tests {
             smt::with_fresh(|| {
                 let x = smt::var(src_w);
                 let xi = smt::index(x);
-                let Outcome::Value(v) = eval(
-                    Intrinsic::Conversion(Conversion::From),
-                    x,
-                    x,
-                    src_w,
-                    src_signed,
-                    dst_w,
-                )
-                .expect("a widening conversion is modelled") else {
+                let Outcome::Value(v) =
+                    eval(Intrinsic::Conversion(Conversion::From), x, x, src_w, src_signed, dst_w)
+                        .expect("a widening conversion is modelled")
+                else {
                     panic!("a conversion produces a plain value");
                 };
                 smt::evaluate(v, |i| if i == xi { Some(bits) } else { None })
@@ -8515,11 +8486,7 @@ mod tests {
             (8, 16, false, 0x80, 0x80, "u8::128 stays 128 in a wider unsigned"),
             (16, 32, true, 0x8000, 0xffff_8000, "i16::MIN widens to i32::MIN"),
         ] {
-            assert_eq!(
-                widen(src_w, dst_w, signed, bits),
-                Some(want),
-                "{why} ({bits:#x})"
-            );
+            assert_eq!(widen(src_w, dst_w, signed, bits), Some(want), "{why} ({bits:#x})");
         }
 
         // A narrowing conversion is refused, so a call `core` does not implement is

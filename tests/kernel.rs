@@ -3,8 +3,8 @@
 
 use verif::prelude::*;
 use verif::proof::{
-    conj, conj_left, conj_right, id_imp, imp_intro, modus_ponens, truth_proof, And, Equals, Imp,
-    Theorem, Truth, TruthProof,
+    And, Equals, Imp, Theorem, Truth, TruthProof, conj, conj_left, conj_right, id_imp, imp_intro,
+    modus_ponens, truth_proof,
 };
 use verif::smt::{self, Verdict};
 
@@ -243,10 +243,7 @@ fn a_certificate_does_not_survive_an_arena_reset() {
 
     smt::with_fresh(|| {
         let y = var(8);
-        assert!(
-            !cert.is_current(),
-            "a reset must invalidate the certificate's generation"
-        );
+        assert!(!cert.is_current(), "a reset must invalidate the certificate's generation");
         assert!(
             cert.statement().is_none(),
             "a stale certificate has no statement: its id names a different formula now"
@@ -255,10 +252,7 @@ fn a_certificate_does_not_survive_an_arena_reset() {
             cert.weaken_to(y.lt_val(200)).is_none(),
             "a stale certificate must not weaken into a statement the engine refutes"
         );
-        assert!(
-            cert.and(cert).is_none(),
-            "a stale certificate must not compose with itself"
-        );
+        assert!(cert.and(cert).is_none(), "a stale certificate must not compose with itself");
         // And the arena really does refute the statement the stale id now names.
         assert!(
             matches!(smt::prove(y.lt_val(200)), Verdict::Counterexample(_)),

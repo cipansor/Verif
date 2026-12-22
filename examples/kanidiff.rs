@@ -148,8 +148,14 @@ fn main() {
     };
     println!(
         "cases={} proved_by_engine={} agree={} mismatch={} missing={} refuted_identity={} undecided_identity={} control_ok={}",
-        cases.len(), proved_by_engine, t.agree, t.mismatch, t.missing,
-        tally.refuted, tally.undecided, control_ok
+        cases.len(),
+        proved_by_engine,
+        t.agree,
+        t.mismatch,
+        t.missing,
+        tally.refuted,
+        tally.undecided,
+        control_ok
     );
 
     if t.mismatch > 0 || t.missing > 0 || tally.refuted > 0 || !control_ok {

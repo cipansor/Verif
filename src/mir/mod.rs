@@ -79,10 +79,10 @@
 //! allocator-free, `no_std` engine. Nothing about the core changed; only the
 //! front door is a host program.
 
+pub mod cache;
 pub(crate) mod exec;
 pub(crate) mod intrinsics;
 pub(crate) mod parse;
 pub mod shape;
-pub mod cache;
 pub mod spec;
 pub mod verify;

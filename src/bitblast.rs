@@ -261,11 +261,7 @@ mod tests {
     use crate::smt;
 
     fn mask(w: u8) -> u64 {
-        if w >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << w) - 1
-        }
+        if w >= 64 { u64::MAX } else { (1u64 << w) - 1 }
     }
 
     /// Blast `build(x, y)` with this blaster, force `x = a` and `y = b`, and ask whether the
@@ -353,11 +349,7 @@ mod tests {
     /// Sign-extend a `w`-bit value, for the arithmetic shift's oracle.
     fn sign_extend(v: u64, w: u8) -> i64 {
         let v = v & mask(w);
-        if w < 64 && (v >> (w - 1)) & 1 == 1 {
-            (v | !mask(w)) as i64
-        } else {
-            v as i64
-        }
+        if w < 64 && (v >> (w - 1)) & 1 == 1 { (v | !mask(w)) as i64 } else { v as i64 }
     }
 
     #[test]
@@ -431,9 +423,7 @@ mod tests {
             for b in 0..=m {
                 let xor = a ^ b;
                 let add = a.wrapping_add(b) & m;
-                if xor != add
-                    && circuit_can_differ(4, 4, |x, y| smt::bxor(x, y).0, a, b, add)
-                {
+                if xor != add && circuit_can_differ(4, 4, |x, y| smt::bxor(x, y).0, a, b, add) {
                     found = true;
                 }
             }

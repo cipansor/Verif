@@ -266,11 +266,7 @@ pub fn extern_options_with(rustc: &str, name: &str) -> Option<MirOptions> {
     found.sort();
     found.dedup();
     // Newest first, so a stale artifact from an earlier build is tried last.
-    found.sort_by_key(|p| {
-        std::cmp::Reverse(
-            std::fs::metadata(p).and_then(|m| m.modified()).ok(),
-        )
-    });
+    found.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
     let search: Vec<PathBuf> = roots;
     // One identity for the whole loop: `canonical_compiler` runs `rustc -vV`, and the
     // probing compiler does not change between candidates.
@@ -369,10 +365,8 @@ fn crate_options_at(
     profile: Profile,
     target_dir_override: Option<&Path>,
 ) -> MirOptions {
-    let with_extra = |base: MirOptions| MirOptions {
-        search_paths: extra_search_paths.to_vec(),
-        ..base
-    };
+    let with_extra =
+        |base: MirOptions| MirOptions { search_paths: extra_search_paths.to_vec(), ..base };
     let Some(manifest) = nearest_manifest(file) else {
         return with_extra(MirOptions::default());
     };
@@ -403,14 +397,8 @@ fn crate_options_at(
     // passed explicitly for both profiles so the result does not depend on a bare
     // `rustc`'s defaults either.
     let (overflow_checks, debug_assertions) = profile_settings(&text, &manifest, profile);
-    rustc_args.push(format!(
-        "-Coverflow-checks={}",
-        if overflow_checks { "on" } else { "off" }
-    ));
-    rustc_args.push(format!(
-        "-Cdebug-assertions={}",
-        if debug_assertions { "on" } else { "off" }
-    ));
+    rustc_args.push(format!("-Coverflow-checks={}", if overflow_checks { "on" } else { "off" }));
+    rustc_args.push(format!("-Cdebug-assertions={}", if debug_assertions { "on" } else { "off" }));
     if let Some(name) = &crate_name {
         rustc_args.push("--crate-name".to_string());
         rustc_args.push(name.clone());
@@ -651,14 +639,10 @@ fn cfg_args(text: &str, target_dir: &Path, profile: Profile) -> Vec<String> {
 /// `src/lib.rs`), which is not the crate's name -- and a crate whose source says
 /// `#![no_mangle]` or reads `env!("CARGO_CRATE_NAME")` would see the wrong one.
 fn lib_crate_name(text: &str) -> Option<String> {
-    let name = manifest_value(text, "lib", "name")
-        .or_else(|| manifest_value(text, "package", "name"))?;
+    let name =
+        manifest_value(text, "lib", "name").or_else(|| manifest_value(text, "package", "name"))?;
     let name = name.trim();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.replace('-', "_"))
-    }
+    if name.is_empty() { None } else { Some(name.replace('-', "_")) }
 }
 
 /// The `CARGO_PKG_*` / `CARGO_MANIFEST_*` variables Cargo exports to the compiler.
@@ -831,9 +815,8 @@ fn optional_dependencies(text: &str) -> Vec<String> {
         if let Some(inner) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             let inner = inner.trim();
             in_deps = inner == "dependencies";
-            sub_table = inner
-                .strip_prefix("dependencies.")
-                .map(|n| unquote_toml_key(n.trim()).to_string());
+            sub_table =
+                inner.strip_prefix("dependencies.").map(|n| unquote_toml_key(n.trim()).to_string());
             continue;
         }
         if in_deps {
@@ -903,9 +886,9 @@ fn profile_record(pkg: &str, target_dir: &Path, profile: Profile) -> Option<Vec<
             // `foo`'s flags entirely rather than merely contradict them. The suffix
             // must be Cargo's hash: hexadecimal only.
             let owned = dir_name == pkg
-                || dir_name.strip_prefix(pkg).and_then(|r| r.strip_prefix('-')).is_some_and(|hash| {
-                    hash.len() >= 8 && hash.chars().all(|c| c.is_ascii_hexdigit())
-                });
+                || dir_name.strip_prefix(pkg).and_then(|r| r.strip_prefix('-')).is_some_and(
+                    |hash| hash.len() >= 8 && hash.chars().all(|c| c.is_ascii_hexdigit()),
+                );
             if !owned {
                 continue;
             }
@@ -1338,11 +1321,7 @@ fn build_script_roots_from(
         }
     }
     roots.retain(|r| r.is_dir());
-    if roots.is_empty() {
-        None
-    } else {
-        Some(roots)
-    }
+    if roots.is_empty() { None } else { Some(roots) }
 }
 
 /// Add every `<build>/<dep>/<hash>/out` directory under `build_dir` to `roots`.
@@ -1521,8 +1500,9 @@ fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, boo
     // version -- resolving the selector with the literal `workspace` as the version
     // matched nothing, so an override keyed on the real version was dropped.
     let version = match manifest_value(text, "package", "version").map(|v| v.trim().to_string()) {
-        Some(v) if v == "workspace" => manifest_value(&root_text, "workspace.package", "version")
-            .map(|v| v.trim().to_string()),
+        Some(v) if v == "workspace" => {
+            manifest_value(&root_text, "workspace.package", "version").map(|v| v.trim().to_string())
+        }
         other => other,
     };
     let bool_of = |v: Option<String>| match v?.as_str() {
@@ -1552,10 +1532,7 @@ fn profile_settings(text: &str, manifest: &Path, profile: Profile) -> (bool, boo
         }
         bool_of(manifest_value(&root_text, table, key))
     };
-    (
-        read("overflow-checks").unwrap_or(defaults.0),
-        read("debug-assertions").unwrap_or(defaults.1),
-    )
+    (read("overflow-checks").unwrap_or(defaults.0), read("debug-assertions").unwrap_or(defaults.1))
 }
 
 /// The manifest whose `[profile.*]` tables Cargo uses for `manifest`: the workspace
@@ -1679,11 +1656,7 @@ fn entry_names(root_dir: &Path, entry: &str, crate_dir: &Path) -> bool {
         return false;
     }
     let p = Path::new(entry);
-    let joined = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        root_dir.join(p)
-    };
+    let joined = if p.is_absolute() { p.to_path_buf() } else { root_dir.join(p) };
     joined == crate_dir
 }
 
@@ -1706,10 +1679,7 @@ fn normalise_table_path(inner: &str) -> String {
         }
     }
     segs.push(cur);
-    segs.iter()
-        .map(|seg| unquote_toml_key(seg.trim()).to_string())
-        .collect::<Vec<_>>()
-        .join(".")
+    segs.iter().map(|seg| unquote_toml_key(seg.trim()).to_string()).collect::<Vec<_>>().join(".")
 }
 
 /// Every `"…"` on the line, in order. A line holds one entry in the usual formatting
@@ -1731,9 +1701,7 @@ fn absolute(p: &Path) -> PathBuf {
     if p.is_absolute() {
         p.to_path_buf()
     } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(p))
-            .unwrap_or_else(|_| p.to_path_buf())
+        std::env::current_dir().map(|cwd| cwd.join(p)).unwrap_or_else(|_| p.to_path_buf())
     }
 }
 
@@ -1849,11 +1817,7 @@ fn bootstrap_env(file: &Path) -> Vec<(&'static str, &'static str)> {
     let declares_feature = std::fs::read_to_string(file)
         .map(|s| s.lines().any(|l| l.trim_start().starts_with("#![feature(")))
         .unwrap_or(false);
-    if declares_feature {
-        vec![("RUSTC_BOOTSTRAP", "1")]
-    } else {
-        Vec::new()
-    }
+    if declares_feature { vec![("RUSTC_BOOTSTRAP", "1")] } else { Vec::new() }
 }
 
 /// Get MIR text for a Rust file, or explain why not.
@@ -1891,10 +1855,7 @@ pub fn emit_mir_with(rustc: &str, file: &Path) -> Result<String, String> {
 }
 
 /// [`emit_mir`] with the run's options, returning the resolved edition too.
-pub fn emit_mir_opts(
-    file: &Path,
-    opts: &MirOptions,
-) -> Result<(String, Edition), String> {
+pub fn emit_mir_opts(file: &Path, opts: &MirOptions) -> Result<(String, Edition), String> {
     let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
     emit_mir_with_opts(&rustc, file, opts)
 }
@@ -2173,7 +2134,7 @@ pub fn verify_function_budgeted(
                     reason: "several `invariant:` clauses, and there is no way to say which \
                              loop each belongs to"
                         .to_string(),
-                }
+                };
             }
         },
     };
@@ -2216,14 +2177,14 @@ pub fn verify_function_budgeted(
     if let Some(c) = contract {
         for r in &c.requires {
             match spec::eval_requires(r, &arg_vars, &signed, &fields) {
-                Ok(p) => pre = Some(match pre {
-                    None => p,
-                    Some(prev) => smt::and(prev, p),
-                }),
+                Ok(p) => {
+                    pre = Some(match pre {
+                        None => p,
+                        Some(prev) => smt::and(prev, p),
+                    })
+                }
                 Err(e) => {
-                    return FnOutcome::Skipped {
-                        reason: format!("unreadable `requires`: {e}"),
-                    }
+                    return FnOutcome::Skipped { reason: format!("unreadable `requires`: {e}") };
                 }
             }
         }
@@ -2278,8 +2239,9 @@ pub fn verify_function_budgeted(
             spec::IndexBound::Const(_) => String::new(),
             spec::IndexBound::Len(len) => {
                 let in_range = match pre {
-                    Some(p) => smt::prove(smt::implies(p, smt::ult(idx, len)))
-                        == smt::Verdict::Valid,
+                    Some(p) => {
+                        smt::prove(smt::implies(p, smt::ult(idx, len))) == smt::Verdict::Valid
+                    }
                     None => false,
                 };
                 let bounded = match pre {
@@ -2432,11 +2394,8 @@ pub fn verify_function_budgeted(
     // Which refusal to give when a bare `ret` is unbound. It is decided from the
     // return *type*: a scalar return can only be unbound because its value is
     // unknown on this path, while an aggregate has no single word to bind at all.
-    let ret_absent = if f.ret_ty.width().is_some() {
-        spec::RET_IS_UNKNOWN
-    } else {
-        spec::RET_IS_AGGREGATE
-    };
+    let ret_absent =
+        if f.ret_ty.width().is_some() { spec::RET_IS_UNKNOWN } else { spec::RET_IS_AGGREGATE };
     // The recursion contract: when the function declares a `decreases:` measure,
     // a self-call is answered by the contract instead of being inlined. The
     // measure is required -- without it there is no induction principle and the
@@ -2468,126 +2427,128 @@ pub fn verify_function_budgeted(
         None
     } else {
         let enum_ret = spec::enum_ret_discriminants(&f.ret_ty, &specs.enums);
-        Some(move |ret: Option<smt::Var>,
-                   projs: &[(u32, smt::Var)],
-                   ret_payloads: &[(u64, smt::Var)],
-                   ref_final: &[(u32, smt::Var)],
-                   ref_len_unknown: &[u32]| {
-            // A reference argument's name denotes the value the body left at the
-            // target, so a bare `c` in the postcondition is bound to the *final*
-            // value. Binding it to the entry value instead (which `arg_vars` holds)
-            // was a false proof: `ensures: c == 0` on `*c = 5` verified, because
-            // `c` still named the input. The entry value stays reachable through
-            // `old(c)`, which is why the two maps are handed over separately.
-            //
-            // A reference argument whose final value is not known on this path is
-            // *removed* from the map rather than left at its entry value: a bare
-            // name that could not be read at return must be refused, never quietly
-            // resolved to the input. `old(name)` still works -- the entry value is
-            // known regardless of what the body did.
-            let mut args = args_for_post.clone();
-            let mut fields = fields_for_post.clone();
-            for name in &ref_arg_names {
-                args.remove(name);
-            }
-            for (l, v) in ref_final {
-                // The argument's source name. `arg_name_of` only covers *width-
-                // bearing* args (a `Vec`/slice has no single word), so the name is
-                // taken from the debug binding directly, with the contract's
-                // rename applied -- the same rule `arg_bindings` uses.
-                let Some(name) = spec::arg_name_any(f, rename.as_ref(), *l) else {
-                    continue;
-                };
-                // A Vec/slice/array argument's length is the post-state length (a
-                // slice or array's is unchanged, so this is a no-op; a `&mut Vec`'s
-                // is the pushed length). Reading the entry length was a false proof.
-                let len_name = format!("{name}__len");
-                match fields.vars.get_mut(&len_name) {
-                    Some(slot) => *slot = *v,
-                    None => {
-                        args.insert(name, *v);
+        Some(
+            move |ret: Option<smt::Var>,
+                  projs: &[(u32, smt::Var)],
+                  ret_payloads: &[(u64, smt::Var)],
+                  ref_final: &[(u32, smt::Var)],
+                  ref_len_unknown: &[u32]| {
+                // A reference argument's name denotes the value the body left at the
+                // target, so a bare `c` in the postcondition is bound to the *final*
+                // value. Binding it to the entry value instead (which `arg_vars` holds)
+                // was a false proof: `ensures: c == 0` on `*c = 5` verified, because
+                // `c` still named the input. The entry value stays reachable through
+                // `old(c)`, which is why the two maps are handed over separately.
+                //
+                // A reference argument whose final value is not known on this path is
+                // *removed* from the map rather than left at its entry value: a bare
+                // name that could not be read at return must be refused, never quietly
+                // resolved to the input. `old(name)` still works -- the entry value is
+                // known regardless of what the body did.
+                let mut args = args_for_post.clone();
+                let mut fields = fields_for_post.clone();
+                for name in &ref_arg_names {
+                    args.remove(name);
+                }
+                for (l, v) in ref_final {
+                    // The argument's source name. `arg_name_of` only covers *width-
+                    // bearing* args (a `Vec`/slice has no single word), so the name is
+                    // taken from the debug binding directly, with the contract's
+                    // rename applied -- the same rule `arg_bindings` uses.
+                    let Some(name) = spec::arg_name_any(f, rename.as_ref(), *l) else {
+                        continue;
+                    };
+                    // A Vec/slice/array argument's length is the post-state length (a
+                    // slice or array's is unchanged, so this is a no-op; a `&mut Vec`'s
+                    // is the pushed length). Reading the entry length was a false proof.
+                    let len_name = format!("{name}__len");
+                    match fields.vars.get_mut(&len_name) {
+                        Some(slot) => *slot = *v,
+                        None => {
+                            args.insert(name, *v);
+                        }
                     }
                 }
-            }
-            // A `&mut Vec` argument whose length is unknown on this path (the body
-            // rebound a Vec reference, aliasing the storage): *remove* the length
-            // binding so `v.len()` in the postcondition is refused, rather than read
-            // back from the entry value (a false proof for `v.push(1); v = w`).
-            for l in ref_len_unknown {
-                if let Some(name) = spec::arg_name_any(f, rename.as_ref(), *l) {
-                    let len_name = format!("{name}__len");
-                    fields.vars.remove(&len_name);
-                    // The refused length must not fall through to a crate constant of the
-                    // same *generated* name (`const out__len = 0`), which would resolve the
-                    // postcondition to the wrong value -- a false proof. Remove it from the
-                    // const table too, so the name is genuinely unbound (refused).
-                    fields.consts.remove(&len_name);
+                // A `&mut Vec` argument whose length is unknown on this path (the body
+                // rebound a Vec reference, aliasing the storage): *remove* the length
+                // binding so `v.len()` in the postcondition is refused, rather than read
+                // back from the entry value (a false proof for `v.push(1); v = w`).
+                for l in ref_len_unknown {
+                    if let Some(name) = spec::arg_name_any(f, rename.as_ref(), *l) {
+                        let len_name = format!("{name}__len");
+                        fields.vars.remove(&len_name);
+                        // The refused length must not fall through to a crate constant of the
+                        // same *generated* name (`const out__len = 0`), which would resolve the
+                        // postcondition to the wrong value -- a false proof. Remove it from the
+                        // const table too, so the name is genuinely unbound (refused).
+                        fields.consts.remove(&len_name);
+                    }
                 }
-            }
-            // Bind each declared component that this path actually produced.
-            for (i, ty) in ret_components.iter().enumerate() {
-                let i = i as u32;
-                // Declared but unwritten on this path: binding a *fresh*
-                // unconstrained variable would be wrong, because a postcondition
-                // about `ret.1` would then pass vacuously. Leaving it unbound makes
-                // the parser refuse the name instead.
-                if let Some((_, v)) = projs.iter().find(|(k, _)| *k == i) {
-                    fields.bind_ret(i, ty, *v);
+                // Bind each declared component that this path actually produced.
+                for (i, ty) in ret_components.iter().enumerate() {
+                    let i = i as u32;
+                    // Declared but unwritten on this path: binding a *fresh*
+                    // unconstrained variable would be wrong, because a postcondition
+                    // about `ret.1` would then pass vacuously. Leaving it unbound makes
+                    // the parser refuse the name instead.
+                    if let Some((_, v)) = projs.iter().find(|(k, _)| *k == i) {
+                        fields.bind_ret(i, ty, *v);
+                    }
                 }
-            }
-            // An enum return: bind the discriminant, so `ret.is_ok()` and friends
-            // read the tag the body produced. `ret` here is the tag variable the
-            // executor passed (the return word for an enum-returning function), and
-            // the discriminants are the same ones the body's `switchInt` compares.
-            if let Some(tag) = ret {
-                // `ret.is_ok()`/`is_some()` need a success/failure pair, which only
-                // `Result`/`Option` and a user enum with `Ok`/`Some` have. A user
-                // enum with neither is refused those methods, but its *payloads*
-                // (`ret.Run`) are still bound below: a payload is meaningful
-                // whenever the layout names the variant, regardless of the
-                // success/failure reading.
-                if let Some((ok, err)) = enum_ret {
-                    fields.bind_ret_enum(tag, ok, err);
+                // An enum return: bind the discriminant, so `ret.is_ok()` and friends
+                // read the tag the body produced. `ret` here is the tag variable the
+                // executor passed (the return word for an enum-returning function), and
+                // the discriminants are the same ones the body's `switchInt` compares.
+                if let Some(tag) = ret {
+                    // `ret.is_ok()`/`is_some()` need a success/failure pair, which only
+                    // `Result`/`Option` and a user enum with `Ok`/`Some` have. A user
+                    // enum with neither is refused those methods, but its *payloads*
+                    // (`ret.Run`) are still bound below: a payload is meaningful
+                    // whenever the layout names the variant, regardless of the
+                    // success/failure reading.
+                    if let Some((ok, err)) = enum_ret {
+                        fields.bind_ret_enum(tag, ok, err);
+                    }
+                    // The payloads a contract names (`ret.Ok`, `ret.Some`, `ret.Run`),
+                    // each bound to the variable the executor holds for it and guarded
+                    // on the discriminant. The payload values come from `ret_payloads`,
+                    // keyed by the payload's *discriminant* -- the executor writes a
+                    // downcast payload under the variant's own number, so the two agree
+                    // by construction.
+                    spec::bind_ret_payloads(
+                        &mut fields,
+                        &f.ret_ty,
+                        &specs.enums,
+                        tag,
+                        ret_payloads,
+                        &ensures,
+                    );
                 }
-                // The payloads a contract names (`ret.Ok`, `ret.Some`, `ret.Run`),
-                // each bound to the variable the executor holds for it and guarded
-                // on the discriminant. The payload values come from `ret_payloads`,
-                // keyed by the payload's *discriminant* -- the executor writes a
-                // downcast payload under the variant's own number, so the two agree
-                // by construction.
-                spec::bind_ret_payloads(
-                    &mut fields,
-                    &f.ret_ty,
-                    &specs.enums,
-                    tag,
-                    ret_payloads,
-                    &ensures,
-                );
-            }
-            // `ret` is `None` when the return value is an aggregate: there is no
-            // single word to stand for it, and the parser refuses a bare `ret`
-            // rather than checking it against a fabricated value. Components are
-            // still reachable as `ret.0`, `ret.1` through `fields`.
-            let mut acc: Option<crate::smt::Pred> = None;
-            for e in &ensures {
-                let p = spec::eval_ensures(
-                    e,
-                    &args,
-                    ret,
-                    ret_absent,
-                    &signed,
-                    ret_signed,
-                    &fields,
-                    &old_args_for_post,
-                )
-                .map_err(|err| err.to_string())?;
-                acc = Some(match acc {
-                    None => p,
-                    Some(prev) => smt::and(prev, p),
-                });
-            }
-            Ok(acc.unwrap_or_else(|| smt::truth(true)))
-        })
+                // `ret` is `None` when the return value is an aggregate: there is no
+                // single word to stand for it, and the parser refuses a bare `ret`
+                // rather than checking it against a fabricated value. Components are
+                // still reachable as `ret.0`, `ret.1` through `fields`.
+                let mut acc: Option<crate::smt::Pred> = None;
+                for e in &ensures {
+                    let p = spec::eval_ensures(
+                        e,
+                        &args,
+                        ret,
+                        ret_absent,
+                        &signed,
+                        ret_signed,
+                        &fields,
+                        &old_args_for_post,
+                    )
+                    .map_err(|err| err.to_string())?;
+                    acc = Some(match acc {
+                        None => p,
+                        Some(prev) => smt::and(prev, p),
+                    });
+                }
+                Ok(acc.unwrap_or_else(|| smt::truth(true)))
+            },
+        )
     };
 
     // Arguments the precondition pins to a constant. The executor seeds those
@@ -2647,8 +2608,7 @@ pub fn verify_function_budgeted(
         // variable with no source name -- a temporary, a promoted constant --
         // keeps its `v{index}:u{width}` spelling, so the fallback is exactly the
         // old rendering.
-        let names: Vec<(&str, u32)> =
-            f.local_names.iter().map(|(&l, n)| (n.as_str(), l)).collect();
+        let names: Vec<(&str, u32)> = f.local_names.iter().map(|(&l, n)| (n.as_str(), l)).collect();
         return FnOutcome::Failed {
             kind: ob.kind.to_string(),
             detail: ob.failure_detail_named(&names),
@@ -2752,11 +2712,7 @@ pub fn verify_file_opts(
 }
 
 /// [`verify_file`] with the compiler named explicitly. See [`emit_mir_with`].
-pub fn verify_file_with(
-    rustc: &str,
-    source: &Path,
-    only: &[String],
-) -> Result<FileReport, String> {
+pub fn verify_file_with(rustc: &str, source: &Path, only: &[String]) -> Result<FileReport, String> {
     verify_file_with_opts(rustc, source, only, &MirOptions::default())
 }
 
@@ -2777,8 +2733,16 @@ pub fn verify_file_with_opts(
     // missing from a numbering shifts every later implicit discriminant.
     let specs = spec::extract_crate_with_cfgs(source, &text, &opts.rustc_args);
     let (mir, edition) = emit_mir_with_opts(rustc, source, opts)?;
-    let mut prog =
-        parse::parse_program_scoped(&mir, &enum_layouts(&specs), &specs.crate_consts, &specs.const_generics, &specs.impl_owners, &specs.impl_traits, &specs.impl_trait_args, &specs.declared_traits);
+    let mut prog = parse::parse_program_scoped(
+        &mir,
+        &enum_layouts(&specs),
+        &specs.crate_consts,
+        &specs.const_generics,
+        &specs.impl_owners,
+        &specs.impl_traits,
+        &specs.impl_trait_args,
+        &specs.declared_traits,
+    );
     fill_impl_snapshot(&mut prog, &specs);
 
     let (targets, missing) = resolve_targets(&prog, &specs);
@@ -2815,8 +2779,9 @@ pub fn verify_file_with_opts(
         let outcome = match cached.get(&f.name) {
             Some(c) => c.to_outcome(),
             None => {
-                let fresh_outcome =
-                    smt::with_fresh(|| verify_function_budgeted(&prog, f, &specs, opts.time_budget));
+                let fresh_outcome = smt::with_fresh(|| {
+                    verify_function_budgeted(&prog, f, &specs, opts.time_budget)
+                });
                 // Only a *cacheable* verdict this run computed is worth writing back:
                 // a hit is already in the file, and a `Skipped`/`Incomplete` is never
                 // stored, so counting it would create an empty entry on a cold run
@@ -2917,7 +2882,6 @@ fn impl_file_matches_exact(name: &str, want: Option<&Path>) -> bool {
         _ => false,
     }
 }
-
 
 /// Fill in every method's *snapshot* `impl` line, which is the key the contract
 /// maps (`impl_owners`, `impl_traits`) are stored under.
@@ -3024,8 +2988,8 @@ fn resolve_targets<'a>(
     // The report key for a method: the bare tail when it is unique, `Owner::method`
     // when two contracted methods share it.
     let method_key = |line: usize, col: usize, method: &str, f: &MirFn| {
-        let ambiguous = tail_counts.get(method).copied().unwrap_or(0) > 1
-            || specs.by_fn.contains_key(method);
+        let ambiguous =
+            tail_counts.get(method).copied().unwrap_or(0) > 1 || specs.by_fn.contains_key(method);
         if ambiguous {
             match prog.impl_owners.get(&(line, col)) {
                 Some(owner) => format!("{owner}::{method}"),
@@ -3044,19 +3008,32 @@ fn resolve_targets<'a>(
         // snapshot line differs from its file's) still pairs with its body, and check the
         // file so two `impl`s at the same line and column in different files stay apart.
         let (orig_file, orig_line) = specs.original_loc(*line);
-        let candidates: Vec<&_> = prog.fns.iter().filter(|f| f.impl_loc == Some((orig_line, *col))
-            && f.name.rsplit("::").next() == Some(method)
-            && impl_file_matches(&f.name, orig_file.as_deref())).collect();
+        let candidates: Vec<&_> = prog
+            .fns
+            .iter()
+            .filter(|f| {
+                f.impl_loc == Some((orig_line, *col))
+                    && f.name.rsplit("::").next() == Some(method)
+                    && impl_file_matches(&f.name, orig_file.as_deref())
+            })
+            .collect();
         // Prefer the exact-file body over a bare-name fallback so an earlier
         // same-basename match cannot beat the exact file; with no file, or no exact
         // candidate, the pairing must be unambiguous (exactly one body) or it is refused.
         let chosen = match orig_file.as_deref() {
             Some(w) => {
-                let exact: Vec<&_> = candidates.iter().copied()
-                    .filter(|f| spec::impl_file(&f.name).map(Path::new) == Some(w)).collect();
-                if exact.len() == 1 { Some(exact[0]) }
-                else if exact.is_empty() && candidates.len() == 1 { Some(candidates[0]) }
-                else { None }
+                let exact: Vec<&_> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|f| spec::impl_file(&f.name).map(Path::new) == Some(w))
+                    .collect();
+                if exact.len() == 1 {
+                    Some(exact[0])
+                } else if exact.is_empty() && candidates.len() == 1 {
+                    Some(candidates[0])
+                } else {
+                    None
+                }
             }
             None if candidates.len() == 1 => Some(candidates[0]),
             None => None,
@@ -3081,14 +3058,23 @@ fn resolve_targets<'a>(
         // honest answer: silently preferring either would drop a claim the source
         // wrote. See `verify_function`, which refuses on `contract_conflict`.
         let (orig_file, orig_line) = specs.original_loc(line);
-        let all: Vec<&MirFn> = prog.fns.iter().filter(|f| f.impl_loc == Some((orig_line, col))
-            && f.name.rsplit("::").next() == Some(method.as_str())
-            && impl_file_matches(&f.name, orig_file.as_deref())).collect();
+        let all: Vec<&MirFn> = prog
+            .fns
+            .iter()
+            .filter(|f| {
+                f.impl_loc == Some((orig_line, col))
+                    && f.name.rsplit("::").next() == Some(method.as_str())
+                    && impl_file_matches(&f.name, orig_file.as_deref())
+            })
+            .collect();
         // Prefer an exact-path candidate over the bare-basename fallback: an unrelated
         // file that merely shares a basename at the same coordinates must not force a
         // refusal. Only multiple candidates at the *same* location are truly ambiguous.
-        let exact: Vec<&MirFn> = all.iter().copied()
-            .filter(|f| impl_file_matches_exact(&f.name, orig_file.as_deref())).collect();
+        let exact: Vec<&MirFn> = all
+            .iter()
+            .copied()
+            .filter(|f| impl_file_matches_exact(&f.name, orig_file.as_deref()))
+            .collect();
         let pool: &[&MirFn] = if !exact.is_empty() { &exact } else { &all };
         let Some(f) = pool.first().copied() else {
             continue;
@@ -3124,7 +3110,8 @@ fn resolve_targets<'a>(
     // spelled out so it is not mistaken for a missing body.
     for key in specs.by_trait.keys() {
         if !enforced.contains(key) {
-            missing.push(format!("{key} (a trait declaration with no implementation in this file)"));
+            missing
+                .push(format!("{key} (a trait declaration with no implementation in this file)"));
         }
     }
     (targets, missing)
@@ -3202,11 +3189,7 @@ fn select<'a>(
 }
 
 /// Verify a whole MIR dump, using contracts from a companion source file.
-pub fn verify_mir_text(
-    mir: &str,
-    specs: &Specs,
-    only: &[String],
-) -> Result<FileReport, String> {
+pub fn verify_mir_text(mir: &str, specs: &Specs, only: &[String]) -> Result<FileReport, String> {
     // No wall-clock budget: a verdict must not depend on the machine. The
     // whole-crate tools call [`verify_mir_text_budgeted`] with one.
     verify_mir_text_budgeted(mir, specs, only, None)
@@ -3234,8 +3217,16 @@ pub fn verify_mir_text_budgeted(
     only: &[String],
     time_budget: Option<std::time::Duration>,
 ) -> Result<FileReport, String> {
-    let mut prog =
-        parse::parse_program_scoped(mir, &enum_layouts(specs), &specs.crate_consts, &specs.const_generics, &specs.impl_owners, &specs.impl_traits, &specs.impl_trait_args, &specs.declared_traits);
+    let mut prog = parse::parse_program_scoped(
+        mir,
+        &enum_layouts(specs),
+        &specs.crate_consts,
+        &specs.const_generics,
+        &specs.impl_owners,
+        &specs.impl_traits,
+        &specs.impl_trait_args,
+        &specs.declared_traits,
+    );
     // `impl_owners`/`impl_traits` are keyed by the *snapshot* line (the crate's
     // sources concatenated, module files inlined), while the parser records the line
     // rustc printed -- the file's own. For a single-file crate the two are the same
@@ -3259,8 +3250,7 @@ pub fn verify_mir_text_budgeted(
             continue;
         }
         seen.push(ptr);
-        let outcome =
-            smt::with_fresh(|| verify_function_budgeted(&prog, f, specs, time_budget));
+        let outcome = smt::with_fresh(|| verify_function_budgeted(&prog, f, specs, time_budget));
         report.outcomes.push((key, outcome));
     }
     Ok(report)
@@ -3273,11 +3263,7 @@ pub fn function_names(mir: &str) -> Vec<String> {
 
 /// Map from name to parsed function, for callers that want to inspect the IR.
 pub fn functions(mir: &str) -> BTreeMap<String, MirFn> {
-    parse::parse_program(mir)
-        .fns
-        .into_iter()
-        .map(|f| (f.name.clone(), f))
-        .collect()
+    parse::parse_program(mir).fns.into_iter().map(|f| (f.name.clone(), f)).collect()
 }
 
 /// The `Verdict` for a predicate, as a convenience for callers that want to ask
@@ -3346,10 +3332,8 @@ pub fn emit_test_source(
         };
         args.push(render_arg(pname, ty, v)?);
     }
-    let sanitized: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
-        .collect();
+    let sanitized: String =
+        name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
     // The panic may exist only under the profile it was found in -- a release build
     // without overflow checks wraps where a debug build panics -- so the test says
     // which profile to replay it under. A `cargo test` in the default profile would
@@ -3459,10 +3443,7 @@ mod edition_tests {
         let loose = std::env::temp_dir().join(format!(
             "verif-loose-{}-{}.rs",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         std::fs::write(&loose, "pub fn f() {}\n").unwrap();
         // Only assert when no override is set, since the env is process-global.
@@ -3550,7 +3531,8 @@ mod edition_tests {
         let _ = std::fs::remove_dir_all(&root);
         let triple = "thumbv7em-none-eabihf";
         // target/<triple>/debug/build/pkg/hash/out  (the package being built)
-        let out = root.join(triple).join("debug").join("build").join("pkg").join("hash").join("out");
+        let out =
+            root.join(triple).join("debug").join("build").join("pkg").join("hash").join("out");
         std::fs::create_dir_all(&out).unwrap();
         // target/debug/deps  (where the host build dependency lives)
         let host_deps = root.join("debug").join("deps");
@@ -3586,8 +3568,12 @@ mod edition_tests {
         let deps = root.join("debug").join("deps");
         std::fs::create_dir_all(&deps).unwrap();
 
-        let roots = build_script_roots_from(&out, Some("x86_64-unknown-linux-gnu"), Some("x86_64-unknown-linux-gnu"))
-            .expect("a build directory exists");
+        let roots = build_script_roots_from(
+            &out,
+            Some("x86_64-unknown-linux-gnu"),
+            Some("x86_64-unknown-linux-gnu"),
+        )
+        .expect("a build directory exists");
         let _ = std::fs::remove_dir_all(&root);
 
         let deps_roots: Vec<_> = roots.iter().filter(|r| r.ends_with("deps")).collect();
@@ -3614,14 +3600,14 @@ mod edition_tests {
         )
         .unwrap();
         let opts = MirOptions { edition: Some(Edition::Rust2021), ..MirOptions::default() };
-        let err = emit_mir_with_opts("rustc", &src, &opts).expect_err("an unknown crate cannot resolve");
+        let err =
+            emit_mir_with_opts("rustc", &src, &opts).expect_err("an unknown crate cannot resolve");
         assert!(
             err.contains("E0432") || err.contains("unresolved import"),
             "the refusal must name the unresolved import, got: {err}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }
 
 /// The extern probe must be run by the compiler that will *consume* the rlib.
@@ -3687,11 +3673,7 @@ mod extern_probe_tests {
         // A dated nightly and a pinned date both resolve to the install that carries
         // them, and the lookup stays local so neither costs a download.
         assert_eq!(
-            select_listed(
-                &["nightly-2026-10-23-x86_64-unknown-linux-gnu"],
-                "nightly",
-                all
-            ),
+            select_listed(&["nightly-2026-10-23-x86_64-unknown-linux-gnu"], "nightly", all),
             Some("nightly-2026-10-23-x86_64-unknown-linux-gnu")
         );
         assert_eq!(
@@ -3708,10 +3690,7 @@ mod extern_probe_tests {
         // pass on a failed spawn -- green, having compiled nothing.
         assert_eq!(
             select_listed(
-                &[
-                    "stable-aarch64-apple-darwin",
-                    "stable-x86_64-unknown-linux-gnu"
-                ],
+                &["stable-aarch64-apple-darwin", "stable-x86_64-unknown-linux-gnu"],
                 "stable",
                 |n| n.contains("x86_64")
             ),
@@ -3724,10 +3703,7 @@ mod extern_probe_tests {
         );
         // A prefix that is not the same channel is not a match.
         assert_eq!(select_listed(&["stableness"], "stable", all), None);
-        assert_eq!(
-            select_listed(&["stable-x86_64-unknown-linux-gnu"], "1.85", all),
-            None
-        );
+        assert_eq!(select_listed(&["stable-x86_64-unknown-linux-gnu"], "1.85", all), None);
         assert_eq!(select_listed(&[], "stable", all), None);
 
         // The runner itself: a missing path and a directory are not compilers, and
@@ -3735,10 +3711,7 @@ mod extern_probe_tests {
         assert!(!compiler_runs("/nonexistent/rustc"));
         let dir = std::env::temp_dir().join(format!("verif-norun-{}", std::process::id()));
         std::fs::create_dir_all(&dir).ok();
-        assert!(
-            !compiler_runs(&dir.to_string_lossy()),
-            "a directory is not a compiler"
-        );
+        assert!(!compiler_runs(&dir.to_string_lossy()), "a directory is not a compiler");
         let _ = std::fs::remove_dir_all(&dir);
         if let Some((path, _)) = active() {
             assert!(compiler_runs(&path), "the active compiler runs: {path}");
@@ -3785,9 +3758,7 @@ mod extern_probe_tests {
         runs: impl Fn(&str) -> bool,
     ) -> Option<&'a str> {
         let matching = |n: &str| {
-            n == toolchain
-                || n.strip_prefix(toolchain)
-                    .is_some_and(|rest| rest.starts_with('-'))
+            n == toolchain || n.strip_prefix(toolchain).is_some_and(|rest| rest.starts_with('-'))
         };
         // The exact name wins, then any suffixed one -- each only if it runs.
         installed
@@ -3795,13 +3766,7 @@ mod extern_probe_tests {
             .copied()
             .filter(|n| matching(n))
             .find(|n| *n == toolchain && runs(n))
-            .or_else(|| {
-                installed
-                    .iter()
-                    .copied()
-                    .filter(|n| matching(n))
-                    .find(|n| runs(n))
-            })
+            .or_else(|| installed.iter().copied().filter(|n| matching(n)).find(|n| runs(n)))
     }
 
     fn have(toolchain: &str) -> Option<(String, String)> {
@@ -3813,10 +3778,8 @@ mod extern_probe_tests {
         // Only names the list carries: asking for the short name is what installs a
         // missing toolchain, and `rustup show` (the other way to learn the host) can
         // do the same when the default toolchain is absent.
-        let names: Vec<&str> = installed
-            .split_whitespace()
-            .filter(|w| !w.starts_with('('))
-            .collect();
+        let names: Vec<&str> =
+            installed.split_whitespace().filter(|w| !w.starts_with('(')).collect();
         let resolved = select_listed(&names, toolchain, compiler_runs)?;
         let out = Command::new("rustup")
             .args(["which", "--toolchain", resolved, "rustc"])
@@ -3842,10 +3805,7 @@ mod extern_probe_tests {
     /// compatibility test's "a different toolchain must not accept this rlib" would
     /// pass on the failed *spawn* -- green, having compiled nothing.
     fn compiler_runs(path: &str) -> bool {
-        Command::new(path)
-            .arg("-vV")
-            .output()
-            .is_ok_and(|o| o.status.success())
+        Command::new(path).arg("-vV").output().is_ok_and(|o| o.status.success())
     }
 
     /// The path `rustc` on `PATH` actually runs, and that path's identity.
@@ -3871,10 +3831,8 @@ mod extern_probe_tests {
     fn the_probe_answers_for_the_compiler_that_will_read_the_rlib() {
         // The compiler that built this test binary's `verif` rlib. The *path* is what
         // gets spawned; the identity is only ever compared.
-        let producer_path = std::env::var("RUSTC")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "rustc".into());
+        let producer_path =
+            std::env::var("RUSTC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "rustc".into());
         let producer = canonical_compiler(&producer_path);
         // A *different* toolchain, if one is installed. Without one there is nothing
         // to compare against, and the test says so rather than passing vacuously.
@@ -3891,10 +3849,7 @@ mod extern_probe_tests {
         };
 
         // Build a tiny rlib with `producer`, then ask both compilers to read it.
-        let dir = std::env::temp_dir().join(format!(
-            "verif-extern-cross-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("verif-extern-cross-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let src = dir.join("lib.rs");
         std::fs::write(&src, "pub fn seven() -> u8 { 7 }\n").unwrap();
@@ -4021,10 +3976,8 @@ mod extern_probe_tests {
         );
         // The property the guard depends on: a probed set built from the absolute path
         // accepts the bare name rather than refusing it as a second toolchain.
-        let probed = MirOptions {
-            probed_with: Some(canonical_compiler(&abs)),
-            ..MirOptions::default()
-        };
+        let probed =
+            MirOptions { probed_with: Some(canonical_compiler(&abs)), ..MirOptions::default() };
         assert!(
             check_probe_compiler("rustc", &probed).is_ok(),
             "a bare name naming the probed compiler must not be refused"
@@ -4079,7 +4032,7 @@ mod render_tests {
         );
     }
 
-        /// A caller-supplied search directory must survive every path out of
+    /// A caller-supplied search directory must survive every path out of
     /// `crate_options_with`, including the ones that find no manifest and probe no
     /// externs: the CLI adds the directories to the final invocation itself, so a
     /// library caller that trusted the returned options would silently lose them.
@@ -4256,10 +4209,7 @@ mod render_tests {
     /// A JSON-escaped Windows path must come back as the path it spells.
     #[test]
     fn a_json_escaped_path_is_unescaped_before_it_is_compared() {
-        assert_eq!(
-            json_unescape("C:\\\\repo\\\\tools\\\\oracle"),
-            r"C:\repo\tools\oracle"
-        );
+        assert_eq!(json_unescape("C:\\\\repo\\\\tools\\\\oracle"), r"C:\repo\tools\oracle");
         assert_eq!(json_unescape("/tmp/plain"), "/tmp/plain");
     }
 
@@ -4479,7 +4429,8 @@ mod render_tests {
         let root = std::env::temp_dir().join(format!("verif-exclude-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for dir in ["oracle", "b"] {
-            std::fs::create_dir_all(root.join("tools").join(dir).join("src")).expect("create crate");
+            std::fs::create_dir_all(root.join("tools").join(dir).join("src"))
+                .expect("create crate");
             std::fs::write(root.join("tools").join(dir).join("src").join("lib.rs"), "")
                 .expect("write lib");
             // `tools/*` is a glob Cargo expands, so every directory under it must be a
@@ -4505,7 +4456,9 @@ mod render_tests {
         let cases: Vec<(String, bool)> = vec![
             // A literal exclude names the member: standalone.
             (
-                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/oracle\"]{profile}"),
+                format!(
+                    "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/oracle\"]{profile}"
+                ),
                 true,
             ),
             // A *glob* in `exclude` is literal, so it excludes nothing.
@@ -4515,36 +4468,45 @@ mod render_tests {
             ),
             // `.` and a trailing slash are not path components.
             (
-                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"./tools/oracle\"]{profile}"),
+                format!(
+                    "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"./tools/oracle\"]{profile}"
+                ),
                 true,
             ),
             (
-                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/oracle/\"]{profile}"),
+                format!(
+                    "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/oracle/\"]{profile}"
+                ),
                 true,
             ),
             // `..` *is* a component, and Cargo does not collapse it.
             (
-                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/b/../oracle\"]{profile}"),
+                format!(
+                    "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/b/../oracle\"]{profile}"
+                ),
                 false,
             ),
             // An explicit `members` entry wins over an `exclude` entry.
             (
-                format!("[workspace]\nmembers = [\"tools/oracle\"]\nexclude = [\"tools/oracle\"]{profile}"),
+                format!(
+                    "[workspace]\nmembers = [\"tools/oracle\"]\nexclude = [\"tools/oracle\"]{profile}"
+                ),
                 false,
             ),
             // An absolute entry replaces the root, so `/tools/oracle` is not this crate.
             (
-                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"/tools/oracle\"]{profile}"),
+                format!(
+                    "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"/tools/oracle\"]{profile}"
+                ),
                 false,
             ),
             // ...and one that spells the real path does exclude it.
-            (
-                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"{abs}\"]{profile}"),
-                true,
-            ),
+            (format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"{abs}\"]{profile}"), true),
             // Several entries on one line are all read.
             (
-                format!("[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/b\", \"tools/oracle\"]{profile}"),
+                format!(
+                    "[workspace]\nmembers = [\"tools/*\"]\nexclude = [\"tools/b\", \"tools/oracle\"]{profile}"
+                ),
                 true,
             ),
             // `[package] exclude` is about published files, not membership.
@@ -4581,11 +4543,7 @@ mod render_tests {
         // Cargo's layout is `build/<pkg>-<hash>/<hash>/output`: the package directory
         // holds one directory per build, and the record lives inside it.
         let rec = |profile: &str, hash: &str, body: &str| {
-            let d = root
-                .join(profile)
-                .join("build")
-                .join(format!("pkg-{hash}"))
-                .join("run");
+            let d = root.join(profile).join("build").join(format!("pkg-{hash}")).join("run");
             std::fs::create_dir_all(&d).expect("create build record dir");
             std::fs::write(d.join("output"), body).expect("write build record");
             d.join("output")
@@ -4674,7 +4632,10 @@ mod render_tests {
         // A non-ASCII path is multi-byte; each byte must decode as one char, not as a
         // separate Latin-1 char (`artefácts` must stay `artefácts`, not `artefÃ¡cts`).
         let unicode = r#"{"target_directory":"artefácts"}"#;
-        assert_eq!(super::target_directory_from_metadata(unicode), Some(PathBuf::from("artefácts")));
+        assert_eq!(
+            super::target_directory_from_metadata(unicode),
+            Some(PathBuf::from("artefácts"))
+        );
         // A `\uXXXX` escape decodes to the code point (`\u00e1` is `á`).
         let esc = r#"{"target_directory":"a\u00e1b"}"#;
         assert_eq!(super::target_directory_from_metadata(esc), Some(PathBuf::from("aáb")));

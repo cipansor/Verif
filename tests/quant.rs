@@ -10,9 +10,9 @@
 //! Every loop is also executed on a real array, so the verified property is
 //! compared against what the code actually does.
 
-use verif::mem::{declare, Mem, MAX_CELLS};
+use verif::mem::{MAX_CELLS, Mem, declare};
 use verif::quant;
-use verif::smt::{self, var, Var, Verdict};
+use verif::smt::{self, Var, Verdict, var};
 use verif::wp::{self, Stmt};
 
 /// A 4-cell, 8-bit memory over a caller-owned buffer.
@@ -108,11 +108,7 @@ fn forall_below_is_strong_enough_to_verify_a_fill_loop() {
 
         let post = m.forall_cells(|cell| smt::eq_const(cell, 0));
         let report = wp::verify(&prog, smt::truth(true), post);
-        assert!(
-            report.is_verified(),
-            "the fill loop should verify: {:?}",
-            report.first_failure()
-        );
+        assert!(report.is_verified(), "the fill loop should verify: {:?}", report.first_failure());
         assert!(report.terminates());
     });
 
@@ -157,10 +153,7 @@ fn the_prefix_invariant_is_what_makes_the_fill_loop_provable() {
 
         let post = m.forall_cells(|cell| smt::eq_const(cell, 0));
         let report = wp::verify(&prog, smt::truth(true), post);
-        assert!(
-            !report.is_verified(),
-            "a weaker invariant must not prove the fill"
-        );
+        assert!(!report.is_verified(), "a weaker invariant must not prove the fill");
     });
 }
 
@@ -181,17 +174,12 @@ fn forall_below_is_strong_enough_to_verify_a_scan_loop() {
         let hit = smt::eq_const(m.read(m.addr_of(k)), 7);
         let set = Stmt::Assign { var: found, expr: smt::word(1, 1) };
         let keep = Stmt::Skip;
-        let branch = Stmt::If {
-            cond: hit,
-            then_: &set,
-            else_: &keep,
-        };
+        let branch = Stmt::If { cond: hit, then_: &set, else_: &keep };
         let step = Stmt::Assign { var: k, expr: k + 1u32 };
         let body = Stmt::Seq { first: &branch, second: &step };
 
         // Invariant: if nothing below k was a hit, `found` is still zero.
-        let no_hit_below = m
-            .forall_below(k, |cell| smt::not(smt::eq_const(cell, 7)));
+        let no_hit_below = m.forall_below(k, |cell| smt::not(smt::eq_const(cell, 7)));
         let inv = smt::implies(no_hit_below, smt::eq_const(found, 0));
         let loop_ = Stmt::While {
             cond: smt::ult_const(k, 4),
@@ -201,13 +189,8 @@ fn forall_below_is_strong_enough_to_verify_a_scan_loop() {
         };
         let init_k = Stmt::Assign { var: k, expr: smt::word(0, 3) };
         let init_found = Stmt::Assign { var: found, expr: smt::word(0, 1) };
-        let prog = Stmt::Seq {
-            first: &init_k,
-            second: &Stmt::Seq {
-                first: &init_found,
-                second: &loop_,
-            },
-        };
+        let prog =
+            Stmt::Seq { first: &init_k, second: &Stmt::Seq { first: &init_found, second: &loop_ } };
 
         // Postcondition: the soundness direction that matters — `found` is set
         // only when there really is a hit. (The other direction, "a hit sets
@@ -216,11 +199,7 @@ fn forall_below_is_strong_enough_to_verify_a_scan_loop() {
         let any_hit = m.exists_cell(|cell| smt::eq_const(cell, 7));
         let post = smt::implies(smt::not(smt::eq_const(found, 0)), any_hit);
         let report = wp::verify(&prog, smt::truth(true), post);
-        assert!(
-            report.is_verified(),
-            "the scan loop should verify: {:?}",
-            report.first_failure()
-        );
+        assert!(report.is_verified(), "the scan loop should verify: {:?}", report.first_failure());
     });
 
     // Execution on real arrays: `found` must agree with `contains` in both
@@ -289,10 +268,7 @@ fn a_bound_narrower_than_the_address_is_rejected() {
             let _ = m.forall_below(too_narrow, |cell| smt::eq_const(cell, 0));
         });
     });
-    assert!(
-        r.is_err(),
-        "a bound that cannot reach the top address must be rejected"
-    );
+    assert!(r.is_err(), "a bound that cannot reach the top address must be rejected");
 }
 
 #[test]
@@ -388,10 +364,7 @@ fn a_bound_wide_enough_for_every_index_is_unaffected() {
         // With a wide bound the guard is exactly `k < upto`, so the guarded expansion
         // is the plain disjunction of `k < upto && cell == 7`.
         let expected = quant::exists_range(0, 4, |k| {
-            smt::and(
-                smt::ult(smt::word(k as u64, 8), upto),
-                smt::eq_const(cells[k], 7),
-            )
+            smt::and(smt::ult(smt::word(k as u64, 8), upto), smt::eq_const(cells[k], 7))
         });
         assert_eq!(smt::prove_equiv(computed, expected), Verdict::Valid);
     });

@@ -43,7 +43,9 @@
 // The contract blocks below are *data for the verifier*, not code this file runs.
 // A no-op definition keeps the corpus ordinary Rust: it still builds with a bare
 // `rustc`, imports nothing from `verif`, and the macro expands to nothing.
-macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
+macro_rules! spec {
+    ($($c:ident : $b:expr,)*) => {};
+}
 
 spec! {
     requires: lo <= hi,
@@ -70,11 +72,7 @@ spec! {
 pub fn rate_limit(current: u32, target: u32) -> u32 {
     if target > current {
         let step = target - current;
-        if step > 50 {
-            current + 50
-        } else {
-            target
-        }
+        if step > 50 { current + 50 } else { target }
     } else {
         target
     }
@@ -86,11 +84,7 @@ spec! {
 }
 /// A saturating add written with a guard, so the `+` cannot overflow.
 pub fn sat_add(a: u16, b: u16) -> u16 {
-    if a > u16::MAX - b {
-        u16::MAX
-    } else {
-        a + b
-    }
+    if a > u16::MAX - b { u16::MAX } else { a + b }
 }
 
 spec! {
@@ -99,11 +93,7 @@ spec! {
 /// A saturating multiply, guarded the same way. This is the case the engine has
 /// to work hardest for: the guard is a statement about a product.
 pub fn sat_mul(a: u16, b: u16) -> u16 {
-    if b != 0 && a > u16::MAX / b {
-        u16::MAX
-    } else {
-        a * b
-    }
+    if b != 0 && a > u16::MAX / b { u16::MAX } else { a * b }
 }
 
 spec! {
@@ -112,11 +102,7 @@ spec! {
 /// A guarded subtraction. `a - b` panics on underflow, so the guard is load
 /// bearing.
 pub fn sat_sub(a: u16, b: u16) -> u16 {
-    if b > a {
-        0
-    } else {
-        a - b
-    }
+    if b > a { 0 } else { a - b }
 }
 
 spec! {
@@ -144,11 +130,7 @@ spec! {
 }
 /// A saturating variable shift, guarded the way real code guards one.
 pub fn sat_shift(x: u16, n: u16) -> u16 {
-    if n >= 16 {
-        0
-    } else {
-        x << n
-    }
+    if n >= 16 { 0 } else { x << n }
 }
 
 // ---------------------------------------------------------------------------
@@ -273,11 +255,7 @@ spec! {
 /// function is panic-free — but its `ensures` is wrong, and that is the bug the
 /// postcondition check has to catch.
 pub fn off_by_one_guard(a: u16, b: u16) -> u16 {
-    if a <= u16::MAX - b {
-        a + b
-    } else {
-        0
-    }
+    if a <= u16::MAX - b { a + b } else { 0 }
 }
 
 spec! {

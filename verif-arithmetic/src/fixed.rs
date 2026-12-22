@@ -45,11 +45,7 @@ impl Fixed {
     /// control law cannot see. The magnitude is truncated and the sign restored,
     /// which is `as i32` behaviour.
     pub const fn to_int(self) -> i32 {
-        if self.0 >= 0 {
-            self.0 >> 16
-        } else {
-            -((self.0.unsigned_abs() >> 16) as i32)
-        }
+        if self.0 >= 0 { self.0 >> 16 } else { -((self.0.unsigned_abs() >> 16) as i32) }
     }
 
     /// Construct from raw bits.

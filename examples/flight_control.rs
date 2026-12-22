@@ -32,18 +32,10 @@ pub const fn map_reading(raw: u32) -> u32 {
 pub const fn rate_limit(current: u32, target: u32) -> u32 {
     if target > current {
         let step = target - current;
-        if step > RATE_LIMIT {
-            current + RATE_LIMIT
-        } else {
-            target
-        }
+        if step > RATE_LIMIT { current + RATE_LIMIT } else { target }
     } else {
         let step = current - target;
-        if step > RATE_LIMIT {
-            current - RATE_LIMIT
-        } else {
-            target
-        }
+        if step > RATE_LIMIT { current - RATE_LIMIT } else { target }
     }
 }
 
@@ -68,10 +60,7 @@ pub const fn rate_limit(current: u32, target: u32) -> u32 {
 /// proof below come back `Unknown` -- the scope hazard this crate documents.
 pub fn the_bound_is_refutable_at(width: u8) -> bool {
     let raw = var(width);
-    matches!(
-        smt::find_model((raw * 1000u32).gt_val(4_095_000)),
-        Verdict::Counterexample(_)
-    )
+    matches!(smt::find_model((raw * 1000u32).gt_val(4_095_000)), Verdict::Counterexample(_))
 }
 
 /// ∀ raw:u16. map_reading(raw) <= PWM_MAX
@@ -246,10 +235,7 @@ fn main() {
     match bad {
         Verdict::Counterexample(c) => {
             let witness = c.value_of(0).unwrap();
-            println!(
-                "[refuted]   raw < ADC_MAX is false, witness raw = {}",
-                witness
-            );
+            println!("[refuted]   raw < ADC_MAX is false, witness raw = {}", witness);
         }
         other => {
             println!("[refuted]   expected a refutation, got {}", other);

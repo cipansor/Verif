@@ -161,10 +161,7 @@ fn the_blast_constant_arm_is_not_the_identity() {
             );
             assert!(
                 matches!(
-                    smt::prove(smt::eq(
-                        smt::mul(x, smt::word(2, 4)),
-                        smt::add(x, smt::word(2, 4))
-                    )),
+                    smt::prove(smt::eq(smt::mul(x, smt::word(2, 4)), smt::add(x, smt::word(2, 4)))),
                     Verdict::Counterexample(_)
                 ),
                 "x * 2 must not be x + 2"

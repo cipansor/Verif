@@ -62,7 +62,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mir::parse::{skip_literal_or_comment, split_top_level, Const, Ty, USIZE_WIDTH};
+use crate::mir::parse::{Const, Ty, USIZE_WIDTH, skip_literal_or_comment, split_top_level};
 use crate::smt::{self, Pred, Var};
 
 /// How long an array may be before a symbolic subscript is refused.
@@ -681,11 +681,7 @@ impl Specs {
                 count += 1;
             }
         }
-        if count == 1 {
-            hit
-        } else {
-            None
-        }
+        if count == 1 { hit } else { None }
     }
 
     /// The struct layout for a type name, qualified-first.
@@ -1035,10 +1031,8 @@ pub fn const_generic_params(source: &str) -> BTreeSet<String> {
                     break;
                 }
                 let after = &source[j..];
-                let name: String = after
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .collect();
+                let name: String =
+                    after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
                 let plain =
                     name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
                 if plain && after[name.len()..].trim_start().starts_with(':') {
@@ -1097,10 +1091,8 @@ pub fn crate_level_consts(source: &str) -> BTreeSet<String> {
             if let Some(after) = t.strip_prefix("const ") {
                 let preceded = line[..line.len() - t.len()].trim_end().as_bytes().last().copied();
                 let before = preceded.or(prev_last);
-                let name: String = after
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .collect();
+                let name: String =
+                    after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
                 let plain =
                     name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
                 if plain
@@ -1239,11 +1231,8 @@ pub(crate) fn line_scopes(source: &str) -> Vec<LineScope> {
             .filter(|f| matches!(f.kind, ItemKind::Mod | ItemKind::Trait | ItemKind::Fn))
             .map(|f| f.name.clone())
             .collect();
-        let trait_path: Vec<String> = stack
-            .iter()
-            .filter(|f| f.kind == ItemKind::Trait)
-            .map(|f| f.name.clone())
-            .collect();
+        let trait_path: Vec<String> =
+            stack.iter().filter(|f| f.kind == ItemKind::Trait).map(|f| f.name.clone()).collect();
         out[idx] = LineScope { impl_loc, path, trait_path };
         // Header detection reads the *masked* line: a `fn`/`impl` inside a comment is
         // not an item, and taking its name would key every later contract to a scope
@@ -1257,12 +1246,7 @@ pub(crate) fn line_scopes(source: &str) -> Vec<LineScope> {
                 body_depth: None,
             });
         } else if let Some((kind, name)) = item_head(line) {
-            stack.push(ScopeFrame {
-                kind,
-                name,
-                impl_loc: None,
-                body_depth: None,
-            });
+            stack.push(ScopeFrame { kind, name, impl_loc: None, body_depth: None });
         }
         // Count braces outside strings, chars, line comments and angle brackets.
         //
@@ -1426,11 +1410,7 @@ fn item_head(raw: &str) -> Option<(ItemKind, String)> {
         return None;
     };
     let name: String = kw.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some((kind, name))
-    }
+    if name.is_empty() { None } else { Some((kind, name)) }
 }
 
 /// Whether `suffix` is a `::`-aligned tail of `path` (`f` and `b::f` are tails of
@@ -1514,11 +1494,7 @@ pub(crate) fn impl_owner(header: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
+    if name.is_empty() { None } else { Some(name) }
 }
 
 /// The text inside the first balanced `<…>` of `s`, or `None` when there is none.
@@ -1606,11 +1582,7 @@ pub(crate) fn impl_trait(header: &str) -> Option<String> {
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
         .collect();
     let path = path.trim_end_matches(':').to_string();
-    if path.is_empty() {
-        None
-    } else {
-        Some(path)
-    }
+    if path.is_empty() { None } else { Some(path) }
 }
 
 /// The *trait arguments* an `impl` block instantiates, as written, or `None` for an
@@ -1674,11 +1646,7 @@ pub(crate) fn declared_traits(scopes: &[LineScope], lines: &[&str]) -> BTreeSet<
 /// path that already names a crate (`std::…`, `core::…`) is kept as written, and a
 /// bare name with no import is prefixed with the module, which is how rustc prints
 /// a module-local trait. See [`Specs::impl_traits`].
-fn qualify_trait(
-    written: &str,
-    scope: &[String],
-    imports: &BTreeMap<String, String>,
-) -> String {
+fn qualify_trait(written: &str, scope: &[String], imports: &BTreeMap<String, String>) -> String {
     // Rust's leading `::` is the external-crate root: `::core::hash::Hasher` is ALWAYS the
     // external crate, even when this crate declares a local module `core`. Keep the `::` so
     // the key stays DISTINCT from a local `core::hash::Hasher` (an external impl must never
@@ -1864,7 +1832,8 @@ fn module_imports(scopes: &[LineScope], lines: &[&str]) -> Vec<BTreeMap<String, 
             // An unconditional binding is definitely live, so a conditional one must
             // not overwrite it (the conditional may be `#[cfg]`-disabled, in which
             // case rustc binds nothing and the earlier binding is the live one).
-            let live_unconditional = map.get(&short).is_some_and(|(_, unconditional)| *unconditional);
+            let live_unconditional =
+                map.get(&short).is_some_and(|(_, unconditional)| *unconditional);
             if conditional && live_unconditional {
                 continue;
             }
@@ -1986,11 +1955,7 @@ fn skip_char(bytes: &[u8], i: usize) -> usize {
         j += 1;
     }
     j += 1;
-    if bytes.get(j) == Some(&b'\'') {
-        j + 1
-    } else {
-        j
-    }
+    if bytes.get(j) == Some(&b'\'') { j + 1 } else { j }
 }
 
 /// The offset just past a raw string's closing `"` + `#`s, whose opening `"` is at
@@ -2196,8 +2161,7 @@ fn strip_visibility(line: &str) -> &str {
 
 /// Whether a line opens a `use` item (after any visibility).
 fn is_use_start(line: &str) -> bool {
-    strip_visibility(line).starts_with("use ")
-        || strip_visibility(line).trim_end() == "use"
+    strip_visibility(line).starts_with("use ") || strip_visibility(line).trim_end() == "use"
 }
 
 /// The `(short name, full path)` pairs a `use` item introduces.
@@ -2258,11 +2222,7 @@ fn parse_use(raw: &str) -> Vec<(String, String)> {
     } else {
         alias.to_string()
     };
-    if short.is_empty() {
-        Vec::new()
-    } else {
-        vec![(short, path.to_string())]
-    }
+    if short.is_empty() { Vec::new() } else { vec![(short, path.to_string())] }
 }
 
 /// Extract contracts from Rust source text.
@@ -2977,7 +2937,13 @@ fn brace_delta_code(code: &str) -> i32 {
     })
 }
 
-fn inline_external_modules(src: &str, file: &Path, src_dir: &Path, child_dir: &Path, seen: &mut Vec<PathBuf>) -> (String, Vec<(PathBuf, usize)>) {
+fn inline_external_modules(
+    src: &str,
+    file: &Path,
+    src_dir: &Path,
+    child_dir: &Path,
+    seen: &mut Vec<PathBuf>,
+) -> (String, Vec<(PathBuf, usize)>) {
     let lines: Vec<&str> = src.lines().collect();
     let mut lex = Lex { block: 0, lit: Lit::None };
     let mut starts: Vec<(i32, Lit)> = Vec::with_capacity(lines.len());
@@ -3052,7 +3018,14 @@ fn inline_external_modules(src: &str, file: &Path, src_dir: &Path, child_dir: &P
                     let mfile = src_dir.join(&attr_path);
                     let m_child = mfile.parent().unwrap_or(src_dir).to_path_buf();
                     match read_and_inline(&mfile, &m_child, seen) {
-                        Some((body, bmap)) => push_wrapped(&mut out, &mut map, &format!("{vis}mod {name}"), file, &body, &bmap),
+                        Some((body, bmap)) => push_wrapped(
+                            &mut out,
+                            &mut map,
+                            &format!("{vis}mod {name}"),
+                            file,
+                            &body,
+                            &bmap,
+                        ),
                         None => {
                             out.push_str(&format!("{vis}mod {name};\n"));
                             map.push((file.to_path_buf(), 0));
@@ -3073,11 +3046,19 @@ fn inline_external_modules(src: &str, file: &Path, src_dir: &Path, child_dir: &P
             }
             if let Some((vis, name)) = external_mod(code) {
                 let trailing = line.find(';').map(|p| &line[p + 1..]).unwrap_or("");
-                let candidates = [child_dir.join(format!("{name}.rs")), child_dir.join(&name).join("mod.rs")];
+                let candidates =
+                    [child_dir.join(format!("{name}.rs")), child_dir.join(&name).join("mod.rs")];
                 if let Some(mfile) = candidates.iter().find(|p| p.is_file()) {
                     let m_child = child_dir.join(&name);
                     if let Some((body, bmap)) = read_and_inline(mfile, &m_child, seen) {
-                        push_wrapped(&mut out, &mut map, &format!("{vis}mod {name}"), file, &body, &bmap);
+                        push_wrapped(
+                            &mut out,
+                            &mut map,
+                            &format!("{vis}mod {name}"),
+                            file,
+                            &body,
+                            &bmap,
+                        );
                         if !trailing.trim().is_empty() {
                             out.push_str(trailing);
                             out.push('\n');
@@ -3102,7 +3083,14 @@ fn inline_external_modules(src: &str, file: &Path, src_dir: &Path, child_dir: &P
 /// per emitted line. The two wrapper lines are synthetic (line 0, the parent file); the
 /// body lines keep their own `(file, line)` from `bmap`, which is what makes a method's
 /// original `impl` line recoverable.
-fn push_wrapped(out: &mut String, map: &mut Vec<(PathBuf, usize)>, header: &str, parent_file: &Path, body: &str, bmap: &[(PathBuf, usize)]) {
+fn push_wrapped(
+    out: &mut String,
+    map: &mut Vec<(PathBuf, usize)>,
+    header: &str,
+    parent_file: &Path,
+    body: &str,
+    bmap: &[(PathBuf, usize)],
+) {
     out.push_str(header);
     out.push_str(" {\n");
     map.push((parent_file.to_path_buf(), 0));
@@ -3151,7 +3139,11 @@ fn path_attr_mod(line: &str, code: &str) -> Option<(String, String)> {
 /// Read `file` and inline it as a module body whose plain children resolve in `m_child`,
 /// honouring `seen` as an *active recursion stack* (popped on return), so two `#[path]`
 /// modules that share one file are both scanned rather than the second read as a cycle.
-fn read_and_inline(file: &Path, m_child: &Path, seen: &mut Vec<PathBuf>) -> Option<(String, Vec<(PathBuf, usize)>)> {
+fn read_and_inline(
+    file: &Path,
+    m_child: &Path,
+    seen: &mut Vec<PathBuf>,
+) -> Option<(String, Vec<(PathBuf, usize)>)> {
     let canonical = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     if seen.contains(&canonical) {
         return None;
@@ -3181,10 +3173,7 @@ fn external_mod(line: &str) -> Option<(String, String)> {
         ("", t)
     };
     let rest = rest.strip_prefix("mod ")?;
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
+    let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
     if name.is_empty() {
         return None;
     }
@@ -3233,8 +3222,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
     // -- has to be read here, from the same source the contract text comes from.
     // See [`Specs::impl_owners`].
     let scopes = line_scopes(source);
-    let enclosing: Vec<Option<(usize, usize)>> =
-        scopes.iter().map(|s| s.impl_loc).collect();
+    let enclosing: Vec<Option<(usize, usize)>> = scopes.iter().map(|s| s.impl_loc).collect();
     let scope_path: Vec<Vec<String>> = scopes.iter().map(|s| s.path.clone()).collect();
     let lines: Vec<&str> = source.lines().collect();
     let imports = module_imports(&scopes, &lines);
@@ -3441,7 +3429,8 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                 cfg_pending = if dead { Some(false) } else { None };
                 // A decided `false` makes the variant absent whatever else it says,
                 // so the unknown only carries when nothing has disabled it.
-                cfg_pending_unknown = if dead { false } else { cfg_pending_unknown || unknown_here };
+                cfg_pending_unknown =
+                    if dead { false } else { cfg_pending_unknown || unknown_here };
                 continue;
             }
             // The variant on this line consumes the verdict, whichever way it went.
@@ -3500,7 +3489,7 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
         // Outside an enum body, a comment is not code. This must sit *after* the
         // cursor above: the cursor owns its own comment state, and a filter here
         // would skip the very line that closes a comment the cursor is carrying.
-                // Inside a struct body: read fields until the closing brace.
+        // Inside a struct body: read fields until the closing brace.
         if cur_struct.is_some() {
             if line.starts_with('}') {
                 let (name, mut def) = cur_struct.take().unwrap();
@@ -3600,8 +3589,10 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                     // disappear from the spec table. Read the fields out of the head line
                     // instead, exactly as the enum path reads an `Inline` body.
                     if closed_inline {
-                        let t =
-                            line.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
+                        let t = line
+                            .trim_start_matches("pub(crate) ")
+                            .trim_start_matches("pub ")
+                            .trim();
                         let tc: Vec<char> = t.chars().collect();
                         let mut def = StructDef::default();
                         // The body's own brace, not the first one on the line: a
@@ -3628,10 +3619,8 @@ pub fn extract_with_cfgs(source: &str, cfgs: &[String]) -> Specs {
                         if key != name {
                             struct_paths.insert(name, key.clone());
                         }
-                        cur_struct = Some((
-                            key,
-                            StructDef { params: params.clone(), ..Default::default() },
-                        ));
+                        cur_struct =
+                            Some((key, StructDef { params: params.clone(), ..Default::default() }));
                     }
                 }
             }
@@ -3895,11 +3884,7 @@ fn spec_block_head(line: &str) -> Option<&str> {
     let brace = line.find('{')?;
     let head = line[..brace].trim_end();
     let head = head.strip_suffix('!').unwrap_or(head).trim_end();
-    if head == "spec" || head.ends_with("::spec") {
-        Some(head)
-    } else {
-        None
-    }
+    if head == "spec" || head.ends_with("::spec") { Some(head) } else { None }
 }
 
 /// Does this line open a `spec! { … }` block naming *this* crate's macro?
@@ -3908,10 +3893,7 @@ fn spec_block_head(line: &str) -> Option<&str> {
 /// `verif::spec!` (with the edition-2018 absolute form `::verif::spec!`). Anything
 /// else is refused by `is_foreign_spec_block` rather than read as clauses.
 fn in_code_block_start(line: &str) -> bool {
-    matches!(
-        spec_block_head(line),
-        Some("spec") | Some("verif::spec") | Some("::verif::spec")
-    )
+    matches!(spec_block_head(line), Some("spec") | Some("verif::spec") | Some("::verif::spec"))
 }
 
 /// Does this line open a `*::spec! { … }` block that is *not* this crate's macro?
@@ -3990,11 +3972,8 @@ fn in_code_block(lines: &[&str], start: usize) -> (Vec<(usize, String)>, usize) 
         // A `{` inside a leading comment is not the block's opener, and the macro
         // reader looks for its *first* `{`: the comment is masked (same length, same
         // offsets) so the opener found is the macro's own.
-        let head = if first {
-            mask_leading_comments(raw)
-        } else {
-            std::borrow::Cow::Borrowed(*raw)
-        };
+        let head =
+            if first { mask_leading_comments(raw) } else { std::borrow::Cow::Borrowed(*raw) };
         let body = if first {
             first = false;
             match head.split_once('{') {
@@ -4292,11 +4271,7 @@ fn block_close_offset(text: &str) -> Option<usize> {
 /// identifier equal to `want` -- not merely a prefix -- so `requires_extra: x` is not
 /// read as a `requires:` clause.
 fn body_after<'a>(keyword: &str, rest: Option<&'a str>, want: &str) -> Option<&'a str> {
-    if keyword == want {
-        rest
-    } else {
-        None
-    }
+    if keyword == want { rest } else { None }
 }
 
 /// Apply one clause's text to `pending`, whichever spelling produced it.
@@ -4336,10 +4311,9 @@ fn take_clause(pending: &mut FnContract, text: &str, lineno: usize, from_block: 
         // recorded as an unknown clause and the function is refused -- the same
         // discipline as several `invariant:`.
         if pending.variant.is_some() {
-            pending.unknown.push((
-                lineno,
-                format!("{t} — a second `variant:`; the first is the measure"),
-            ));
+            pending
+                .unknown
+                .push((lineno, format!("{t} — a second `variant:`; the first is the measure")));
         } else {
             pending.variant = Some(r.trim().to_string());
         }
@@ -4349,9 +4323,9 @@ fn take_clause(pending: &mut FnContract, text: &str, lineno: usize, from_block: 
         // silently fall back to `DEFAULT_UNWIND`.
         match r.trim().parse::<u32>() {
             Ok(n) if n > 0 => pending.unwind = Some(n),
-            _ => pending
-                .unknown
-                .push((lineno, format!("{t} — `unwind:` needs a positive integer"))),
+            _ => {
+                pending.unknown.push((lineno, format!("{t} — `unwind:` needs a positive integer")))
+            }
         }
     } else if let Some(note) = clause_shaped_word(t) {
         // A line that reads like a clause but is not one this frontend takes. A
@@ -4809,11 +4783,7 @@ fn fn_signature_full(line: &str) -> SourceSignature {
                 return (Vec::new(), None, None);
             };
             let before = part[..colon].trim();
-            let name = before
-                .strip_prefix("mut ")
-                .unwrap_or(before)
-                .trim()
-                .to_string();
+            let name = before.strip_prefix("mut ").unwrap_or(before).trim().to_string();
             // A pattern (`_`, `(a, b)`) has no single name to bind.
             if name.is_empty()
                 || name == "_"
@@ -4877,15 +4847,8 @@ fn fn_name(line: &str) -> Option<String> {
     let rest = rest.strip_prefix("unsafe ").unwrap_or(rest).trim();
     let rest = rest.strip_prefix("extern \"C\" ").unwrap_or(rest).trim();
     let rest = rest.strip_prefix("fn ")?;
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
+    let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    if name.is_empty() { None } else { Some(name) }
 }
 
 // ---------------------------------------------------------------------------
@@ -5305,7 +5268,14 @@ impl FieldEnv {
     /// type stops the walk, and the path is refused -- binding a fabricated word
     /// for `o.i` where `i` is a `u8` would let a contract about a field that does
     /// not exist be proved.
-    pub fn bind_nested(&mut self, local: u32, arg: &str, path: &str, chain: &[u32], ty: &Ty) -> Option<()> {
+    pub fn bind_nested(
+        &mut self,
+        local: u32,
+        arg: &str,
+        path: &str,
+        chain: &[u32],
+        ty: &Ty,
+    ) -> Option<()> {
         let w = ty.width()?;
         let slot = self.base + self.next_slot;
         if slot as usize >= crate::smt::MAX_VARS {
@@ -5405,13 +5375,7 @@ impl FieldEnv {
         self.walk_nested(&mut w, arg, &[], ty);
     }
 
-    fn walk_nested(
-        &mut self,
-        w: &mut NestedWalk<'_>,
-        prefix: &str,
-        chain: &[u32],
-        ty: &Ty,
-    ) {
+    fn walk_nested(&mut self, w: &mut NestedWalk<'_>, prefix: &str, chain: &[u32], ty: &Ty) {
         // The fields of this aggregate, in field order, which *is* the MIR index.
         let fields: Vec<(String, Ty)> = match ty {
             Ty::Other(name) => match struct_lookup(w.structs, name) {
@@ -5552,7 +5516,6 @@ impl FieldEnv {
     }
 }
 
-
 impl FieldEnv {
     /// Bind `ret.N` to a variable, for a postcondition that names a component of
     /// a tuple return.
@@ -5652,9 +5615,7 @@ impl FieldEnv {
         for (vname, payload, disc) in &def.variants {
             let Some(first) = payload.first() else { continue };
             let Some(w) = first.width() else { continue };
-            let named = ensures
-                .iter()
-                .any(|e| names_ret_variant(e, vname));
+            let named = ensures.iter().any(|e| names_ret_variant(e, vname));
             if !named {
                 continue;
             }
@@ -6051,7 +6012,8 @@ impl FieldEnv {
                 // sees the bare `a[0]` spelling, so the two do not overlap.
                 if chars.get(i) == Some(&'.') {
                     if let Some((end, path)) = longest_dotted_run(&chars, start) {
-                        if self.path_elem_types.contains_key(&path) && chars.get(end) == Some(&'[') {
+                        if self.path_elem_types.contains_key(&path) && chars.get(end) == Some(&'[')
+                        {
                             let mut j = end + 1;
                             let digits: String =
                                 chars[j..].iter().take_while(|c| c.is_ascii_digit()).collect();
@@ -6068,7 +6030,8 @@ impl FieldEnv {
                 }
                 if chars.get(i) == Some(&'[') {
                     let mut j = i + 1;
-                    let digits: String = chars[j..].iter().take_while(|c| c.is_ascii_digit()).collect();
+                    let digits: String =
+                        chars[j..].iter().take_while(|c| c.is_ascii_digit()).collect();
                     j += digits.len();
                     if !digits.is_empty() && chars.get(j) == Some(&']') {
                         if let Ok(k) = digits.parse::<u64>() {
@@ -6106,14 +6069,13 @@ impl FieldEnv {
                             {
                                 let bound = match fixed_len {
                                     Some(n) => Some(IndexBound::Const(n)),
-                                    None => self.vars.get(&format!("{ident}__len")).map(|l| {
-                                        IndexBound::Len(*l)
-                                    }),
+                                    None => self
+                                        .vars
+                                        .get(&format!("{ident}__len"))
+                                        .map(|l| IndexBound::Len(*l)),
                                 };
                                 if let Some(bound) = bound {
-                                    self.bind_sym_index(
-                                        &ident, elem_w, bound, &inner, index,
-                                    );
+                                    self.bind_sym_index(&ident, elem_w, bound, &inner, index);
                                 }
                             }
                         }
@@ -6365,7 +6327,11 @@ fn rewrite_fields(text: &str, fields: &FieldEnv) -> Result<String, SpecError> {
                 // refused every contract that named the length the executor had
                 // already seeded. The `.len()` must be spelled exactly, so a field
                 // named `len` is not mistaken for it.
-                if !field.is_empty() && chars.get(j..).is_some_and(|r| r.starts_with(&['.', 'l', 'e', 'n', '(', ')'])) {
+                if !field.is_empty()
+                    && chars
+                        .get(j..)
+                        .is_some_and(|r| r.starts_with(&['.', 'l', 'e', 'n', '(', ')']))
+                {
                     if let Some(mangled) = fields.paths.get(&format!("{ident}.{field}.len()")) {
                         out.push_str(mangled);
                         i = j + ".len()".len();
@@ -6510,8 +6476,7 @@ pub fn eval_requires(
 
 /// The refusal when a bare `ret` names an aggregate return, which has no single
 /// word. The contract has to name a component instead.
-pub const RET_IS_AGGREGATE: &str =
-    "the return type is an aggregate, so `ret` has no single value; name a component such as `ret.0`";
+pub const RET_IS_AGGREGATE: &str = "the return type is an aggregate, so `ret` has no single value; name a component such as `ret.0`";
 
 /// The refusal when a bare `ret` names a scalar return whose value the run does
 /// not know on this path -- an unmodelled read, or a deref with no backing.
@@ -6643,11 +6608,7 @@ enum Sign {
 
 impl Sign {
     fn from_bool(b: bool) -> Sign {
-        if b {
-            Sign::Signed
-        } else {
-            Sign::Unsigned
-        }
+        if b { Sign::Signed } else { Sign::Unsigned }
     }
     /// The sign to *evaluate* with, for a `+ - * & | ^ <<` or `== !=`: signed and
     /// unsigned agree there, so an untyped operand may take the other side's sign
@@ -6661,11 +6622,7 @@ impl Sign {
     }
     /// The complement operand literals' envelope, when it is tracked.
     fn opaque_operand(self) -> Option<(i128, i128)> {
-        if let Sign::Opaque(m) = self {
-            m
-        } else {
-            None
-        }
+        if let Sign::Opaque(m) = self { m } else { None }
     }
     /// Whether the operand's *width* is inferred from the other side rather than
     /// fixed by its own type. A bare literal, a bare negation of one, and an
@@ -6703,11 +6660,7 @@ impl Sign {
     /// signed but width-adaptive value (`-1 + 1`), and `Literal` otherwise.
     fn combine(a: Sign, b: Sign) -> Sign {
         if a.fixes_type() || b.fixes_type() {
-            if a == Sign::Signed || b == Sign::Signed {
-                Sign::Signed
-            } else {
-                Sign::Unsigned
-            }
+            if a == Sign::Signed || b == Sign::Signed { Sign::Signed } else { Sign::Unsigned }
         } else if a.is_opaque() || b.is_opaque() {
             // A fold of complements (`!0 + 2`) has no tracked operand of its own;
             // the operands' literal envelopes are unioned, so a literal anywhere
@@ -7106,11 +7059,8 @@ fn tokenize(s: &str) -> Vec<Tok> {
             // rather than take a partial value -- a wrong number in a precondition
             // is a false proof, a refusal is not.
             let exact = i == b.len() || (!b[i].is_alphanumeric() && b[i] != '_');
-            let val = if digits.is_empty() {
-                None
-            } else {
-                u64::from_str_radix(&digits, radix).ok()
-            };
+            let val =
+                if digits.is_empty() { None } else { u64::from_str_radix(&digits, radix).ok() };
             match (exact, val) {
                 (true, Some(v)) => out.push(Tok::Num(v, suffix)),
                 _ => out.push(Tok::BadNum),
@@ -7220,23 +7170,22 @@ impl<'a> Parser<'a> {
         // so a function with an argument called `result` reads the argument rather
         // than the return.
         let arg_tag = self.args.get(&format!("{base}__tag")).copied();
-        let (tag, success, failure) = if let Some(tag) = arg_tag {
-            let Some(sf) = self.arg_enum_discriminants(&base) else { return Ok(None) };
-            (tag, sf.0, sf.1)
-        } else if base == "ret" || base == "result" {
-            match self.ret_enum_tags {
-                Some(t) => t,
-                None => {
-                    return Err(self.err(
+        let (tag, success, failure) =
+            if let Some(tag) = arg_tag {
+                let Some(sf) = self.arg_enum_discriminants(&base) else { return Ok(None) };
+                (tag, sf.0, sf.1)
+            } else if base == "ret" || base == "result" {
+                match self.ret_enum_tags {
+                    Some(t) => t,
+                    None => return Err(self.err(
                         "`is_ok`/`is_some`/`is_err`/`is_none` is only meaningful on an enum return",
-                    ))
+                    )),
                 }
-            }
-        } else {
-            // Not an enum argument and not `ret`: not this shape, so the caller's
-            // ordinary grammar reports the `.`.
-            return Ok(None);
-        };
+            } else {
+                // Not an enum argument and not `ret`: not this shape, so the caller's
+                // ordinary grammar reports the `.`.
+                return Ok(None);
+            };
         let d = match method.as_str() {
             "is_ok" | "is_some" => success,
             "is_err" | "is_none" => failure,
@@ -7324,9 +7273,12 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Tok::Op(o)
-                    if matches!(o.as_str(), "==" | "!=" | "<=" | ">=" | "<" | ">" | "&&" | "||") =>
+                    if matches!(
+                        o.as_str(),
+                        "==" | "!=" | "<=" | ">=" | "<" | ">" | "&&" | "||"
+                    ) =>
                 {
-                    return true
+                    return true;
                 }
                 Tok::Ident(n) if n == "true" || n == "false" => return true,
                 _ => {}
@@ -7443,11 +7395,7 @@ impl<'a> Parser<'a> {
             // different discriminants into an unsatisfiable guard (see
             // `guarded_groups`).
             let idx = from + i;
-            if self
-                .guarded_groups
-                .iter()
-                .any(|(s, e)| idx >= *s && idx < *e)
-            {
+            if self.guarded_groups.iter().any(|(s, e)| idx >= *s && idx < *e) {
                 continue;
             }
             if let Tok::Ident(name) = t {
@@ -7524,14 +7472,14 @@ impl<'a> Parser<'a> {
     /// hash-consed, so the id is a faithful key, and the envelope is only ever
     /// widened (never narrowed), so a shared subterm keeps the union of its uses.
     fn record_range(&mut self, v: Var, lo: i128, hi: i128) {
-        let e = self.range.entry(v.0 .0).or_insert((lo, hi));
+        let e = self.range.entry(v.0.0).or_insert((lo, hi));
         e.0 = e.0.min(lo);
         e.1 = e.1.max(hi);
     }
 
     /// The envelope [`record_range`](Self::record_range) recorded for `v`, if any.
     fn range_of(&self, v: Var) -> Option<(i128, i128)> {
-        self.range.get(&v.0 .0).copied()
+        self.range.get(&v.0.0).copied()
     }
 
     /// A constant of width `w` that is *not* hash-consed with a plain `word(k, w)`.
@@ -7584,10 +7532,12 @@ impl<'a> Parser<'a> {
                 ))),
             },
             Const::Bool(b) => Ok((smt::word(u64::from(*b), 1), Sign::Literal)),
-            Const::Unit | Const::Str(_) | Const::Bytes(_) | Const::Other(_) => Err(self.err(format!(
-                "the constant `{name}` is not a literal, so its value is not known to the \
+            Const::Unit | Const::Str(_) | Const::Bytes(_) | Const::Other(_) => {
+                Err(self.err(format!(
+                    "the constant `{name}` is not a literal, so its value is not known to the \
                  contract reader"
-            ))),
+                )))
+            }
         }
     }
 
@@ -7736,13 +7686,7 @@ impl<'a> Parser<'a> {
     /// by `align_widths`/`fold_const_arith`. Only a signed *typed* operand against
     /// an unsigned *typed* operand, or a signed constant against an unsigned name,
     /// triggers it -- exactly the pairs rustc rejects.
-    fn refuse_mixed_signedness(
-        &self,
-        l: Var,
-        ls: Sign,
-        r: Var,
-        rs: Sign,
-    ) -> Result<(), SpecError> {
+    fn refuse_mixed_signedness(&self, l: Var, ls: Sign, r: Var, rs: Sign) -> Result<(), SpecError> {
         // An untyped operand adopts the other side's sign, so it never clashes.
         let (Some(lb), Some(rb)) = (ls.typed(), rs.typed()) else {
             return Ok(());
@@ -7763,9 +7707,7 @@ impl<'a> Parser<'a> {
         // the earlier check required exactly *one* constant -- and was read as a
         // *signed* comparison, silently deciding an invalid program (`-1 <= 0u8`
         // "verified" as `-1 <= 0`).
-        Err(self.err(
-            "a signed constant cannot be combined with an unsigned operand",
-        ))
+        Err(self.err("a signed constant cannot be combined with an unsigned operand"))
     }
 
     /// The value a constant *denotes*, at its own width.
@@ -7853,9 +7795,8 @@ impl<'a> Parser<'a> {
             // error; the engine's divider would wrap them to `MIN` and `0`, a
             // wrong value rather than a refusal.
             if signed && vb == -1 && va == min {
-                return Err(self.err(format!(
-                    "a constant `{op}` overflows the {w}-bit signed operand width"
-                )));
+                return Err(self
+                    .err(format!("a constant `{op}` overflows the {w}-bit signed operand width")));
             }
             return Ok(None);
         }
@@ -7946,8 +7887,7 @@ impl<'a> Parser<'a> {
         }
         if !holds {
             // Wider than any engine word: nothing to compare against.
-            return Err(self
-                .err("a constant expression is wider than the engine's 64-bit words"));
+            return Err(self.err("a constant expression is wider than the engine's 64-bit words"));
         }
         // The widened result keeps a *typed* operand's sign. With two untyped
         // operands the result is one of two very different things, and conflating
@@ -8020,13 +7960,7 @@ impl<'a> Parser<'a> {
     /// literal is checked as `+val`, a signed one as its two's-complement value, and
     /// an *opaque* one (`!0`) takes the operand's sign, which is the type Rust infers
     /// for it.
-    fn resize_const(
-        &self,
-        v: Var,
-        wide: u8,
-        signed: bool,
-        own: Sign,
-    ) -> Result<Var, SpecError> {
+    fn resize_const(&self, v: Var, wide: u8, signed: bool, own: Sign) -> Result<Var, SpecError> {
         let w = smt::bits(v);
         let val = self.const_value(v).expect("resize_const is only called on a constant");
         // Every literal and every constant `+ - *` intermediate in the term is
@@ -8113,9 +8047,9 @@ impl<'a> Parser<'a> {
             // reads as its negative value, not the two's-complement bit pattern,
             // so the message names the number the contract author wrote.
             let shown: i128 = if effective_signed { sval } else { val as i128 };
-            return Err(self.err(format!(
-                "literal {shown} does not fit the operand's {wide}-bit width"
-            )));
+            return Err(
+                self.err(format!("literal {shown} does not fit the operand's {wide}-bit width"))
+            );
         }
         // Truncate rather than rebuild from `val`. A negative literal is the bit
         // pattern `2^w - 10` at its *source* width, so `word(val, wide)` would be
@@ -8676,9 +8610,9 @@ impl<'a> Parser<'a> {
             let base = left;
             let w = smt::bits(left);
             if k >= w as u64 {
-                return Err(self.err(format!(
-                    "shift amount {k} is not below the operand width {w}"
-                )));
+                return Err(
+                    self.err(format!("shift amount {k} is not below the operand width {w}"))
+                );
             }
             // An *untyped* operand has no width of its own: Rust infers it from
             // where the shift result is read, and that is not known here. The width
@@ -8742,7 +8676,7 @@ impl<'a> Parser<'a> {
                         return Err(self.err(
                             "a right shift with no typed operand is sign-ambiguous: it reads \
                              differently as an arithmetic and as a logical shift",
-                        ))
+                        ));
                     }
                 }
             };
@@ -8961,7 +8895,7 @@ impl<'a> Parser<'a> {
             // mirror of the bare-literal wrap. One spare bit keeps `-129` as
             // `-129`, which the check then refuses. `-128` (i8::MIN) still fits at
             // 8 bits, so it is left alone.
-            let bare = self.bare_literals.contains(&v.0 .0);
+            let bare = self.bare_literals.contains(&v.0.0);
             if let Some(mag) = self.const_value(v) {
                 // `-mag` fits signed at `w` bits iff `mag <= 2^(w-1)`.
                 let fits = w >= 64 || mag <= (1u64 << (w - 1));
@@ -8997,11 +8931,8 @@ impl<'a> Parser<'a> {
                     // error wherever the result is read -- `-(i8::MIN) as i16` does
                     // not compile either -- and the shape is refused here rather
                     // than recorded, which a wider target would re-accept.
-                    let fits_neg = if w >= 64 {
-                        sval != i64::MIN as i128
-                    } else {
-                        sval > -(1i128 << (w - 1))
-                    };
+                    let fits_neg =
+                        if w >= 64 { sval != i64::MIN as i128 } else { sval > -(1i128 << (w - 1)) };
                     if !fits_neg {
                         return Err(self.err(
                             "negating a signed constant at its own type is out of range, so the \
@@ -9137,11 +9068,7 @@ impl<'a> Parser<'a> {
             if !self.eat_op("(") {
                 return Err(self.err(format!("`{name}` is a call: write `{name}(..)`")));
             }
-            let (r, rs) = if takes_arg {
-                self.parse_expr()?
-            } else {
-                (v, sgn)
-            };
+            let (r, rs) = if takes_arg { self.parse_expr()? } else { (v, sgn) };
             if !self.eat_op(")") {
                 return Err(self.err(format!("`{name}` is missing its closing `)`")));
             }
@@ -9563,9 +9490,14 @@ enum StructHead {
         /// finds -- which a comment could supply.
         open: usize,
     },
-    Tuple { name: String, fields: Vec<(String, String)> },
+    Tuple {
+        name: String,
+        fields: Vec<(String, String)>,
+    },
     /// A unit struct: `struct Guard;` — a layout with no fields.
-    Unit { name: String },
+    Unit {
+        name: String,
+    },
 }
 
 /// The struct layout for a type name, qualified-first.
@@ -9810,10 +9742,7 @@ fn struct_head(line: &str) -> Option<StructHead> {
                     if f.is_empty() {
                         return None;
                     }
-                    let f = f
-                        .trim_start_matches("pub(crate) ")
-                        .trim_start_matches("pub ")
-                        .trim();
+                    let f = f.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
                     Some((i.to_string(), f.to_string()))
                 })
                 .collect();
@@ -9974,7 +9903,7 @@ fn enum_head(line: &str, cfgs: &CfgSet) -> Option<(String, EnumHead)> {
                 // enum, the same as the multi-line path. The body is already
                 // closed, so this is a *refusal*, not an open cursor.
                 VariantLine::UnreadableDiscriminant => {
-                    return Some((name.to_string(), EnumHead::Refused))
+                    return Some((name.to_string(), EnumHead::Refused));
                 }
             }
         }
@@ -10033,7 +9962,8 @@ fn enum_variant(line: &str) -> VariantLine {
     let t = t.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim();
     // The variant name is the leading identifier.
     let name: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-    if name.is_empty() || !name.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false)
+    if name.is_empty()
+        || !name.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false)
     {
         return VariantLine::NotAVariant;
     }
@@ -10093,15 +10023,16 @@ fn parse_discriminant_literal(s: &str) -> Option<u64> {
         return None;
     }
     let body = strip_int_suffix(s);
-    let (radix, digits) = if let Some(r) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        (16u32, r)
-    } else if let Some(r) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
-        (2, r)
-    } else if let Some(r) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
-        (8, r)
-    } else {
-        (10, body)
-    };
+    let (radix, digits) =
+        if let Some(r) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            (16u32, r)
+        } else if let Some(r) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+            (2, r)
+        } else if let Some(r) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
+            (8, r)
+        } else {
+            (10, body)
+        };
     // The whole remainder must be digits (underscores allowed), so `1 << 4` is
     // refused rather than silently read as `1`. A partial read is exactly the
     // kind of wrong number this reader exists to avoid.
@@ -10166,9 +10097,9 @@ fn strip_line_comment(line: &str) -> &str {
 
 /// Drop a trailing integer type suffix (`3u8`, `0x10_i32`) if one is present.
 fn strip_int_suffix(s: &str) -> &str {
-    for suf in [
-        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
-    ] {
+    for suf in
+        ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"]
+    {
         if let Some(head) = s.strip_suffix(suf) {
             return head.trim_end_matches('_');
         }
@@ -10411,10 +10342,7 @@ pub fn field_env_named(
     enums: &BTreeMap<String, EnumDef>,
 ) -> FieldEnv {
     let contract_name = |l: crate::mir::parse::LocalIdx| -> String {
-        rename
-            .and_then(|r| r.name_of(l))
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| f.name_of(l))
+        rename.and_then(|r| r.name_of(l)).map(|s| s.to_string()).unwrap_or_else(|| f.name_of(l))
     };
     // `base` is one past the highest local the function declares. Every local is
     // seeded at its own index before any field variable is read, so starting here
@@ -10791,10 +10719,7 @@ pub fn arg_name_of(
     rename: Option<&ArgRename>,
     local: crate::mir::parse::LocalIdx,
 ) -> Option<String> {
-    arg_bindings(f, rename)
-        .into_iter()
-        .find(|(l, _, _)| *l == local)
-        .map(|(_, name, _)| name)
+    arg_bindings(f, rename).into_iter().find(|(l, _, _)| *l == local).map(|(_, name, _)| name)
 }
 
 /// The source name of *any* argument local, width-bearing or not.
@@ -10946,17 +10871,16 @@ mod tests {
     #[test]
     fn a_quoted_cfg_value_is_not_cut_at_a_comment_marker() {
         let src = "pub enum V {\n    A,\n    #[cfg(feature = \"a//b\")]\n    B,\n    C,\n}\n";
-        let off = super::extract_with_cfgs(src, &["--cfg".to_string(), "feature=\"a\"".to_string()]);
+        let off =
+            super::extract_with_cfgs(src, &["--cfg".to_string(), "feature=\"a\"".to_string()]);
         let def = off.enums.get("V").expect("the predicate is decidable");
         assert_eq!(
             def.variants,
             vec![("A".to_string(), vec![], 0), ("C".to_string(), vec![], 1)],
             "`a` is not `a//b`, so `B` is absent"
         );
-        let on = super::extract_with_cfgs(
-            src,
-            &["--cfg".to_string(), "feature=\"a//b\"".to_string()],
-        );
+        let on =
+            super::extract_with_cfgs(src, &["--cfg".to_string(), "feature=\"a//b\"".to_string()]);
         let def = on.enums.get("V").expect("the predicate is decidable");
         assert_eq!(
             def.variants,
@@ -10995,14 +10919,7 @@ mod tests {
             .iter()
             .map(|(n, _, d)| (n.clone(), *d))
             .collect();
-        assert_eq!(
-            got,
-            vec![
-                ("A".to_string(), 0),
-                ("B".to_string(), 1),
-                ("C".to_string(), 2),
-            ]
-        );
+        assert_eq!(got, vec![("A".to_string(), 0), ("B".to_string(), 1), ("C".to_string(), 2),]);
     }
 
     /// A `fn` header inside a comment is not an item, so it must not become the
@@ -11044,14 +10961,7 @@ mod tests {
             .iter()
             .map(|(n, _, d)| (n.clone(), *d))
             .collect();
-        assert_eq!(
-            got,
-            vec![
-                ("A".to_string(), 0),
-                ("B".to_string(), 1),
-                ("C".to_string(), 2),
-            ]
-        );
+        assert_eq!(got, vec![("A".to_string(), 0), ("B".to_string(), 1), ("C".to_string(), 2),]);
     }
 
     /// A comment before a *compiler-controlled* `cfg` must refuse the inline layout:
@@ -11070,7 +10980,8 @@ mod tests {
     /// `}` and every function after it (whose contracts then go unchecked).
     #[test]
     fn a_nested_comment_closer_inside_an_enum_keeps_the_layout() {
-        let src = "pub enum E {\n    #[doc = \"First\"] /* outer\n    /* inner */ */ A,\n    B,\n}\n";
+        let src =
+            "pub enum E {\n    #[doc = \"First\"] /* outer\n    /* inner */ */ A,\n    B,\n}\n";
         let specs = super::extract_with_cfgs(src, &[]);
         let got: Vec<(String, u64)> = specs
             .enums
@@ -11154,11 +11065,7 @@ mod tests {
             .collect();
         assert_eq!(
             got,
-            vec![
-                ("A".to_string(), 0),
-                ("B".to_string(), 1),
-                ("C".to_string(), 2)
-            ],
+            vec![("A".to_string(), 0), ("B".to_string(), 1), ("C".to_string(), 2)],
             "the nested comment ends at its matching closer"
         );
     }
@@ -11169,7 +11076,8 @@ mod tests {
     /// the check set rather than refuted.
     #[test]
     fn a_quote_inside_a_comment_does_not_hide_a_later_contract() {
-        let src = "/*\nA double quote looks like \"\n*/\n/// ensures: ret == 1\npub fn f() -> u8 { 0 }\n";
+        let src =
+            "/*\nA double quote looks like \"\n*/\n/// ensures: ret == 1\npub fn f() -> u8 { 0 }\n";
         let specs = super::extract_with_cfgs(src, &[]);
         assert!(
             specs.by_fn.contains_key("f"),
@@ -11199,10 +11107,7 @@ mod tests {
             specs.by_fn.keys().collect::<Vec<_>>()
         );
         assert!(
-            specs
-                .by_fn
-                .get("m::second")
-                .is_some_and(|c| c.ensures == vec!["ret == 1".to_string()]),
+            specs.by_fn.get("m::second").is_some_and(|c| c.ensures == vec!["ret == 1".to_string()]),
             "the contract after the block is its own: {:?}",
             specs.by_fn.keys().collect::<Vec<_>>()
         );
@@ -11229,11 +11134,8 @@ mod tests {
         let src = "pub enum W {\n    Token { /* closing delimiter is `}` */ pos: u8, len: u8 },\n    End,\n}\n";
         let specs = super::extract_with_cfgs(src, &[]);
         let def = specs.enums.get("W").expect("one declaration per line");
-        let got: Vec<(&str, usize, u64)> = def
-            .variants
-            .iter()
-            .map(|(n, p, d)| (n.as_str(), p.len(), *d))
-            .collect();
+        let got: Vec<(&str, usize, u64)> =
+            def.variants.iter().map(|(n, p, d)| (n.as_str(), p.len(), *d)).collect();
         // The tags are what a `match` compares, so they are the assertion; a struct
         // variant's *named fields* are not collected as payloads at all (a separate,
         // pre-existing completeness gap), which is why the count is 0 for both.
@@ -11249,7 +11151,8 @@ mod tests {
     /// every later tag shifted -- a wrong arm, not a weaker proof.
     #[test]
     fn a_comment_inside_a_cfg_does_not_change_the_predicate() {
-        let src = "pub enum R {\n    A,\n    #[cfg(feature = \"extra\" /* note */)]\n    B,\n    C,\n}\n";
+        let src =
+            "pub enum R {\n    A,\n    #[cfg(feature = \"extra\" /* note */)]\n    B,\n    C,\n}\n";
         let std_only = ["--cfg".to_string(), "feature=\"std\"".to_string()];
         let specs = super::extract_with_cfgs(src, &std_only);
         let def = specs.enums.get("R").expect("the predicate is decidable");
@@ -11327,10 +11230,8 @@ mod tests {
     /// script's own flag), and only `feature` is decided from the flag set.
     #[test]
     fn cfg_predicates_are_three_valued() {
-        let set = super::CfgSet::from_rustc_args(&[
-            "--cfg".to_string(),
-            "feature=\"std\"".to_string(),
-        ]);
+        let set =
+            super::CfgSet::from_rustc_args(&["--cfg".to_string(), "feature=\"std\"".to_string()]);
         assert_eq!(set.eval("feature = \"std\""), Some(true));
         assert_eq!(set.eval("feature = \"extra\""), Some(false));
         assert_eq!(set.eval("not(feature = \"extra\")"), Some(true));
@@ -11495,7 +11396,11 @@ mod tests {
         );
         // The attribute is dropped: a `#[path]` above an inline `mod a { … }` is a compile
         // error, so it must not survive into the inlined snapshot.
-        assert!(!specs.snapshot.contains("#[path"), "the attribute must be dropped: {}", specs.snapshot);
+        assert!(
+            !specs.snapshot.contains("#[path"),
+            "the attribute must be dropped: {}",
+            specs.snapshot
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11516,13 +11421,21 @@ mod tests {
         // quote and the `mod` must be stripped, or `a` is missed and its contracts land on
         // whatever bare module follows (a misassignment) or vanish.
         let dir = crate_dir("extract-oneline");
-        std::fs::write(dir.join("alt.rs"), "spec! { ensures: ret <= 1, }\npub fn f() -> u8 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("alt.rs"),
+            "spec! { ensures: ret <= 1, }\npub fn f() -> u8 { 1 }\n",
+        )
+        .unwrap();
         let root_text = "#[path = \"alt.rs\"] pub mod a;\npub mod b;\n";
         std::fs::write(dir.join("b.rs"), "pub fn g() -> u8 { 2 }\n").unwrap();
         let root = dir.join("lib.rs");
         std::fs::write(&root, root_text).unwrap();
         let specs = extract_crate(&root, root_text);
-        assert!(specs.by_fn.contains_key("a::f"), "keys: {:?}", specs.by_fn.keys().collect::<Vec<_>>());
+        assert!(
+            specs.by_fn.contains_key("a::f"),
+            "keys: {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11534,15 +11447,31 @@ mod tests {
         let dir = crate_dir("extract-nested-path");
         std::fs::write(dir.join("lib.rs"), "pub mod parent;\n").unwrap();
         std::fs::write(dir.join("parent.rs"), "#[path = \"alt.rs\"] pub mod child;\n").unwrap();
-        std::fs::write(dir.join("alt.rs"), "spec! { ensures: ret <= 1, }\npub fn f() -> u8 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("alt.rs"),
+            "spec! { ensures: ret <= 1, }\npub fn f() -> u8 { 1 }\n",
+        )
+        .unwrap();
         // A decoy at the wrong location that must NOT be read.
         let _ = std::fs::create_dir_all(dir.join("parent"));
-        std::fs::write(dir.join("parent").join("alt.rs"), "spec! { ensures: ret == 99, }\npub fn f() -> u8 { 99 }\n").unwrap();
+        std::fs::write(
+            dir.join("parent").join("alt.rs"),
+            "spec! { ensures: ret == 99, }\npub fn f() -> u8 { 99 }\n",
+        )
+        .unwrap();
         let root = dir.join("lib.rs");
         let specs = extract_crate(&root, "pub mod parent;\n");
-        assert!(specs.by_fn.contains_key("parent::child::f"), "keys: {:?}", specs.by_fn.keys().collect::<Vec<_>>());
+        assert!(
+            specs.by_fn.contains_key("parent::child::f"),
+            "keys: {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
         let c = specs.by_fn.get("parent::child::f").unwrap();
-        assert!(c.ensures.iter().any(|e| e.contains("1")), "the real alt.rs contract (`<= 1`), not the decoy: {:?}", c.ensures);
+        assert!(
+            c.ensures.iter().any(|e| e.contains("1")),
+            "the real alt.rs contract (`<= 1`), not the decoy: {:?}",
+            c.ensures
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11552,13 +11481,25 @@ mod tests {
         // so both must be scanned; `seen` is an active stack (popped on return), not a
         // permanent "already read" set.
         let dir = crate_dir("extract-shared");
-        std::fs::write(dir.join("common.rs"), "spec! { ensures: ret <= 1, }\npub fn f() -> u8 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("common.rs"),
+            "spec! { ensures: ret <= 1, }\npub fn f() -> u8 { 1 }\n",
+        )
+        .unwrap();
         let root_text = "#[path = \"common.rs\"] pub mod a;\n#[path = \"common.rs\"] pub mod b;\n";
         std::fs::write(dir.join("lib.rs"), root_text).unwrap();
         let root = dir.join("lib.rs");
         let specs = extract_crate(&root, root_text);
-        assert!(specs.by_fn.contains_key("a::f"), "keys: {:?}", specs.by_fn.keys().collect::<Vec<_>>());
-        assert!(specs.by_fn.contains_key("b::f"), "the second inclusion must also be scanned: {:?}", specs.by_fn.keys().collect::<Vec<_>>());
+        assert!(
+            specs.by_fn.contains_key("a::f"),
+            "keys: {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            specs.by_fn.contains_key("b::f"),
+            "the second inclusion must also be scanned: {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11572,7 +11513,11 @@ mod tests {
         let dir = crate_dir("nested-inline");
         let src = "pub mod outer {\n    #[path = \"alt.rs\"]\n    pub mod child;\n}\n";
         std::fs::write(dir.join("lib.rs"), src).unwrap();
-        std::fs::write(dir.join("alt.rs"), "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 2 }\n").unwrap();
+        std::fs::write(
+            dir.join("alt.rs"),
+            "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 2 }\n",
+        )
+        .unwrap();
         let root = dir.join("lib.rs");
         let specs = extract_crate(&root, src);
         assert!(
@@ -11592,8 +11537,16 @@ mod tests {
         let dir = crate_dir("indented-path");
         let src = "    #[path = \"actual.rs\"]\npub mod platform;\n";
         std::fs::write(dir.join("lib.rs"), src).unwrap();
-        std::fs::write(dir.join("actual.rs"), "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 2 }\n").unwrap();
-        std::fs::write(dir.join("platform.rs"), "spec! { ensures: ret == 1, }\npub fn f() -> u8 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("actual.rs"),
+            "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 2 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("platform.rs"),
+            "spec! { ensures: ret == 1, }\npub fn f() -> u8 { 1 }\n",
+        )
+        .unwrap();
         let root = dir.join("lib.rs");
         let specs = extract_crate(&root, src);
         let c = specs.by_fn.get("platform::f").expect("platform::f must be contracted");
@@ -11615,7 +11568,11 @@ mod tests {
         s.by_fn.insert("f".into(), FnContract::default());
         s.by_fn.insert("platform::f".into(), FnContract::default());
         s.ambiguous.insert("platform::f".into());
-        assert_eq!(s.ambiguous_key("f"), Some("platform::f"), "a bare `f` sharing an ambiguous tail must be refused");
+        assert_eq!(
+            s.ambiguous_key("f"),
+            Some("platform::f"),
+            "a bare `f` sharing an ambiguous tail must be refused"
+        );
         assert_eq!(s.ambiguous_key("platform::f"), Some("platform::f"));
         // With no ambiguous key, a bare name is not refused.
         let mut ok = Specs::default();
@@ -11630,7 +11587,11 @@ mod tests {
         let dir = crate_dir("multiline-str");
         let src = "const BANNER: &str = \"line one\n{\nline three\";\npub mod checks;\n";
         std::fs::write(dir.join("lib.rs"), src).unwrap();
-        std::fs::write(dir.join("checks.rs"), "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("checks.rs"),
+            "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 1 }\n",
+        )
+        .unwrap();
         let root = dir.join("lib.rs");
         let specs = extract_crate(&root, src);
         assert!(
@@ -11653,7 +11614,10 @@ mod tests {
         let src = "mod setup; /*\nmod legacy;\n*/\n";
         let out = inline_external_modules(src, &dir.join("lib.rs"), &dir, &dir, &mut Vec::new()).0;
         assert!(out.contains("mod setup {"), "setup must be inlined: {out}");
-        assert!(!out.contains("mod legacy {"), "legacy (inside a comment) must not be inlined: {out}");
+        assert!(
+            !out.contains("mod legacy {"),
+            "legacy (inside a comment) must not be inlined: {out}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11662,12 +11626,20 @@ mod tests {
         // `#[path="x"]` (no spaces around `=`) is valid Rust; it must not panic and must
         // be honoured.
         let dir = crate_dir("compact-path");
-        std::fs::write(dir.join("alt.rs"), "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 2 }\n").unwrap();
+        std::fs::write(
+            dir.join("alt.rs"),
+            "spec! { ensures: ret == 2, }\npub fn f() -> u8 { 2 }\n",
+        )
+        .unwrap();
         let src = "#[path=\"alt.rs\"]\npub mod a;\n";
         let root = dir.join("lib.rs");
         std::fs::write(&root, src).unwrap();
         let specs = extract_crate(&root, src);
-        assert!(specs.by_fn.contains_key("a::f"), "compact #[path] must be honoured: {:?}", specs.by_fn.keys().collect::<Vec<_>>());
+        assert!(
+            specs.by_fn.contains_key("a::f"),
+            "compact #[path] must be honoured: {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11676,12 +11648,24 @@ mod tests {
         // `mod setup; /* init */` must inline `setup` and leave a later root `f` at file
         // scope -- not fold it into `setup` (which would make the two contracts collide).
         let dir = crate_dir("trailing-comment");
-        std::fs::write(dir.join("setup.rs"), "spec! { ensures: ret == 1, }\npub fn f() -> u8 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("setup.rs"),
+            "spec! { ensures: ret == 1, }\npub fn f() -> u8 { 1 }\n",
+        )
+        .unwrap();
         let src = "mod setup; /* init */\n/// ensures: ret == 2\npub fn f() -> u8 { 2 }\n";
         let out = inline_external_modules(src, &dir.join("lib.rs"), &dir, &dir, &mut Vec::new()).0;
         let specs = extract(&out);
-        assert!(specs.by_fn.contains_key("setup::f"), "setup::f must be present: {:?}", specs.by_fn.keys().collect::<Vec<_>>());
-        assert!(specs.by_fn.contains_key("f"), "the root `f` must be at file scope, not `setup::f`: {:?}", specs.by_fn.keys().collect::<Vec<_>>());
+        assert!(
+            specs.by_fn.contains_key("setup::f"),
+            "setup::f must be present: {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            specs.by_fn.contains_key("f"),
+            "the root `f` must be at file scope, not `setup::f`: {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11693,19 +11677,49 @@ mod tests {
         // (returns 1) -- the exact misrouting trap: if `alt].rs` were read under `b`,
         // `b`'s body (returns 1) would be checked against `ret == 1` and wrongly pass.
         let dir = crate_dir("bracket-name");
-        std::fs::write(dir.join("alt].rs"), "spec! { ensures: ret == 1, }\npub fn check() -> u8 { 0 }\n").unwrap();
-        std::fs::write(dir.join("b.rs"), "spec! { ensures: ret == 2, }\npub fn check() -> u8 { 1 }\n").unwrap();
+        std::fs::write(
+            dir.join("alt].rs"),
+            "spec! { ensures: ret == 1, }\npub fn check() -> u8 { 0 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.rs"),
+            "spec! { ensures: ret == 2, }\npub fn check() -> u8 { 1 }\n",
+        )
+        .unwrap();
         // WITH a following plain module: `a` from `alt].rs` (ret==1), `b` from `b.rs` (ret==2).
         let src = "#[path = \"alt].rs\"] mod a;\nmod b;\n";
         let out = inline_external_modules(src, &dir.join("lib.rs"), &dir, &dir, &mut Vec::new()).0;
         let specs = extract(&out);
-        assert!(specs.by_fn.get("a::check").is_some_and(|c| c.ensures.iter().any(|e| e.contains("ret == 1"))), "a::check must be alt].rs's contract (ret==1): {:?}", specs.by_fn.keys().collect::<Vec<_>>());
-        assert!(specs.by_fn.get("b::check").is_some_and(|c| c.ensures.iter().any(|e| e.contains("ret == 2"))), "b::check must be b.rs's contract (ret==2): {:?}", specs.by_fn.keys().collect::<Vec<_>>());
+        assert!(
+            specs
+                .by_fn
+                .get("a::check")
+                .is_some_and(|c| c.ensures.iter().any(|e| e.contains("ret == 1"))),
+            "a::check must be alt].rs's contract (ret==1): {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            specs
+                .by_fn
+                .get("b::check")
+                .is_some_and(|c| c.ensures.iter().any(|e| e.contains("ret == 2"))),
+            "b::check must be b.rs's contract (ret==2): {:?}",
+            specs.by_fn.keys().collect::<Vec<_>>()
+        );
         // WITHOUT a following module: `a` alone is still read from `alt].rs`.
         let src2 = "#[path = \"alt].rs\"] mod a;\n";
-        let out2 = inline_external_modules(src2, &dir.join("lib.rs"), &dir, &dir, &mut Vec::new()).0;
+        let out2 =
+            inline_external_modules(src2, &dir.join("lib.rs"), &dir, &dir, &mut Vec::new()).0;
         let specs2 = extract(&out2);
-        assert!(specs2.by_fn.get("a::check").is_some_and(|c| c.ensures.iter().any(|e| e.contains("ret == 1"))), "without a following module, a::check must still be alt].rs's (ret==1): {:?}", specs2.by_fn.keys().collect::<Vec<_>>());
+        assert!(
+            specs2
+                .by_fn
+                .get("a::check")
+                .is_some_and(|c| c.ensures.iter().any(|e| e.contains("ret == 1"))),
+            "without a following module, a::check must still be alt].rs's (ret==1): {:?}",
+            specs2.by_fn.keys().collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11824,9 +11838,7 @@ pub fn inc(n: u8) -> u8 { n + 1 }
 pub fn inc(n: u8) -> u8 { n + 1 }
 ";
         let specs = extract(src);
-        let c = specs
-            .get("inc")
-            .expect("an absolute `::verif::spec!` block must attach");
+        let c = specs.get("inc").expect("an absolute `::verif::spec!` block must attach");
         assert_eq!(c.requires, vec!["n <= 200".to_string()]);
         assert_eq!(c.ensures, vec!["ret == n + 1".to_string()]);
     }
@@ -11848,9 +11860,9 @@ pub fn inc(n: u8) -> u8 { n + 1 }
                  pub fn g(n: u8) -> u8 {{ n }}\n"
             );
             let specs = extract(&src);
-            let c = specs
-                .get("g")
-                .unwrap_or_else(|| panic!("`{head}`: the function must be recorded so it is refused"));
+            let c = specs.get("g").unwrap_or_else(|| {
+                panic!("`{head}`: the function must be recorded so it is refused")
+            });
             assert!(
                 c.requires.is_empty() && c.ensures.is_empty(),
                 "`{head}` must not attach a contract, got: {c:?}"
@@ -11874,13 +11886,8 @@ pub fn inc(n: u8) -> u8 { n + 1 }
                  pub fn inc(n: u8) -> u8 {{ n + 1 }}\n"
             );
             let specs = extract(&src);
-            let c = specs
-                .get("inc")
-                .unwrap_or_else(|| panic!("`{head}` must attach a contract"));
-            assert!(
-                c.unknown.is_empty(),
-                "`{head}` must be read without a refusal, got: {c:?}"
-            );
+            let c = specs.get("inc").unwrap_or_else(|| panic!("`{head}` must attach a contract"));
+            assert!(c.unknown.is_empty(), "`{head}` must be read without a refusal, got: {c:?}");
             assert_eq!(c.requires, vec!["n <= 200".to_string()], "`{head}`");
         }
     }
@@ -12034,10 +12041,7 @@ pub fn inc(n: u8) -> u8 { n }
 ";
         let specs = extract(src);
         let c = specs.get("inc").expect("contract");
-        assert!(
-            c.unknown.is_empty(),
-            "prose in a doc comment must not be refused: {c:?}"
-        );
+        assert!(c.unknown.is_empty(), "prose in a doc comment must not be refused: {c:?}");
         assert_eq!(c.ensures, vec!["ret == n".to_string()]);
     }
 
@@ -12119,12 +12123,9 @@ pub fn inc(n: u8) -> u8 { n + 1 }
     /// argument. Each case below is a shape that must produce no list at all.
     #[test]
     fn fn_signature_reads_names_positionally_or_not_at_all() {
-        use super::{fn_signature, Ty};
+        use super::{Ty, fn_signature};
         let (p, r) = fn_signature("pub fn f(n: u32, mut m: i8) -> u16 {");
-        assert_eq!(
-            p,
-            vec![("n".to_string(), Ty::U32), ("m".to_string(), Ty::I8)]
-        );
+        assert_eq!(p, vec![("n".to_string(), Ty::U32), ("m".to_string(), Ty::I8)]);
         assert_eq!(r, Some(Ty::U16));
         // A declaration, with no body and so no `{`.
         let (p, r) = fn_signature("    fn ext(a: u32) -> u32;");
@@ -12249,17 +12250,8 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         let old = BTreeMap::new();
         let at = |k: u64| move |i: u32| if i == 1 { Some(k) } else { None };
         let read = |text: &str| {
-            eval_ensures(
-                text,
-                &args,
-                Some(tag),
-                RET_IS_UNKNOWN,
-                &signed,
-                false,
-                &fields,
-                &old,
-            )
-            .unwrap_or_else(|e| panic!("`{text}` must parse: {e}"))
+            eval_ensures(text, &args, Some(tag), RET_IS_UNKNOWN, &signed, false, &fields, &old)
+                .unwrap_or_else(|e| panic!("`{text}` must parse: {e}"))
         };
         for (text, on_ok, on_err) in [
             ("ret.is_ok()", true, false),
@@ -12268,16 +12260,8 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             ("ret.is_ok() && ret.is_err()", false, false),
         ] {
             let p = read(text);
-            assert_eq!(
-                smt::evaluate_pred(p, at(0)),
-                Some(on_ok),
-                "`{text}` at the Ok tag (0)"
-            );
-            assert_eq!(
-                smt::evaluate_pred(p, at(1)),
-                Some(on_err),
-                "`{text}` at the Err tag (1)"
-            );
+            assert_eq!(smt::evaluate_pred(p, at(0)), Some(on_ok), "`{text}` at the Ok tag (0)");
+            assert_eq!(smt::evaluate_pred(p, at(1)), Some(on_err), "`{text}` at the Err tag (1)");
         }
         // A non-enum return: the method names a tag that does not exist, so the
         // contract is refused rather than read against a fabricated value.
@@ -12314,10 +12298,12 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         let signed = BTreeSet::new();
         let old = BTreeMap::new();
         // `Ok` is the success discriminant (0), so the guard is `tag == 0`.
-        let at = |t: u64, o: u64| move |i: u32| match i {
-            1 => Some(t),
-            2 => Some(o),
-            _ => None,
+        let at = |t: u64, o: u64| {
+            move |i: u32| match i {
+                1 => Some(t),
+                2 => Some(o),
+                _ => None,
+            }
         };
         let read = |text: &str| {
             eval_ensures(text, &args, Some(tag), RET_IS_UNKNOWN, &signed, false, &fields, &old)
@@ -12386,17 +12372,8 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         let old = BTreeMap::new();
         let at = |k: u64| move |i: u32| if i == 1 { Some(k) } else { None };
         let read = |text: &str| {
-            eval_ensures(
-                text,
-                &args,
-                Some(tag),
-                RET_IS_UNKNOWN,
-                &signed,
-                false,
-                &fields,
-                &old,
-            )
-            .unwrap_or_else(|e| panic!("`{text}` must parse: {e}"))
+            eval_ensures(text, &args, Some(tag), RET_IS_UNKNOWN, &signed, false, &fields, &old)
+                .unwrap_or_else(|e| panic!("`{text}` must parse: {e}"))
         };
         for (text, on_ok, on_err) in [
             ("(ret.is_ok())", true, false),
@@ -12406,16 +12383,8 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             ("!(ret.is_ok() && ret.is_err())", true, true),
         ] {
             let p = read(text);
-            assert_eq!(
-                smt::evaluate_pred(p, at(0)),
-                Some(on_ok),
-                "`{text}` at the Ok tag (0)"
-            );
-            assert_eq!(
-                smt::evaluate_pred(p, at(1)),
-                Some(on_err),
-                "`{text}` at the Err tag (1)"
-            );
+            assert_eq!(smt::evaluate_pred(p, at(0)), Some(on_ok), "`{text}` at the Ok tag (0)");
+            assert_eq!(smt::evaluate_pred(p, at(1)), Some(on_err), "`{text}` at the Err tag (1)");
         }
     }
 
@@ -12440,17 +12409,8 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         let old = BTreeMap::new();
         let fields = FieldEnv::default();
         let read = |text: &str| {
-            eval_ensures(
-                text,
-                &args,
-                Some(ret),
-                RET_IS_UNKNOWN,
-                &unsigned,
-                false,
-                &fields,
-                &old,
-            )
-            .unwrap_or_else(|e| panic!("`{text}` must parse: {e}"))
+            eval_ensures(text, &args, Some(ret), RET_IS_UNKNOWN, &unsigned, false, &fields, &old)
+                .unwrap_or_else(|e| panic!("`{text}` must parse: {e}"))
         };
         // Evaluate with `ret = r` and `x = xv`.
         let eval = |p, r: u64, xv: u64| {
@@ -12487,16 +12447,8 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         assert_eq!(eval(read("!ret"), 1, 0), Some(false), "`!ret` negates the bit");
 
         // A bare *wider* name has no predicate reading and is refused.
-        let err = eval_ensures(
-            "x",
-            &args,
-            Some(ret),
-            RET_IS_UNKNOWN,
-            &unsigned,
-            false,
-            &fields,
-            &old,
-        );
+        let err =
+            eval_ensures("x", &args, Some(ret), RET_IS_UNKNOWN, &unsigned, false, &fields, &old);
         assert!(err.is_err(), "a bare `u32` is not a predicate");
     }
 
@@ -12799,12 +12751,9 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         signed.insert("x".to_string());
         // A fixed-width constant (suffix or bound) against a name of another width
         // is refused, whatever the comparison.
-        for text in [
-            "(x as i16) == 1i8",
-            "-1i8 < (x as i16)",
-            "(x as i16) < i8::MIN",
-            "1i8 == 1i16",
-        ] {
+        for text in
+            ["(x as i16) == 1i8", "-1i8 < (x as i16)", "(x as i16) < i8::MIN", "1i8 == 1i16"]
+        {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let err = p.parse_or().expect_err("a fixed-width mismatch must be refused");
             let msg = format!("{err}");
@@ -12840,10 +12789,7 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         for text in ["(!0 + 1) < 1u8", "(!0 + 2) == 1u8", "(!0 + 1) <= y"] {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let err = p.parse_or().expect_err("an overflowing untyped fold must be refused");
-            assert!(
-                format!("{err}").contains("width-dependent"),
-                "`{text}`: got {err}"
-            );
+            assert!(format!("{err}").contains("width-dependent"), "`{text}`: got {err}");
         }
         // A fold that *fits* the partner's width is a value, not a width-dependent
         // bit pattern, and must still read.
@@ -12932,20 +12878,14 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         ] {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let err = p.parse_or().expect_err("an out-of-range literal must be refused");
-            assert!(
-                format!("{err}").contains("does not fit"),
-                "`{text}`: got {err}"
-            );
+            assert!(format!("{err}").contains("does not fit"), "`{text}`: got {err}");
         }
         // The same value is fine where the literal *does* fit: `200 & 200` is a
         // `u8` expression, and `-128` is the one bare literal a unary `-` may
         // rescue for an `i8` (the negated value is checked, not the magnitude).
         for text in ["x == (200 & 200)", "x == (255 & 255)", "y == -128", "y == (-128)"] {
             let mut p = Parser::new(text, &args, None, &signed, false);
-            assert!(
-                p.parse_or().is_ok(),
-                "`{text}` fits the type it meets and reads"
-            );
+            assert!(p.parse_or().is_ok(), "`{text}` fits the type it meets and reads");
         }
         // A literal inside a fold is *not* rescued by a surrounding `-`:
         // `-(128 - 63)` is rejected for its inner `128`, unlike `-(128)`.
@@ -12981,10 +12921,7 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         for text in ["y == ((!127) - 63)", "x == ((!127) - 63)"] {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let err = p.parse_or().expect_err("a sign-ambiguous fold must be refused");
-            assert!(
-                format!("{err}").contains("sign-ambiguous"),
-                "`{text}`: got {err}"
-            );
+            assert!(format!("{err}").contains("sign-ambiguous"), "`{text}`: got {err}");
         }
         // At eight bits the two readings of `(!0) - 1` (`254` unsigned, `-2` signed)
         // both fit, so it is *not* ambiguous and still reads against a `u8`.
@@ -13006,10 +12943,7 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         let unsigned = BTreeSet::new();
         let mut p = Parser::new("a == ((!100) * (-0))", &args, None, &unsigned, false);
         let err = p.parse_or().expect_err("a negated literal beside a complement is refused");
-        assert!(
-            format!("{err}").contains("sign-ambiguous"),
-            "`a == ((!100) * (-0))`: got {err}"
-        );
+        assert!(format!("{err}").contains("sign-ambiguous"), "`a == ((!100) * (-0))`: got {err}");
         // The controls at sixteen bits: the same fold where neither reading
         // overflows still reads.
         for text in ["a == ((!127) - 63)", "a == ((!0) * 0)"] {
@@ -13042,7 +12976,11 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         for text in ["y == -128i8", "y == -(128i8)", "y == i8::MIN"] {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let r = p.parse_or();
-            assert!(r.is_ok(), "`{text}` is legal and must read: {:?}", r.err().map(|e| format!("{e}")));
+            assert!(
+                r.is_ok(),
+                "`{text}` is legal and must read: {:?}",
+                r.err().map(|e| format!("{e}"))
+            );
         }
         // A positive use of the magnitude, and a double negation, are errors.
         for text in ["y == 128i8", "y == -(-128i8)"] {
@@ -13062,7 +13000,11 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         for text in ["b == -32768i16", "b == -(32768i16)", "b == i16::MIN"] {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let r = p.parse_or();
-            assert!(r.is_ok(), "`{text}` is legal and must read: {:?}", r.err().map(|e| format!("{e}")));
+            assert!(
+                r.is_ok(),
+                "`{text}` is legal and must read: {:?}",
+                r.err().map(|e| format!("{e}"))
+            );
         }
         let mut p = Parser::new("b == 32768i16", &args, None, &signed, false);
         assert!(p.parse_or().is_err(), "`32768i16` alone is out of range for an `i16`");
@@ -13086,14 +13028,14 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         let mut signed = BTreeSet::new();
         signed.insert("y".to_string());
         // Both conjuncts are valid Rust; the reader must read the whole contract.
-        for text in [
-            "x == !128 && y == 127",
-            "y == 127 && x == !128",
-            "x == !0 && y == 127",
-        ] {
+        for text in ["x == !128 && y == 127", "y == 127 && x == !128", "x == !0 && y == 127"] {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let r = p.parse_or();
-            assert!(r.is_ok(), "`{text}` is valid Rust and must read: {:?}", r.err().map(|e| format!("{e}")));
+            assert!(
+                r.is_ok(),
+                "`{text}` is valid Rust and must read: {:?}",
+                r.err().map(|e| format!("{e}"))
+            );
         }
         // The complement against an `i8` is still a `literal out of range` error.
         for text in ["y == !128", "y <= (!128)"] {
@@ -13141,10 +13083,7 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         // unsigned fold that underflows -- both are rustc rejections).
         for text in ["y == !(!1 - 200)", "y == !(200 - !1)", "y == !(128 - 63)"] {
             let mut p = Parser::new(text, &args, None, &signed, false);
-            assert!(
-                p.parse_or().is_err(),
-                "`{text}` is a rustc range error and must be refused"
-            );
+            assert!(p.parse_or().is_err(), "`{text}` is a rustc range error and must be refused");
         }
         // The named bound is valid in either conjunct order, and beside a bare
         // `128` on an unsigned name it does not inherit the literal's envelope.
@@ -13157,7 +13096,11 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         ] {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let r = p.parse_or();
-            assert!(r.is_ok(), "`{text}` is valid Rust and must read: {:?}", r.err().map(|e| format!("{e}")));
+            assert!(
+                r.is_ok(),
+                "`{text}` is valid Rust and must read: {:?}",
+                r.err().map(|e| format!("{e}"))
+            );
         }
     }
 
@@ -13188,8 +13131,13 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         signed.insert("y".to_string());
         // The scope's width is 32, so the amount passes the old scope-width check
         // and the operand passes the old (absent) range check; both are refused.
-        for text in ["(255 >> 8) <= x", "(255 >> 16) <= a", "(!0 << 8) <= x",
-                     "(1 >> 16) <= a", "(255 >> 1) >= y"] {
+        for text in [
+            "(255 >> 8) <= x",
+            "(255 >> 16) <= a",
+            "(!0 << 8) <= x",
+            "(1 >> 16) <= a",
+            "(255 >> 1) >= y",
+        ] {
             let mut p = Parser::new(text, &args, None, &signed, false);
             assert!(
                 p.parse_or().is_err(),
@@ -13199,8 +13147,9 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         // A shift of a *typed* name has a known width and still reads; so does a
         // constant shift whose amount is below the narrowest width and whose
         // operand fits an 8-bit signed value (`1 << 4` is `16` at any width).
-        for text in ["(x >> 1) == 0", "(a << 2) <= a", "(1 << 4) <= x", "(1 >> 1) <= x",
-                     "(2 << 2) <= a"] {
+        for text in
+            ["(x >> 1) == 0", "(a << 2) <= a", "(1 << 4) <= x", "(1 >> 1) <= x", "(2 << 2) <= a"]
+        {
             let mut p = Parser::new(text, &args, None, &signed, false);
             assert!(p.parse_or().is_ok(), "`{text}` has a known width and reads");
         }
@@ -13232,8 +13181,9 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             );
         }
         // Amounts that fit `i32` and are below the operand width still read.
-        for text in ["(x >> (1 + 1)) == 0", "(x >> (2 * 2)) == 0", "(x >> (8 - 1)) == 0",
-                     "(x >> 7) == 0"] {
+        for text in
+            ["(x >> (1 + 1)) == 0", "(x >> (2 * 2)) == 0", "(x >> (8 - 1)) == 0", "(x >> 7) == 0"]
+        {
             let mut p = Parser::new(text, &args, None, &unsigned, false);
             assert!(p.parse_or().is_ok(), "`{text}` has an in-range amount and reads");
         }
@@ -13390,11 +13340,16 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             );
         }
         // A pristine literal, the bound's maximum, and a plain negation read.
-        for text in ["y == -128i8", "y == -(128i8)", "y == i8::MIN", "y == -(i8::MAX)",
-                     "y == -(127)"] {
+        for text in
+            ["y == -128i8", "y == -(128i8)", "y == i8::MIN", "y == -(i8::MAX)", "y == -(127)"]
+        {
             let mut p = Parser::new(text, &args, None, &signed, false);
             let r = p.parse_or();
-            assert!(r.is_ok(), "`{text}` is legal and must read: {:?}", r.err().map(|e| format!("{e}")));
+            assert!(
+                r.is_ok(),
+                "`{text}` is legal and must read: {:?}",
+                r.err().map(|e| format!("{e}"))
+            );
         }
     }
 
@@ -14129,11 +14084,7 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             let src = format!("/// {bad}\npub fn f(n: u8) -> u8 {{ n }}\n");
             let specs = extract(&src);
             let c = specs.by_fn.get("f").expect("the item is still read");
-            assert!(
-                c.unwind.is_none(),
-                "`{bad}` must not become a bound; got {:?}",
-                c.unwind
-            );
+            assert!(c.unwind.is_none(), "`{bad}` must not become a bound; got {:?}", c.unwind);
         }
     }
 
@@ -14266,7 +14217,10 @@ pub fn inc(n: u8) -> u8 { n + 1 }
         }
         assert!(matches!(struct_head("pub struct Guard;"), Some(StructHead::Unit { .. })));
         assert!(matches!(struct_head("pub struct Marker<T>;"), Some(StructHead::Unit { .. })));
-        assert!(matches!(struct_head("pub struct S { f: fn(u8) }"), Some(StructHead::Named { .. })));
+        assert!(matches!(
+            struct_head("pub struct S { f: fn(u8) }"),
+            Some(StructHead::Named { .. })
+        ));
     }
 
     #[test]
@@ -14294,7 +14248,10 @@ pub fn inc(n: u8) -> u8 { n + 1 }
             Some(StructHead::Tuple { fields, .. }) => {
                 assert_eq!(
                     fields,
-                    vec![("0".to_string(), "Inner".to_string()), ("1".to_string(), "F".to_string())]
+                    vec![
+                        ("0".to_string(), "Inner".to_string()),
+                        ("1".to_string(), "F".to_string())
+                    ]
                 );
             }
             other => panic!("expected a tuple struct, got {other:?}"),
@@ -14632,10 +14589,7 @@ fn h<
         assert_eq!(impl_trait("impl u16 {"), None);
         assert_eq!(impl_trait("impl<T> Wrapper<T> {"), None);
         // A nested type argument does not end the path early.
-        assert_eq!(
-            impl_trait("impl Convert<Option<u8>> for Foo {"),
-            Some("Convert".to_string())
-        );
+        assert_eq!(impl_trait("impl Convert<Option<u8>> for Foo {"), Some("Convert".to_string()));
     }
 
     /// The `impl_traits` map is keyed by the `impl` keyword's location -- the same
@@ -14755,12 +14709,7 @@ fn h<
 
         // A `#[cfg]` that wraps: the line above the `use` is its closing `)]`, so a
         // one-line look misses it. The whole attribute must be read.
-        let lines: Vec<&str> = vec![
-            "#[cfg(all(",
-            "    any(),",
-            "))]",
-            "use a::B as C;",
-        ];
+        let lines: Vec<&str> = vec!["#[cfg(all(", "    any(),", "))]", "use a::B as C;"];
         assert!(is_cfg_use(&lines, 3), "a multi-line cfg must still be seen");
 
         // A non-`cfg` attribute above the `use` is not a condition.
@@ -14778,13 +14727,8 @@ fn h<
 
         // Two attributes, the `cfg` second, the first spanning a line: both belong to
         // the `use`, so the condition is seen.
-        let lines: Vec<&str> = vec![
-            "#[allow(",
-            "    unused,",
-            ")]",
-            "#[cfg(any())]",
-            "use a::B as C;",
-        ];
+        let lines: Vec<&str> =
+            vec!["#[allow(", "    unused,", ")]", "#[cfg(any())]", "use a::B as C;"];
         assert!(is_cfg_use(&lines, 4), "a cfg below another attribute is still this item's");
     }
 
@@ -14799,44 +14743,24 @@ fn h<
     fn a_delimiter_inside_a_quoted_attribute_is_not_a_delimiter() {
         // A `#[cfg]` followed by a `#[doc = "("]`: the `(` is in a string, so the
         // attribute run still ends at the `]` and the condition is read.
-        let lines: Vec<&str> = vec![
-            "#[cfg(any())]",
-            "#[doc = \"(\"]",
-            "use a::B as C;",
-        ];
+        let lines: Vec<&str> = vec!["#[cfg(any())]", "#[doc = \"(\"]", "use a::B as C;"];
         assert!(is_cfg_use(&lines, 2), "an unmatched `(` in a string must not hide the cfg");
 
         // The same with the bracket characters that would otherwise close the run.
-        let lines: Vec<&str> = vec![
-            "#[cfg(any())]",
-            "#[doc = \"]\"]",
-            "use a::B as C;",
-        ];
+        let lines: Vec<&str> = vec!["#[cfg(any())]", "#[doc = \"]\"]", "use a::B as C;"];
         assert!(is_cfg_use(&lines, 2), "a `]` in a string must not close the attribute early");
 
         // An escaped quote does not end the string, so the `(` after it is still text.
-        let lines: Vec<&str> = vec![
-            "#[cfg(any())]",
-            "#[doc = \"\\\"(\"]",
-            "use a::B as C;",
-        ];
+        let lines: Vec<&str> = vec!["#[cfg(any())]", "#[doc = \"\\\"(\"]", "use a::B as C;"];
         assert!(is_cfg_use(&lines, 2), "an escaped quote must not end the string");
 
         // A char literal holding a delimiter is text too.
-        let lines: Vec<&str> = vec![
-            "#[cfg(any())]",
-            "#[doc = ')']",
-            "use a::B as C;",
-        ];
+        let lines: Vec<&str> = vec!["#[cfg(any())]", "#[doc = ')']", "use a::B as C;"];
         assert!(is_cfg_use(&lines, 2), "a `)` in a char literal must not close the attribute");
 
         // A `cfg` whose own argument is a string containing a delimiter is still a
         // condition, and the run still ends where the attribute does.
-        let lines: Vec<&str> = vec![
-            "#[cfg(feature = \"(\")]",
-            "#[doc = \")\"]",
-            "use a::B as C;",
-        ];
+        let lines: Vec<&str> = vec!["#[cfg(feature = \"(\")]", "#[doc = \")\"]", "use a::B as C;"];
         assert!(is_cfg_use(&lines, 2), "a quoted `(` in a cfg argument must not unbalance it");
 
         // A lifetime in an attribute is not an unclosed char literal: it must not make
@@ -14858,7 +14782,10 @@ fn h<
     fn a_raw_string_attribute_is_read_opaque() {
         // The reported shape: a raw string whose last character is a backslash.
         let lines: Vec<&str> = vec!["#[cfg(any())]", "#[doc = r\"\\\"]", "use a::B as C;"];
-        assert!(is_cfg_use(&lines, 2), "a trailing backslash in a raw string must not hide the cfg");
+        assert!(
+            is_cfg_use(&lines, 2),
+            "a trailing backslash in a raw string must not hide the cfg"
+        );
 
         // A `#`-delimited raw string, whose contents may hold a bare `"`.
         let lines: Vec<&str> = vec!["#[cfg(any())]", "#[doc = r#\"a \" b\"#]", "use a::B as C;"];
@@ -14896,7 +14823,8 @@ fn h<
         assert!(is_cfg_use(&lines, 2), "a quote in a block comment must not open a string");
 
         // A block comment spanning lines.
-        let lines: Vec<&str> = vec!["#[cfg(any())]", "#[doc = /* \"", "*/ \"x\"]", "use a::B as C;"];
+        let lines: Vec<&str> =
+            vec!["#[cfg(any())]", "#[doc = /* \"", "*/ \"x\"]", "use a::B as C;"];
         assert!(is_cfg_use(&lines, 3), "a multi-line block comment must be skipped whole");
     }
 
@@ -14909,17 +14837,11 @@ fn h<
     #[test]
     fn a_quoted_attribute_on_the_use_line_does_not_hide_it() {
         // A same-line doc attribute with an unmatched `(` in a string.
-        assert_eq!(
-            split_leading_attrs("#[doc = \"(\"] use a::B;"),
-            ("use a::B;", false)
-        );
+        assert_eq!(split_leading_attrs("#[doc = \"(\"] use a::B;"), ("use a::B;", false));
         assert!(is_use_start("#[doc = \"(\"] use a::B;"));
 
         // The same with a raw string and a trailing backslash.
-        assert_eq!(
-            split_leading_attrs("#[doc = r\"\\\"] use a::B;"),
-            ("use a::B;", false)
-        );
+        assert_eq!(split_leading_attrs("#[doc = r\"\\\"] use a::B;"), ("use a::B;", false));
 
         // A `cfg` attribute before a quoted one is still seen, and the `use` found.
         assert_eq!(
@@ -14947,10 +14869,7 @@ fn h<
             ("ensures: ret == n/*c*/+/*c*/1", vec!["ensures: ret == n + 1"]),
             // A line comment ends at the newline, which stays as the separator, so
             // the clause continues on the next line instead of joining `n` to `+`.
-            (
-                "ensures: ret == n // trailing\n  + 1",
-                vec!["ensures: ret == n \n  + 1"],
-            ),
+            ("ensures: ret == n // trailing\n  + 1", vec!["ensures: ret == n \n  + 1"]),
             // Two clauses split on the comma even when a comment sits on it.
             (
                 "requires: n/*c*/> 0, ensures: ret == n",
@@ -15031,5 +14950,4 @@ fn h<
             assert_eq!(got.first().map(|(_, t)| t.as_str()), Some(want), "clause of {text:?}");
         }
     }
-
 }

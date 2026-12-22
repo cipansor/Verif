@@ -62,8 +62,11 @@ fn concrete_cmp(w: u8, x: u64, y: u64) {
             smt::evaluate_pred(smt::sge(xv, yv), |_| None),
         );
         let want = (sx < sy, sx <= sy, sx > sy, sx >= sy);
-        assert_eq!(got, (Some(want.0), Some(want.1), Some(want.2), Some(want.3)),
-            "{w}-bit {sx} vs {sy}");
+        assert_eq!(
+            got,
+            (Some(want.0), Some(want.1), Some(want.2), Some(want.3)),
+            "{w}-bit {sx} vs {sy}"
+        );
     });
 }
 
@@ -159,14 +162,8 @@ fn signed_division_is_not_the_unsigned_one() {
     smt::with_fresh(|| {
         let minus_seven = smt::word(to_bits(-7, 8), 8);
         let two = smt::word(2, 8);
-        assert_eq!(
-            smt::evaluate(smt::sdiv(minus_seven, two), |_| None),
-            Some(to_bits(-3, 8))
-        );
-        assert_eq!(
-            smt::evaluate(smt::urem(minus_seven, two), |_| None),
-            Some(to_bits(1, 8))
-        );
+        assert_eq!(smt::evaluate(smt::sdiv(minus_seven, two), |_| None), Some(to_bits(-3, 8)));
+        assert_eq!(smt::evaluate(smt::urem(minus_seven, two), |_| None), Some(to_bits(1, 8)));
     });
 }
 
