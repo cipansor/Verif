@@ -7,7 +7,7 @@ use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::{Region, State};
 use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
-use crate::mir::parse::path::{tail, type_head};
+use crate::mir::parse::path::{split_last, type_head};
 use crate::mir::parse::{ConstItem, MirFn, Ty};
 use crate::smt;
 use std::collections::BTreeMap;
@@ -181,6 +181,6 @@ impl<'a> Machine<'_, 'a> {
 
     /// The name to report for a function that panicked.
     pub(crate) fn short_name(name: &str) -> &str {
-        tail(type_head(name))
+        type_head(split_last(name).1)
     }
 }

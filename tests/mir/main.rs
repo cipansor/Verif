@@ -53,6 +53,7 @@ mod library;
 mod loop_contracts;
 mod loops;
 mod places;
+mod pointers;
 mod products;
 mod random;
 mod reviews;

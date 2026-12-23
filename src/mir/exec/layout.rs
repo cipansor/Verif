@@ -166,6 +166,7 @@ pub(crate) enum Shape {
     Pointer {
         to: Ty,
         mutable: bool,
+        raw: bool,
     },
     /// Not a type this tool can look inside, with the name to report.
     Opaque(String),
@@ -253,8 +254,10 @@ impl<'a> Layouts<'a> {
             Ty::Tuple(ts) => Shape::Record(Rc::new(RecordDef::tuple(ts.clone()))),
             Ty::Array(elem, n) => Shape::Array((**elem).clone(), *n),
             Ty::Slice(elem) => Shape::Slice((**elem).clone()),
-            Ty::Ref { to, mutable } => Shape::Pointer { to: (**to).clone(), mutable: *mutable },
-            Ty::Ptr(to) => Shape::Pointer { to: (**to).clone(), mutable: true },
+            Ty::Ref { to, mutable } => {
+                Shape::Pointer { to: (**to).clone(), mutable: *mutable, raw: false }
+            }
+            Ty::Ptr(to) => Shape::Pointer { to: (**to).clone(), mutable: true, raw: true },
             Ty::Other(name) => {
                 if let Some(s) = self.memo.borrow().get(name) {
                     return s.clone();
@@ -332,11 +335,14 @@ impl<'a> Layouts<'a> {
 
     /// Whether something can be written through a value of this type that is not part of it.
     pub(crate) fn can_write_through(&self, ty: &Ty) -> bool {
-        let owned = |s: &Shape| {
-            let out = matches!(s, Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } if *mutable);
-            !out && !matches!(s, Shape::Opaque(_))
-        };
-        !self.holds_only(ty, &mut BTreeSet::new(), &owned)
+        let closed = |s: &Shape| !matches!(s, Shape::Opaque(_));
+        self.holds_exclusive(ty) || !self.holds_only(ty, &mut BTreeSet::new(), &closed)
+    }
+
+    /// Whether there is a pointer in a value of this type that something is written through.
+    pub(crate) fn holds_exclusive(&self, ty: &Ty) -> bool {
+        let reads = |s: &Shape| !matches!(s, Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } if *mutable);
+        !self.holds_only(ty, &mut BTreeSet::new(), &reads)
     }
 
     fn named(&self, name: &str) -> Shape {

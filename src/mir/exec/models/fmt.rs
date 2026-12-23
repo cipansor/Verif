@@ -94,7 +94,7 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => return None,
         }
-        Some(Ok(self.cx.any(&c.call.ret, &format!("{}(..)", c.method()))))
+        Some(Ok(self.cx.given(&c.call.ret, &format!("{}(..)", c.method()))))
     }
 
     /// The text of a string literal.

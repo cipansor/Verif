@@ -244,8 +244,45 @@ impl<'a> Machine<'_, 'a> {
     /// front of it points at: `None` when it can reach more.
     fn writes_through(&self, ty: &Ty) -> Option<bool> {
         match self.cx.layouts.shape(ty) {
-            Shape::Pointer { to, mutable } => self.owns_no_pointer(&to).then_some(mutable),
+            Shape::Pointer { raw: true, .. } => None,
+            Shape::Pointer { to, mutable, .. } => self.owns_no_pointer(&to).then_some(mutable),
             _ => self.owns_no_pointer(ty).then_some(false),
+        }
+    }
+
+    /// Whether an argument is a `&` that nothing known can be changed through.
+    ///
+    /// A type that is not known, such as a type parameter, can be written through a `&` of
+    /// it if there is a cell in it. The value of a cell is never known here, so what
+    /// matters is that no known value has such a type.
+    fn only_read(&self, st: &State, arg: &Value, ty: &Ty) -> bool {
+        let Shape::Pointer { to, mutable: false, .. } = self.cx.layouts.shape(ty) else {
+            return false;
+        };
+        matches!(self.cx.force(arg), Value::Ref(at) if self.unchanging(st, &at, &to, 0))
+    }
+
+    fn unchanging(&self, st: &State, at: &Target, ty: &Ty, depth: usize) -> bool {
+        if at.casts() > 0 || depth > 8 {
+            return false;
+        }
+        let v = self.cx.force(&st.mem.read_target(self.cx, at));
+        self.unchanging_value(st, &v, ty, depth)
+    }
+
+    fn unchanging_value(&self, st: &State, v: &Value, ty: &Ty, depth: usize) -> bool {
+        match (self.cx.layouts.shape(ty), v) {
+            (Shape::Opaque(_), Value::Unknown) => true,
+            // What stands behind a type parameter or a `dyn` can be known all the same.
+            (Shape::Opaque(_) | Shape::Record(_), Value::Record(def, fields)) => fields
+                .iter()
+                .zip(&def.fields)
+                .all(|(v, f)| self.unchanging_value(st, &self.cx.force(v), &f.ty, depth + 1)),
+            (Shape::Pointer { to, raw: false, .. }, Value::Ref(at)) => {
+                self.unchanging(st, at, &to, depth + 1)
+            }
+            (Shape::Opaque(_), _) => false,
+            _ => self.owns_no_pointer(ty),
         }
     }
 
@@ -269,10 +306,11 @@ impl<'a> Machine<'_, 'a> {
         let mut values = BTreeMap::new();
         let mut written = Vec::new();
         for ((param, ty), arg) in params.iter().zip(&c.args) {
-            let mutable = self.writes_through(ty).ok_or_else(|| {
+            let read = || self.only_read(&st, arg, ty).then_some(false);
+            let mutable = self.writes_through(ty).or_else(read).ok_or_else(|| {
                 format!(
-                    "call to `{name}` passes a reference inside `{param}`, and a contract does \
-                     not say what is written through it"
+                    "call to `{name}`: `{param}` can lead to more than it points at, and a \
+                     contract does not say what is written through it"
                 )
             })?;
             let arg = self.cx.force(arg);
@@ -326,7 +364,7 @@ impl<'a> Machine<'_, 'a> {
                 .write_target(self.cx, at, any)
                 .map_err(|_| format!("call to `{name}`: `{param}` could not be followed"))?;
         }
-        let ret = self.cx.any(&c.ret, &format!("{}(..)", Self::short_name(name)));
+        let ret = self.cx.given(&c.ret, &format!("{}(..)", Self::short_name(name)));
         let (post, needs) = self
             .holds(&promises.ensures, names(Some((&values, &entry))), &st.mem, Some(&ret))
             .map_err(|e| format!("unreadable `ensures` on the callee `{name}`: {e}"))?;

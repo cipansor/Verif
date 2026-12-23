@@ -187,8 +187,26 @@ impl<'a> Machine<'_, 'a> {
                 let at = self.locate(frame, st, p).map(|at| at.step(Step::Unbox));
                 at.map_or(Value::Unknown, Value::Ref)
             }
-            Operand::Copy(p) | Operand::Move(p) => self.read_place(frame, st, p),
+            Operand::Copy(p) | Operand::Move(p) => {
+                self.follow_raw(frame, st, p);
+                self.read_place(frame, st, p)
+            }
             Operand::Const(c) => self.constant(c),
+        }
+    }
+
+    /// Report a raw pointer that leads nowhere known. A compiler before 1.86 has no check
+    /// that it is not null, and none has one that there is a value behind it.
+    fn follow_raw(&mut self, frame: &Frame<'a>, st: &State, p: &Place) {
+        for n in (0..p.proj.len()).filter(|n| p.proj[*n] == Proj::Deref) {
+            let to = |n: usize| Place { local: p.local, proj: p.proj[..n].to_vec() };
+            if !matches!(self.place_ty(frame, &to(n)), Some(Ty::Ptr(_))) {
+                continue;
+            }
+            if self.locate(frame, st, &to(n + 1)).is_none_or(|at| at.casts() > 0) {
+                self.unknown("a raw pointer is read through, and what it points at is not known");
+                return;
+            }
         }
     }
 
@@ -318,15 +336,21 @@ impl<'a> Machine<'_, 'a> {
                 self.construct(name, parts, ty.as_ref())
                     .ok_or_else(|| format!("unmodelled operation `{name}`"))?
             }
-            Rvalue::Ref(p) => self.locate(frame, st, p).map_or(Value::Unknown, Value::Ref),
+            Rvalue::Ref(p) => {
+                self.follow_raw(frame, st, p);
+                self.locate(frame, st, p).map_or(Value::Unknown, Value::Ref)
+            }
             Rvalue::Len(p) => match self.locate(frame, st, p).and_then(|at| self.length(st, &at)) {
                 Some(len) => Value::usize(len),
                 None => Value::Unknown,
             },
-            Rvalue::Discriminant(p) => match self.read_place(frame, st, p) {
-                Value::Enum(EnumValue { def, tag: Some(tag), .. }) => Value::Tag(def, tag),
-                _ => Value::Unknown,
-            },
+            Rvalue::Discriminant(p) => {
+                self.follow_raw(frame, st, p);
+                match self.read_place(frame, st, p) {
+                    Value::Enum(EnumValue { def, tag: Some(tag), .. }) => Value::Tag(def, tag),
+                    _ => Value::Unknown,
+                }
+            }
             Rvalue::Unknown(text) => return Err(format!("unmodelled operation: {text}")),
         })
     }

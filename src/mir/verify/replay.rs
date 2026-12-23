@@ -176,7 +176,7 @@ impl Input<'_> {
                 format!("[{}].{method}()", self.elements(&elem, self.len(label)?, label)?)
             }
             Shape::Pointer { .. } if matches!(ty, Ty::Ptr(_)) => return cannot(),
-            Shape::Pointer { to, mutable } => {
+            Shape::Pointer { to, mutable, .. } => {
                 let mark = if mutable { "&mut " } else { "&" };
                 match self.layouts.shape(&to) {
                     Shape::Slice(elem) => {

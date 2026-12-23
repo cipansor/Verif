@@ -298,6 +298,9 @@ pub(crate) struct Lazy {
     pub(crate) label: Rc<str>,
     /// Which element of an input it is in.
     pub(crate) place: Option<Place>,
+    /// Whether each `&mut` in it is the only way to what it points at, as in an argument.
+    /// One that a loop or a callee left behind can point at a variable that is in sight.
+    pub(crate) alone: bool,
     pub(crate) cell: Rc<OnceCell<(Value, Vec<Pred>)>>,
 }
 

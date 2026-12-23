@@ -158,8 +158,9 @@ impl<'a> Symbols<'a> {
         let mut before = BTreeSet::new();
         for (var, (label, show)) in &names {
             let Some(&value) = input.get(var) else { continue };
-            // One element can have been read under several names for its index.
-            if label.is_empty() || !before.insert(label) {
+            // One element can have been read under several names for its index. Two results of
+            // one function have one name.
+            if label.is_empty() || !before.insert((label, value)) {
                 continue;
             }
             shown.push(match show {
@@ -289,14 +290,23 @@ impl<'a> Symbols<'a> {
     }
 
     /// An arbitrary value of a type, not made until something reads it.
+    ///
+    /// It is as an argument is: nothing else in sight is what a `&mut` in it points at.
+    /// For any other value there is [`Symbols::given`].
     pub(crate) fn any(&self, ty: &Ty, label: &str) -> Value {
-        self.any_at(ty, label, None)
+        self.any_at(ty, label, None, true)
     }
 
-    /// [`Symbols::any`], as part of an element.
-    fn any_at(&self, ty: &Ty, label: &str, place: Option<Place>) -> Value {
+    /// An arbitrary value that comes from a callee or an earlier round of a loop. What a
+    /// `&mut` in it points at is not known: it may be a variable that is read later.
+    pub(crate) fn given(&self, ty: &Ty, label: &str) -> Value {
+        self.any_at(ty, label, None, false)
+    }
+
+    /// [`Symbols::any`] or [`Symbols::given`], as part of an element.
+    fn any_at(&self, ty: &Ty, label: &str, place: Option<Place>, alone: bool) -> Value {
         let (ty, label) = (ty.clone(), label.into());
-        Value::Lazy(Lazy { ty, label, place, cell: Rc::new(OnceCell::new()) })
+        Value::Lazy(Lazy { ty, label, place, alone, cell: Rc::new(OnceCell::new()) })
     }
 
     /// Note that a variable is part of an element, so that it is the same as that part of
@@ -310,7 +320,7 @@ impl<'a> Symbols<'a> {
     }
 
     /// An arbitrary value of a type, made now one level deep.
-    fn make(&self, ty: &Ty, label: &str, place: Option<&Place>) -> Value {
+    fn make(&self, ty: &Ty, label: &str, place: Option<&Place>, alone: bool) -> Value {
         let at = |step: &str| place.map(|p| p.then(step));
         match self.layouts.shape(ty) {
             Shape::Int(int) => {
@@ -322,7 +332,7 @@ impl<'a> Symbols<'a> {
             Shape::Record(def) => {
                 let fields = def.fields.iter().enumerate().map(|(i, f)| {
                     let name = f.name.clone().unwrap_or_else(|| i.to_string());
-                    self.any_at(&f.ty, &format!("{label}.{name}"), at(&format!(".{i}")))
+                    self.any_at(&f.ty, &format!("{label}.{name}"), at(&format!(".{i}")), alone)
                 });
                 Value::Record(def.clone(), fields.collect())
             }
@@ -331,7 +341,7 @@ impl<'a> Symbols<'a> {
                     let fields = v.payload.fields.iter().enumerate().map(|(k, f)| {
                         let step = if k == 0 { String::new() } else { format!(".{k}") };
                         let place = at(&format!(".{i}.{k}"));
-                        self.any_at(&f.ty, &format!("{label}.{}{step}", v.name), place)
+                        self.any_at(&f.ty, &format!("{label}.{}{step}", v.name), place, alone)
                     });
                     (i as u32, fields.collect())
                 });
@@ -341,22 +351,28 @@ impl<'a> Symbols<'a> {
             }
             Shape::Array(elem, n) => {
                 let len = smt::word(n, USIZE_WIDTH);
-                self.sequence(elem, len, false, label, place.cloned())
+                self.sequence(elem, len, false, label, place.cloned(), alone)
             }
-            Shape::Slice(elem) => self.sized(elem, false, label, place),
-            Shape::Str => self.sized(Ty::U8, false, label, place),
-            Shape::Vec(elem) => self.sized(elem, true, label, place),
-            Shape::String => self.sized(Ty::U8, true, label, place),
-            Shape::Pointer { to, mutable } => {
+            Shape::Slice(elem) => self.sized(elem, false, label, place, alone),
+            Shape::Str => self.sized(Ty::U8, false, label, place, alone),
+            Shape::Vec(elem) => self.sized(elem, true, label, place, alone),
+            Shape::String => self.sized(Ty::U8, true, label, place, alone),
+            // It can be null or dangle, and any other pointer can be equal to it.
+            Shape::Pointer { raw: true, .. } => Value::Unknown,
+            Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } if mutable && !alone => {
+                Value::Unknown
+            }
+            Shape::Pointer { to, mutable, .. } => {
                 // What is behind a `&mut` can be written, and it is written in one place.
                 // An element that another index names is then no longer the same.
-                let slot = self.outside(self.any_at(&to, label, at("*").filter(|_| !mutable)));
+                let place = at("*").filter(|_| !mutable);
+                let slot = self.outside(self.any_at(&to, label, place, alone));
                 Value::Ref(Target::At(Loc::slot(slot)))
             }
-            Shape::Box(to) => Value::Boxed(Box::new(self.any_at(&to, label, at("*")))),
+            Shape::Box(to) => Value::Boxed(Box::new(self.any_at(&to, label, at("*"), alone))),
             // What is left of an iterator over a slice is a slice.
             Shape::Iter { elem, .. } => {
-                let rest = self.sized(elem, false, label, None);
+                let rest = self.sized(elem, false, label, None, alone);
                 let Value::Seq(Seq { len, .. }) = &rest else { return Value::Unknown };
                 let (len, zero) = (*len, smt::word(0, USIZE_WIDTH));
                 let of = Elements::Borrowed(Target::At(Loc::slot(self.outside(rest))));
@@ -382,14 +398,21 @@ impl<'a> Symbols<'a> {
     ///
     /// Of a type whose size is not known it may be longer, since the type may take no space
     /// at all; but then nothing can multiply its length by its size either.
-    fn sized(&self, elem: Ty, growable: bool, label: &str, place: Option<&Place>) -> Value {
+    fn sized(
+        &self,
+        elem: Ty,
+        growable: bool,
+        label: &str,
+        place: Option<&Place>,
+        alone: bool,
+    ) -> Value {
         let len = self.var(USIZE_WIDTH, &format!("{label}.len()"), Show::Int(Int::Usize));
         let len = self.place(len, place.map(|p| p.then("#len")));
         self.lengths.borrow_mut().push(len);
         if let Some((n @ 1.., _)) = self.layouts.size(&elem) {
             self.assume(smt::ule_const(len, i64::MAX as u64 / n));
         }
-        self.sequence(elem, len, growable, label, place.cloned())
+        self.sequence(elem, len, growable, label, place.cloned(), alone)
     }
 
     fn sequence(
@@ -399,8 +422,12 @@ impl<'a> Symbols<'a> {
         growable: bool,
         label: &str,
         place: Option<Place>,
+        alone: bool,
     ) -> Value {
-        let rest = Rest::Origin(self.origin(elem.clone(), len, label, place));
+        let rest = match alone || !self.layouts.holds_exclusive(&elem) {
+            true => Rest::Origin(self.origin(elem.clone(), len, label, place)),
+            false => Rest::Unknown,
+        };
         let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
         Value::Seq(Seq { elem, len, growable, text: None, contents })
     }
@@ -418,7 +445,7 @@ impl<'a> Symbols<'a> {
             // The facts belong to the value, so whoever reads it later needs them
             // too; they are kept beside it and offered again on every read.
             let outer = self.take_facts();
-            let made = self.make(&lazy.ty, &lazy.label, lazy.place.as_ref());
+            let made = self.make(&lazy.ty, &lazy.label, lazy.place.as_ref(), lazy.alone);
             let facts = std::mem::replace(&mut *self.facts.borrow_mut(), outer);
             let _ = lazy.cell.set((made, facts));
         }
@@ -445,7 +472,7 @@ impl<'a> Symbols<'a> {
             None => Place { shape: format!("{origin}[]").into(), at: Vec::new() },
         };
         place.at.push(at);
-        let value = self.any_at(&o.elem, &label, Some(place));
+        let value = self.any_at(&o.elem, &label, Some(place), true);
         o.read.push((at, value.clone()));
         value
     }
@@ -536,6 +563,8 @@ impl<'a> Symbols<'a> {
                     self.select(smt::eq_const(i, k), &v, &rest)
                 })
             }
+            // Two indices that are equal would lead to two places here.
+            (Index::Sym(_), _) if self.layouts.holds_exclusive(&elem) => Value::Unknown,
             _ => self.origin_element(origin, at),
         }
     }
@@ -695,17 +724,17 @@ impl<'a> Symbols<'a> {
             }
             Value::Enum(e) => {
                 let payload = e.def.variants.iter().enumerate().map(|(i, v)| {
-                    let any = v.payload.fields.iter().map(|f| self.any(&f.ty, label));
+                    let any = v.payload.fields.iter().map(|f| self.given(&f.ty, label));
                     (i as u32, any.collect())
                 });
                 let payload = payload.collect();
                 let tag = Some(self.tag(&e.def, label));
                 Value::Enum(EnumValue { def: e.def.clone(), tag, payload })
             }
-            Value::Seq(s) if s.growable => self.sized(s.elem.clone(), true, label, None),
-            Value::Seq(s) => self.sequence(s.elem.clone(), s.len, false, label, None),
+            Value::Seq(s) if s.growable => self.sized(s.elem.clone(), true, label, None, false),
+            Value::Seq(s) => self.sequence(s.elem.clone(), s.len, false, label, None, false),
             Value::Boxed(v) => Value::Boxed(Box::new(self.havoc(v, label))),
-            Value::Lazy(l) => self.any(&l.ty, label),
+            Value::Lazy(l) => self.given(&l.ty, label),
             Value::Iter(it) => match self.havoc_iter(it, label) {
                 Some(it) => Value::Iter(Box::new(it)),
                 None => Value::Unknown,

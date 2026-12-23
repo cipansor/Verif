@@ -1,0 +1,206 @@
+//! What a pointer can point at.
+//!
+//! A `&mut` among the arguments is the only way to what it points at. One that a loop or a
+//! callee left behind can point at a variable that is in sight, and a raw pointer can also
+//! be null, dangle, or be the same as another one.
+
+use crate::support::*;
+
+/// An answer that is wrong here is a false proof: none of these holds.
+fn none_is_proved(source: &str) {
+    if rustc().is_none() {
+        return;
+    }
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    let report = files.verify("f.rs", &probe_opts());
+    assert!(!report.outcomes.is_empty() && report.missing.is_empty(), "{report}");
+    for (name, o) in &report.outcomes {
+        assert!(!o.is_verified(), "`{name}` does not hold: {o}");
+    }
+}
+
+#[test]
+fn a_raw_pointer_that_is_given_can_be_anything() {
+    none_is_proved(
+        r#"
+spec! { ensures: true }
+pub unsafe fn null_cannot_prove_this(p: *const u8) -> u8 { unsafe { *p } }
+spec! { ensures: true }
+pub unsafe fn unaligned_cannot_prove_this(p: *mut u32) { unsafe { *p = 1; } }
+pub struct Node { pub v: u8, pub next: *mut Node }
+spec! { ensures: ret == 0 }
+pub unsafe fn aliased_cannot_prove_this(p: *mut u8, q: *mut u8) -> u8 {
+    unsafe { *p = 0; *q = 1; *p }
+}
+spec! { requires: n.v == 0, ensures: ret == 0 }
+pub unsafe fn circular_cannot_prove_this(n: &mut Node) -> u8 {
+    let q = n.next;
+    unsafe { (*q).v = 1; }
+    n.v
+}
+"#,
+    );
+    // One that is made from a reference is as good as that.
+    told_apart(
+        r#"
+spec! { ensures: ret == 1 && *x == 1 }
+pub fn from_a_reference(x: &mut u8) -> u8 {
+    let (p, q) = (x as *mut u8, x as *mut u8);
+    unsafe { *p = 0; *q = 1; *p }
+}
+spec! { ensures: ret == 0 }
+pub fn from_a_reference_cannot_prove_this(x: &mut u8) -> u8 {
+    let (p, q) = (x as *mut u8, x as *mut u8);
+    unsafe { *p = 0; *q = 1; *p }
+}
+"#,
+    );
+}
+
+#[test]
+fn a_reference_from_a_callee_can_point_at_what_was_given_to_it() {
+    none_is_proved(
+        r#"
+unsafe extern "C" {
+    /// ensures: *x == 0
+    fn zero(x: &mut u8) -> &mut u8;
+    /// ensures: *x == 0
+    fn zero_some(x: &mut u8) -> Option<&mut u8>;
+    /// ensures: *x == 0
+    fn zero_from(x: *mut u8) -> bool;
+}
+spec! { ensures: ret == 0 }
+pub fn returned_cannot_prove_this() -> u8 {
+    let mut x = 0;
+    let r = unsafe { zero(&mut x) };
+    *r = 5;
+    x
+}
+spec! { ensures: ret == 0 }
+pub fn in_an_option_cannot_prove_this() -> u8 {
+    let mut x = 0;
+    if let Some(r) = unsafe { zero_some(&mut x) } { *r = 5; }
+    x
+}
+spec! { ensures: ret == 2 }
+pub fn through_a_raw_one_cannot_prove_this() -> u8 {
+    let mut a = [1u8, 2];
+    unsafe { zero_from(&mut a as *mut [u8; 2] as *mut u8) };
+    a[1]
+}
+spec! { decreases: n, requires: *x == 0, ensures: *x == 0 }
+pub fn of_the_recursive_call_cannot_prove_this(x: &mut u8, n: u8) -> &mut u8 {
+    if n == 0 { return x; }
+    let r = of_the_recursive_call_cannot_prove_this(x, n - 1);
+    *r = 7;
+    r
+}
+"#,
+    );
+}
+
+#[test]
+fn a_reference_that_a_loop_changes_can_point_at_any_variable() {
+    none_is_proved(
+        r#"
+spec! { requires: n < 10, ensures: ret == 0 }
+pub fn after_it_cannot_prove_this(n: u8) -> u8 {
+    let mut a = 0u8;
+    let mut r: Option<&mut u8> = Some(&mut a);
+    let mut i = 0;
+    spec! { invariant: i <= n }
+    while i < n { r = r.take(); i += 1; }
+    if let Some(p) = r { *p = 5; }
+    a
+}
+spec! { requires: n < 10, ensures: ret == 0 }
+pub fn in_it_cannot_prove_this(n: u8) -> u8 {
+    let (mut a, mut b) = (0u8, 0u8);
+    let (mut r, mut s): (Option<&mut u8>, Option<&mut u8>) = (Some(&mut a), Some(&mut b));
+    let mut i = 0;
+    spec! { invariant: i <= n }
+    while i < n {
+        std::mem::swap(&mut r, &mut s);
+        if let Some(p) = &mut r { **p = 5; }
+        i += 1;
+    }
+    a
+}
+spec! { requires: n < 10, ensures: ret == 0 }
+pub fn in_an_array_cannot_prove_this(n: u8) -> u8 {
+    let (mut a, mut b) = (0u8, 0u8);
+    let mut l = [&mut a, &mut b];
+    let mut i = 0;
+    spec! { invariant: i <= n }
+    while i < n { l.swap(0, 1); i += 1; }
+    *l[0] = 5;
+    a
+}
+"#,
+    );
+}
+
+/// Two indices that are equal lead to one element, and what it points at is one place.
+#[test]
+fn elements_that_are_references_are_not_doubled() {
+    none_is_proved(
+        r#"
+spec! { requires: i < xs.len() && j < xs.len() && i == j, ensures: ret != 5 }
+pub fn doubled_cannot_prove_this(xs: &mut [&mut u8], i: usize, j: usize) -> u8 {
+    *xs[j] = 0;
+    *xs[i] = 5;
+    *xs[j]
+}
+"#,
+    );
+    told_apart(
+        r#"
+spec! { requires: xs.len() == 3 && i < 3, ensures: ret == 5 }
+pub fn short(xs: &mut [&mut u8], i: usize) -> u8 { *xs[i] = 5; *xs[i] }
+spec! { requires: xs.len() == 3 && i < 3, ensures: ret == 5 }
+pub fn short_cannot_prove_this(xs: &mut [&mut u8], i: usize) -> u8 { *xs[i] = 5; *xs[0] }
+"#,
+    );
+}
+
+/// The contract of a trait answers a call on a type that is not known, whether it is a
+/// parameter or a `dyn`. Nothing that is known can change behind a `&`, except in a cell.
+#[test]
+fn a_shared_reference_to_an_unknown_type_changes_nothing() {
+    told_apart(
+        r#"
+pub trait Shape { spec! { ensures: ret <= 10 } fn sides(&self) -> u8; }
+pub struct Square;
+impl Shape for Square { fn sides(&self) -> u8 { 4 } }
+spec! { ensures: ret <= 10 }
+pub fn of_a_dyn(s: &dyn Shape) -> u8 { s.sides() }
+spec! { ensures: ret < 10 }
+pub fn of_a_dyn_cannot_prove_this(s: &dyn Shape) -> u8 { s.sides() }
+spec! { ensures: ret <= 20 }
+pub fn of_a_parameter<S: Shape>(s: &S, t: &S) -> u8 { s.sides() + t.sides() }
+spec! { ensures: ret == 0 }
+pub fn of_a_parameter_cannot_prove_this<S: Shape>(s: &S, t: &S) -> u8 { s.sides() ^ s.sides() }
+pub struct Holder<S> { pub s: S, pub n: u32 }
+impl<S: Shape> Holder<S> {
+    spec! { requires: self.n < 100, ensures: ret == self.n + 1 && self.n == old(self.n) }
+    pub fn beside(&mut self) -> u32 { let _ = self.s.sides(); self.n + 1 }
+    spec! { requires: self.n < 100, ensures: ret == self.n }
+    pub fn beside_cannot_prove_this(&mut self) -> u32 { let _ = self.s.sides(); self.n + 1 }
+}
+"#,
+    );
+    none_is_proved(
+        r#"
+use std::cell::Cell;
+unsafe extern "C" {
+    /// ensures: ret <= 10
+    fn poke(c: &Cell<u8>) -> u8;
+}
+spec! { requires: *x == 0, ensures: *x == 0 }
+pub fn a_cell_over_it_cannot_prove_this(x: &mut u8) {
+    let c = unsafe { &*(x as *mut u8 as *const Cell<u8>) };
+    unsafe { poke(c) };
+}
+"#,
+    );
+}
