@@ -28,20 +28,29 @@ impl Instances {
     pub(super) fn get(
         &self,
         body: usize,
-        bindings: Bindings,
-        make: impl FnOnce(usize, &Bindings) -> MirFn,
+        mut bindings: Bindings,
+        make: impl Fn(usize, &Bindings) -> MirFn,
     ) -> &MirFn {
         let mut at = &self.first;
         let mut n = 0;
-        while let Some(i) = at.get() {
-            if i.body == body && i.bindings == bindings {
-                return &i.f;
+        loop {
+            if let Some(i) = at.get() {
+                if i.body == body && i.bindings == bindings {
+                    return &i.f;
+                }
+                at = &i.next;
+                n += 1;
+                continue;
             }
-            at = &i.next;
-            n += 1;
+            let f = make(n, &bindings);
+            let new = Instance { body, bindings, f, next: OnceLock::new() };
+            // Another thread can have put its own here meanwhile. That one is passed like
+            // any other: to take it for this one would be to run another function.
+            match at.set(Box::new(new)) {
+                Ok(()) => return &at.get().expect("it was just set").f,
+                Err(mine) => bindings = mine.bindings,
+            }
         }
-        let f = make(n, &bindings);
-        &at.get_or_init(|| Box::new(Instance { body, bindings, f, next: OnceLock::new() })).f
     }
 
     pub(super) fn bindings(&self, n: usize) -> Option<Bindings> {
@@ -143,5 +152,33 @@ pub(super) fn fill(
         blocks: f.blocks.iter().map(block).collect(),
         field_types: f.field_types.iter().map(|(p, t)| (p.clone(), ty(t))).collect(),
         ..f.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::parse::parse_program;
+
+    /// A thread that adds its body while another one is making its own must not make the
+    /// other one get it.
+    #[test]
+    fn a_body_that_is_added_meanwhile_is_not_taken_for_ours() {
+        let of = |n: usize| {
+            let text = format!("fn f{n}() -> u8 {{\n    bb0: {{\n        return;\n    }}\n}}\n");
+            parse_program(&text).fns.remove(0)
+        };
+        let list = Instances::default();
+        let bound = |n: &str| Bindings::from([("T".to_string(), Ty::Other(n.into()))]);
+        let ours = list.get(1, bound("A"), |_, _| {
+            list.get(2, bound("B"), |_, _| of(2));
+            of(1)
+        });
+        assert_eq!(ours.name, "f1");
+        assert_eq!(list.get(1, bound("A"), |_, _| of(9)).name, "f1");
+        assert_eq!(list.get(2, bound("B"), |_, _| of(9)).name, "f2");
+        assert_eq!(list.bindings(0), Some(bound("B")));
+        assert_eq!(list.bindings(1), Some(bound("A")));
+        assert_eq!(list.bindings(2), None);
     }
 }
