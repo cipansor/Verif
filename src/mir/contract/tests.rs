@@ -360,14 +360,19 @@ fn a_cast_extends_by_its_source() {
 }
 
 #[test]
-fn arithmetic_on_inputs_wraps() {
+fn a_clause_that_overflows_is_neither_true_nor_false() {
     let top = &[("x", 255), ("z", 1), ("y", 0x80)];
+    for text in ["x + z == 0", "z - x == 2", "x * x == 1", "y - 1 == 127", "-y == y", "-y != y"] {
+        assert_eq!(says(text, top), Says::Neither, "`{text}`");
+        assert_eq!(says(&format!("!({text})"), top), Says::Neither, "`{text}`");
+        // Unless it makes no difference.
+        assert_eq!(says(&format!("{text} || z == 1"), top), Says::True, "`{text}`");
+        assert_eq!(says(&format!("z == 1 && z != 1 && {text}"), top), Says::False, "`{text}`");
+    }
     for text in [
-        "x + z == 0",
+        "x + 0 == 255",
+        "x as u16 + z as u16 == 256",
         "x.wrapping_add(z) == 0",
-        "z - x == 2",
-        "x * x == 1",
-        "y - 1 == 127",
         "y.wrapping_neg() == y",
         "200u8.wrapping_add(100u8) == 44",
         "z.wrapping_neg() == 255",
@@ -685,8 +690,8 @@ impl Input {
 }
 
 /// Clauses against the compiler: what it rejects is refused here, and what both accept has
-/// one value on every input tried. Where Rust would panic, the clause owes something the
-/// input does not meet.
+/// one value on every input tried. Where Rust would panic the clause is neither true nor
+/// false, or owes something the input does not meet.
 ///
 /// Returns how many clauses were compared, and why each of the others was refused.
 fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usize, Vec<String>) {
@@ -734,16 +739,21 @@ fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usiz
     let mut keep: BTreeSet<usize> = (0..clauses.len()).collect();
     // Type errors stop rustc before it looks for overflowing constants, so a second round
     // finds those.
-    let run = loop {
-        std::fs::write(&src, program(&keep)).unwrap();
-        let out = Command::new(&rustc)
-            .args(["--edition", "2021", "-Awarnings", "-Coverflow-checks=off", "-Cdebuginfo=0"])
-            .args(["--error-format=short", "-o"])
+    let build = |checks: &str| {
+        Command::new(&rustc)
+            .args(["--edition", "2021", "-Awarnings", "-Cdebuginfo=0", "--error-format=short"])
+            .arg(format!("-Coverflow-checks={checks}"))
+            .arg("-o")
             .args([&exe, &src])
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let run = || String::from_utf8(Command::new(&exe).output().unwrap().stdout).unwrap();
+    let checked = loop {
+        std::fs::write(&src, program(&keep)).unwrap();
+        let out = build("on");
         if out.status.success() {
-            break Command::new(&exe).output().unwrap();
+            break run();
         }
         let errors = String::from_utf8_lossy(&out.stderr);
         let before = keep.len();
@@ -755,9 +765,11 @@ fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usiz
         }
         assert!(keep.len() < before, "rustc failed for no clause's sake:\n{errors}");
     };
+    // Once more with what does not fit its type cut off instead of a panic.
+    assert!(build("off").status.success());
+    let wrapped = run();
     std::fs::remove_dir_all(&dir).unwrap();
-    let stdout = String::from_utf8(run.stdout).unwrap();
-    let mut rust = stdout.chars();
+    let mut rust = checked.chars().zip(wrapped.chars());
     let named: Vec<Vec<(String, u64)>> = inputs.iter().map(Input::named).collect();
     let named: Vec<Vec<(&str, u64)>> =
         named.iter().map(|i| i.iter().map(|(n, v)| (&n[..], *v)).collect()).collect();
@@ -765,9 +777,9 @@ fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usiz
     let (mut wrong, mut both, mut lost) = (Vec::new(), 0, Vec::new());
     let (mut answers, mut unclear) = (0, 0);
     for (i, text) in clauses.iter().enumerate() {
-        let theirs: String = match keep.contains(&i) {
+        let theirs: Vec<(char, char)> = match keep.contains(&i) {
             true => rust.by_ref().take(inputs.len()).collect(),
-            false => String::new(),
+            false => Vec::new(),
         };
         match read(text, &named) {
             Ok(_) if theirs.is_empty() => {
@@ -777,15 +789,19 @@ fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usiz
             Err(_) => {}
             Ok(ours) => {
                 both += 1;
-                for (k, (ours, theirs)) in ours.iter().zip(theirs.chars()).enumerate() {
-                    let theirs = match theirs {
-                        't' => Says::True,
-                        'f' => Says::False,
-                        _ => Says::Nothing,
-                    };
+                for (k, (ours, theirs)) in ours.iter().zip(&theirs).enumerate() {
                     answers += 1;
                     unclear += usize::from(*ours == Says::TooDeep);
-                    if *ours != theirs && *ours != Says::TooDeep {
+                    let same = match (ours, theirs) {
+                        (Says::TooDeep, _) => true,
+                        (Says::True, ('t', _)) | (Says::False, ('f', _)) => true,
+                        // Rust stops at the first overflow, and a clause whose answer is the
+                        // same whatever it would have given has that answer.
+                        (Says::True, ('p', 't')) | (Says::False, ('p', 'f')) => true,
+                        (Says::Neither | Says::Nothing, ('p', _)) => true,
+                        _ => false,
+                    };
+                    if !same {
                         let at = named[k];
                         wrong.push(format!(
                             "`{text}` is {ours:?} and rustc says {theirs:?} at {at:?}"

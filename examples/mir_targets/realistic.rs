@@ -3733,12 +3733,22 @@ pub fn bool_ret_is_comparison_tripwire(x: u8) -> bool {
 }
 
 spec! {
-    requires: true,
+    requires: x < 255,
     ensures: ret == ((x + 1) == 2),
 }
 /// The group may hold an arithmetic expression: `((x + 1) == 2)` is `x == 1`, which
 /// the body returns.
 pub fn bool_ret_grouped_arithmetic(x: u8) -> bool {
+    x == 1
+}
+
+spec! {
+    requires: true,
+    ensures: ret == ((x + 1) == 2),
+}
+/// The tripwire: `x + 1` does not fit a `u8` for 255, so the clause has no value there and
+/// is not true.
+pub fn clause_that_overflows_cannot_prove_this(x: u8) -> bool {
     x == 1
 }
 

@@ -1,6 +1,6 @@
 //! One function against its contract.
 
-use crate::mir::contract::{Clause, Need, Scope, Truth};
+use crate::mir::contract::{Clause, Measure, Need, Scope, Truth};
 use crate::mir::exec::budget::TimeBudget;
 use crate::mir::exec::layout::{Layouts, Shape};
 use crate::mir::exec::loops::Loops;
@@ -11,10 +11,10 @@ use crate::mir::exec::state::{Frame, Region, State};
 use crate::mir::exec::symbols::{Show, Symbols};
 use crate::mir::exec::value::Value;
 use crate::mir::link::{Claim, Linked};
-use crate::mir::parse::{Int, MirFn, Ty};
+use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::{Generic, ScopeId};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -81,7 +81,7 @@ pub(crate) struct Root<'a> {
     pub(crate) consts: BTreeMap<String, Value>,
     pub(crate) entry: Memory,
     /// Its `decreases:` measure at entry.
-    pub(crate) measure: Option<(Var, Int)>,
+    pub(crate) measure: Option<Measure>,
 }
 
 /// What a clause is read against.
@@ -223,10 +223,10 @@ impl<'a> Machine<'_, 'a> {
         if let Some(c) = &promises.decreases {
             let none = BTreeMap::new();
             let m = self.scope(self.root_names(&none, None), &mem, None).measure(&c.expr);
-            let (v, int, more) =
+            let (measure, more) =
                 m.map_err(|e| format!("unreadable `decreases`: {}", c.blame(e)))?;
             needs.extend(more);
-            self.root.measure = Some((v, int));
+            self.root.measure = Some(measure);
         }
         st.absorb(self.cx);
 
@@ -238,8 +238,7 @@ impl<'a> Machine<'_, 'a> {
             }
             if self.prove(st.path, need.cond) != Verdict::Valid {
                 return Err(format!(
-                    "a symbolic index is not known to be in range: the precondition does not \
-                     imply {}, and the clause means nothing without it",
+                    "the precondition does not imply {}, and a clause means nothing without it",
                     need.what
                 ));
             }
@@ -299,8 +298,7 @@ impl<'a> Machine<'_, 'a> {
             match self.meaningful(st.path, &needs) {
                 Err(why) => self.unknown(why),
                 Ok(()) => {
-                    let verdict = self.prove(st.path, post.yes);
-                    self.oblige_clause(ObligationKind::Postcondition, Some(clause), verdict);
+                    self.oblige_clause(ObligationKind::Postcondition, clause, st.path, post);
                 }
             }
         }
@@ -380,8 +378,7 @@ impl<'a> Machine<'_, 'a> {
         for need in needs {
             if self.prove(path, need.cond) != Verdict::Valid {
                 return Err(format!(
-                    "a symbolic index is not known to be in range: {} does not follow on this \
-                     path, and the clause means nothing without it",
+                    "{} does not follow on this path, and a clause means nothing without it",
                     need.what
                 ));
             }

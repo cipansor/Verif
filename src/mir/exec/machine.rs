@@ -1,5 +1,6 @@
 //! The symbolic executor: run every path of a body, collecting what must hold.
 
+use crate::mir::contract::Truth;
 use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::loops::{LoopContracts, Loops};
@@ -90,26 +91,41 @@ impl<'m, 'a> Machine<'m, 'a> {
     }
 
     pub(crate) fn oblige(&mut self, kind: ObligationKind, verdict: Verdict) {
-        self.oblige_clause(kind, None, verdict);
+        self.report_obligation(kind, None, verdict, None);
     }
 
-    /// [`Machine::oblige`], for one clause of a contract.
+    /// Require a clause of a contract to be true wherever `path` is.
     pub(crate) fn oblige_clause(
+        &mut self,
+        kind: ObligationKind,
+        clause: String,
+        path: Pred,
+        truth: Truth,
+    ) {
+        let verdict = self.prove(path, truth.yes);
+        self.report_obligation(kind, Some(clause), verdict, Some(truth.no));
+    }
+
+    /// `no` is when the clause that failed is false, which is not all there is besides true.
+    fn report_obligation(
         &mut self,
         kind: ObligationKind,
         clause: Option<String>,
         verdict: Verdict,
+        no: Option<Pred>,
     ) {
         let input = match &verdict {
             // Only the last query's input is there to be read, and this is it.
             Verdict::Counterexample(c) => {
                 let last = c.iter().all(|(v, _, value)| smt::found(v) == Some(value));
-                last.then(|| self.cx.input())
+                last.then(|| self.cx.input(no))
             }
             _ => None,
         };
         let at = self.here();
-        self.report.obligations.push(Obligation { kind, verdict, input, clause, at });
+        let (input, valueless) = input.unzip();
+        let valueless = valueless.unwrap_or(false);
+        self.report.obligations.push(Obligation { kind, verdict, input, clause, valueless, at });
     }
 
     /// Whether `goal` is true wherever `path` is.

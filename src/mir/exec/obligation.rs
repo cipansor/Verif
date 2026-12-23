@@ -185,6 +185,9 @@ pub struct Obligation {
     pub input: Option<String>,
     /// The clause of the contract it is about, as written.
     pub clause: Option<String>,
+    /// Whether that clause is not even false for the input. It names what is not there, or
+    /// computes what does not fit its type.
+    pub valueless: bool,
     /// Where it comes from: the statement, then the call that led there, and so on out.
     pub at: Vec<At>,
 }
@@ -215,10 +218,13 @@ impl Obligation {
     pub fn failure_detail(&self) -> String {
         match (&self.verdict, self.kind.wanted()) {
             _ if self.is_discharged() => "nothing: it is met".into(),
-            (Verdict::Counterexample(c), _) => match &self.input {
-                Some(input) => input.clone(),
-                None => c.to_string(),
-            },
+            (Verdict::Counterexample(c), _) => {
+                let input = self.input.clone().unwrap_or_else(|| c.to_string());
+                match self.valueless {
+                    true => format!("{input} (the clause has no value there: it would panic)"),
+                    false => input,
+                }
+            }
             (Verdict::Unknown, _) => "the engine could not decide it".into(),
             (_, Wanted::Always) => {
                 let what = match self.kind {

@@ -1,6 +1,6 @@
 //! Calls: by running the callee, by a model of it, or by what its contract promises.
 
-use crate::mir::contract::Clause;
+use crate::mir::contract::{Clause, Measure};
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::layout::{Shape, type_name};
@@ -263,7 +263,7 @@ impl<'a> Machine<'_, 'a> {
         promises: &Promises,
         consts: &BTreeMap<String, Value>,
         params: &[(String, Ty)],
-        measure: Option<(smt::Var, crate::mir::parse::Int)>,
+        measure: Option<Measure>,
     ) -> Result<Returns, Stuck> {
         let name = &c.name;
         let mut values = BTreeMap::new();
@@ -304,25 +304,17 @@ impl<'a> Machine<'_, 'a> {
             self.oblige(kind, verdict);
             st.assume(pre.yes);
         }
-        if let (Some((before, int)), Some(clause)) = (measure, &promises.decreases) {
-            let (now, now_int, needs) = self
+        if let (Some(before), Some(clause)) = (measure, &promises.decreases) {
+            let (now, needs) = self
                 .scope(names(None), &st.mem, None)
                 .measure(&clause.expr)
                 .map_err(|e| format!("unreadable `decreases`: {}", clause.blame(e)))?;
             st.absorb(self.cx);
             self.meaningful(st.path, &needs)?;
-            if now_int != int {
-                return Err("the measure at a recursive call has a different type than at \
-                            entry"
-                    .into());
-            }
-            let goal = if int.is_signed() {
-                let zero = smt::word(0, int.width());
-                smt::and(smt::sge(before, zero), smt::slt(now, before))
-            } else {
-                smt::ult(now, before)
-            };
-            let verdict = self.prove(st.path, goal);
+            let less = before
+                .is_more_than(now)
+                .ok_or("the measure at a recursive call has a different type than at entry")?;
+            let verdict = self.prove(st.path, smt::and(before.is_not_negative(), less));
             self.oblige(ObligationKind::RecursiveDecreases, verdict);
         }
 

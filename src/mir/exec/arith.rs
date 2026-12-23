@@ -190,7 +190,7 @@ fn signed_mul_wraps_at(v: Var, c: i128, w: u8) -> Pred {
 /// It is exact. rustc lowers `a + b` to the wrapped sum and an `assert` on this
 /// condition, so one that missed an overflow would report a function that panics as
 /// one that does not.
-pub(super) fn overflow_pred(op: BinOp, x: Var, y: Var, int: Int) -> Option<Pred> {
+pub(crate) fn overflow_pred(op: BinOp, x: Var, y: Var, int: Int) -> Option<Pred> {
     // The sign is the operand's, read from the operand, for the same reason
     // `eval_binary` does: a wrong sign here is a wrong overflow predicate, and an
     // overflow predicate that is too weak is an overflow the tool calls safe.

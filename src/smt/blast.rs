@@ -175,10 +175,13 @@ impl Lessons {
 
 /// Whether an operator is a product or a quotient that is a lot to compute.
 fn is_hard(terms: &Terms, n: Node) -> bool {
-    matches!(n.op, Op::Mul | Op::UDiv | Op::URem)
-        && n.width as usize > NARROW
-        && terms.value(n.a).is_none()
-        && terms.value(n.b).is_none()
+    let known = |id: Id| terms.value(id).is_some();
+    n.width as usize > NARROW
+        && match n.op {
+            Op::Mul => !known(n.a) && !known(n.b),
+            Op::UDiv | Op::URem => !known(n.b),
+            _ => false,
+        }
 }
 
 /// The last divisions, and where the half of each that was not asked for is.

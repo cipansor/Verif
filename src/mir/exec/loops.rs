@@ -11,7 +11,7 @@
 //! whether an assignment, a callee, a closure or `Vec::push` made it, so none can be
 //! missed by not being listed here.
 
-use crate::mir::contract::Clause;
+use crate::mir::contract::{Clause, Measure, Truth};
 use crate::mir::exec::budget::path_budget;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
@@ -22,7 +22,7 @@ use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
 use crate::mir::parse::{At, Int, LocalIdx, MirFn, Operand, Stmt, Term};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::{Generic, LoopDef, ScopeId, SourceFn};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -256,7 +256,7 @@ impl<'a> Machine<'_, 'a> {
             }
             head.absorb(self.cx);
             for (_, holds) in self.invariant(frame, contract, start, &mut head)? {
-                head.assume(holds);
+                head.assume(holds.yes);
             }
             let measure = self.loop_measure(frame, contract, &mut head)?;
 
@@ -309,18 +309,17 @@ impl<'a> Machine<'_, 'a> {
         contract: &LoopContract,
         start: Option<&Value>,
         mut st: State,
-        measure: Option<(Var, Int)>,
+        measure: Option<Measure>,
     ) -> Result<(), String> {
         let kind = ObligationKind::LoopInvariantPreserve;
         self.invariant_holds(kind, frame, contract, start, st.clone())?;
-        let Some((before, int)) = measure else { return Ok(()) };
-        let Some((after, now)) = self.loop_measure(frame, contract, &mut st)? else {
+        let Some(before) = measure else { return Ok(()) };
+        let Some(after) = self.loop_measure(frame, contract, &mut st)? else {
             return Ok(());
         };
-        if now != int {
-            return Err("the loop `variant:` measure changed type across an iteration".into());
-        }
-        let less = if int.is_signed() { smt::slt(after, before) } else { smt::ult(after, before) };
+        let less = before
+            .is_more_than(after)
+            .ok_or("the loop `variant:` measure changed type across an iteration")?;
         let verdict = self.prove(st.path, less);
         self.oblige(ObligationKind::LoopVariant, verdict);
         Ok(())
@@ -336,8 +335,7 @@ impl<'a> Machine<'_, 'a> {
         mut st: State,
     ) -> Result<(), String> {
         for (clause, holds) in self.invariant(frame, contract, start, &mut st)? {
-            let verdict = self.prove(st.path, holds);
-            self.oblige_clause(kind.clone(), Some(clause), verdict);
+            self.oblige_clause(kind.clone(), clause, st.path, holds);
         }
         Ok(())
     }
@@ -349,7 +347,7 @@ impl<'a> Machine<'_, 'a> {
         contract: &LoopContract,
         start: Option<&Value>,
         st: &mut State,
-    ) -> Result<Vec<(String, Pred)>, String> {
+    ) -> Result<Vec<(String, Truth)>, String> {
         let progress = self.progress(frame, contract, start, st);
         let (values, unclear) = self.variables(frame, contract, st, progress);
         let entry = Some((&frame.loops.args, &frame.loops.entry));
@@ -361,11 +359,11 @@ impl<'a> Machine<'_, 'a> {
         let known = smt::and(st.path, progress);
         let mut out = Vec::new();
         if smt::truth_of(progress) != Some(true) {
-            out.push(("the loop's own progress".to_string(), progress));
+            out.push(("the loop's own progress".to_string(), Truth::is(progress)));
         }
         for (clause, truth, needs) in clauses {
             self.meaningful(known, &needs)?;
-            out.push((clause, truth.yes));
+            out.push((clause, truth));
         }
         Ok(out)
     }
@@ -375,18 +373,18 @@ impl<'a> Machine<'_, 'a> {
         frame: &Frame<'a>,
         contract: &LoopContract,
         st: &mut State,
-    ) -> Result<Option<(Var, Int)>, String> {
+    ) -> Result<Option<Measure>, String> {
         let Some(clause) = &contract.variant else { return Ok(None) };
         let (values, unclear) = self.variables(frame, contract, st, smt::truth(true));
         let entry = Some((&frame.loops.args, &frame.loops.entry));
         let names = Names { values: &values, unclear: &unclear, consts: &contract.consts, entry };
-        let (v, int, needs) = self
+        let (measure, needs) = self
             .scope(names, &st.mem, None)
             .measure(&clause.expr)
             .map_err(|e| format!("unreadable `variant`: {}", clause.blame(e)))?;
         st.absorb(self.cx);
         self.meaningful(st.path, &needs)?;
-        Ok(Some((v, int)))
+        Ok(Some(measure))
     }
 
     /// The variables that hold a value here, by source name, and the names that stand for

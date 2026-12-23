@@ -50,7 +50,7 @@ impl Truth {
         Truth { yes: smt::truth(b), no: smt::truth(!b), whole: true }
     }
 
-    fn is(p: Pred) -> Truth {
+    pub(crate) fn is(p: Pred) -> Truth {
         Truth { yes: p, no: smt::not(p), whole: true }
     }
 
@@ -71,6 +71,32 @@ impl Truth {
 
     fn or(self, other: Truth) -> Truth {
         self.not().and(other.not()).not()
+    }
+}
+
+/// What a loop or a recursion makes smaller.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Measure {
+    value: Var,
+    int: Int,
+    /// Where it has a value.
+    given: Pred,
+}
+
+impl Measure {
+    /// When both have a value and the other is less. `None` when they are not of one type.
+    pub(crate) fn is_more_than(self, other: Measure) -> Option<Pred> {
+        let less = match self.int.is_signed() {
+            true => smt::slt(other.value, self.value),
+            false => smt::ult(other.value, self.value),
+        };
+        let given = smt::and(self.given, other.given);
+        (self.int == other.int).then(|| smt::and(given, less))
+    }
+
+    pub(crate) fn is_not_negative(self) -> Pred {
+        let zero = smt::word(0, self.int.width());
+        if self.int.is_signed() { smt::sge(self.value, zero) } else { smt::truth(true) }
     }
 }
 
@@ -159,12 +185,12 @@ impl<'s, 'a> Scope<'s, 'a> {
     }
 
     /// A measure that has to go down.
-    pub(crate) fn measure(&self, e: &Expr) -> Result<(Var, Int, Vec<Need>), String> {
+    pub(crate) fn measure(&self, e: &Expr) -> Result<(Measure, Vec<Need>), String> {
         let eval = Eval::new(*self);
         let k = eval.known(e, None)?;
         match eval.settled(&k) {
-            Value::Word(v, int) if int != Int::Char && is_true(k.given) => {
-                Ok((v, int, eval.needs.into_inner()))
+            Value::Word(value, int) if int != Int::Char => {
+                Ok((Measure { value, int, given: k.given }, eval.needs.into_inner()))
             }
             _ => Err("a measure must be an integer".into()),
         }

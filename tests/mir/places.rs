@@ -2053,7 +2053,7 @@ fn an_unbounded_symbolic_array_index_is_refused() {
     let o = outcome(&report, "array_unbounded_index_refused");
     match o {
         FnOutcome::Skipped { reason } => assert!(
-            reason.contains("not known to be in range"),
+            reason.contains("does not imply `i < 4`"),
             "the refusal must say the index is unbounded, got: {reason}"
         ),
         other => panic!("`array_unbounded_index_refused` must be skipped, got: {other}"),

@@ -413,3 +413,90 @@ fn algorithms_over_slices_of_any_length_are_told_from_broken_ones() {
     });
     assert!(unclear.len() <= 3, "no input was found for {unclear:?}");
 }
+
+/// Invariants with products, over every number that the result fits for.
+#[test]
+fn loops_that_multiply_are_told_from_broken_ones() {
+    told_apart(
+        "
+        spec! { requires: n < 65535, ensures: ret * 2 == n * (n + 1) }
+        pub fn sum_to(n: u32) -> u32 {
+            let mut s = 0;
+            let mut i = 1;
+            spec! { invariant: 1 <= i && i <= n + 1 && s * 2 == i * (i - 1), variant: n + 1 - i }
+            while i <= n { s += i; i += 1; }
+            s
+        }
+        spec! { requires: n < 65535, ensures: ret * 2 == n * (n + 1) }
+        pub fn sum_to_cannot_prove_this(n: u32) -> u32 {
+            let mut s = 0;
+            let mut i = 1;
+            spec! { invariant: 1 <= i && i <= n + 1 && s * 2 == i * (i - 1), variant: n + 1 - i }
+            while i < n { s += i; i += 1; }
+            s
+        }
+        spec! { requires: n < 65535, ensures: ret == n * n }
+        pub fn odd_numbers(n: u32) -> u32 {
+            let mut s = 0;
+            let mut i = 0;
+            spec! { invariant: i <= n && s == i * i, variant: n - i }
+            while i < n { s += 2 * i + 1; i += 1; }
+            s
+        }
+        spec! { requires: n < 65535, ensures: ret == n * n }
+        pub fn odd_numbers_cannot_prove_this(n: u32) -> u32 {
+            let mut s = 0;
+            let mut i = 0;
+            spec! { invariant: i <= n && s == i * i, variant: n - i }
+            while i < n { s += 2 * i + 2; i += 1; }
+            s
+        }
+        spec! { requires: b > 0, ensures: ret.1 < b, ensures: a as u32 == ret.0 as u32 * b as u32 + ret.1 as u32 }
+        pub fn divide(a: u16, b: u16) -> (u16, u16) {
+            let mut q: u16 = 0;
+            let mut r: u16 = a;
+            spec! { invariant: r <= a && q <= a - r && a as u32 == q as u32 * b as u32 + r as u32, variant: r }
+            while r >= b { r -= b; q += 1; }
+            (q, r)
+        }
+        spec! { requires: b > 0, ensures: ret.1 < b, ensures: a as u32 == ret.0 as u32 * b as u32 + ret.1 as u32 }
+        pub fn divide_cannot_prove_this(a: u16, b: u16) -> (u16, u16) {
+            let mut q: u16 = 0;
+            let mut r: u16 = a;
+            spec! { invariant: r <= a && q <= a - r && a as u32 == q as u32 * b as u32 + r as u32, variant: r }
+            while r > b { r -= b; q += 1; }
+            (q, r)
+        }
+        spec! { requires: b > 0, ensures: ret == a - a / b * b, ensures: ret < b }
+        pub fn rest(a: u64, b: u64) -> u64 { a % b }
+        spec! { requires: b > 0, ensures: ret == a / b * b }
+        pub fn rest_cannot_prove_this(a: u64, b: u64) -> u64 { a - a % b + 1 }
+        spec! { ensures: ret == (0..32).any(|k| x == 1 << k) }
+        pub fn is_power(x: u32) -> bool { x != 0 && x & (x - 1) == 0 }
+        spec! { ensures: ret == (0..32).any(|k| x == 1 << k) }
+        pub fn is_power_cannot_prove_this(x: u32) -> bool { x == 0 || x & (x - 1) == 0 }",
+    );
+}
+
+/// `ret * 2 == n * (n + 1)` is also true of a sum that is too large by half of all the
+/// numbers there are, if what does not fit is cut off. In Rust it panics there.
+#[test]
+fn a_clause_that_overflows_is_not_true() {
+    if rustc().is_none() {
+        return;
+    }
+    let source = "
+        spec! { requires: n < 1000, ensures: ret * 2 == n * 2 }
+        pub fn off_by_half(n: u32) -> u32 { n + (1 << 31) }
+        spec! { requires: n < 1000, ensures: ret.wrapping_mul(2) == n * 2 }
+        pub fn said_so(n: u32) -> u32 { n + (1 << 31) }
+        spec! { requires: x + 1 > 0, ensures: ret > x }
+        pub fn assumes_it_fits(x: u32) -> u32 { x + 1 }";
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    let report = files.verify("f.rs", &probe_opts());
+    let of = |name: &str| &report.outcomes.iter().find(|(n, _)| n == name).expect(name).1;
+    let text = of("off_by_half").to_string();
+    assert!(text.contains("the clause has no value there"), "{text}");
+    assert!(of("said_so").is_verified(), "{}", of("said_so"));
+    assert!(of("assumes_it_fits").is_verified(), "{}", of("assumes_it_fits"));
+}

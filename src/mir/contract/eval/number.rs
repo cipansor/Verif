@@ -2,7 +2,7 @@
 
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::{Eval, Known, show};
-use crate::mir::exec::{Value, binary, convert};
+use crate::mir::exec::{Value, binary, convert, overflow_pred};
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt;
 
@@ -65,7 +65,10 @@ impl Eval<'_, '_> {
             }
             (Value::Word(_, int), Some(x)) => in_range(-x, int),
             (Value::Word(v, int), None) => {
-                Ok(Known { value: Value::Word(smt::sub(smt::word(0, int.width()), v), int), ..k })
+                let min = smt::eq_const(v, 1 << (int.width() - 1));
+                let given = smt::and(k.given, smt::not(min));
+                let value = Value::Word(smt::sub(smt::word(0, int.width()), v), int);
+                Ok(Known { value, given, ..k })
             }
             (v, _) => Err(self.not_a(e, &v, "a number")),
         }
@@ -185,7 +188,13 @@ impl Eval<'_, '_> {
                 self.need(smt::not(over), what, entry && !reads(ea));
             }
         }
-        let given = smt::and(a.given, b.given);
+        let mut given = smt::and(a.given, b.given);
+        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+            // In Rust the clause would panic there, so it is not true, and not false.
+            let (x, y) = (x.word().expect("a number"), *d);
+            let over = overflow_pred(op, x, y, int).ok_or("the product is not followed")?;
+            given = smt::and(given, smt::not(over));
+        }
         Ok(Known { value: binary(op, &x, &y), exact: None, given, fields: false })
     }
 }

@@ -136,10 +136,14 @@ impl<'a> Symbols<'a> {
     ///
     /// The addresses, positions and counts the executor made up are left out: nothing in
     /// the source has their value.
-    pub(crate) fn input(&self) -> String {
+    ///
+    /// With it, whether a condition is false for that input.
+    pub(crate) fn input(&self, asked: Option<Pred>) -> (String, bool) {
         // Anything else the engine is asked takes the input away.
         let input: BTreeMap<u32, u64> =
             (0..self.next_named.get()).filter_map(|i| Some((i, smt::found(i)?))).collect();
+        let fails = asked.and_then(|p| smt::evaluate_pred(p, |i| input.get(&i).copied()));
+        let fails = fails == Some(false);
         let mut names = self.names.borrow().clone();
         let mut shown: Vec<String> = Vec::new();
         for (var, (label, _)) in &mut names {
@@ -177,10 +181,11 @@ impl<'a> Symbols<'a> {
         if more > 0 {
             shown.push(format!("and {more} more"));
         }
-        match shown.is_empty() {
+        let text = match shown.is_empty() {
             true => "for some input, whatever its value".into(),
             false => shown.join(", "),
-        }
+        };
+        (text, fails)
     }
 
     /// How the input the last query found calls a variable: with the number of each index
