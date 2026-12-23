@@ -102,3 +102,23 @@ fn the_next_multiple_is_near() {
         assert!(x % y == 0 && x < 100_000 && (1..1000).contains(&y), "{c}");
     });
 }
+
+/// The input that was found is the last query's, whatever is asked about terms after it. A
+/// variable that the formula does not have is not in it, with a number from an earlier one.
+#[cfg(feature = "std")]
+#[test]
+fn an_input_has_the_variables_of_its_query() {
+    with_fresh(|| {
+        let (x, y) = (var(8), var(8));
+        assert!(matches!(
+            find_model(and(eq_const(x, 1), eq_const(y, 3))),
+            Verdict::Counterexample(_)
+        ));
+        assert_eq!((found(0), found(1)), (Some(1), Some(3)));
+        assert!(matches!(find_model(eq_const(x, 2)), Verdict::Counterexample(_)));
+        assert_eq!(variables(&[x.0, y.0]), [0, 1]);
+        assert_eq!((found(0), found(1)), (Some(2), None));
+        assert_eq!(prove(eq(x, x)), Verdict::Valid);
+        assert_eq!(found(0), Some(2));
+    });
+}

@@ -60,6 +60,24 @@ fn no_proof_of_a_corpus_is_lost() {
     }
 }
 
+/// A report is the same however many functions are checked at once, and with whatever each
+/// thread did before. It says what is wrong with a function, and nothing of another one.
+#[test]
+fn a_report_does_not_depend_on_the_threads() {
+    let Some(_) = rustc() else { return };
+    let report = |jobs| {
+        let opts = verify::MirOptions { jobs, ..Default::default() };
+        let file = "examples/mir_targets/realistic.rs".as_ref();
+        verify::verify_file(file, &[], &opts).expect("a report").to_string()
+    };
+    let one = report(1);
+    for jobs in [2, 3, 8] {
+        let many = report(jobs);
+        let other = one.lines().zip(many.lines()).find(|(a, b)| a != b);
+        assert!(one == many, "with {jobs} threads: {other:?}");
+    }
+}
+
 /// Every edition compiles the corpus to the same verdicts (review E4).
 ///
 /// The frontend resolves the edition from the crate's own `Cargo.toml` rather

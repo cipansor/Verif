@@ -278,19 +278,25 @@ impl Engine {
     /// The number a variable of the last query has in the input that was found.
     #[cfg(feature = "std")]
     pub(super) fn input(&self, index: u32) -> Option<u64> {
-        let id = self.terms.term_of(index as usize)?;
-        self.cone.has(id).then(|| self.model[index as usize])
+        let at = self.found.binary_search_by_key(&index, |(v, _)| *v).ok()?;
+        Some(self.found[at].1)
     }
 
     /// The input that was found, as a caller gets it.
-    fn assignment(&self) -> Cex {
+    fn assignment(&mut self) -> Cex {
         let mut cex = Cex::EMPTY;
+        #[cfg(feature = "std")]
+        self.found.clear();
         for &id in self.cone.ids() {
             let n = self.terms.node(id);
             if n.op == Op::Var {
                 cex.push(n.a, n.width, self.model[n.a as usize]);
+                #[cfg(feature = "std")]
+                self.found.push((n.a, self.model[n.a as usize]));
             }
         }
+        #[cfg(feature = "std")]
+        self.found.sort_unstable();
         cex
     }
 }

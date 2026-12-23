@@ -20,8 +20,11 @@ pub(crate) struct Engine {
     pub(crate) known: Table<u8, CAP>,
     /// What each term becomes in a substitution.
     pub(super) image: Table<u32, CAP>,
-    /// The input the last query found, by variable.
+    /// The input that a query is finding, by variable.
     pub(super) model: Table<u64, MAX_VARS>,
+    /// The one the last query found: each variable the formula has, in order, with its number.
+    #[cfg(feature = "std")]
+    pub(super) found: Vec<(u32, u64)>,
     /// Why the last query was not answered.
     pub(super) why: Option<Why>,
 }
@@ -68,6 +71,8 @@ impl Engine {
                 known: Table::new(0),
                 image: Table::new(0),
                 model: Table::new(0),
+                #[cfg(feature = "std")]
+                found: Vec::new(),
                 why: None,
             }
         }
