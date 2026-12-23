@@ -1,21 +1,18 @@
 //! Methods of the integers, `char` and `bool`.
 
-use crate::mir::exec::arith::{binary, compare, overflow_pred};
+use crate::mir::exec::arith::{binary, overflow_pred};
 use crate::mir::exec::call::Returns;
 use crate::mir::exec::layout::{EnumDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::convert;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{EnumValue, Index, Value, constant};
+use crate::mir::exec::value::{EnumValue, Index, Value};
 use crate::mir::intrinsics::{self, Intrinsic, Outcome};
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-
-/// The longest sequences that are compared element by element.
-const MAX_COMPARED: u64 = 64;
 
 impl<'a> Machine<'_, 'a> {
     /// The integer behind any references.
@@ -161,92 +158,9 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
-    /// The order of two numbers, two `bool`s or two variants of one fieldless enum.
+    /// The order of two values.
     pub(crate) fn order(&self, st: &State, a: &Value, b: &Value, op: BinOp) -> Option<Pred> {
-        let (a, b) = (self.follow(st, a), self.follow(st, b));
-        match (&a, &b) {
-            (Value::Word(..), Value::Word(..)) | (Value::Bool(_), Value::Bool(_)) => {
-                match binary(op, &a, &b) {
-                    Value::Bool(p) => Some(p),
-                    _ => None,
-                }
-            }
-            // The library's enums order by variant, then by what they hold.
-            (Value::Enum(x), Value::Enum(y)) if x.def.is_std() && x.def.name == y.def.name => {
-                let (s, t) = (x.tag?, y.tag?);
-                if x.def.is_fieldless() {
-                    return Some(compare(op, s, t, false));
-                }
-                let mut same = smt::truth(true);
-                for (k, v) in x.def.variants.iter().enumerate() {
-                    if v.payload.fields.is_empty() {
-                        continue;
-                    }
-                    let k = k as u32;
-                    if !x.admits(k) || !y.admits(k) {
-                        continue;
-                    }
-                    let (p, q) = (x.payload.get(&k)?, y.payload.get(&k)?);
-                    for (p, q) in p.iter().zip(q) {
-                        let eq = self.order(st, p, q, BinOp::Eq)?;
-                        same = smt::and(same, smt::implies(x.is(k)?, eq));
-                    }
-                }
-                let same = smt::and(smt::eq(s, t), same);
-                match op {
-                    BinOp::Eq => Some(same),
-                    BinOp::Ne => Some(smt::not(same)),
-                    _ => {
-                        let mut less = smt::truth(false);
-                        for k in 0..x.def.variants.len() as u32 {
-                            if !x.admits(k) || !y.admits(k) || x.def.payload_len(k) == 0 {
-                                continue;
-                            }
-                            let (p, q) = (x.payload.get(&k)?, y.payload.get(&k)?);
-                            less = smt::or(less, smt::and(x.is(k)?, self.first_less(st, p, q)?));
-                        }
-                        let less = smt::and(smt::eq(s, t), less);
-                        // `Err` is above `Ok` and `Some` above `None`: the order of the tags.
-                        let less = smt::or(compare(BinOp::Lt, s, t, false), less);
-                        by_order(op, less, same)
-                    }
-                }
-            }
-            (Value::Seq(x), Value::Seq(y)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
-                let (n, m) = (self.cx.settled(x.len), self.cx.settled(y.len));
-                let few = constant(n).or(constant(m)).filter(|n| *n <= MAX_COMPARED)?;
-                let mut same = smt::eq(n, m);
-                for k in 0..few {
-                    let (p, q) =
-                        (self.cx.element(x, Index::At(k)), self.cx.element(y, Index::At(k)));
-                    same = smt::and(same, self.order(st, &p, &q, BinOp::Eq)?);
-                }
-                Some(if op == BinOp::Eq { same } else { smt::not(same) })
-            }
-            (Value::Record(d, xs), Value::Record(_, ys)) if d.name.is_empty() => {
-                let mut same = smt::truth(true);
-                for (x, y) in xs.iter().zip(ys) {
-                    same = smt::and(same, self.order(st, x, y, BinOp::Eq)?);
-                }
-                match op {
-                    BinOp::Eq => Some(same),
-                    BinOp::Ne => Some(smt::not(same)),
-                    _ => by_order(op, self.first_less(st, xs, ys)?, same),
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// Whether the first of two equally long lists is less at the first place where they
-    /// differ.
-    fn first_less(&self, st: &State, xs: &[Value], ys: &[Value]) -> Option<Pred> {
-        let mut less = smt::truth(false);
-        for (x, y) in xs.iter().zip(ys).rev() {
-            let same = self.order(st, x, y, BinOp::Eq)?;
-            less = smt::or(self.order(st, x, y, BinOp::Lt)?, smt::and(same, less));
-        }
-        Some(less)
+        self.cx.order(&st.mem, a, b, op)
     }
 
     /// `max(a, b)` or `min(a, b)`. On a tie `max` gives the second and `min` the first.
@@ -428,15 +342,4 @@ pub(crate) fn enum_def(m: &Machine<'_, '_>, ty: &Ty) -> Option<Rc<EnumDef>> {
         Shape::Enum(def) => Some(def),
         _ => None,
     }
-}
-
-/// A comparison of two values of which it is known when they are less and when equal.
-fn by_order(op: BinOp, less: Pred, same: Pred) -> Option<Pred> {
-    Some(match op {
-        BinOp::Lt => less,
-        BinOp::Le => smt::or(less, same),
-        BinOp::Gt => smt::not(smt::or(less, same)),
-        BinOp::Ge => smt::not(less),
-        _ => return None,
-    })
 }

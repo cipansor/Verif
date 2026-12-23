@@ -211,8 +211,7 @@ impl<'a> Machine<'_, 'a> {
                     _ => smt::sub(len, n),
                 };
                 let window = self.cx.part(&Value::Seq(s), Step::Window(from, n));
-                let same = self.order(&st, &window, &Value::Seq(part), BinOp::Eq);
-                let Some(same) = same else { return Some(Err(needs_length(c.name()))) };
+                let same = self.order(&st, &window, &Value::Seq(part), BinOp::Eq)?;
                 done(st, Value::Bool(smt::and(smt::ule(n, len), same)))
             }
             "swap" if matches!(shape, Shape::Slice(_) | Shape::Array(..)) => {
@@ -236,19 +235,15 @@ impl<'a> Machine<'_, 'a> {
                 done(st, Value::unit())
             }
             "contains" if !matches!(shape, Shape::Str | Shape::String) => {
-                let Some(n) = constant(len).filter(|n| *n <= MAX_COPIED) else {
-                    return fail("needs a length the precondition fixes");
-                };
-                let mut any = smt::truth(false);
-                for k in 0..n {
-                    let e = self.cx.element(&s, Index::At(k));
-                    let same = self.order(&st, &e, &c.arg(1), BinOp::Eq)?;
-                    any = smt::or(any, same);
-                }
-                done(st, Value::Bool(any))
+                let found = self.cx.contains(&st.mem, &s, &c.arg(1))?;
+                done(st, Value::Bool(found))
+            }
+            "is_sorted" if !matches!(shape, Shape::Str | Shape::String) => {
+                let sorted = self.cx.sorted(&st.mem, &s)?;
+                done(st, Value::Bool(sorted))
             }
             "push" | "pop" | "clear" | "push_str" | "extend_from_slice" | "truncate" | "insert"
-            | "remove" | "swap_remove"
+            | "remove" | "swap_remove" | "retain"
                 if s.growable
                     && (shape != Shape::String
                         || c.method().contains("push_str")
@@ -298,6 +293,22 @@ impl<'a> Machine<'_, 'a> {
                     return Some(Err(c.refuse("on a receiver that could not be followed")));
                 }
                 Value::unit()
+            }
+            "retain" => {
+                if self.needs_drop(&s.elem).unwrap_or(true) {
+                    return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
+                }
+                let elem = s.elem.clone();
+                let all = Self::items_of(s, len);
+                let kept = Iter::Filter(Box::new(all), c.arg(1));
+                match self.gathered(&mut st, kept, elem, c.call.depth, c.name()) {
+                    Ok(Value::Seq(s)) => match write(self, &mut st, s) {
+                        Ok(()) => Value::unit(),
+                        Err(e) => return Some(Err(e)),
+                    },
+                    Ok(_) => return None,
+                    Err(e) => return Some(Err(e)),
+                }
             }
             "truncate" => {
                 if self.needs_drop(&s.elem).unwrap_or(true) {

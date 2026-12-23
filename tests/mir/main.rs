@@ -41,6 +41,7 @@
 #[path = "../../examples/mir_targets/actuator.rs"]
 mod actuator;
 mod calls;
+mod chains;
 mod consts;
 mod contract_reader;
 mod corpus;
@@ -49,6 +50,7 @@ mod drops;
 mod enums;
 mod found;
 mod intrinsics;
+mod iterators;
 mod language;
 mod library;
 mod loop_contracts;

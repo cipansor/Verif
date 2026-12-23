@@ -6,12 +6,12 @@
 //! that fits two bodies is refused. Picking one would check the caller against code
 //! it may not run.
 
-use crate::mir::exec::layout::Layouts;
+use crate::mir::exec::layout::{Layouts, type_name};
 use crate::mir::link::{Bindings, Definition, Linked};
-use crate::mir::parse::Ty;
 use crate::mir::parse::path::{
     impl_types, is_path_suffix, split_as, split_last, tail, type_args, type_head,
 };
+use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::krate::{Item, Owner, SourceFn, TraitId};
 use crate::mir::spec::names::{Res, Space};
 
@@ -114,6 +114,19 @@ impl Resolved {
 }
 
 impl<'a> Linked<'a> {
+    /// The body of a closure, whose parameters are those of the function it is written in.
+    pub(crate) fn closure_body(&self, ty: &str) -> Result<&MirFn, String> {
+        let (written, bound) = self.closure(ty);
+        let mut bodies = self.prog.fns.iter().enumerate().filter(|(_, g)| {
+            let own = g.arg_locals.first().and_then(|l| g.ty_of(*l));
+            own.is_some_and(|t| type_name(t.referent()) == Some(written))
+        });
+        match (bodies.next(), bodies.next()) {
+            (Some((body, _)), None) => Ok(self.instance(body, bound)),
+            _ => Err(format!("the body of `{written}` is not in the dump")),
+        }
+    }
+
     /// The body a call runs.
     pub(crate) fn resolve(&self, layouts: &Layouts<'_>, name: &str) -> Resolved {
         // A free function prints one name at its definition and at its uses. Two

@@ -142,6 +142,12 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
     }
 
+    /// Whether a path need not be followed, because no input takes it.
+    pub(crate) fn is_dead(&self, path: Pred) -> bool {
+        let deadline = self.clock.map(|c| c.deadline());
+        self.cx.is_ruled_out(path, &|known| smt::until::find_model(smt::and(path, known), deadline))
+    }
+
     /// Report a panic reachable under `when`, and go on assuming it did not happen.
     pub(crate) fn panic_if(&mut self, st: &mut State, when: Pred, message: impl Into<String>) {
         st.absorb(self.cx);
@@ -183,6 +189,25 @@ impl<'m, 'a> Machine<'m, 'a> {
         // own paths would stop too, with nothing in their report to say so.
         self.halted = false;
         (out, std::mem::replace(&mut self.report, outer))
+    }
+
+    /// Do some work that leaves nothing in the report where it does not come to an end. What
+    /// it reported until then comes with the reason.
+    pub(crate) fn attempt<R>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<R, Stuck>,
+    ) -> Result<R, (Stuck, Vec<Obligation>)> {
+        let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
+        let owed = self.owed.as_ref().map(Vec::len);
+        work(self).map_err(|why| {
+            if let (Some(all), Some(n)) = (&mut self.owed, owed) {
+                all.truncate(n);
+            }
+            if !self.halted {
+                self.report.unknown_paths.truncate(marks.1);
+            }
+            (why, self.report.obligations.split_off(marks.0))
+        })
     }
 
     /// Whether to stop here, saying so in the report the first time.
@@ -233,7 +258,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             // A value is the same whichever branches that cannot be taken it is made of, so
             // a run for its value asks only where it could go on for ever.
             None if self.owed.is_some() && flow.trips.is_empty() => false,
-            None => self.find(path) == Verdict::Unsat,
+            None => self.is_dead(path),
         }
     }
 

@@ -15,11 +15,10 @@
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does, and
 //! `VERIF_RANDOM_SHOW` prints the programs left undecided for a reason that contains it.
 
-use crate::support::{SPEC, rustc};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::support::{SPEC, compile_and_run, rustc};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
-use std::process::Command;
 use verif::mir::verify::{self, Edition, FnOutcome, MirOptions};
 
 /// What the programs call: writes through references, methods, an enum, a destructor.
@@ -697,50 +696,17 @@ type Table = Vec<Option<u8>>;
 
 /// Compile and run the programs. One that does not compile is left out.
 fn run(rustc: &str, dir: &Path, programs: &[Program]) -> BTreeMap<usize, Table> {
-    let mut keep: BTreeSet<usize> = (0..programs.len()).collect();
-    let (src, exe) = (dir.join("run.rs"), dir.join("run"));
-    loop {
-        let mut text = PRELUDE.to_string() + &outside(true);
-        let mut starts = Vec::new();
-        for &i in &keep {
-            starts.push((text.lines().count() + 1, i));
-            let _ = write!(text, "pub fn f{i}(a: u8, b: u8) -> u8 {{\n{}}}\n", programs[i].text);
-        }
-        let end = text.lines().count();
-        let list: Vec<String> = keep.iter().map(|i| format!("f{i}")).collect();
-        let _ = write!(
-            text,
-            "static FS: [fn(u8, u8) -> u8; {}] = [{}];\nfn main() {{\n    \
-             std::panic::set_hook(Box::new(|_| ()));\n    for f in FS {{ for a in 0..4 {{ for b in 0..4 {{\n        \
-             match std::panic::catch_unwind(|| f(a, b)) {{ Ok(v) => print!(\"{{v}} \"), Err(_) => print!(\"p \") }}\n    \
-             }} }} println!(); }}\n}}\n",
-            list.len(),
-            list.join(", ")
-        );
-        std::fs::write(&src, text).unwrap();
-        let out = Command::new(rustc)
-            .args(["--edition", "2021", "-Cdebuginfo=0", "--error-format=short", "-o"])
-            .args([&exe, &src])
-            .output()
-            .unwrap();
-        if out.status.success() {
-            break;
-        }
-        let before = keep.len();
-        let errors = String::from_utf8_lossy(&out.stderr);
-        for line in errors.lines().filter(|l| l.contains(": error")) {
-            let at = line.split("run.rs:").nth(1).and_then(|r| r.split(':').next()?.parse().ok());
-            let Some(at) = at.filter(|a: &usize| *a <= end) else { continue };
-            if let Some((_, i)) = starts.iter().rev().find(|(s, _)| *s <= at) {
-                keep.remove(i);
-            }
-        }
-        assert!(keep.len() < before, "rustc failed for no program's sake:\n{errors}");
-    }
-    let out = Command::new(&exe).output().unwrap();
-    let rows = String::from_utf8(out.stdout).unwrap();
-    let table = |l: &str| l.split_whitespace().map(|v| v.parse().ok()).collect();
-    keep.into_iter().zip(rows.lines().map(table)).collect()
+    let text =
+        |(i, p): (usize, &Program)| format!("pub fn f{i}(a: u8, b: u8) -> u8 {{\n{}}}\n", p.text);
+    let texts: Vec<String> = programs.iter().enumerate().map(text).collect();
+    let rows = compile_and_run(rustc, dir, &(PRELUDE.to_string() + &outside(true)), &texts, |i| {
+        format!(
+            "for a in 0..4 {{ for b in 0..4 {{ match std::panic::catch_unwind(|| f{i}(a, b)) {{ \
+             Ok(v) => print!(\"{{v}} \"), Err(_) => print!(\"p \") }} }} }}\n"
+        )
+    });
+    let table = |l: String| l.split_whitespace().map(|v| v.parse().ok()).collect();
+    rows.into_iter().map(|(i, l)| (i, table(l))).collect()
 }
 
 fn ensures(table: &Table) -> String {

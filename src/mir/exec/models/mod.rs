@@ -9,6 +9,7 @@ mod enums;
 mod fmt;
 mod iter;
 mod numeric;
+mod open;
 mod ops;
 mod seq;
 
@@ -181,11 +182,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// The value behind any number of references.
     pub(crate) fn follow(&self, st: &State, v: &Value) -> Value {
-        let mut v = self.cx.force(v);
-        while let Value::Ref(at) = &v {
-            v = st.mem.read_target(self.cx, at);
-        }
-        v
+        self.cx.follow(&st.mem, v)
     }
 
     /// Do something only where `cond` holds, and come back with one state for both
@@ -203,7 +200,7 @@ impl<'a> Machine<'_, 'a> {
         }
         let mut inside = st.clone();
         inside.assume(cond);
-        if always.is_none() && self.find(inside.path) == Verdict::Unsat {
+        if always.is_none() && self.is_dead(inside.path) {
             st.assume(smt::not(cond));
             return Ok(Value::Unknown);
         }

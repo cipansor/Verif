@@ -13,7 +13,7 @@ use crate::mir::exec::models::seq::needs_length;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Elements, Index, Iter, Step, Target, Value, constant};
+use crate::mir::exec::value::{Elements, Iter, Seq, Step, Target, Value, constant};
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var, Verdict};
@@ -144,7 +144,34 @@ impl<'a> Machine<'_, 'a> {
         let Some(it) = it else {
             return Some(Err(format!("`{}` on an iterator that is not known", c.name())));
         };
-        self.iterate(st, c, at, it).transpose()
+        let (mut again, all) = (st.clone(), it.clone());
+        let done = self.attempt(|m| m.iterate(st, c, at.clone(), it)).or_else(|(why, found)| {
+            // Not one by one, so all of them at once.
+            match self.consume(&mut again, c, &all, true)? {
+                Some(v) => self.used_up(again, c, at, v).map(Some),
+                None => {
+                    self.report.obligations.extend(found);
+                    Err(why)
+                }
+            }
+        });
+        done.transpose()
+    }
+
+    /// What a consumer returns that leaves nothing of the iterator, or nothing that is known.
+    fn used_up(
+        &self,
+        mut st: State,
+        c: &StdCall<'_>,
+        at: Option<Target>,
+        v: Value,
+    ) -> Result<Vec<(State, Value)>, Stuck> {
+        if let Some(at) = at {
+            if st.mem.write_target(self.cx, &at, Self::from_iter(Iter::Lost)).is_err() {
+                return Err(c.refuse("on an iterator that could not be followed"));
+            }
+        }
+        Ok(vec![(st, v)])
     }
 
     fn iter_over(&self, st: &State, this: Value) -> Option<Value> {
@@ -162,9 +189,7 @@ impl<'a> Machine<'_, 'a> {
             },
             Value::Seq(s) => {
                 let len = self.cx.settled(s.len);
-                let (front, back) = (usize_word(0), usize_word(0));
-                let of = Elements::Owned(s);
-                Some(Value::Iter(Box::new(Iter::Elements { of, len, front, back })))
+                Some(Value::Iter(Box::new(Self::items_of(s, len))))
             }
             _ => None,
         }
@@ -208,19 +233,30 @@ impl<'a> Machine<'_, 'a> {
             }
             "by_ref" => return Ok(at.map(|at| vec![(st, Value::Ref(at))])),
             "skip" | "take" | "step_by" => {
-                let n = fixed(self, 1).filter(|n| *n < 1 << 32);
-                if c.method() == "step_by" {
-                    let Value::Word(v, _) = self.cx.force(&c.arg(1)) else { return Ok(None) };
-                    let zero = smt::eq_const(v, 0);
-                    self.panic_if(&mut st, zero, "assertion failed: step != 0");
-                }
-                let n = n.ok_or_else(|| c.refuse("by a number that is not a constant"))?;
+                let Value::Word(v, _) = self.cx.force(&c.arg(1)) else { return Ok(None) };
+                let v = self.cx.settled(v);
                 let inner = Box::new(it.clone());
+                // Where nothing can tell the difference it is done at once.
+                let left = self.remaining(&it).filter(|_| self.discards_all(&it, "").is_ok());
                 Some(boxed(match c.method() {
-                    "skip" => Iter::Skip(inner, n),
-                    "take" => Iter::Take(inner, n),
-                    _ => Iter::StepBy(inner, n, true),
+                    "skip" if left.is_some() => self.without(&it, v, false),
+                    "take" if left.is_some() => {
+                        self.without(&it, less(left.expect("just asked"), v), true)
+                    }
+                    "skip" => Iter::Skip(inner, v),
+                    "take" => Iter::Take(inner, v),
+                    _ => {
+                        let zero = smt::eq_const(v, 0);
+                        self.panic_if(&mut st, zero, "assertion failed: step != 0");
+                        let n = constant(v).filter(|n| *n < 1 << 32);
+                        Iter::StepBy(inner, n.ok_or_else(|| c.refuse(NOT_FIXED))?, true)
+                    }
                 }))
+            }
+            "filter_map" => Some(boxed(Iter::FilterMap(Box::new(it.clone()), c.arg(1)))),
+            "skip_while" => Some(boxed(Iter::SkipWhile(Box::new(it.clone()), c.arg(1)))),
+            "take_while" => {
+                Some(boxed(Iter::TakeWhile(Box::new(it.clone()), c.arg(1), smt::truth(false))))
             }
             _ => None,
         };
@@ -228,13 +264,16 @@ impl<'a> Machine<'_, 'a> {
             return Ok(Some(vec![(st, v)]));
         }
 
+        if let Some(v) = self.consume(&mut st, c, &it, false)? {
+            return self.used_up(st, c, at, v).map(Some);
+        }
         let v = match c.method() {
             "next" | "next_back" | "nth" => {
                 let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
                 if c.method() == "nth" {
                     let n = fixed(self, 1).filter(|n| *n <= MAX_ITEMS as u64);
                     let n = n.ok_or_else(|| c.refuse("at a position that is not a constant"))?;
-                    self.skip(&mut st, &mut it, n, depth, c.name())?;
+                    self.skip(&mut st, &mut it, usize_word(n), depth, c.name())?;
                 }
                 let p = match c.method() {
                     "next_back" => self.pull_back(&mut st, &mut it, depth, c.name())?,
@@ -374,15 +413,38 @@ impl<'a> Machine<'_, 'a> {
                 })?;
                 Value::some(&def, some, best)
             }
-            "collect" => {
-                let Shape::Vec(elem) = self.cx.layouts.shape(&c.call.ret) else { return Ok(None) };
-                let Value::Seq(mut out) = Self::empty(elem) else { unreachable!("a sequence") };
-                self.each(&mut st, &mut it, depth, c.name(), |m, _, p| {
-                    let len = out.len;
-                    out = m.pushed(out.clone(), len, p.some, p.item.clone());
+            "max_by_key" | "min_by_key" => {
+                let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
+                let mut some = smt::truth(false);
+                let (mut best, mut top) = (Value::Unknown, Value::Unknown);
+                let (f, name) = (c.arg(1), c.name().to_string());
+                // The last of equal ones is the largest, and the first the smallest.
+                let beats = if c.method() == "max_by_key" { BinOp::Ge } else { BinOp::Lt };
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    m.discards(&p, &name)?;
+                    let arg = m.borrowed(&p.item);
+                    let key = m.apply(st, p.some, &f, vec![arg], &untyped(), depth)?;
+                    let better = match smt::truth_of(some) {
+                        Some(false) => p.some,
+                        _ if p.settled() == Some(false) => p.some,
+                        _ => {
+                            let better = m.order(st, &key, &top, beats);
+                            let better = better
+                                .ok_or_else(|| format!("`{name}` over keys with no known order"))?;
+                            smt::and(p.some, smt::or(smt::not(some), better))
+                        }
+                    };
+                    best = m.replaced(some, better, p.item.clone(), &best);
+                    top = m.replaced(some, better, key, &top);
+                    some = smt::or(some, p.some);
                     Ok(smt::truth(false))
                 })?;
-                Value::Seq(out)
+                Value::some(&def, some, best)
+            }
+            "collect" => {
+                let Shape::Vec(elem) = self.cx.layouts.shape(&c.call.ret) else { return Ok(None) };
+                let all = std::mem::replace(&mut it, Iter::Queue(Vec::new()));
+                self.gathered(&mut st, all, elem, depth, c.name())?
             }
             _ => return Ok(None),
         };
@@ -393,6 +455,49 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         Ok(Some(vec![(st, v)]))
+    }
+
+    /// A `Vec` of the items.
+    pub(super) fn gathered(
+        &mut self,
+        st: &mut State,
+        mut it: Iter,
+        elem: Ty,
+        depth: u32,
+        name: &str,
+    ) -> Result<Value, Stuck> {
+        if let Some(all) = self.collect_open(st, &it, &elem, name, false)? {
+            return Ok(all);
+        }
+        let (mut after, whole) = (st.clone(), it.clone());
+        let one_by_one = self.attempt(|m| {
+            let Value::Seq(mut out) = Self::empty(elem.clone()) else { unreachable!("a sequence") };
+            m.each(&mut after, &mut it, depth, name, |m, _, p| {
+                let len = out.len;
+                out = m.pushed(out.clone(), len, p.some, p.item.clone());
+                Ok(smt::truth(false))
+            })?;
+            Ok(Value::Seq(out))
+        });
+        match one_by_one {
+            Ok(v) => {
+                *st = after;
+                Ok(v)
+            }
+            Err((why, found)) => match self.collect_open(st, &whole, &elem, name, true)? {
+                Some(v) => Ok(v),
+                None => {
+                    self.report.obligations.extend(found);
+                    Err(why)
+                }
+            },
+        }
+    }
+
+    /// The elements of a sequence, by value.
+    pub(super) fn items_of(s: Seq, len: Var) -> Iter {
+        let (front, back) = (usize_word(0), usize_word(0));
+        Iter::Elements { of: Elements::Owned(s), len, front, back }
     }
 
     /// A reference to a value that is in no place of its own.
@@ -471,7 +576,7 @@ impl<'a> Machine<'_, 'a> {
         Ok(match it {
             Iter::Elements { of, len, front, back } => {
                 let some = smt::ult(smt::add(*front, *back), *len);
-                let item = self.element_at(of, *front);
+                let item = self.cx.element_at(of, *front);
                 *front = smt::add(*front, usize_word(1));
                 Pulled { some, item }
             }
@@ -489,18 +594,35 @@ impl<'a> Machine<'_, 'a> {
             }
             Iter::Rev(inner) => self.pull_back(st, inner, depth, name)?,
             Iter::Skip(inner, n) => {
-                let k = std::mem::take(n);
+                let k = std::mem::replace(n, usize_word(0));
                 self.skip(st, inner, k, depth, name)?;
                 self.pull(st, inner, depth, name)?
             }
-            Iter::Take(_, 0) => Pulled::none(),
-            Iter::Take(inner, n) => {
-                *n -= 1;
-                self.pull(st, inner, depth, name)?
+            Iter::Take(inner, n) => match constant(*n) {
+                Some(0) => Pulled::none(),
+                Some(k) => {
+                    *n = usize_word(k - 1);
+                    self.pull(st, inner, depth, name)?
+                }
+                // With no more to take, the iterator inside is not asked.
+                None => {
+                    let left = smt::not(smt::eq_const(*n, 0));
+                    *n = less(*n, usize_word(1));
+                    self.pull_where(st, left, inner, depth, name)?
+                }
+            },
+            Iter::TakeWhile(inner, f, ended) => {
+                let f = f.clone();
+                let p = self.pull_where(st, smt::not(*ended), inner, depth, name)?;
+                self.discards(&p, name)?;
+                let arg = self.borrowed(&p.item);
+                let some = self.test(st, p.some, &f, vec![arg], depth)?;
+                *ended = smt::or(*ended, smt::and(p.some, smt::not(some)));
+                Pulled { some, item: p.item }
             }
             Iter::StepBy(inner, step, first) => {
                 if !std::mem::take(first) {
-                    let between = *step - 1;
+                    let between = usize_word(*step - 1);
                     self.skip(st, inner, between, depth, name)?;
                 }
                 self.pull(st, inner, depth, name)?
@@ -508,16 +630,13 @@ impl<'a> Machine<'_, 'a> {
             Iter::Map(inner, f) => {
                 let p = self.pull(st, inner, depth, name)?;
                 let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
-                Pulled { some: p.some, item }
+                self.if_reached(st, p.some, item)
             }
             // The second is asked only when the first had one.
             Iter::Zip(a, b) => {
                 let p = self.pull(st, a, depth, name)?;
-                let mut next = b.clone();
-                let q = self.pull(st, &mut next, depth, name)?;
-                **b = self.moved(p.some, *next, b);
-                let some = smt::and(p.some, q.some);
-                Pulled { some, item: Value::tuple(vec![p.item, q.item]) }
+                let q = self.pull_where(st, p.some, b, depth, name)?;
+                Pulled { some: q.some, item: Value::tuple(vec![p.item, q.item]) }
             }
             // The second is asked only when the first had none left.
             Iter::Chain(a, b) => {
@@ -525,20 +644,53 @@ impl<'a> Machine<'_, 'a> {
                 if p.settled() == Some(true) {
                     return Ok(p);
                 }
-                let mut next = b.clone();
-                let q = self.pull(st, &mut next, depth, name)?;
-                **b = self.moved(smt::not(p.some), *next, b);
+                let q = self.pull_where(st, smt::not(p.some), b, depth, name)?;
                 let item = self.replaced(q.some, p.some, p.item, &q.item);
                 Pulled { some: smt::or(p.some, q.some), item }
             }
             // Which item comes next depends on the input.
-            Iter::Filter(..) => {
+            Iter::Filter(..) | Iter::FilterMap(..) | Iter::SkipWhile(..) => {
                 self.queue(st, it, depth, name)?;
                 self.pull(st, it, depth, name)?
             }
             Iter::Queue(items) => self.take_first(items.iter_mut()),
-            Iter::Lost => return Err(stopped(name)),
+            Iter::Front(..) | Iter::Past(..) | Iter::Kept(..) | Iter::Lost => {
+                return Err(stopped(name));
+            }
         })
+    }
+
+    /// What a closure made of an item, or none where it was never run.
+    fn if_reached(&self, st: &State, some: Pred, item: Value) -> Pulled {
+        match item == Value::Unknown && self.is_dead(smt::and(st.path, some)) {
+            true => Pulled::none(),
+            false => Pulled { some, item },
+        }
+    }
+
+    /// The next item of an iterator that is asked for one only where `when` holds.
+    fn pull_where(
+        &mut self,
+        st: &mut State,
+        when: Pred,
+        it: &mut Iter,
+        depth: u32,
+        name: &str,
+    ) -> Result<Pulled, Stuck> {
+        match smt::truth_of(when) {
+            Some(true) => return self.pull(st, it, depth, name),
+            Some(false) => return Ok(Pulled::none()),
+            None => {}
+        }
+        let mut next = it.clone();
+        let mut pulled = None;
+        self.guarded(st, when, |m, mut st| {
+            pulled = Some(m.pull(&mut st, &mut next, depth, name)?);
+            Ok(vec![(st, Value::unit())])
+        })?;
+        let Some(p) = pulled else { return Ok(Pulled::none()) };
+        *it = self.moved(when, next, it);
+        Ok(Pulled { some: smt::and(when, p.some), item: p.item })
     }
 
     /// An iterator that went on where the condition holds, and stayed where it does not.
@@ -563,7 +715,7 @@ impl<'a> Machine<'_, 'a> {
                 let some = smt::ult(smt::add(*front, *back), *len);
                 *back = smt::add(*back, usize_word(1));
                 let at = smt::sub(*len, *back);
-                Pulled { some, item: self.element_at(of, at) }
+                Pulled { some, item: self.cx.element_at(of, at) }
             }
             Iter::Range(v) => self.range_next(v, true).ok_or_else(|| unknown(name))?,
             Iter::Copied(inner) => {
@@ -582,21 +734,23 @@ impl<'a> Machine<'_, 'a> {
             Iter::Map(inner, f) => {
                 let p = self.pull_back(st, inner, depth, name)?;
                 let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
-                Pulled { some: p.some, item }
+                self.if_reached(st, p.some, item)
             }
             Iter::Skip(inner, n) => {
-                let k = std::mem::take(n);
+                let k = std::mem::replace(n, usize_word(0));
                 self.skip(st, inner, k, depth, name)?;
                 self.pull_back(st, inner, depth, name)?
             }
             Iter::Take(inner, n) if self.remaining(inner).is_some() => {
                 let left = self.remaining(inner).expect("just asked");
-                let extra = less(left, usize_word(*n));
+                let extra = less(left, *n);
                 self.discards_all(inner, name)?;
-                *it = self.shortened(inner, extra, true);
+                *it = self.without(inner, extra, true);
                 self.pull_back(st, it, depth, name)?
             }
-            Iter::Lost => return Err(stopped(name)),
+            Iter::Front(..) | Iter::Past(..) | Iter::Kept(..) | Iter::Lost => {
+                return Err(stopped(name));
+            }
             // Which item is last depends on all of them.
             it => {
                 self.queue(st, it, depth, name)?;
@@ -625,6 +779,32 @@ impl<'a> Machine<'_, 'a> {
                     let arg = m.borrowed(&p.item);
                     let keep = m.test(st, p.some, &f, vec![arg], depth)?;
                     kept.push((keep, p.item));
+                    Ok(smt::truth(false))
+                })?;
+            }
+            Iter::FilterMap(inner, f) => {
+                let f = f.clone();
+                self.each(st, inner, depth, name, |m, st, p| {
+                    let made = m.apply(st, p.some, &f, vec![p.item.clone()], &untyped(), depth)?;
+                    let made = m.cx.some_of(&made);
+                    let (some, item) = match p.settled() {
+                        Some(false) => (smt::truth(false), Value::Unknown),
+                        _ => made.ok_or_else(|| format!("`{name}` over items not known"))?,
+                    };
+                    kept.push((smt::and(p.some, some), item));
+                    Ok(smt::truth(false))
+                })?;
+            }
+            Iter::SkipWhile(inner, f) => {
+                let f = f.clone();
+                let mut begun = smt::truth(false);
+                self.each(st, inner, depth, name, |m, st, p| {
+                    m.discards(&p, name)?;
+                    let arg = m.borrowed(&p.item);
+                    let asked = smt::and(p.some, smt::not(begun));
+                    let still = m.test(st, asked, &f, vec![arg], depth)?;
+                    begun = smt::or(begun, smt::and(asked, smt::not(still)));
+                    kept.push((smt::and(p.some, begun), p.item));
                     Ok(smt::truth(false))
                 })?;
             }
@@ -659,21 +839,22 @@ impl<'a> Machine<'_, 'a> {
         &mut self,
         st: &mut State,
         it: &mut Iter,
-        n: u64,
+        n: Var,
         depth: u32,
         name: &str,
     ) -> Result<(), Stuck> {
         match it {
             Iter::Elements { .. } => {
                 self.discards_all(it, name)?;
-                *it = self.shortened(it, usize_word(n), false);
+                *it = self.without(it, n, false);
             }
             Iter::Copied(inner) => self.skip(st, inner, n, depth, name)?,
             Iter::Enumerate(inner, k) => {
-                *k = smt::add(*k, usize_word(n));
+                *k = smt::add(*k, n);
                 self.skip(st, inner, n, depth, name)?;
             }
             it => {
+                let n = constant(n).ok_or_else(|| format!("`{name}` {NOT_FIXED}"))?;
                 if n > MAX_ITEMS as u64 {
                     return Err(format!("`{name}` past more items than are followed"));
                 }
@@ -687,22 +868,6 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         Ok(())
-    }
-
-    fn element_at(&self, of: &Elements, at: Var) -> Value {
-        match of {
-            Elements::Borrowed(t) => Value::Ref(t.step(Step::Elem(Index::of(at)))),
-            Elements::Parts { of, all, size, step } => {
-                let from = smt::mul(at, usize_word(*step));
-                let left = smt::sub(*all, from);
-                let len = smt::ite(smt::ult(left, usize_word(*size)), left, usize_word(*size));
-                Value::Ref(of.step(Step::Window(from, len)))
-            }
-            Elements::Owned(s) => match constant(at).zip(constant(s.len)) {
-                Some((k, n)) if k >= n => Value::Unknown,
-                _ => self.cx.element(s, Index::of(at)),
-            },
-        }
     }
 
     /// What an item points at, where there is an item.
@@ -769,10 +934,10 @@ impl<'a> Machine<'_, 'a> {
                 Some(smt::ite(smt::ult(a, b), a, b))
             }
             Iter::Chain(a, b) => Some(smt::add(self.remaining(a)?, self.remaining(b)?)),
-            Iter::Skip(inner, n) => Some(less(self.remaining(inner)?, usize_word(*n))),
+            Iter::Skip(inner, n) => Some(less(self.remaining(inner)?, *n)),
             Iter::Take(inner, n) => {
                 let left = self.remaining(inner)?;
-                Some(smt::sub(left, less(left, usize_word(*n))))
+                Some(smt::sub(left, less(left, *n)))
             }
             _ => None,
         }
@@ -812,14 +977,19 @@ impl<'a> Machine<'_, 'a> {
                 if at_back { Iter::Chain(far, near) } else { Iter::Chain(near, far) }
             }
             Iter::Skip(i, n) if at_back => Iter::Skip(inner(&i, true), n),
-            Iter::Skip(i, n) => self.shortened(&i, smt::add(usize_word(n), by), false),
+            Iter::Skip(i, n) => self.shortened(&self.without(&i, n, false), by, false),
             Iter::Take(i, n) => {
                 let left = self.remaining(&i).expect("only counted iterators are shortened");
-                let taken = self.shortened(&i, less(left, usize_word(n)), true);
-                self.shortened(&taken, by, at_back)
+                self.shortened(&self.without(&i, less(left, n), true), by, at_back)
             }
             it => unreachable!("not counted: {it:?}"),
         }
+    }
+
+    /// The same for any number of items, all of them where there are not as many.
+    fn without(&self, it: &Iter, by: Var, at_back: bool) -> Iter {
+        let left = self.remaining(it).expect("only counted iterators are shortened");
+        self.shortened(it, smt::ite(smt::ult(left, by), left, by), at_back)
     }
 
     /// `new` where `now` holds and `old` elsewhere, for the payload of an option that is
@@ -832,17 +1002,21 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Refuse to throw away items whose destructors would run.
-    fn discards_all(&self, it: &Iter, name: &str) -> Result<(), Stuck> {
+    pub(super) fn discards_all(&self, it: &Iter, name: &str) -> Result<(), Stuck> {
         match it {
             Iter::Elements { of: Elements::Owned(s), .. } if self.needs_drop(&s.elem)? => {
                 Err(destroys(name))
             }
             Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) => self.discards_all(i, name),
+            Iter::Filter(i, _) | Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => {
+                self.discards_all(i, name)
+            }
+            // The closure takes each item, and what it does not need is dropped in there.
             Iter::Zip(a, b) | Iter::Chain(a, b) => {
                 self.discards_all(a, name)?;
                 self.discards_all(b, name)
             }
-            Iter::Skip(i, _) | Iter::Take(i, _) => self.discards_all(i, name),
+            Iter::Skip(i, _) | Iter::Take(i, _) | Iter::StepBy(i, ..) => self.discards_all(i, name),
             _ => Ok(()),
         }
     }
@@ -855,8 +1029,10 @@ impl<'a> Machine<'_, 'a> {
     }
 }
 
+const NOT_FIXED: &str = "by a number that is not a constant";
+
 /// `n - used`, or zero when more was used than there was.
-fn less(n: Var, used: Var) -> Var {
+pub(super) fn less(n: Var, used: Var) -> Var {
     match (constant(n), constant(used)) {
         (Some(n), Some(used)) => usize_word(n.saturating_sub(used)),
         (_, Some(0)) => n,

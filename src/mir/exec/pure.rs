@@ -5,6 +5,8 @@
 //! whichever path is taken. What the function writes is forgotten: a clause changes
 //! nothing. Where it would panic, the clause means nothing, so the contract owes that it
 //! does not.
+//!
+//! The closures of an iterator with any number of items are run like this as well.
 
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::layout::Shape;
@@ -13,7 +15,7 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::root::{Promises, Root};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Loc, Target, Value};
+use crate::mir::exec::value::{Index, Loc, Target, Value};
 use crate::mir::parse::{MirFn, Ty};
 use crate::smt::{self, Pred};
 use std::collections::BTreeMap;
@@ -33,7 +35,10 @@ pub(super) struct Asked {
     f: *const MirFn,
     args: Vec<Value>,
     mem: Memory,
+    through: bool,
     answer: Answer,
+    /// The elements that were read for it. Who asks again reads them too.
+    reads: Vec<(u32, Index)>,
 }
 
 /// How many blocks a call in a contract may run.
@@ -81,32 +86,72 @@ impl<'a> Symbols<'a> {
         }
     }
 
-    /// What a function gives for some arguments.
+    /// What a function gives for some arguments. A reference that it returns is followed, as
+    /// everywhere in a clause.
     pub(crate) fn run(
         &self,
         f: &'a MirFn,
         args: Vec<Value>,
         mem: &Memory,
     ) -> Result<Answer, String> {
+        self.answer(f, args, mem, true)
+            .map_err(|why| format!("`{}` cannot be used in a contract: {why}", short(&f.name)))
+    }
+
+    /// What a closure or a function gives that changes nothing.
+    pub(crate) fn apply(
+        &self,
+        f: &Value,
+        mut args: Vec<Value>,
+        mem: &Memory,
+    ) -> Result<Answer, String> {
+        let mut f = self.force(f);
+        while let Value::Ref(at) = &f {
+            f = self.force(&mem.read_target(self, at));
+        }
+        let body = match &f {
+            Value::Fn(name) => self.function(name, None)?,
+            Value::Closure(ty, _) => {
+                let (env, _) = self.code.ok_or("there is no code")?;
+                let body = env.closure_body(ty)?;
+                args.insert(0, f);
+                body
+            }
+            _ => return Err("a call through a value that is not known".into()),
+        };
+        self.answer(body, args, mem, false)
+    }
+
+    fn answer(
+        &self,
+        f: &'a MirFn,
+        args: Vec<Value>,
+        mem: &Memory,
+        through: bool,
+    ) -> Result<Answer, String> {
         let known = self.answers.borrow().iter().find_map(|a| {
-            let same = std::ptr::eq(a.f, f) && a.args == args && a.mem.is(mem);
-            same.then(|| a.answer.clone())
+            let same = std::ptr::eq(a.f, f) && a.args == args && a.through == through;
+            let same = same && a.mem.is(mem);
+            same.then(|| (a.answer.clone(), a.reads.clone()))
         });
         let answer = match known {
-            Some(a) => a,
+            Some((a, reads)) => {
+                let mut quantifiers = self.quantifiers.borrow_mut();
+                reads.into_iter().for_each(|(origin, at)| quantifiers.note_read(origin, at));
+                a
+            }
             None => {
                 let outer = self.take_facts();
-                let answer = self.run_anew(f, args.clone(), mem);
+                let (answer, reads) = self.watch(|| self.run_anew(f, args.clone(), mem, through));
                 self.take_facts();
                 outer.into_iter().for_each(|p| self.assume(p));
-                let answer = answer.map_err(|why| {
-                    format!("`{}` cannot be used in a contract: {why}", short(&f.name))
-                })?;
+                let answer = answer?;
                 let mut all = self.answers.borrow_mut();
                 if all.len() == REMEMBERED {
                     all.remove(0);
                 }
-                all.push(Asked { f, args, mem: mem.clone(), answer: answer.clone() });
+                let mem = mem.clone();
+                all.push(Asked { f, args, mem, through, answer: answer.clone(), reads });
                 answer
             }
         };
@@ -114,13 +159,20 @@ impl<'a> Symbols<'a> {
         Ok(answer)
     }
 
-    fn run_anew(&self, f: &'a MirFn, args: Vec<Value>, mem: &Memory) -> Result<Answer, String> {
+    fn run_anew(
+        &self,
+        f: &'a MirFn,
+        args: Vec<Value>,
+        mem: &Memory,
+        through: bool,
+    ) -> Result<Answer, String> {
         let (env, overflow_checks) = self.code.expect("it has the function");
         let tys = self.parameters(f);
         if tys.len() != args.len() {
             return Err(format!("it takes {} values", tys.len()));
         }
-        if tys.iter().any(|t| matches!(t, Ty::Ref { mutable: true, .. })) {
+        // A closure gets itself as `&mut` wherever it could write something.
+        if through && tys.iter().any(|t| matches!(t, Ty::Ref { mutable: true, .. })) {
             return Err("it takes a `&mut`".into());
         }
         let args = args.into_iter().zip(&tys).map(|(v, ty)| self.passed(v, ty, mem)).collect();
@@ -144,6 +196,10 @@ impl<'a> Symbols<'a> {
             return Err(why.why.clone());
         }
         let panics = m.owed.take().unwrap_or_default();
+        let writes = |(st, _): &(State, Value)| !st.mem.changes_since(self, mem).is_empty();
+        if !through && returned.iter().any(writes) {
+            return Err("it writes something".into());
+        }
         // One of these happens for every input, so together they say what the steps relied
         // on and nothing about which happened.
         let ends = returned.iter().map(|(st, _)| st.path).chain(panics.iter().map(|(p, _)| *p));
@@ -151,7 +207,7 @@ impl<'a> Symbols<'a> {
         let mut value: Option<Value> = None;
         for (st, v) in returned.iter().rev() {
             let mut v = self.force(v);
-            while let Value::Ref(at) = &v {
+            while let (true, Value::Ref(at)) = (through, &v) {
                 v = self.force(&st.mem.read_target(self, at));
             }
             value = Some(match value {

@@ -5,9 +5,10 @@
 //! aggregate can be left behind by an operation that did not know about it.
 
 use crate::mir::exec::layout::{EnumDef, RecordDef};
+use crate::mir::exec::memory::Memory;
 use crate::mir::parse::{Int, LocalIdx, Ty};
 use crate::smt::{self, Pred, Var};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -135,11 +136,28 @@ pub(crate) enum Contents {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Rest {
     Unknown,
+    /// There are none: every element that the sequence has was written.
+    Nothing,
     /// An input's own. Every element of an origin is read from one table, so two
     /// reads of one index agree.
     Origin(u32),
     /// `[value; n]`
     Fill(Box<Value>),
+    /// The items of an iterator, each worked out when it is read.
+    Each(Rc<Each>),
+}
+
+/// What was collected, and the memory that its closures read.
+#[derive(Clone, Debug)]
+pub(crate) struct Each {
+    pub(crate) items: Iter,
+    pub(crate) mem: Memory,
+}
+
+impl PartialEq for Each {
+    fn eq(&self, other: &Each) -> bool {
+        self.items == other.items && self.mem.is(&other.mem)
+    }
 }
 
 /// A local of one call. Each call gets a number of its own, so a recursive call's
@@ -260,19 +278,32 @@ pub(crate) enum Iter {
     Copied(Box<Iter>),
     Enumerate(Box<Iter>, Var),
     Rev(Box<Iter>),
-    Skip(Box<Iter>, u64),
-    Take(Box<Iter>, u64),
+    Skip(Box<Iter>, Var),
+    Take(Box<Iter>, Var),
     /// The step, and whether the first element is still to come.
     StepBy(Box<Iter>, u64, bool),
     Map(Box<Iter>, Value),
     Zip(Box<Iter>, Box<Iter>),
     Chain(Box<Iter>, Box<Iter>),
     Filter(Box<Iter>, Value),
+    FilterMap(Box<Iter>, Value),
+    /// With whether an item has failed the test already.
+    TakeWhile(Box<Iter>, Value, Pred),
+    SkipWhile(Box<Iter>, Value),
+    /// The positions in front of one, and those from one on, dropped items included. Only
+    /// where a `take_while` or a `skip_while` ended is known like this.
+    Front(Box<Iter>, Var),
+    Past(Box<Iter>, Var),
+    /// Without those that were dropped, and the position of each that was asked for.
+    Kept(Box<Iter>, Picks),
     /// The items still to come, each with the condition under which it is one.
     Queue(Vec<(Pred, Value)>),
     /// Stopped by a consumer that quits early, at a place that depends on the input.
     Lost,
 }
+
+/// Where the item at an index is, for each index that was asked for.
+pub(crate) type Picks = Rc<RefCell<Vec<(Index, Var)>>>;
 
 /// What an [`Iter::Elements`] walks.
 #[derive(Clone, Debug, PartialEq)]
@@ -360,7 +391,7 @@ impl Value {
     pub(crate) fn array(elem: Ty, parts: Vec<Value>) -> Value {
         let len = smt::word(parts.len() as u64, 64);
         let writes = parts.into_iter().enumerate().map(|(i, v)| (Index::At(i as u64), v));
-        let contents = Rc::new(Contents::Base { rest: Rest::Unknown, writes: writes.collect() });
+        let contents = Rc::new(Contents::Base { rest: Rest::Nothing, writes: writes.collect() });
         Value::Seq(Seq { elem, len, growable: false, text: None, contents })
     }
 

@@ -3,7 +3,7 @@
 use crate::mir::contract::{Clause, Measure};
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
 use crate::mir::exec::callee::Resolved;
-use crate::mir::exec::layout::{Shape, type_name};
+use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
 use crate::mir::exec::root::{Names, Promises};
@@ -121,16 +121,7 @@ impl<'a> Machine<'_, 'a> {
                 self.dispatch(st, &Call { name: name.to_string(), args, ret, depth })
             }
             Value::Closure(ref ty, _) => {
-                // A closure's parameters are those of the function it is written in.
-                let (written, bound) = self.env.closure(ty);
-                let mut bodies = self.env.prog.fns.iter().enumerate().filter(|(_, g)| {
-                    let own = g.arg_locals.first().and_then(|l| g.ty_of(*l));
-                    own.is_some_and(|t| type_name(t.referent()) == Some(written))
-                });
-                let (Some((body, _)), None) = (bodies.next(), bodies.next()) else {
-                    return Err(format!("the body of `{written}` is not in the dump"));
-                };
-                let body = self.env.instance(body, bound);
+                let body = self.env.closure_body(ty)?;
                 let by_ref = body.ty_of(body.arg_locals[0]).is_some_and(Ty::is_ref);
                 let this =
                     match by_ref {

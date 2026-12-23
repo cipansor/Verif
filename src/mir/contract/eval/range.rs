@@ -3,7 +3,7 @@
 use crate::mir::contract::ast::{Expr, Pattern};
 use crate::mir::contract::eval::{Eval, Known, Scope, Term, Truth, is_true, show, single};
 use crate::mir::exec::{
-    EnumDef, Index, Memory, Property, Range, Seq, Step, Symbols, Value, compare, constant,
+    EnumDef, Index, Memory, Number, Property, Range, Seq, Step, Symbols, Value, compare, constant,
 };
 use crate::mir::parse::{BinOp, Int};
 use crate::smt::{self, Pred, Var};
@@ -150,8 +150,14 @@ impl Eval<'_, '_> {
             return Ok(out);
         }
         let cx = self.s.cx;
-        let probe = cx.hidden(smt::bits(range.from));
-        let (t, reads) = cx.watch(|| self.under(range.holds(probe), || ask(self, probe)));
+        let probe = cx.probe(smt::bits(range.from));
+        let needs = self.needs.borrow().len();
+        let ((t, reads), relied) =
+            cx.with_facts(|cx| cx.watch(|| self.under(range.holds(probe), || ask(self, probe))));
+        // Only what is still to be shown of the probe can rely on anything about it.
+        if self.needs.borrow().len() > needs {
+            cx.assume(relied);
+        }
         let t = t?;
         let kept = Rc::new(self.keep());
         let quantifier = |of: fn(Truth) -> Pred| {
@@ -265,32 +271,10 @@ impl Eval<'_, '_> {
     /// it, are the same thing. The first is easier to show and the second is of more use.
     fn sorted(&self, of: &Expr) -> Result<Truth, String> {
         let (k, s) = self.sequence(of)?;
-        let len = self.s.cx.settled(s.len);
-        let from = move |from: Var| Range { from, to: len, closed: false, signed: false };
-        let up = |s: &Seq, eval: &Eval<'_, '_>, i: Var, j: Var| {
-            let at = |i| eval.through(eval.s.cx.element(s, Index::of(i)));
-            match (at(i), at(j)) {
-                (Value::Word(x, int), Value::Word(y, _)) => {
-                    Ok(Truth::is(compare(BinOp::Le, x, y, int.is_signed())))
-                }
-                _ => Err("only numbers have an order a contract can use".to_string()),
-            }
-        };
-        let next = s.clone();
-        let next: Question =
-            Rc::new(move |eval, i| up(&next, eval, smt::sub(i, smt::word(1, smt::bits(i))), i));
-        let one = smt::word(1, 64);
-        let t = self.every(from(one), &next)?;
-        if from(one).spelled_out().is_none() {
-            let any: Question = Rc::new(move |eval, i| {
-                let s = s.clone();
-                let later: Question = Rc::new(move |eval, j| up(&s, eval, i, j));
-                eval.every(from(smt::add(i, smt::word(1, 64))), &later)
-            });
-            let all = self.every(from(smt::word(0, 64)), &any)?;
-            self.s.cx.assume(smt::implies(t.yes, all.yes));
+        match self.s.cx.sorted(self.memory(), &s) {
+            Some(p) => Ok(Truth::is(p).given(k.given)),
+            None => Err("only numbers have an order a contract can use".into()),
         }
-        Ok(t.given(k.given))
     }
 
     fn sequence(&self, e: &Expr) -> Result<(Known, Seq), String> {
@@ -447,53 +431,78 @@ impl Eval<'_, '_> {
     pub(super) fn folded(&self, of: &Expr, m: &str, args: &[Expr]) -> Result<Known, String> {
         self.typed(of, |walk| match (m, args) {
             ("position", [Expr::Closure(params, body)]) => self.position(&walk, params, body),
-            ("count", []) if walk.kept.is_none() => {
-                Ok(Known { given: walk.given, ..Known::plain(Value::usize(walk.count(m)?)) })
-            }
             ("count", []) | ("sum", [] | [Expr::Name(_)]) => self.total(walk, m, args),
             ("max" | "min", []) => self.extreme(&walk, m == "max"),
             _ => Err(format!("a contract cannot call the method `{m}` like this")),
         })
     }
 
+    /// How many items there are, or what they add up to. Where that does not fit, or an item
+    /// has no value, there is none.
     fn total(&self, walk: Walk, m: &str, args: &[Expr]) -> Result<Known, String> {
-        let Some(all) = walk.range.spelled_out() else {
-            return Err(format!(
-                "a contract can call `{m}` only on an iterator with a fixed, small number of \
-                 items"
-            ));
+        let counts = m == "count";
+        let cx = self.s.cx;
+        let Range { from, to, closed, .. } = walk.range;
+        let w = smt::bits(from);
+        // How far it is from the first number to the last, in as many bits as an index has.
+        let some = walk.range.holds(from);
+        let apart = smt::truncate(smt::sub(to, from), 64);
+        let n = match closed {
+            true if w == 64 => return Err(format!("a contract cannot call `{m}` on this range")),
+            true => smt::add(apart, smt::word(1, 64)),
+            false => apart,
         };
-        let mut given = walk.given;
-        let mut out: Option<(Var, Int)> = (m == "count").then(|| (smt::word(0, 64), Int::Usize));
-        for i in all {
-            let (add, int) = match m {
-                "count" => (smt::word(1, 64), Int::Usize),
-                _ => {
-                    let k = (walk.item)(self, i)?;
-                    given = smt::and(given, k.given);
-                    match self.settled(&k) {
-                        Value::Word(v, int) if int != Int::Char => (v, int),
-                        _ => return Err("only numbers can be added up".into()),
-                    }
+        let n = smt::ite(some, n, smt::word(0, 64));
+
+        let at = move |k: Var| smt::add(from, smt::truncate(k, w));
+        let int = match counts {
+            true => Int::Usize,
+            false => {
+                let probe = cx.hidden(64);
+                let first = self.under(smt::ult(probe, n), || (walk.item)(self, at(probe)))?;
+                match self.settled(&first) {
+                    Value::Word(_, int) if int != Int::Char => int,
+                    _ => return Err("only numbers can be added up".into()),
                 }
-            };
-            let add = match &walk.kept {
-                None => add,
-                Some(kept) => {
-                    let kept = kept(self, i)?;
-                    given = smt::and(given, smt::or(kept.yes, kept.no));
-                    smt::ite(kept.yes, add, smt::word(0, int.width()))
-                }
-            };
-            out = Some((out.map_or(add, |(v, _)| smt::add(v, add)), int));
-        }
-        let (v, int) = out.ok_or("the type of an empty `sum` is not known")?;
+            }
+        };
         if let [Expr::Name(ty)] = args {
             if ty != int.name() {
                 return Err(format!("a `sum::<{ty}>()` does not add up `{}`s", int.name()));
             }
         }
-        Ok(Known { given, ..Known::plain(Value::Word(v, int)) })
+        let zero = smt::word(0, int.width());
+        let kept = Rc::new(self.keep());
+        // The number at a position, and when it has none.
+        let term = |whole: bool| -> Number {
+            let (kept, item, only) = (kept.clone(), walk.item.clone(), walk.kept.clone());
+            Rc::new(move |cx, k| {
+                let term = |eval: &Eval<'_, '_>| {
+                    let i = at(k);
+                    let (mut given, mut add) = (smt::truth(true), smt::word(1, 64));
+                    if !counts {
+                        let k = item(eval, i)?;
+                        given = k.given;
+                        add = match eval.settled(&k) {
+                            Value::Word(v, _) => v,
+                            _ => return Err("only numbers can be added up".into()),
+                        };
+                    }
+                    if let Some(only) = &only {
+                        let t = only(eval, i)?;
+                        given = smt::and(smt::or(t.yes, t.no), smt::implies(t.yes, given));
+                        add = smt::ite(t.yes, add, zero);
+                    }
+                    let lacks = smt::ite(given, smt::word(0, 64), smt::word(1, 64));
+                    Ok(if whole { add } else { lacks })
+                };
+                kept.with(cx, term)
+            })
+        };
+        let (value, over) = cx.sum(n, term(true), int.is_signed())?;
+        let (lacking, _) = cx.sum(n, term(false), false)?;
+        let given = smt::all(&[walk.given, smt::not(over), lacking.eq_val(0)]);
+        Ok(Known { given, ..Known::plain(Value::Word(value, int)) })
     }
 
     /// The largest or the smallest item. There is one unless there is no item at all.

@@ -1,5 +1,7 @@
 //! Shared drivers: which compiler, which corpus, and how a verdict is asserted.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::process::Command;
 use verif::mir::verify::FnOutcome;
 use verif::mir::{spec, verify};
 
@@ -332,4 +334,50 @@ pub(crate) fn none_is_proved(source: &str) {
     let declared = source.lines().filter(|l| l.trim().starts_with("fn ") && l.ends_with(';'));
     let claims = source.matches("ensures:").count() - declared.count();
     assert!(said >= claims, "{claims} contracts, and {said} are in the report:\n{report}");
+}
+
+/// Compile some functions, each with the statements that `calls` gives for it, and run them.
+/// The line that each prints, without those that do not compile.
+pub(super) fn compile_and_run(
+    rustc: &str,
+    dir: &std::path::Path,
+    head: &str,
+    functions: &[String],
+    calls: impl Fn(usize) -> String,
+) -> BTreeMap<usize, String> {
+    let mut keep: BTreeSet<usize> = (0..functions.len()).collect();
+    let (src, exe) = (dir.join("run.rs"), dir.join("run"));
+    loop {
+        let mut text = head.to_string();
+        let mut starts = Vec::new();
+        for &i in &keep {
+            starts.push((text.lines().count() + 1, i));
+            text += &format!("{}fn call{i}() {{\n{}}}\n", functions[i], calls(i));
+        }
+        let end = text.lines().count();
+        text += "fn main() {\n    std::panic::set_hook(Box::new(|_| ()));\n";
+        keep.iter().for_each(|i| text += &format!("    call{i}(); println!();\n"));
+        std::fs::write(&src, text + "}\n").unwrap();
+        let out = Command::new(rustc)
+            .args(["--edition", "2021", "-Cdebuginfo=0", "--error-format=short", "-o"])
+            .args([&exe, &src])
+            .output()
+            .unwrap();
+        if out.status.success() {
+            break;
+        }
+        let before = keep.len();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        for line in errors.lines().filter(|l| l.contains(": error")) {
+            let at = line.split("run.rs:").nth(1).and_then(|r| r.split(':').next()?.parse().ok());
+            let Some(at) = at.filter(|a: &usize| *a <= end) else { continue };
+            if let Some((_, i)) = starts.iter().rev().find(|(s, _)| *s <= at) {
+                keep.remove(i);
+            }
+        }
+        assert!(keep.len() < before, "rustc failed for no function's sake:\n{errors}");
+    }
+    let out = Command::new(&exe).output().unwrap();
+    let rows = String::from_utf8(out.stdout).unwrap();
+    keep.into_iter().zip(rows.lines().map(String::from)).collect()
 }

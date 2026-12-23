@@ -817,12 +817,12 @@ pub fn max_symbolic(xs: &[u8]) -> u8 { *xs.iter().max().unwrap() }
             other => panic!("`{name}` is a false claim and must be refuted, got: {other}"),
         }
     }
-    // `max` over a symbolic-length slice has no fixed comparison count and is refused.
+    // Of no elements there is no largest one.
     let Some(o) = verify_src("max_symbolic", src) else { return };
-    assert!(
-        matches!(o, FnOutcome::Incomplete { .. }),
-        "a symbolic-length `max` must be refused, got: {o}"
-    );
+    let FnOutcome::Failed { kind, detail, .. } = &o else {
+        panic!("`max` of an empty slice is `None`, got: {o}");
+    };
+    assert!(kind.contains("`None` value") && detail.contains("xs.len() = 0"), "{o}");
 }
 
 /// `enumerate()` is a cursor identity whose `next` yields `Option<(usize, &T)>`.

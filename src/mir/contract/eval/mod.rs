@@ -159,6 +159,7 @@ fn show(e: &Expr) -> String {
         Expr::Index(e, i) => format!("{}[{}]", show(e), show(i)),
         Expr::Old(e) => format!("old({})", show(e)),
         Expr::Deref(e) => format!("*{}", show(e)),
+        Expr::Method(e, m, args) if args.is_empty() => format!("{}.{m}()", show(e)),
         Expr::Method(e, m, _) => format!("{}.{m}(..)", show(e)),
         Expr::Binary(op, a, b) => format!("{} {} {}", show(a), op.symbol(), show(b)),
         Expr::Range(a, b, closed) => {
@@ -465,15 +466,18 @@ impl<'s, 'a> Eval<'s, 'a> {
         self.through(v)
     }
 
+    /// The memory that is asked about: the one at entry inside an `old`.
+    fn memory(&self) -> &Memory {
+        let entry = self.s.entry.filter(|_| self.past.get()).map(|(_, mem)| mem);
+        self.computed.set(self.computed.get() || entry.is_none());
+        entry.unwrap_or(self.s.now)
+    }
+
     fn through(&self, mut v: Value) -> Value {
         loop {
             v = match v {
                 Value::Lazy(_) => self.s.cx.force(&v),
-                Value::Ref(at) => {
-                    let entry = self.s.entry.filter(|_| self.past.get()).map(|(_, mem)| mem);
-                    self.computed.set(self.computed.get() || entry.is_none());
-                    entry.unwrap_or(self.s.now).read_target(self.s.cx, &at)
-                }
+                Value::Ref(at) => self.memory().read_target(self.s.cx, &at),
                 Value::Boxed(v) => self.s.cx.force(&v),
                 v => return v,
             };

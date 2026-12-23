@@ -6,7 +6,8 @@
 //!
 //! * two elements at equal indices are equal;
 //! * a property of a whole range holds at an index that the query is about, and where it
-//!   does not hold of the range there is an index, a witness, where it fails.
+//!   does not hold of the range there is an index, a witness, where it fails;
+//! * a sum is what its terms add up to, as `sums` says.
 //!
 //! All of them are true, so what follows with them follows. An input that is found may be
 //! wrong, because it can break the property at an index nobody asked about. It is believed
@@ -20,14 +21,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// The longest range that is written out in place of a quantifier.
-const SPELLED_OUT: u64 = 32;
+pub(super) const SPELLED_OUT: u64 = 32;
 /// How many rounds of facts a query gets. A fact can mention new elements, and those lead
 /// to new facts.
-const ROUNDS: usize = 3;
+const ROUNDS: usize = 4;
+/// And of a path that may be dead.
+const FEW_ROUNDS: usize = 1;
 /// How many facts about quantifiers one query gets.
 const MAX_INSTANCES: usize = 256;
 /// The longest ranges of an input that is searched for.
 const SMALL: u64 = 8;
+/// The longest ones where every size is searched at once.
+const SMALLEST: u64 = 4;
 /// How many indices one search spells out.
 const MAX_SPELLED: usize = 512;
 /// How many sizes of the ranges are tried.
@@ -108,7 +113,7 @@ pub(crate) struct Quantifier {
 
 /// How the index of an element depends on the number a property is asked about.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Distance {
+pub(crate) enum Distance {
     /// The index is the number and this.
     Plus(Var),
     /// The index and the number add up to this.
@@ -117,16 +122,36 @@ enum Distance {
     Other,
 }
 
+/// Whether two numbers are related, the first of them the smaller one.
+pub(crate) type Relation = Rc<dyn Fn(&Symbols<'_>, Var, Var) -> Result<Pred, String>>;
+
+/// What holds of any two numbers in `0..to`, because it holds of each and the next.
+struct Chain {
+    to: Var,
+    related: Relation,
+    /// The elements that it is about, as for a quantifier.
+    reads: Vec<(u32, Distance)>,
+}
+
 /// The quantifiers of one run.
 #[derive(Default)]
 pub(crate) struct Quantifiers {
     /// By the variable that stands for each.
     all: BTreeMap<u32, Rc<Quantifier>>,
+    /// Those that say it of each number and the next, of a relation that is transitive.
+    chains: BTreeMap<u32, Rc<Chain>>,
+    /// The facts about two numbers, by the quantifier and them.
+    links: BTreeMap<(u32, u32, u32), Pred>,
     /// The facts made so far, by quantifier and number.
     facts: BTreeMap<(u32, u32), Pred>,
     /// The elements read while a property is looked at.
     log: Vec<(u32, Index)>,
     logging: usize,
+    /// The number each property is looked at with first, by how many are being looked at
+    /// around it, and how wide it is. Two that then say the same are one.
+    probes: BTreeMap<(usize, u8), Var>,
+    /// The quantifiers by their range and what they say of the probe.
+    same: BTreeMap<(u32, u32, bool, bool, u32), Var>,
 }
 
 impl Quantifiers {
@@ -143,9 +168,21 @@ struct Mentions {
     elements: Vec<u32>,
     /// With whether the formula can need it to hold, and whether it can need it not to.
     quantifiers: Vec<(u32, bool, bool)>,
+    sums: Vec<u32>,
 }
 
 impl<'a> Symbols<'a> {
+    /// The number to look at a property with.
+    pub(crate) fn probe(&self, width: u8) -> Var {
+        let depth = self.quantifiers.borrow().logging;
+        let known = self.quantifiers.borrow().probes.get(&(depth, width)).copied();
+        known.unwrap_or_else(|| {
+            let v = self.hidden(width);
+            self.quantifiers.borrow_mut().probes.insert((depth, width), v);
+            v
+        })
+    }
+
     /// Look at a property of a number that is `probe`, and find out which elements it is
     /// about.
     pub(crate) fn watch<R>(&self, look: impl FnOnce() -> R) -> (R, Vec<(u32, Index)>) {
@@ -175,31 +212,40 @@ impl<'a> Symbols<'a> {
         reads: &[(u32, Index)],
     ) -> Pred {
         let w = smt::bits(range.from);
-        let holds = self.hidden(1);
-        let mut distances = Vec::new();
-        for (origin, at) in reads {
-            let d = match at {
-                Index::At(_) => continue,
-                Index::Sym(at) => match distance(*at, probe) {
-                    Some(d) => d,
-                    None => continue,
-                },
-            };
-            if !distances.contains(&(*origin, d)) {
-                distances.push((*origin, d));
-            }
+        let Range { from, to, closed, signed } = range;
+        let key = (from.0.id(), to.0.id(), closed, signed, seen.0.id());
+        if let Some(holds) = self.quantifiers.borrow().same.get(&key) {
+            return holds.eq_val(1);
         }
+        let holds = self.hidden(1);
         let of_probe = |at: Var| smt::variables(&[at.0]).contains(&smt::index(probe));
         let mut fixed = self.read(&self.mentions(seen).elements);
         fixed.retain(|(_, at)| !of_probe(*at));
-        let (witness, reads) = (self.hidden(w), distances);
+        let (witness, reads) = (self.hidden(w), distances(reads, probe));
         let q = Quantifier { holds, range, property, witness, reads, fixed };
-        self.quantifiers.borrow_mut().all.insert(smt::index(holds), Rc::new(q));
+        let mut known = self.quantifiers.borrow_mut();
+        known.all.insert(smt::index(holds), Rc::new(q));
+        known.same.insert(key, holds);
         holds.eq_val(1)
+    }
+
+    /// Say of a quantifier that what it says of each number in `0..to` and the next holds of
+    /// any two.
+    pub(crate) fn chain(&self, quantifier: Pred, to: Var, related: Relation) {
+        let probes = [self.hidden(64), self.hidden(64)];
+        let look = |cx: &Self| cx.watch(|| related(cx, probes[0], probes[1]));
+        let ((seen, reads), _) = self.with_facts(look);
+        let known = &mut *self.quantifiers.borrow_mut();
+        // One that was written out is none.
+        let id = known.all.iter().find(|(_, q)| q.holds.eq_val(1) == quantifier).map(|(id, _)| *id);
+        let (Some(id), Ok(_)) = (id, seen) else { return };
+        let reads = distances(&reads, probes[0]);
+        known.chains.entry(id).or_insert_with(|| Rc::new(Chain { to, related, reads }));
     }
 
     fn mentions(&self, of: Pred) -> Mentions {
         let (placed, quantifiers) = (self.placed.borrow(), self.quantifiers.borrow());
+        let sums = self.sums.borrow();
         let mut out = Mentions::default();
         for (v, yes, no) in smt::needs(of) {
             if placed.contains_key(&v) {
@@ -207,6 +253,9 @@ impl<'a> Symbols<'a> {
             }
             if quantifiers.all.contains_key(&v) {
                 out.quantifiers.push((v, yes, no));
+            }
+            if let Some(s) = sums.named(v).filter(|s| !out.sums.contains(s)) {
+                out.sums.push(s);
             }
         }
         out
@@ -261,7 +310,8 @@ impl<'a> Symbols<'a> {
     }
 
     /// The facts about the quantifiers that the query mentions, at the numbers it is about.
-    fn instances(&self, m: &Mentions, budget: &mut usize) -> Pred {
+    /// The terms of a sum are looked at only where the question itself is about them, `asked`.
+    fn instances(&self, m: &Mentions, asked: &[(u32, Var)], budget: &mut usize) -> Pred {
         let all: Vec<(Rc<Quantifier>, bool, bool)> = {
             let known = self.quantifiers.borrow();
             let with = |(q, yes, no): &(u32, bool, bool)| (known.all[q].clone(), *yes, *no);
@@ -280,13 +330,8 @@ impl<'a> Symbols<'a> {
             let holds = q.holds.eq_val(1);
             let mut numbers = vec![q.range.from];
             for (origin, at) in read.iter().filter(|(_, at)| smt::bits(*at) == w) {
-                for d in q.reads.iter().filter(|(o, _)| o == origin).map(|(_, d)| d) {
-                    numbers.push(match d {
-                        Distance::Plus(by) => smt::sub(*at, *by),
-                        Distance::Mirror(sum) => smt::sub(*sum, *at),
-                        Distance::Other => *at,
-                    });
-                }
+                let d = q.reads.iter().filter(|(o, _)| o == origin);
+                numbers.extend(d.map(|(_, d)| number_at(*at, *d)));
             }
             if q.reads.is_empty() {
                 for (other, _, no) in all.iter().filter(|(o, ..)| smt::bits(o.range.from) == w) {
@@ -322,8 +367,90 @@ impl<'a> Symbols<'a> {
                 });
                 facts = smt::and(facts, fact);
             }
+            if *yes {
+                facts = smt::and(facts, self.links(id, holds, &read, budget));
+            }
+        }
+        // Last, because there are many of them.
+        smt::and(facts, self.of_sums(&m.sums, asked, budget))
+    }
+
+    /// The facts about two of the elements that a query is about, where they are in order.
+    fn links(&self, id: u32, holds: Pred, read: &[(u32, Var)], budget: &mut usize) -> Pred {
+        let Some(chain) = self.quantifiers.borrow().chains.get(&id).cloned() else {
+            return smt::truth(true);
+        };
+        let mut numbers: Vec<Var> = Vec::new();
+        for (origin, at) in read {
+            for (_, d) in chain.reads.iter().filter(|(o, _)| o == origin) {
+                let at = number_at(*at, *d);
+                if !numbers.contains(&at) {
+                    numbers.push(at);
+                }
+            }
+        }
+        let mut facts = smt::truth(true);
+        for &i in &numbers {
+            for &j in numbers.iter().filter(|j| **j != i) {
+                let key = (id, i.0.id(), j.0.id());
+                let known = self.quantifiers.borrow().links.get(&key).copied();
+                let fact = known.unwrap_or_else(|| {
+                    let within = smt::and(smt::ult(i, j), smt::ult(j, chain.to));
+                    if *budget == 0 || smt::truth_of(within) == Some(false) {
+                        return smt::truth(true);
+                    }
+                    *budget -= 1;
+                    let (p, relied) = self.with_facts(|cx| (chain.related)(cx, i, j));
+                    let fact = p.map_or(smt::truth(true), |p| {
+                        smt::and(smt::implies(smt::and(holds, within), p), relied)
+                    });
+                    self.quantifiers.borrow_mut().links.insert(key, fact);
+                    fact
+                });
+                facts = smt::and(facts, fact);
+            }
         }
         facts
+    }
+
+    /// Whether something cannot be, as far as a few facts about it tell. This is for a path
+    /// that is not worth following: what holds there is proved with all of them.
+    pub(crate) fn is_ruled_out(&self, question: Pred, ask: &dyn Fn(Pred) -> Verdict) -> bool {
+        let mut known = smt::truth(true);
+        let mut budget = MAX_INSTANCES;
+        for round in 0..=FEW_ROUNDS {
+            match ask(known) {
+                Verdict::Unsat => return true,
+                Verdict::Unknown => return false,
+                _ if round == FEW_ROUNDS => return false,
+                _ => {}
+            }
+            let none = self.quantifiers.borrow().all.is_empty() && self.sums.borrow().is_empty();
+            if self.placed.borrow().is_empty() && none {
+                return false;
+            }
+            let (more, m) = self.agree(question, known);
+            let facts = self.instances(&m, &self.read(&m.elements), &mut budget);
+            let (more, _) = self.agree(question, smt::and(more, facts));
+            if more == known {
+                return false;
+            }
+            known = more;
+        }
+        false
+    }
+
+    /// What is known, and that equal elements are equal: an index can be an element itself.
+    fn agree(&self, question: Pred, mut known: Pred) -> (Pred, Mentions) {
+        let mut m = self.mentions(smt::and(question, known));
+        loop {
+            known = smt::and(known, self.agreement(&m.elements));
+            let more = self.mentions(smt::and(question, known));
+            if more.elements == m.elements {
+                return (known, more);
+            }
+            m = more;
+        }
     }
 
     /// Ask whether something can be, with the facts about it that the answer needs.
@@ -342,41 +469,31 @@ impl<'a> Symbols<'a> {
         if settled(&answer) || answer == Verdict::Unknown {
             return answer;
         }
-        if self.placed.borrow().is_empty() && self.quantifiers.borrow().all.is_empty() {
+        let none = self.quantifiers.borrow().all.is_empty() && self.sums.borrow().is_empty();
+        if self.placed.borrow().is_empty() && none {
             return self.short(question, known, ask, settled, answer);
         }
-        // Equal elements first: an index can be an element itself.
-        let agree = |mut known: Pred| {
-            let mut m = self.mentions(smt::and(question, known));
-            loop {
-                known = smt::and(known, self.agreement(&m.elements));
-                let more = self.mentions(smt::and(question, known));
-                if more.elements == m.elements {
-                    return (known, more);
-                }
-                m = more;
-            }
-        };
         let mut budget = MAX_INSTANCES;
-        let (mut more, mut m) = agree(known);
+        let (mut more, mut m) = self.agree(question, known);
+        let asked = self.read(&m.elements);
         for _ in 0..ROUNDS {
-            if settled(&answer) || answer == Verdict::Unknown {
-                return answer;
-            }
-            (more, m) = agree(smt::and(more, self.instances(&m, &mut budget)));
+            let facts = self.instances(&m, &asked, &mut budget);
+            (more, m) = self.agree(question, smt::and(more, facts));
             if more == known {
                 break;
             }
-            known = more;
-            answer = ask(known);
+            match ask(more) {
+                v if settled(&v) => return v,
+                // With all these facts it is too hard, or more than fits. What was found
+                // before leaves some of them out, so it is only where to look for an input.
+                Verdict::Unknown => return self.confirm(question, known, ask, settled),
+                v => (known, answer) = (more, v),
+            }
         }
-        if settled(&answer) || answer == Verdict::Unknown {
-            return answer;
-        }
-        if m.quantifiers.is_empty() {
+        if m.quantifiers.is_empty() && m.sums.is_empty() {
             return self.short(question, known, ask, settled, answer);
         }
-        self.confirm(question, known, &agree, ask, settled)
+        self.confirm(question, known, ask, settled)
     }
 
     /// Look for an input with short sequences where there is one with others, which is
@@ -409,80 +526,145 @@ impl<'a> Symbols<'a> {
         ask(known)
     }
 
-    /// Search for an input again with every quantifier spelled out.
+    /// Search for an input again with every quantifier and every sum written out: first for
+    /// the sizes that the engine comes up with, and then for all of the smallest. There is
+    /// none of any size when there is none of these, and the question leaves no others.
     fn confirm(
         &self,
         question: Pred,
         known: Pred,
-        agree: &dyn Fn(Pred) -> (Pred, Mentions),
         ask: &dyn Fn(Pred) -> Verdict,
         settled: &dyn Fn(&Verdict) -> bool,
     ) -> Verdict {
-        let quantifier = |q: &u32| self.quantifiers.borrow().all[q].clone();
-        let mut small = known;
-        for (q, ..) in &agree(known).1.quantifiers {
-            small = smt::and(small, quantifier(q).range.at_most(SMALL));
+        let mut small = smt::truth(true);
+        let about = self.agree(question, known).1;
+        for (q, ..) in &about.quantifiers {
+            small = smt::and(small, self.quantifiers.borrow().all[q].range.at_most(SMALL));
         }
+        for s in &about.sums {
+            small = smt::and(small, smt::ule_const(self.terms(*s), SMALL));
+        }
+        // What is left when the sizes that were tried are not it.
+        let mut left = known;
         for _ in 0..TRIES {
-            let v = ask(small);
+            let near = smt::and(left, small);
+            let v = ask(near);
             if settled(&v) || v == Verdict::Unknown {
                 return Verdict::Unknown;
             }
             // Read now: a property can ask the engine something of its own.
             let input: BTreeMap<u32, u64> = {
-                let all = smt::variables(&[question.0, small.0]);
+                let all = smt::variables(&[question.0, near.0]);
                 all.into_iter().filter_map(|i| Some((i, smt::found(i)?))).collect()
             };
-            let number = |t: Var| smt::evaluate(t, |i| Some(input.get(&i).copied().unwrap_or(0)));
-            let ends = |q: &Quantifier| Some((number(q.range.from)?, number(q.range.to)?));
-            let mut fixed: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
-            let mut sizes = smt::truth(true);
-            let mut exact = known;
-            let mut left = MAX_SPELLED;
-            loop {
-                let (more, m) = agree(exact);
-                exact = more;
-                let new: Vec<u32> =
-                    m.quantifiers.iter().map(|q| q.0).filter(|q| !fixed.contains_key(q)).collect();
-                if new.is_empty() {
-                    break;
-                }
-                for id in new {
-                    let q = quantifier(&id);
-                    let Some((from, to)) = ends(&q) else { return Verdict::Unknown };
-                    let Some(members) = q.range.members(from, to, SMALL * 2) else {
-                        return Verdict::Unknown;
-                    };
-                    if members.len() > left {
-                        return Verdict::Unknown;
-                    }
-                    left -= members.len();
-                    fixed.insert(id, (from, to));
-                    let size =
-                        smt::and(smt::eq_const(q.range.from, from), smt::eq_const(q.range.to, to));
-                    sizes = smt::and(sizes, size);
-                    let mut all = smt::truth(true);
-                    let mut relied = size;
-                    for i in members {
-                        let Some((p, facts)) = self.ask(&q, i) else { return Verdict::Unknown };
-                        all = smt::and(all, p);
-                        relied = smt::and(relied, facts);
-                    }
-                    let spelled = smt::iff(q.holds.eq_val(1), all);
-                    exact = smt::and(exact, smt::and(relied, spelled));
-                }
+            let number = |t: Var| smt::evaluate(t, |i| input.get(&i).copied());
+            let Some((exact, sizes)) = self.written_out(question, known, &number, SMALL) else {
+                break;
+            };
+            match ask(exact) {
+                v if settled(&v) => left = smt::and(left, smt::not(sizes)),
+                Verdict::Unknown => break,
+                v => return self.short(question, exact, ask, settled, v),
             }
-            let v = ask(exact);
-            if !settled(&v) {
-                return match v {
-                    Verdict::Unknown => v,
-                    v => self.short(question, exact, ask, settled, v),
-                };
+            match ask(left) {
+                v if settled(&v) => return v,
+                _ => {}
             }
-            small = smt::and(small, smt::not(sizes));
         }
-        Verdict::Unknown
+        let Some((exact, sizes)) = self.written_out(question, known, &|_| None, SMALLEST) else {
+            return Verdict::Unknown;
+        };
+        match ask(exact) {
+            v if settled(&v) => match ask(smt::and(left, smt::not(sizes))) {
+                v if settled(&v) => v,
+                _ => Verdict::Unknown,
+            },
+            v => v,
+        }
     }
+
+    /// What is known, with all that the question depends on written out, and the sizes that
+    /// this takes for given. `number` gives a size, and where it has none it is any up to
+    /// `most`.
+    fn written_out(
+        &self,
+        question: Pred,
+        known: Pred,
+        number: &dyn Fn(Var) -> Option<u64>,
+        most: u64,
+    ) -> Option<(Pred, Pred)> {
+        let mut done: BTreeSet<u32> = BTreeSet::new();
+        let (mut exact, mut sizes) = (known, smt::truth(true));
+        let mut left = MAX_SPELLED;
+        loop {
+            let (more, m) = self.agree(question, exact);
+            exact = more;
+            let before = done.len();
+            for &id in m.sums.iter().filter(|s| !done.contains(s)) {
+                let terms = self.terms(id);
+                let (n, size, spelled) = match number(terms) {
+                    Some(n) if n > most * 2 => return None,
+                    Some(n) => (n, smt::eq_const(terms, n), self.spelled(id, n)?),
+                    None => (most, smt::ule_const(terms, most), self.spelled_up_to(id, most)?),
+                };
+                left = left.checked_sub(n as usize)?;
+                sizes = smt::and(sizes, size);
+                exact = smt::and(exact, smt::and(size, spelled));
+            }
+            for &(id, ..) in m.quantifiers.iter().filter(|q| !done.contains(&q.0)) {
+                let q = self.quantifiers.borrow().all[&id].clone();
+                let Range { from, to, .. } = q.range;
+                let (members, size) = match (number(from), number(to)) {
+                    (Some(a), Some(b)) => {
+                        let size = smt::and(smt::eq_const(from, a), smt::eq_const(to, b));
+                        (q.range.members(a, b, most * 2)?, size)
+                    }
+                    _ => {
+                        let w = smt::bits(from);
+                        let nth = |k| smt::add(from, smt::word(k, w));
+                        ((0..most).map(nth).collect(), q.range.at_most(most))
+                    }
+                };
+                left = left.checked_sub(members.len())?;
+                let mut all = smt::truth(true);
+                let mut relied = size;
+                for i in members {
+                    let (p, facts) = self.ask(&q, i)?;
+                    all = smt::and(all, smt::implies(q.range.holds(i), p));
+                    relied = smt::and(relied, facts);
+                }
+                sizes = smt::and(sizes, size);
+                let spelled = smt::iff(q.holds.eq_val(1), all);
+                exact = smt::and(exact, smt::and(relied, spelled));
+            }
+            done.extend(&m.sums);
+            done.extend(m.quantifiers.iter().map(|q| q.0));
+            if done.len() == before {
+                return Some((exact, sizes));
+            }
+        }
+    }
+}
+
+/// The number that a property is asked about where it reads the element at an index.
+pub(super) fn number_at(at: Var, d: Distance) -> Var {
+    match d {
+        Distance::Plus(by) => smt::sub(at, by),
+        Distance::Mirror(sum) => smt::sub(sum, at),
+        Distance::Other => at,
+    }
+}
+
+/// How the elements that were read depend on `probe`, for those that do.
+pub(super) fn distances(reads: &[(u32, Index)], probe: Var) -> Vec<(u32, Distance)> {
+    let mut out = Vec::new();
+    for (origin, at) in reads {
+        let Index::Sym(at) = at else { continue };
+        if let Some(d) = distance(*at, probe).filter(|d| !out.contains(&(*origin, *d))) {
+            out.push((*origin, d));
+        }
+    }
+    out
 }
 
 /// How an index depends on `number`, or `None` when it does not.

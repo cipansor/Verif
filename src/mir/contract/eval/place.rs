@@ -114,19 +114,24 @@ impl Eval<'_, '_> {
             }
             v => return Err(self.not_a(i, &v, "a number")),
         };
-        let len = self.s.cx.settled(seq.len);
-        match (constant(at_word), constant(len)) {
-            (Some(i), Some(n)) if i >= n => {
+        // An array has the length of its type, and `rustc` refuses this too.
+        if let (Some(i), Some(n), false) = (constant(at_word), constant(seq.len), seq.growable) {
+            if i >= n {
                 return Err(format!("`{}` has no element {i}: its length is {n}", show(e)));
             }
-            // An element past the end is no value in particular, so a clause that names
-            // one holds only if it would hold whatever it were.
-            (Some(_), _) => {}
-            (None, n) => {
-                let bound = n.map_or_else(|| format!("{}.len()", show(e)), |n| n.to_string());
-                let what = format!("`{} < {bound}`", show(i));
-                self.need(smt::ult(at_word, len), what, !self.computed.get());
-            }
+        }
+        let len = self.s.cx.settled(seq.len);
+        // An element past the end is no value in particular, so a clause that names one holds
+        // only if it would hold whatever it were. Where it is known to be past the end, the
+        // clause has to say itself that it is not reached.
+        let known = constant(len);
+        if constant(at_word).is_none_or(|i| known.is_some_and(|n| i >= n)) {
+            let bound = match known {
+                Some(n) if constant(at_word).is_none() => n.to_string(),
+                _ => format!("{}.len()", show(e)),
+            };
+            let what = format!("`{} < {bound}`", show(i));
+            self.need(smt::ult(at_word, len), what, !self.computed.get());
         }
         self.computed.set(outer || self.computed.get());
         let given = smt::and(k.given, at.given);

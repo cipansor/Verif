@@ -3,6 +3,7 @@
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape};
 use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
+use crate::mir::exec::sums::Sums;
 use crate::mir::exec::value::{
     Contents, Elements, EnumValue, Index, Iter, Lazy, Loc, Place, Rest, Seq, Slot, Step, Target,
     Value, constant,
@@ -40,6 +41,7 @@ pub(crate) struct Symbols<'a> {
     /// The variables that are part of an element of an input, with the part.
     pub(super) placed: RefCell<BTreeMap<u32, Placed>>,
     pub(super) quantifiers: RefCell<Quantifiers>,
+    pub(super) sums: RefCell<Sums>,
     /// How many calls were numbered. The function being verified is 0.
     calls: Cell<u32>,
     /// What a contract that calls a function of the crate runs, and whether the build has
@@ -48,6 +50,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) answers: RefCell<Vec<Asked>>,
     /// The lengths that are inputs.
     pub(super) lengths: RefCell<Vec<Var>>,
+    /// The lengths that nothing bounds: those of what may take no space.
+    pub(super) unbounded: RefCell<BTreeSet<u32>>,
     /// The addresses of values of the type that the pointer to them has, by variable.
     pub(super) aligned: RefCell<BTreeSet<u32>>,
 }
@@ -100,10 +104,12 @@ impl<'a> Symbols<'a> {
             next_named: Cell::new(first_free),
             placed: RefCell::default(),
             quantifiers: RefCell::default(),
+            sums: RefCell::default(),
             calls: Cell::new(1),
             code: None,
             answers: RefCell::default(),
             lengths: RefCell::default(),
+            unbounded: RefCell::default(),
             aligned: RefCell::default(),
         }
     }
@@ -409,8 +415,11 @@ impl<'a> Symbols<'a> {
         let len = self.var(USIZE_WIDTH, &format!("{label}.len()"), Show::Int(Int::Usize));
         let len = self.place(len, place.map(|p| p.then("#len")));
         self.lengths.borrow_mut().push(len);
-        if let Some((n @ 1.., _)) = self.layouts.size(&elem) {
-            self.assume(smt::ule_const(len, i64::MAX as u64 / n));
+        match self.layouts.size(&elem) {
+            Some((n @ 1.., _)) => self.assume(smt::ule_const(len, i64::MAX as u64 / n)),
+            _ => {
+                self.unbounded.borrow_mut().extend(smt::variables(&[len.0]));
+            }
         }
         self.sequence(elem, len, growable, label, place.cloned(), alone)
     }
@@ -489,24 +498,28 @@ impl<'a> Symbols<'a> {
 
     /// The element of a sequence at an index inside it.
     pub(crate) fn element(&self, seq: &Seq, at: Index) -> Value {
-        self.content(&seq.contents, at, constant(self.settled(seq.len)))
+        match constant(self.settled(seq.len)) {
+            // A subscript is checked before it is read, so nothing is read of this one.
+            Some(0) => self.given(&seq.elem, ""),
+            len => self.content(&seq.elem, &seq.contents, at, len),
+        }
     }
 
-    fn content(&self, c: &Contents, at: Index, len: Option<u64>) -> Value {
+    fn content(&self, elem: &Ty, c: &Contents, at: Index, len: Option<u64>) -> Value {
         match c {
             Contents::Either(cond, a, b) => {
-                let (a, b) = (self.content(a, at, len), self.content(b, at, len));
+                let (a, b) = (self.content(elem, a, at, len), self.content(elem, b, at, len));
                 self.select(*cond, &a, &b)
             }
             Contents::From(by, inner) => {
                 let len = len.zip(constant(*by)).and_then(|(n, b)| n.checked_add(b));
-                self.content(inner, at.plus(*by), len)
+                self.content(elem, inner, at.plus(*by), len)
             }
             Contents::Splice { from, len: n, inner, outer } => {
                 // No sequence is long enough for an index in front of it to be small here.
                 let at_inner = at.minus(*from);
                 let inside = smt::ult(at_inner.word(), *n);
-                let taken = || self.content(inner, at_inner, constant(*n));
+                let taken = || self.content(elem, inner, at_inner, constant(*n));
                 // What was appended to had as many elements as there are in front.
                 let appended = smt::add(*from, *n);
                 let before = match (constant(appended), len) {
@@ -515,8 +528,9 @@ impl<'a> Symbols<'a> {
                 };
                 match smt::truth_of(inside) {
                     Some(true) => taken(),
-                    Some(false) => self.content(outer, at, before),
-                    None => self.select(inside, &taken(), &self.content(outer, at, before)),
+                    Some(false) => self.content(elem, outer, at, before),
+                    None if before == Some(0) => taken(),
+                    None => self.select(inside, &taken(), &self.content(elem, outer, at, before)),
                 }
             }
             Contents::Base { rest, writes } => {
@@ -535,9 +549,13 @@ impl<'a> Symbols<'a> {
                 let base = settled.unwrap_or_else(|| match rest {
                     Rest::Origin(o) => self.symbolic_element(*o, at, len),
                     Rest::Fill(v) => (**v).clone(),
-                    // Every element of an array literal is written. A subscript is
-                    // checked before it is read, so when the writes cover the whole
-                    // length the last of them stands for "none of the others".
+                    Rest::Each(each) => self.collected(each, at),
+                    // No element that there is is read here, so the first that was written
+                    // stands for "none of the others".
+                    Rest::Nothing => match guards.pop() {
+                        Some((_, v)) => v,
+                        None => self.given(elem, ""),
+                    },
                     Rest::Unknown if covers(writes, len) => {
                         guards.pop().map_or(Value::Unknown, |g| g.1)
                     }
@@ -682,6 +700,11 @@ impl<'a> Symbols<'a> {
             (Iter::Zip(x, z), Iter::Zip(y, w)) => Iter::Zip(inner(x, y)?, inner(z, w)?),
             (Iter::Chain(x, z), Iter::Chain(y, w)) => Iter::Chain(inner(x, y)?, inner(z, w)?),
             (Iter::Map(x, f), Iter::Map(y, g)) if f == g => Iter::Map(inner(x, y)?, f.clone()),
+            (Iter::Skip(x, n), Iter::Skip(y, m)) => Iter::Skip(inner(x, y)?, word(*n, *m)),
+            (Iter::Take(x, n), Iter::Take(y, m)) => Iter::Take(inner(x, y)?, word(*n, *m)),
+            (Iter::StepBy(x, n, first), Iter::StepBy(y, m, again)) if (n, first) == (m, again) => {
+                Iter::StepBy(inner(x, y)?, *n, *first)
+            }
             _ => return None,
         })
     }
@@ -707,6 +730,13 @@ impl<'a> Symbols<'a> {
             Iter::Map(x, f) => Iter::Map(inner(x)?, f.clone()),
             _ => return None,
         })
+    }
+
+    /// Whether an option is `Some`, and what it holds then.
+    pub(crate) fn some_of(&self, v: &Value) -> Option<(Pred, Value)> {
+        let Value::Enum(x) = self.force(v) else { return None };
+        let held = x.payload.get(&1).and_then(|parts| parts.first());
+        Some((x.is(1)?, held.cloned().unwrap_or(Value::Unknown)))
     }
 
     /// An arbitrary value of the type this one has, keeping what a write to it cannot
