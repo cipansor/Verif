@@ -8,6 +8,10 @@ pub(super) enum Tok {
     Num(u128, Option<String>),
     Char(char),
     Str(String),
+    /// `b'a'`
+    Byte(u8),
+    /// `b"abc"`
+    Bytes(Vec<u8>),
     Op(&'static str),
 }
 
@@ -18,6 +22,8 @@ impl std::fmt::Display for Tok {
             Tok::Num(k, suffix) => write!(f, "{k}{}", suffix.as_deref().unwrap_or("")),
             Tok::Char(c) => write!(f, "{c:?}"),
             Tok::Str(s) => write!(f, "{s:?}"),
+            Tok::Byte(b) => write!(f, "b'{}'", b.escape_ascii()),
+            Tok::Bytes(b) => write!(f, "b\"{}\"", b.escape_ascii()),
             Tok::Op(o) => write!(f, "{o}"),
         }
     }
@@ -51,6 +57,21 @@ pub(super) fn tokens(text: &str) -> Result<Vec<Tok>, String> {
             let end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
             out.push(number(&rest[..end])?);
             rest = &rest[end..];
+        } else if let Some(inside) = rest.strip_prefix("b'") {
+            let byte = byte(inside).filter(|(_, len)| inside[*len..].starts_with('\''));
+            let byte = byte.filter(|_| !inside.starts_with('\''));
+            let (b, len) = byte.ok_or("a byte literal cannot be read")?;
+            out.push(Tok::Byte(b));
+            rest = &inside[len + 1..];
+        } else if let Some(mut inside) = rest.strip_prefix("b\"") {
+            let mut bytes = Vec::new();
+            while !inside.starts_with('"') {
+                let (b, len) = byte(inside).ok_or("a byte string cannot be read")?;
+                bytes.push(b);
+                inside = &inside[len..];
+            }
+            out.push(Tok::Bytes(bytes));
+            rest = &inside[1..];
         } else if is_name_start(c) {
             let mut end = 0;
             loop {
@@ -141,6 +162,16 @@ fn string_literal(s: &str) -> Option<(String, usize)> {
         at += len;
     }
     Some((out, at + 1))
+}
+
+/// The byte at the start of the inside of a byte literal, and how much of the text it is.
+fn byte(s: &str) -> Option<(u8, usize)> {
+    if let Some(digits) = s.strip_prefix("\\x") {
+        let digits = digits.get(..2).filter(|d| d.chars().all(|c| c.is_ascii_hexdigit()))?;
+        return Some((u8::from_str_radix(digits, 16).ok()?, 4));
+    }
+    let (c, len) = character(s).filter(|_| !s.starts_with("\\u"))?;
+    Some((u8::try_from(c).ok().filter(u8::is_ascii)?, len))
 }
 
 /// The character at the start of the inside of a literal, and how much of the text it is.

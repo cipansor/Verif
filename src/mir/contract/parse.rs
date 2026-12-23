@@ -306,6 +306,11 @@ impl Parser {
             Tok::Num(k, Some(s)) => Ok(Expr::Int(k, Some(int_type(&s)?))),
             Tok::Char(c) => Ok(Expr::Char(c)),
             Tok::Str(s) => Ok(Expr::Str(s)),
+            Tok::Byte(b) => Ok(Expr::Int(b.into(), Some(Int::U8))),
+            Tok::Bytes(all) => {
+                let each = all.into_iter().map(|b| Expr::Int(b.into(), Some(Int::U8)));
+                Ok(Expr::Array(each.collect()))
+            }
             Tok::Op("(") => self.parenthesis(),
             Tok::Op("[") => self.array(),
             Tok::Op("{") => {
