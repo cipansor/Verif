@@ -567,11 +567,11 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// The iterator at a place.
-    fn there(&self, st: &State, place: &Target) -> Option<Iter> {
+    pub(super) fn there(&self, st: &State, place: &Target) -> Option<Iter> {
         self.as_iter(st.mem.read_target(self.cx, place))
     }
 
-    fn leave(&self, st: &mut State, place: &Target, it: Iter) -> Result<(), Stuck> {
+    pub(super) fn leave(&self, st: &mut State, place: &Target, it: Iter) -> Result<(), Stuck> {
         let left = st.mem.write_target(self.cx, place, Self::from_iter(it));
         left.map_err(|_| "an iterator that could not be followed".into())
     }

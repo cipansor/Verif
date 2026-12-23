@@ -305,6 +305,12 @@ pub(crate) enum Iter {
 }
 
 impl Iter {
+    /// Whether an item is taken from an iterator that stays in its place.
+    pub(crate) fn is_borrowed(&self) -> bool {
+        let asks = self.clone().asks_mut().into_iter().flatten().any(|i| i.is_borrowed());
+        asks || matches!(self, Iter::At(_))
+    }
+
     /// The iterators that this one asks.
     pub(crate) fn asks_mut(&mut self) -> [Option<&mut Iter>; 2] {
         match self {

@@ -611,6 +611,35 @@ pub fn second_cannot_prove_this(xs: &[u8]) -> Option<usize> {
     let _ = it.any(|(_, x)| *x == 7);
     it.find(|(_, x)| **x == 7).map(|(i, _)| i)
 }
+spec! {
+    ensures: ret.0.len() + ret.1.len() <= xs.len(),
+    ensures: ret.0.iter().all(|x| *x != b' ') && ret.1.iter().all(|x| *x != b' '),
+}
+pub fn two_words(xs: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut it = xs.iter().copied();
+    let a = it.by_ref().take_while(|x| *x != b' ').collect();
+    let b = it.by_ref().take_while(|x| *x != b' ').collect();
+    (a, b)
+}
+spec! { requires: xs.len() > 0, ensures: ret.0.len() + ret.1.len() < xs.len() }
+pub fn two_words_cannot_prove_this(xs: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut it = xs.iter().copied();
+    let a = it.by_ref().take_while(|x| *x != b' ').collect();
+    let b = it.by_ref().take_while(|x| *x != b' ').collect();
+    (a, b)
+}
+spec! { ensures: xs.len() < 2 || xs[0] != b' ' || ret == Some(xs[1]) }
+pub fn after(xs: &[u8]) -> Option<u8> {
+    let mut it = xs.iter();
+    let _ = it.by_ref().take_while(|x| **x != b' ').last();
+    it.next().copied()
+}
+spec! { ensures: xs.len() < 2 || xs[0] != b' ' || ret == Some(xs[0]) }
+pub fn after_cannot_prove_this(xs: &[u8]) -> Option<u8> {
+    let mut it = xs.iter();
+    let _ = it.by_ref().take_while(|x| **x != b' ').last();
+    it.next().copied()
+}
 spec! { ensures: ret.is_none_or(|x| x > 3) }
 pub fn halves(xs: &[u8]) -> Option<u8> {
     let mut it = xs.iter().map(|x| x / 2).filter(|x| *x > 3);

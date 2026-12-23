@@ -442,13 +442,16 @@ impl Machine<'_, '_> {
             return Ok(None);
         }
         // What this could not finish leaves nothing behind.
-        let mut after = st.clone();
+        let (mut after, asked) = (st.clone(), it);
         let Ok(it) = self.taken(&mut after, it, whole) else { return Ok(None) };
         if self.are_few(st, &it, any) {
             return Ok(None);
         }
         let found = self.attempt(|m| {
             let o = m.open(&mut after, &it, c.name(), whole)?;
+            if whole {
+                m.leave_the_rest(st, &mut after, asked, &o)?;
+            }
             m.found(&mut after, c, &o)
         });
         let Ok(Some((value, until))) = found else { return Ok(None) };
@@ -469,13 +472,14 @@ impl Machine<'_, '_> {
         name: &str,
         any: bool,
     ) -> Result<Option<Value>, Stuck> {
-        let mut after = st.clone();
+        let (mut after, asked) = (st.clone(), it);
         let Ok(it) = self.taken(&mut after, it, true) else { return Ok(None) };
         if self.are_few(st, &it, any) {
             return Ok(None);
         }
         let opened = self.attempt(|m| {
             let o = m.open(&mut after, &it, name, true)?;
+            m.leave_the_rest(st, &mut after, asked, &o)?;
             m.runs_through(&mut after, o.n, &o.kept(), false)?;
             let len = m.cx.kept_before(&o.items, o.n, &o.mem)?;
             Ok((o, len))
@@ -485,6 +489,40 @@ impl Machine<'_, '_> {
         let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
         *st = after;
         Ok(Some(Value::Seq(Seq { elem: elem.clone(), len, growable: true, text: None, contents })))
+    }
+
+    /// What a `take_while` on a `&mut I` leaves there, once it is known where it ended: what
+    /// comes after the item that failed. Of anything else nothing is known by now.
+    fn leave_the_rest(
+        &self,
+        before: &State,
+        st: &mut State,
+        asked: &Iter,
+        o: &Open,
+    ) -> Result<(), Stuck> {
+        fn under<'i>(it: &'i Iter, ends: &impl Fn(&Iter) -> bool) -> Option<&'i Iter> {
+            match it {
+                it if ends(it) => Some(it),
+                Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Map(i, _) => under(i, ends),
+                Iter::Filter(i, _) | Iter::FilterMap(i, _) => under(i, ends),
+                _ => None,
+            }
+        }
+        let asked = under(asked, &|it| matches!(it, Iter::TakeWhile(..)));
+        let ended = under(&o.items, &|it| matches!(it, Iter::Front(..)));
+        let (Some(Iter::TakeWhile(i, ..)), Some(Iter::Front(all, at))) = (asked, ended) else {
+            return Ok(());
+        };
+        let Iter::At(place) = &**i else { return Ok(()) };
+        let Some(there) = self.there(before, place).filter(|i| !i.is_borrowed()) else {
+            return Ok(());
+        };
+        let Some(n) = self.cx.positions(all, &o.mem) else { return Ok(()) };
+        let past = smt::ite(smt::ult(*at, n), smt::add(*at, number(1)), n);
+        match self.cx.behind(&there, past, &o.mem) {
+            Some(rest) => self.leave(st, place, rest),
+            None => Ok(()),
+        }
     }
 
     /// Whether the items are to be pulled one by one. `any` number of them is not.
