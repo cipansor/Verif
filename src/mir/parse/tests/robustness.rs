@@ -3,8 +3,11 @@
 use crate::mir::parse::constant::{
     decode_format_template, join_format_pieces, parse_byte_str_literal, parse_str_literal,
 };
+use crate::mir::parse::ir::{Const, Operand};
+use crate::mir::parse::place::parse_operands;
 use crate::mir::parse::program::parse_program;
 use crate::mir::parse::tests::shapes::DUMP;
+use crate::mir::parse::{Ty, split_top_level};
 
 /// The front end is total: no input, however mangled, may panic.
 ///
@@ -146,4 +149,25 @@ fn the_placeholder_count_follows_the_argument_count() {
     // arguments, which the gap rule alone would render as three placeholders.
     assert_eq!(join_format_pieces(&pieces(&["", "", ""]), 2), "{}{}");
     assert_eq!(join_format_pieces(&pieces(&[]), 3), "");
+}
+
+/// What is in a literal is not punctuation, and a lifetime starts none.
+#[test]
+fn a_literal_is_read_whole() {
+    let split = |s| split_top_level(s, ',');
+    for (text, parts) in [
+        ("copy _1, const ','", &["copy _1", "const ','"][..]),
+        (r"const '\'', copy _1", &[r"const '\''", "copy _1"]),
+        (r"const '\u{2c}', const b'(', copy _1", &[r"const '\u{2c}'", "const b'('", "copy _1"]),
+        (r#"const "a\",b(", copy _1"#, &[r#"const "a\",b(""#, "copy _1"]),
+        ("const '\u{1f600}', const ')'", &["const '\u{1f600}'", "const ')'"]),
+        ("&'a u8, fn(u8) -> (u8, u8), &'b u8", &["&'a u8", "fn(u8) -> (u8, u8)", "&'b u8"]),
+        ("&'a", &["&'a"]),
+        ("'", &["'"]),
+        ("\"open, _1", &["\"open", "_1"]),
+    ] {
+        assert_eq!(split(text), parts, "{text}");
+    }
+    let comma = Operand::Const(Const::UInt(u128::from(b','), Some(Ty::Char)));
+    assert_eq!(parse_operands("copy _1, const ','").unwrap()[1..], [comma]);
 }

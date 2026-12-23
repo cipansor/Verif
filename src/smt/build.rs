@@ -439,6 +439,20 @@ impl Terms {
         if na.op == Op::Not && nb.op == Op::Not {
             return Some(self.binary(Op::Ult, nb.a, na.a));
         }
+        // `x < y + 1` is `x <= y`, but for the `y` that makes the sum zero. And `x - 1 < y`
+        // is `x <= y`, but for zero.
+        let by = |t: &Self, n: Node| (n.op == Op::Add).then(|| t.value(n.b)).flatten();
+        let edge = match (by(self, na), by(self, nb)) {
+            (_, Some(1)) => Some((nb.a, a, mask(w), nb.a)),
+            (Some(k), _) if k == mask(w) => Some((b, na.a, 0, na.a)),
+            _ => None,
+        };
+        if let Some((less, than, edge, of)) = edge {
+            let edge = self.number(edge, w);
+            let (more, edge) = (self.binary(Op::Ult, less, than), self.binary(Op::Eq, of, edge));
+            let (more, edge) = (self.not(more), self.not(edge));
+            return Some(self.binary(Op::And, more, edge));
+        }
         match (self.widened(a), self.widened(b)) {
             (Some((x, s)), Some((z, t))) if s == t && self.width(x) == self.width(z) => {
                 Some(self.binary(Op::Ult, x, z))

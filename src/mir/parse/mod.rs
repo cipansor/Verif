@@ -28,5 +28,5 @@ pub use ir::{
 };
 pub use program::parse_program;
 pub(crate) use statement::parse_rvalue;
-pub use text::split_top_level;
+pub(crate) use text::split_top_level;
 pub use ty::{Int, Ty, USIZE_WIDTH};

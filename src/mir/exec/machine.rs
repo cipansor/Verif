@@ -286,7 +286,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                     }
                 };
                 let fails = if *negated { holds } else { smt::not(holds) };
-                self.panic_if(&mut flow.state, fails, msg.clone());
+                self.panic_if(&mut flow.state, fails, as_printed(msg));
                 flow.unchecked = true;
                 self.enter(frame, block.id, *target, flow, region);
             }
@@ -493,4 +493,25 @@ impl<'m, 'a> Machine<'m, 'a> {
         });
         Ok(done.collect())
     }
+}
+
+/// What a program prints for a check of the compiler, from the message that the MIR has,
+/// which is the one for a value that is known when it compiles.
+fn as_printed(msg: &str) -> &str {
+    const KNOWN: [(&str, &str); 13] = [
+        ("`{} + {}`", "attempt to add with overflow"),
+        ("`{} - {}`", "attempt to subtract with overflow"),
+        ("`{} * {}`", "attempt to multiply with overflow"),
+        ("`{} / {}`", "attempt to divide with overflow"),
+        ("`{} % {}`", "attempt to calculate the remainder with overflow"),
+        ("negate `{}`", "attempt to negate with overflow"),
+        ("shift left by `{}`", "attempt to shift left with overflow"),
+        ("shift right by `{}`", "attempt to shift right with overflow"),
+        ("a divisor of zero", "attempt to calculate the remainder with a divisor of zero"),
+        ("divide `{}` by zero", "attempt to divide by zero"),
+        ("index out of bounds", "index out of bounds"),
+        ("misaligned pointer", "misaligned pointer dereference"),
+        ("null pointer", "null pointer dereference occurred"),
+    ];
+    KNOWN.iter().find(|(text, _)| msg.contains(text)).map_or(msg, |(_, printed)| printed)
 }

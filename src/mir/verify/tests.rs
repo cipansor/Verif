@@ -5,7 +5,7 @@ use crate::mir::verify::call::Call;
 use crate::mir::verify::dump::Checks;
 use crate::mir::verify::edition::{Edition, edition_from_manifest};
 use crate::mir::verify::externs::{ScratchDir, library_dirs, library_in};
-use crate::mir::verify::replay::render_arg;
+use crate::mir::verify::replay::scalar;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -224,10 +224,11 @@ fn a_counterexample_value_is_an_argument_of_its_type() {
         (Ty::Char, "'\\n'", true),
         (Ty::Bool, "1", false),
         (Ty::U8, "'a'", false),
+        (Ty::U128, "3", false),
         (Ty::Other("S".into()), "3", false),
     ] {
         let want = ok.then(|| value.to_string());
-        assert_eq!(render_arg("a", &ty, value).ok(), want, "{value} as {ty:?}");
+        assert_eq!(scalar(&ty, Some(value)), want, "{value} as {ty:?}");
     }
 }
 

@@ -339,8 +339,11 @@ impl<'a> Symbols<'a> {
         let mut known = smt::truth(true);
         // Most questions need no facts at all.
         let mut answer = ask(known);
-        if self.placed.borrow().is_empty() && self.quantifiers.borrow().all.is_empty() {
+        if settled(&answer) || answer == Verdict::Unknown {
             return answer;
+        }
+        if self.placed.borrow().is_empty() && self.quantifiers.borrow().all.is_empty() {
+            return self.short(question, known, ask, settled, answer);
         }
         // Equal elements first: an index can be an element itself.
         let agree = |mut known: Pred| {
@@ -395,12 +398,15 @@ impl<'a> Symbols<'a> {
         if lengths.iter().find(long).is_none() {
             return answer;
         }
-        let few = lengths.iter().filter(|v| about.contains(&smt::index(**v)));
-        let few = few.fold(known, |all, v| smt::and(all, smt::ule_const(*v, SMALL)));
-        match ask(few) {
-            v if settled(&v) || v == Verdict::Unknown => ask(known),
-            v => v,
+        for most in [SMALL, SMALL * 8] {
+            let few = lengths.iter().filter(|v| about.contains(&smt::index(**v)));
+            let few = few.fold(known, |all, v| smt::and(all, smt::ule_const(*v, most)));
+            match ask(few) {
+                v if settled(&v) || v == Verdict::Unknown => {}
+                v => return v,
+            }
         }
+        ask(known)
     }
 
     /// Search for an input again with every quantifier spelled out.

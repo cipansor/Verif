@@ -359,3 +359,65 @@ fn a_multifile_method_with_two_contracts_is_refused() {
     ]);
     assert_eq!(verdicts(&files.verify("lib.rs", &probe_opts())), ["bump: skipped"]);
 }
+
+/// An argument of each kind of type, as part of a counterexample that has to be written
+/// down whole.
+const ARGUMENTS: &str = r#"
+pub struct P { pub a: u8, pub b: (i16, bool) }
+pub struct T(pub u8, pub [u8; 2]);
+pub enum E { A, B(u8, u8), C { x: i32 } }
+pub mod m {
+    #[derive(Clone, Copy)]
+    pub struct S { pub v: u8 }
+    impl S { pub fn bump(&mut self, by: u8) { self.v += by; } }
+    impl core::ops::Add for S {
+        type Output = S;
+        fn add(self, o: S) -> S { S { v: self.v + o.v } }
+    }
+}
+pub fn slice(xs: &[u32], n: usize) -> u32 { xs[n] }
+pub fn slice_mut(xs: &mut [i8]) { if xs.len() == 3 { xs[1] = -xs[2]; } }
+pub fn array(xs: [u8; 3]) -> u8 { xs[0] + xs[2] }
+pub fn named(p: &P) -> u8 { if p.b.1 && p.b.0 < 0 { p.a + 1 } else { 0 } }
+pub fn tuple(t: T) -> u8 { t.1[0] + t.0 }
+pub fn choice(e: E) -> i32 {
+    match e { E::A => 0, E::B(x, y) => x as i32 + y as i32, E::C { x } => -x }
+}
+pub fn other(e: &E) -> u8 { if let E::B(x, y) = e { x - y } else { 0 } }
+pub fn std_enums(x: Option<u8>, r: Result<u8, i32>) -> u8 {
+    match (x, r) { (Some(a), Err(e)) if e < 0 => a + 200, _ => 0 }
+}
+pub fn vector(v: Vec<u16>) -> u16 { if v.len() == 2 { v[0] + v[1] } else { 0 } }
+pub fn length(s: &str) -> usize { 10 - s.len() }
+pub fn nested(p: &[(u8, Option<bool>)]) -> u8 {
+    if p.len() == 2 && p[1].1 == Some(true) { p[0].0 - p[1].0 } else { 0 }
+}
+pub fn boxed(c: char, b: Box<u8>) -> u8 { if c == ',' { 1 - *b } else { 0 } }
+pub fn pointer(p: *const u8, n: u8) -> u8 { if p.is_null() { n - 1 } else { n } }
+"#;
+
+#[test]
+fn a_test_can_have_arguments_of_any_type() {
+    let Some(rustc) = rustc() else { return };
+    let files = Files::new(&[("f.rs", ARGUMENTS)]);
+    let dump = Dump::of_file(&files.path("f.rs"), &probe_opts()).unwrap();
+    let specs = dump.specs().unwrap();
+    let names = "slice slice_mut array named tuple choice other std_enums vector length nested \
+                 boxed bump add";
+    let names: Vec<String> = names.split(' ').map(String::from).collect();
+    let report = dump.verify(&specs, &names, &MirOptions::default()).unwrap();
+    let write = |name: &String| verify::emit_test_source(&specs, &report, name, "dev").unwrap();
+    let tests: String = names.iter().map(write).collect();
+    files.write("t.rs", &format!("{ARGUMENTS}\n{tests}"));
+    let exe = files.path("t");
+    let mut cmd = std::process::Command::new(&rustc);
+    cmd.args(["--test", "--edition=2024", "-o"]).arg(&exe).arg(files.path("t.rs"));
+    let built = cmd.output().unwrap();
+    assert!(built.status.success(), "{}\n{tests}", String::from_utf8_lossy(&built.stderr));
+    let ran = String::from_utf8(std::process::Command::new(&exe).output().unwrap().stdout).unwrap();
+    assert!(ran.contains(&format!("0 passed; {} failed", names.len())), "{ran}\n{tests}");
+
+    // The report is about its pointer, which no literal is.
+    let report = dump.verify(&specs, &["pointer".into()], &MirOptions::default()).unwrap();
+    assert!(verify::emit_test_source(&specs, &report, "pointer", "dev").is_err());
+}

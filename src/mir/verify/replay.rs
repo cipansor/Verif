@@ -1,14 +1,14 @@
 //! Turning a counterexample into a `#[test]`.
 
+use crate::mir::exec::layout::{EnumDef, Field, Layouts, Shape};
 use crate::mir::parse::Ty;
 use crate::mir::spec::Specs;
-use crate::mir::spec::krate::{Owner, Param};
+use crate::mir::spec::krate::{Owner, SourceFn};
 use crate::mir::verify::report::{FileReport, FnOutcome};
 
 /// Emit a `#[test]` that calls a function on the input that makes it panic.
 ///
 /// The test fails for as long as the function panics there, and passes once it is fixed.
-/// The values are the counterexample's, in the order of the parameters in the source.
 /// `profile` is the Cargo profile the crate was checked under: a panic can be there in one
 /// and not in another.
 ///
@@ -33,69 +33,195 @@ pub fn emit_test_source(
              to reproduce, so it is not emitted as a test"
         ));
     }
-    let params = parameters(specs, name)?;
-    // `a = 1, b = 2` -> (a, 1), (b, 2). The value is emitted verbatim: an integer
-    // literal infers the parameter's type, and one that does not fit fails to
-    // compile rather than silently changing the input.
-    let values: Vec<(&str, &str)> = detail
-        .split(", ")
-        .filter_map(|p| p.split_once(" = "))
-        .map(|(n, v)| (n.trim(), v.trim()))
-        .collect();
-    let mut args = Vec::new();
-    for (pname, ty) in &params {
-        // One that is not there does not matter, and 0 is what it was checked with.
-        let any = match ty {
-            Ty::Bool => "false",
-            Ty::Char => "'\\0'",
-            _ => "0",
-        };
-        let v = values.iter().find(|(n, _)| n == pname).map_or(any, |(_, v)| v);
-        args.push(render_arg(pname, ty, v)?);
+    if detail.contains(", and ") {
+        return Err(format!("the counterexample of `{name}` has more values than are shown"));
     }
-    let sanitized: String =
+    let (f, call) = called(specs, name)?;
+    let input = Input { layouts: Layouts::new(&specs.krate), values: assignments(detail) };
+    let mut args = Vec::new();
+    for p in f.params.as_deref().ok_or("its parameters could not be read")? {
+        let what = p.name.as_ref().ok_or("a parameter without a name has no value to look up")?;
+        args.push(input.write(&p.ty, what)?);
+    }
+    let test: String =
         name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
     // `cargo test` builds with the `test` profile, whose settings can be other ones.
     Ok(format!(
-        "#[test]\nfn {sanitized}_reproduces_the_counterexample() {{\n    \
+        "#[test]\nfn {test}_reproduces_the_counterexample() {{\n    \
          // `verif` refuted `{name}` under the `{profile}` profile: {kind} at `{detail}`.\n    \
          // While the bug exists this call panics, so the test fails; fix the\n    \
          // function and it passes.\n    \
          // Replay it with `cargo test --profile {profile}`: the profile decides whether\n    \
          // the panic exists.\n    \
-         let _ = {name}({});\n}}\n",
+         let _ = {call}({});\n}}\n",
         args.join(", ")
     ))
 }
 
-/// The names and types of a free function's parameters.
-fn parameters(specs: &Specs, name: &str) -> Result<Vec<(String, Ty)>, String> {
-    let fns = &specs.krate.fns;
-    let mut hits = fns.iter().filter(|f| f.owner == Owner::Free && f.path == name);
-    let (Some(f), None) = (hits.next(), hits.next()) else {
-        return Err(format!(
-            "`{name}` is not one free function of this crate, so how to call it is not known"
-        ));
-    };
-    let named = |p: &Param| Some((p.name.clone()?, p.ty.clone()));
-    let params = f.params.as_ref().and_then(|ps| ps.iter().map(named).collect());
-    params.ok_or_else(|| format!("the parameters of `{name}` do not all have names to assign"))
+/// The function that a report calls `name`, and how to call it.
+fn called<'a>(specs: &'a Specs, name: &str) -> Result<(&'a SourceFn, String), String> {
+    let krate = &specs.krate;
+    let mut hits = krate.fns.iter().filter_map(|f| match f.owner {
+        Owner::Free => (f.path == name).then(|| (f, f.path.clone())),
+        Owner::Impl(i) => {
+            let of = krate.impls.get(i)?;
+            let ty = of.ty.label();
+            let call = match &of.of {
+                Some(t) => format!("<{ty} as {}>::{}", t.path, f.name),
+                None => format!("<{ty}>::{}", f.name),
+            };
+            let known = f.name == name || format!("{}::{}", of.label, f.name) == name;
+            (known || call == name).then_some((f, call))
+        }
+        Owner::Trait(_) => None,
+    });
+    match (hits.next(), hits.next()) {
+        (Some(hit), None) => Ok(hit),
+        _ => Err(format!(
+            "`{name}` is not one function of this crate, so how to call it is not known"
+        )),
+    }
 }
 
-/// Write one value of a counterexample as an argument for a parameter of type `ty`.
-///
-/// The report prints a value the way the source would, so all this decides is whether it
-/// is one: a parameter that is not a number, a `bool` or a `char` is shown part by part.
-/// The literal has no suffix and takes the parameter's type.
-pub(super) fn render_arg(pname: &str, ty: &Ty, raw: &str) -> Result<String, String> {
-    let raw = raw.trim();
-    let ok = match ty {
-        Ty::Bool => matches!(raw, "true" | "false"),
-        Ty::Char => raw.starts_with('\''),
-        ty => ty.width().is_some_and(|w| w <= 64) && raw.parse::<i128>().is_ok(),
-    };
-    match ok {
-        true => Ok(raw.to_string()),
-        false => Err(format!("`{pname}` is not of a type the emitter can write a value for")),
+/// `a = 1, e is B` as `(a, 1)` and `(e, B)`.
+fn assignments(detail: &str) -> Vec<(&str, &str)> {
+    let one = |p| str::split_once(p, " = ").or_else(|| p.split_once(" is "));
+    detail.split(", ").filter_map(one).collect()
+}
+
+/// The most elements that a test writes down.
+const MAX_WRITTEN: u64 = 256;
+
+/// A counterexample: each part of the arguments that matters, by the name that the report
+/// has for it. What is not there was checked as 0, `false` or the first variant.
+struct Input<'a> {
+    layouts: Layouts<'a>,
+    values: Vec<(&'a str, &'a str)>,
+}
+
+impl Input<'_> {
+    fn value(&self, label: &str) -> Option<&str> {
+        self.values.iter().find(|(n, _)| *n == label).map(|(_, v)| *v)
     }
+
+    /// The part `label` of the arguments, as an expression of type `ty`.
+    fn write(&self, ty: &Ty, label: &str) -> Result<String, String> {
+        let cannot =
+            || Err(format!("`{label}` is a `{}`, which cannot be written down", ty.label()));
+        Ok(match self.layouts.shape(ty) {
+            Shape::Int(_) | Shape::Bool => {
+                return scalar(ty, self.value(label)).map_or_else(cannot, Ok);
+            }
+            Shape::Record(def) if def.name.starts_with("std::") => return cannot(),
+            Shape::Record(def) => {
+                let label = |i: usize, f: &Field| match &f.name {
+                    Some(n) => format!("{label}.{n}"),
+                    None => format!("{label}.{i}"),
+                };
+                let fields = self.fields(&def.fields, label)?;
+                match (def.name.as_str(), &def.fields[..]) {
+                    ("", [_]) => format!("({fields},)"),
+                    (name, []) if !name.is_empty() => format!("{name} {{}}"),
+                    (name, [Field { name: Some(_), .. }, ..]) => format!("{name} {{ {fields} }}"),
+                    (name, _) => format!("{name}({fields})"),
+                }
+            }
+            Shape::Enum(def) => self.variant(&def, label)?,
+            Shape::Array(elem, n) => format!("[{}]", self.elements(&elem, n, label)?),
+            Shape::Vec(elem) => format!("vec![{}]", self.elements(&elem, self.len(label)?, label)?),
+            Shape::String => format!("String::from({})", self.text(label)?),
+            Shape::Box(to) => format!("Box::new({})", self.write(&to, label)?),
+            Shape::Pointer { .. } if matches!(ty, Ty::Ptr(_)) => return cannot(),
+            Shape::Pointer { to, mutable } => {
+                let mark = if mutable { "&mut " } else { "&" };
+                match self.layouts.shape(&to) {
+                    Shape::Slice(elem) => {
+                        format!("{mark}[{}]", self.elements(&elem, self.len(label)?, label)?)
+                    }
+                    Shape::Str if !mutable => self.text(label)?,
+                    _ => format!("{mark}{}", self.write(&to, label)?),
+                }
+            }
+            Shape::Slice(_) | Shape::Str | Shape::Opaque(_) => return cannot(),
+        })
+    }
+
+    fn fields(
+        &self,
+        fields: &[Field],
+        label: impl Fn(usize, &Field) -> String,
+    ) -> Result<String, String> {
+        let one = |(i, f): (usize, &Field)| {
+            let value = self.write(&f.ty, &label(i, f))?;
+            Ok(f.name.as_ref().map_or(value.clone(), |n| format!("{n}: {value}")))
+        };
+        Ok(fields.iter().enumerate().map(one).collect::<Result<Vec<_>, String>>()?.join(", "))
+    }
+
+    fn variant(&self, def: &EnumDef, label: &str) -> Result<String, String> {
+        let is = |name| def.variants.iter().find(|v| v.name == name);
+        let v = self.value(label).map_or(def.variants.first(), is);
+        let v = v.ok_or_else(|| format!("`{label}` has a type without a value"))?;
+        // Those of the standard library that are modelled are in the prelude, but for one.
+        let path = match (def.is_std(), v.name.as_str()) {
+            (true, "Less" | "Equal" | "Greater") => format!("std::cmp::Ordering::{}", v.name),
+            (true, "Some" | "None" | "Ok" | "Err") => v.name.clone(),
+            (true, _) => {
+                return Err(format!("`{label}` is a `{}`, which cannot be written down", def.name));
+            }
+            (false, _) => format!("{}::{}", def.name, v.name),
+        };
+        let fields = self.fields(&v.payload.fields, |k, _| match k {
+            0 => format!("{label}.{}", v.name),
+            k => format!("{label}.{}.{k}", v.name),
+        })?;
+        Ok(match &v.payload.fields[..] {
+            [] => path,
+            [Field { name: Some(_), .. }, ..] => format!("{path} {{ {fields} }}"),
+            _ => format!("{path}({fields})"),
+        })
+    }
+
+    /// The length of a sequence, which has at least the elements that are known.
+    fn len(&self, label: &str) -> Result<u64, String> {
+        let index =
+            |n: &str| n.strip_prefix(label)?.strip_prefix('[')?.split(']').next()?.parse().ok();
+        let known =
+            self.values.iter().filter_map(|(n, _)| index(n)).max().map_or(0, |k: u64| k + 1);
+        let len = self.value(&format!("{label}.len()")).and_then(|v| v.parse().ok());
+        Ok(len.unwrap_or(known))
+    }
+
+    fn elements(&self, elem: &Ty, len: u64, label: &str) -> Result<String, String> {
+        if len > MAX_WRITTEN {
+            return Err(format!("`{label}` has {len} elements, which is too many for a test"));
+        }
+        let all: Result<Vec<_>, _> =
+            (0..len).map(|k| self.write(elem, &format!("{label}[{k}]"))).collect();
+        Ok(all?.join(", "))
+    }
+
+    /// A string, whose bytes are what the counterexample has.
+    fn text(&self, label: &str) -> Result<String, String> {
+        let len = self.len(label)?;
+        if len > MAX_WRITTEN {
+            return Err(format!("`{label}` has {len} bytes, which is too many for a test"));
+        }
+        let byte = |k| self.value(&format!("{label}[{k}]")).map_or(Some(0), |v| v.parse().ok());
+        let bytes: Option<Vec<u8>> = (0..len).map(byte).collect();
+        let text = bytes.and_then(|b| String::from_utf8(b).ok());
+        text.map(|t| format!("{t:?}")).ok_or_else(|| format!("`{label}` is not text"))
+    }
+}
+
+/// An integer, `bool` or `char` as the report prints it, or what one that is not there was
+/// checked as. The literal has no suffix and takes the type of where it is written.
+pub(super) fn scalar(ty: &Ty, shown: Option<&str>) -> Option<String> {
+    let (any, ok): (_, fn(&str) -> bool) = match ty {
+        Ty::Bool => ("false", |v| matches!(v, "true" | "false")),
+        Ty::Char => ("'\\0'", |v| v.starts_with('\'')),
+        ty if ty.width().is_some_and(|w| w <= 64) => ("0", |v| v.parse::<i128>().is_ok()),
+        _ => return None,
+    };
+    Some(shown.unwrap_or(any)).filter(|v| ok(v)).map(String::from)
 }

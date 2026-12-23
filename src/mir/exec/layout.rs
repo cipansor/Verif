@@ -501,7 +501,7 @@ impl<'a> Layouts<'a> {
                 match split_top_level(inner.unwrap_or(""), ';').as_slice() {
                     [e, len] => {
                         let n = Ty::Other(n.to_string());
-                        let have = [Ty::parse(e), Ty::Other(len.clone())];
+                        let have = [Ty::parse(e), Ty::Other(len.to_string())];
                         self.unify_all(&have, params, &[(**elem).clone(), n], bound)
                     }
                     _ => false,

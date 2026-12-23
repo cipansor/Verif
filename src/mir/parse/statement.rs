@@ -7,8 +7,8 @@
 use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Rvalue, Stmt, Term, UnOp};
 use crate::mir::parse::place::{parse_operand, parse_operands, parse_place};
 use crate::mir::parse::text::{
-    find_assign_eq, find_top_level_as, find_top_level_colon, has_top_level_space,
-    skip_literal_or_comment, split_field_name, split_top_level, take_until_close, unquote,
+    code_chars, find_assign_eq, find_top_level_as, find_top_level_colon, has_top_level_space,
+    split_field_name, split_top_level, take_until_close, unquote,
 };
 use crate::mir::parse::ty::Ty;
 
@@ -53,28 +53,21 @@ fn split_call(call: &str) -> Option<(&str, &str)> {
     if !call.ends_with(')') {
         return None;
     }
-    let chars: Vec<char> = call.chars().collect();
-    let offsets: Vec<usize> = call.char_indices().map(|(i, _)| i).collect();
-    let (mut paren, mut angle, mut open) = (0i32, 0i32, None);
-    let mut i = 0;
-    while i < chars.len() {
-        if let Some(next) = skip_literal_or_comment(&chars, i) {
-            i = next.max(i + 1);
-            continue;
-        }
-        match chars[i] {
+    let (mut paren, mut angle, mut open, mut before) = (0i32, 0i32, None, ' ');
+    for (i, c) in code_chars(call) {
+        match c {
             '(' => {
                 if paren == 0 && angle == 0 {
-                    open = Some(offsets[i]);
+                    open = Some(i);
                 }
                 paren += 1;
             }
             ')' => paren -= 1,
             '<' if paren == 0 => angle += 1,
-            '>' if paren == 0 && (i == 0 || chars[i - 1] != '-') => angle -= 1,
+            '>' if paren == 0 && before != '-' => angle -= 1,
             _ => {}
         }
-        i += 1;
+        before = c;
     }
     let open = open?;
     Some((call[..open].trim(), &call[open + 1..call.len() - 1]))

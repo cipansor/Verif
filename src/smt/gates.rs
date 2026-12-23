@@ -71,6 +71,14 @@ pub(super) fn below<G: Gates>(g: &mut G, a: &[Bit], b: &[Bit]) -> Bit {
     a.iter().zip(b).fold(FALSE, |borrow, (&a, &b)| g.majority(a ^ 1, b, borrow))
 }
 
+/// `a == b`
+pub(super) fn equal<G: Gates>(g: &mut G, a: &[Bit], b: &[Bit]) -> Bit {
+    a.iter().zip(b).fold(TRUE, |all, (&a, &b)| {
+        let same = g.xor(a, b) ^ 1;
+        g.and(all, same)
+    })
+}
+
 /// Whether every bit is a constant.
 pub(super) fn is_known(bits: &[Bit]) -> bool {
     bits.iter().all(|b| *b <= FALSE)
@@ -211,12 +219,7 @@ pub(crate) fn circuit<G: Gates>(g: &mut G, op: Op, [a, b, c]: [&[Bit]; 3], out: 
         Op::UDiv => divide(g, a, b, out, &mut [FALSE; WIDEST][..w]),
         Op::URem => divide(g, a, b, &mut [FALSE; WIDEST][..w], out),
         Op::Shl | Op::LShr | Op::AShr => shift(g, op, a, b, out),
-        Op::Eq => {
-            out[0] = (0..w).fold(TRUE, |all, i| {
-                let same = g.xor(a[i], b[i]) ^ 1;
-                g.and(all, same)
-            });
-        }
+        Op::Eq => out[0] = equal(g, a, b),
         Op::Ult => out[0] = below(g, a, b),
         Op::Slt => {
             let rest = below(g, &a[..w - 1], &b[..w - 1]);

@@ -6,7 +6,9 @@
 //! circuits. They are true of every product, so what follows from them is proved. An input
 //! that is found may be none, and is tried on the formula itself.
 
-use crate::smt::gates::{Bit, FALSE, Gates, TRUE, WIDEST, add, below, constant, divide, multiply};
+use crate::smt::gates::{
+    Bit, FALSE, Gates, TRUE, WIDEST, add, below, constant, divide, equal, multiply,
+};
 use crate::smt::term::Op;
 
 /// How many products and quotients of one query are set apart.
@@ -30,7 +32,7 @@ pub(crate) struct Apart<'a> {
 }
 
 /// Requires a bit where some others hold.
-fn follows<G: Gates, const N: usize>(g: &mut G, when: [Bit; N], then: Bit) {
+pub(super) fn follows<G: Gates, const N: usize>(g: &mut G, when: [Bit; N], then: Bit) {
     let mut any = [then; 8];
     for (l, w) in any.iter_mut().zip(when) {
         *l = w ^ 1;
@@ -53,13 +55,6 @@ fn any<G: Gates>(g: &mut G, x: &[Bit]) -> Bit {
 fn is_one<G: Gates>(g: &mut G, x: &[Bit]) -> Bit {
     let more = any(g, &x[1..]);
     g.and(x[0], more ^ 1)
-}
-
-fn equal<G: Gates>(g: &mut G, x: &[Bit], y: &[Bit]) -> Bit {
-    x.iter().zip(y).fold(TRUE, |all, (&x, &y)| {
-        let differ = g.xor(x, y);
-        g.and(all, differ ^ 1)
-    })
 }
 
 /// `x <= y`
