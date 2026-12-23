@@ -6,19 +6,6 @@
 
 use crate::support::*;
 
-/// An answer that is wrong here is a false proof: none of these holds.
-fn none_is_proved(source: &str) {
-    if rustc().is_none() {
-        return;
-    }
-    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
-    let report = files.verify("f.rs", &probe_opts());
-    assert!(!report.outcomes.is_empty() && report.missing.is_empty(), "{report}");
-    for (name, o) in &report.outcomes {
-        assert!(!o.is_verified(), "`{name}` does not hold: {o}");
-    }
-}
-
 #[test]
 fn a_raw_pointer_that_is_given_can_be_anything() {
     none_is_proved(

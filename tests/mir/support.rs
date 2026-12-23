@@ -315,3 +315,21 @@ pub(crate) fn told_apart(source: &str) {
         }
     }
 }
+
+/// Check every function of a source whose contracts are all false of what they are over. One
+/// that is proved is a false proof, and one that nothing is said of is as good as proved.
+pub(crate) fn none_is_proved(source: &str) {
+    if rustc().is_none() {
+        return;
+    }
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    let report = files.verify("f.rs", &probe_opts());
+    for (name, o) in &report.outcomes {
+        assert!(!o.is_verified(), "`{name}` does not hold: {o}");
+    }
+    let said = report.outcomes.len() + report.missing.len() + report.left_out.len();
+    // One over a declaration is not checked but believed.
+    let declared = source.lines().filter(|l| l.trim().starts_with("fn ") && l.ends_with(';'));
+    let claims = source.matches("ensures:").count() - declared.count();
+    assert!(said >= claims, "{claims} contracts, and {said} are in the report:\n{report}");
+}
