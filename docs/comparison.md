@@ -2,161 +2,144 @@
 
 Part of the [`verif` README](../README.md).
 
-## Where this sits in the Rust ecosystem
+## The same functions, given to three tools
 
-The other verification tools for Rust are a different *kind* of thing, and the
-difference is worth stating before the comparison table, because it decides what
-`verif` can and cannot be used for.
+`tools/compare/` has 30 small functions of the kinds that a verifier is given: arithmetic at
+the edge of its type, bit tricks, tables, loops, structs and enums, slices, closures and
+generics, and a `Vec`. Each has a contract that says all of what it computes, or close to it,
+and a second version with one bug in it. Each tool gets both versions with the same contract,
+in the form that it takes. The first has to be proved and the second refused.
 
-**The established tools verify Rust you already wrote, out of process.** Kani
-(AWS) compiles to CBMC and model-checks; Verus and Creusot and Prusti translate
-Rust (or its MIR) into a logic and hand it to an external SMT solver; `hax`
-extracts Rust into F\*/Coq for other tools to consume; Flux adds refinement
-types checked by a solver. All of them need a bespoke toolchain or a nightly
-compiler, and all of them invoke a solver (usually Z3) as a separate binary.
+<!-- compare:begin -->
+| | proved | of those, only up to a bound | bugs found | wrong answers | time |
+|---|---|---|---|---|---|
+| `verif` | 30 of 30 | 0 | 30 | 0 | 6 s |
+| Kani | 30 of 30 | 9 | 30 | 0 | 279 s |
+| Verus | 29 of 30 | 0 | 29 | 0 | 32 s |
 
-**`verif` is a prover that compiles into your artifact.** The decision
-procedure is bit-blasting BDDs in the crate, the proof is a value, and there is
-no external solver, no plugin, no nightly feature. That is a narrower and more
-awkward design point — it buys you a proof that can run where Z3 cannot — and it
-costs you scale, as the limits below say.
+Measured on 2026-12-23 with `verif` 0.3.0, Kani 0.68.0, Verus 0.2026.12.21.462108d, on 4 processors. No run may take longer than 120 s.
 
-The honest split:
+Beside the functions and their contracts there are 41 lines for `verif`, which are the invariants of loops, and 155 for Verus: invariants, lemmas and assertions. The harnesses for Kani have 248 lines, and what the contract says is in them.
 
-| | `verif` | Kani / Verus / Creusot / Prusti | `contracts` crate |
+Seconds until a function was proved. A `*` is a proof up to a bound.
+
+| | `verif` | Kani | Verus |
 |---|---|---|---|
-| What is verified | the Rust function itself, from its MIR (plus a `Stmt` AST for the older frontend) | the Rust function itself (MIR/IR) | nothing — runtime `assert` |
-| Needs external solver | no | yes (Z3 / CBMC) | no |
-| Toolchain | stable, `no_std`, zero deps | nightly or bespoke driver | stable |
-| Runs on the target | yes (compiled in) | no (host-side) | yes (but unchecked) |
-| Scope | bit-vectors, booleans, bounded quantifiers | first-order + arithmetic + more | — |
-| Maturity | a sketch | industrial | widely used |
+| `sat_add` | 0.06 s | 0.26 s | 0.97 s |
+| `midpoint` | 0.09 s | 0.30 s | 1.00 s |
+| `round_up` | 0.08 s | 0.29 s | 1.11 s |
+| `abs_diff` | 0.06 s | 0.35 s | 1.03 s |
+| `is_power` | 0.09 s | 0.65 s | 1.03 s |
+| `swap_bytes` | 0.08 s | 0.27 s | 1.06 s |
+| `days_in_month` | 0.10 s | 0.52 s | 1.01 s |
+| `isqrt` | 0.15 s | 0.94 s | 1.13 s |
+| `sum_to` | 0.21 s | 23.81 s | 1.02 s |
+| `divide` | 0.26 s | 52.06 s | 0.97 s |
+| `log2` | 0.07 s | 0.33 s | 1.48 s |
+| `next_light` | 0.06 s | 0.29 s | 0.90 s |
+| `intersect` | 0.83 s | 0.38 s | 1.08 s |
+| `transfer` | 0.11 s | 0.31 s | 0.89 s |
+| `ring_push` | 0.09 s | 0.83 s | 1.01 s |
+| `hex_digit` | 0.06 s | 0.28 s | 0.93 s |
+| `read_u32` | 0.05 s | 0.27 s | 0.98 s |
+| `max` | 0.15 s | 5.17 s * | 1.12 s |
+| `find` | 0.10 s | 3.30 s * | 1.02 s |
+| `binary_search` | 0.45 s | 17.91 s * | 0.99 s |
+| `is_sorted` | 0.13 s | 5.03 s * | 1.10 s |
+| `fill` | 0.13 s | 4.69 s * | 1.18 s |
+| `reverse` | 1.29 s | 17.19 s * | 1.07 s |
+| `sum` | 0.10 s | 1.98 s * | 1.00 s |
+| `insertion_sort` | 0.84 s | 113.92 s * | 1.08 s |
+| `count_above` | 0.10 s | 6.17 s | 1.60 s |
+| `smallest` | 0.22 s | 3.02 s | not read |
+| `larger` | 0.12 s | 13.83 s | 1.02 s |
+| `twice` | 0.06 s | 0.27 s | 0.94 s |
+| `push_pop` | 0.07 s | 4.54 s * | 1.05 s |
+<!-- compare:end -->
 
-That table is an argument. `examples/comparison/`
-is the evidence: three ordinary functions — a guarded `sat_add`, a `clamp`, and a
-counted `sum_to` — written for `verif`, Kani, Verus, Prusti, SPARK, Coq and
-Lean, each tool asked to prove the same properties and then asked to *refuse* the
-same three injected bugs (a swapped-branch `sat_add`, a wrong-arm `clamp`, and a
-wrong-body `sum_to`). Every tool proves all three and catches all three, so the
-interesting result is not who wins but what each one is proving: Coq and Lean
-prove theorems about a hand-written **model**, and that model can silently be
-wrong (the first version of the Coq file proved the *buggy* `sat_add` correct,
-because unbounded `Z` never wraps), while `verif` reads the MIR `rustc`
-actually emitted, so there is no transcription to drift. The contracts state the
-whole function, not a bound: `sat_add` says the result *is* the sum when it fits
-and `u16::MAX` when it does not, so the degenerate `u16::MAX` for every input is
-refused rather than accepted. The directory also puts Ferrocene beside the
-verifiers, as the qualified *compiler* that answers the other half of a safety
-case.
+*Up to a bound* is a proof for slices of a few elements, chosen in the harness, where the others
+prove it for every length. *Wrong answers* are proofs of a function with a bug in it. The time
+is for the functions without the bug.
 
-Two things follow. First, `verif` does compete with the big tools on the
-question that matters — *is the proof about the code or about a model of it?* —
-and the answer is the code: `src/mir/` reads the actual MIR that `rustc` lowers a
-real function to, symbolically executes it, and discharges the overflow, shift and
-divide-by-zero `assert`s `rustc` emits plus the pre- and postconditions you wrote
-as doc comments. Nothing is re-modelled by hand, so nothing can drift. What it
-does *not* match is **scale and scope**: it decides small, deterministic functions
-(a few locals, bounded arithmetic, loops that carry an invariant) and declines the
-rest rather than guessing, where Kani and Verus take on trait-heavy, generic,
-iterator-driven code that this frontend reports as `incomplete`. The older
-`Stmt` AST frontend (`wp::Stmt`) is still there and still useful for programs you
-want to state directly, but it is no longer the only way in. Second, the niche it
-does occupy — a checked contract that can be discharged *on the target*, with no
-solver in the loop — is not one the big tools aim at, and it is the same niche a
-`no_std` flight build actually needs.
+The one function that Verus did not read calls `min` on an iterator, which its library has no
+specification for in this version. One could be written and assumed.
 
-They are not rivals here so much as a second opinion. The crate uses Kani and
-Verus, Lean and Coq as *differential oracles* in its test suite (`examples/kanidiff.rs`,
-`examples/verusdiff.rs`, `examples/leandiff.rs`, `examples/coqdiff.rs`): the engine's verdict
-on a predicate is checked against each tool's verdict on the equivalent compiled program or
-goal, so the five decision procedures have to agree. They are invoked as subprocesses and are never
-dependencies — the shipped crate still has none — but "an independent verifier
-agrees" is a much stronger claim than "the tests pass", and it is available
-precisely because these tools exist.
+Read the table with this in mind. The functions and the contracts were chosen by the authors of
+one of the three tools, and only code that `verif` can read is among them: what it cannot is
+[below](#what-the-others-do-that-verif-does-not). The harnesses for Kani and the proofs for
+Verus are ours too, and somebody who knows those tools better may get more out of them; a
+correction is welcome. The times are of one machine, and include the start of the tool and the
+compiler that it runs.
 
-### Rust is moving toward contracts
+To run it again, install the tools and call `python3 tools/compare/run.py`.
 
-This is the part that makes the design timely rather than idiosyncratic. Rust is
-adding contracts to the language itself: `#[contracts::requires(...)]` and
-`#[contracts::ensures(...)]`, tracked in [rust-lang/rust#128044][track] (open,
-`B-experimental`). The implementation landed in [PR #128045][pr], and its
-description says the intrinsics for evaluating pre- and post-condition
-predicates exist **"for third-party verifiers"**.
+## What each of them is
 
-[track]: https://github.com/rust-lang/rust/issues/128044
-[pr]: https://github.com/rust-lang/rust/pull/128045
+| | `verif` | Kani | Verus |
+| --- | --- | --- | --- |
+| what you write | contracts beside the function, in the source or in comments | a harness for each property, and optionally contracts | the program in a dialect of Rust, with specifications and proofs |
+| what is checked | the MIR that `rustc` makes of the function | the MIR, translated for CBMC | the program, translated for Z3 |
+| how | symbolic execution, decision diagrams and a SAT solver | bounded model checking with a SAT solver | an SMT solver with quantifiers, helped by your proofs |
+| a loop | runs up to a bound, or for any count with an `invariant` | runs up to a bound, or with a loop contract | needs an `invariant` |
+| compiler | your own, from 1.85 on | its own nightly, installed with it | one fixed version |
+| other programs | none | CBMC | Z3 |
+| without `std`, on the target | the engine | no | no |
 
-So the language is growing the same contract vocabulary this crate has been
-experimenting with, and it is deliberately leaving a door open for tools like
-this one to sit on top. That cuts both ways, and both ways are worth naming: it
-validates the direction, and it means a home-grown DSL will eventually be
-competing with a blessed, in-tree syntax. The durable contribution here is the
-*engine* — the embedded decision procedure and the proof kernel — not the
-surface syntax, which is the layer most likely to be absorbed.
+## What the others do that `verif` does not
 
-### Is it useful, and is it a big deal?
+**Kani** follows raw pointers and `unsafe` code, and finds reads outside of an allocation and
+uses of uninitialised memory. `verif` has no memory below references, slices and `Vec`, and
+says `incomplete` at a raw pointer. Kani also has floating point, 128-bit integers and most of
+the standard library, since it runs its code. `verif` has only what is
+[modelled](mir.md#the-standard-library).
 
-Useful, in a narrow band. For safety-critical or embedded Rust where you want
-SPARK-style contracts and a machine-checked discharge with **no external
-toolchain and no solver process** — an MCU, a flight build, a `no_std` target
-where you cannot ship Z3 — this is a working sketch of how to get there, and it
-is checked hard: differential testing of the exporter against Z3, differential
-testing of the *engine* against both Kani and Verus, mutation testing of its own
-guards, and a test suite that fails when a soundness guard is removed. The popular
-`contracts` crate does runtime checking only; the gap between "assert at run
-time" and "prove for all inputs" is exactly the gap this crate is about.
+**Verus** proves what no search finds: with lemmas, induction over data, ghost state and
+permissions it reaches whole data structures and concurrent programs. A contract of `verif` is
+about words, and its quantifiers are over a range of indices. When its engine does not decide
+a question there is no way to help it but to change the contract or the code.
 
-A big deal, no — not as a general-purpose verifier. That space belongs to
-Kani and Verus, and this crate does not enter it. Its value is as a *reference
-implementation* of the no-solver, no_std corner, and as evidence that the shape
-works: a prover that is a library, a proof that is a value, a contract that
-compiles into the artifact you ship.
+**Creusot** and **Prusti** are in the same family as Verus, and check deductively the Rust that
+you wrote, through Why3 and Viper. They were not measured here.
 
-## The SPARK comparison, stated plainly
+Both Kani and Verus are used on large code bases and have many users and years of work behind
+them. `verif` has neither, and [`SOUNDNESS.md`](../SOUNDNESS.md) lists what was wrong in it.
 
-| | SPARK/Ada + `gnatprove` | `verif` |
-|---|---|---|
-| Contracts in source | `Pre`, `Post`, `Type_Invariant`, `Assert` | `requires`, `ensures`, `invariant`, `verify!` |
-| Prover location | external tool in the toolchain | **inside the compiled artifact** |
-| Logic | full first-order + linear arithmetic + arrays | bit-vectors and booleans |
-| Memory model | pointer/aliasing analysis | none |
-| Scaling | industrial, handles large systems | good on masks/bounds/shifts, weak on wide multipliers |
-| Qualification | extensive certification evidence | none |
-| Qualified compiler | AdaCore's qualified toolchain | **Ferrocene**, checked in CI |
+## What `verif` does that the others do not
 
-The interesting part is not that `verif` beats `gnatprove` — it does not, and
-cannot, on scope. The interesting part is the *shape*: a prover that is a
-library, a proof that is a value, and a contract that compiles into the artifact
-you ship. Rust can do that, and this crate is a working sketch of how.
+- It needs nothing but the Rust compiler that is there: no second toolchain, no solver, no
+  dependency. `cargo install verif --features std`, and `cargo verif` in a crate.
+- The functions are not rewritten and there is nothing to write beside them. `cargo verif
+  --all-functions` looks for panics in a crate that has no contract at all.
+- A refuted contract comes with an input, and `--emit-test` writes it as a `#[test]`.
+- The engine runs where there is no operating system, for a question that only the running
+  program can ask ([on the target](build-time.md#on-the-target)).
 
-### The qualified toolchain
+## SPARK
 
-Rust's answer to AdaCore's qualified toolchain is [Ferrocene], qualified to
-ISO 26262 ASIL D, IEC 61508 SIL 3, EN 50128 and IEC 62304. This repository builds
-its `no_std` crates with Ferrocene for `thumbv7em-none-eabihf` — a target
-Ferrocene itself qualifies — so the qualified compiler is exercised against the
-same sources this crate ships. That is gate 3 of `scripts/gate.sh` and the
-`ferrocene` job in CI; `tools/ferrocene/` has the manifest and the script.
+SPARK is where the idea is from: the contracts are part of the source, and the prover part of
+the toolchain. `gnatprove` has a proof system for a whole language, twenty years of use in
+aircraft and trains, and evidence for certification. `verif` has none of those. What it takes
+over is the way of working.
 
-Be precise about what that does and does not buy, because the distinction is the
-whole point of this section. It checks that the *qualified compiler accepts the
-sources unchanged*. It does not qualify `verif` itself: a qualified compiler
-is not a qualified verifier, and this crate's decision procedure is not in
-Ferrocene's scope. The README's own statement still stands — no qualification
-evidence, no DO-178C tool qualification — and building with Ferrocene does not
-change it.
+| | SPARK and `gnatprove` | `verif` |
+| --- | --- | --- |
+| contracts | `Pre`, `Post`, `Type_Invariant`, `Loop_Invariant` | `requires`, `ensures`, `invariant`, `variant`, `decreases` |
+| absence of run-time errors | for a whole program | for each function, with `--all-functions` |
+| logic | first order, with integers, reals, arrays and pointers | words, sequences of them, ranges of indices |
+| provers | Alt-Ergo, cvc5, Z3, and Coq by hand | its own |
+| qualification | evidence for several standards | [a plan](qualification.md) |
 
-Ferrocene is commercial, and its archives require a customer-portal token that
-does not allow programmatic access, so the gate reports and skips when the
-toolchain is absent rather than passing in silence — the same convention Kani,
-Verus, Lean and Coq follow here. A skipped oracle is not evidence, and the gate
-says so.
+The compiler is the other half of such a toolchain. [Ferrocene](https://ferrocene.dev/) is a
+Rust compiler that is qualified to ISO 26262 ASIL D, IEC 61508 SIL 3 and IEC 62304, and
+`tools/ferrocene/` builds this crate with it, for a target that it is qualified for. That
+shows that the qualified compiler takes these sources. It says nothing about whether `verif`
+is right.
 
-The build that matters most is `examples/bare_metal.rs`. It is `#![no_std]`, it
-has no `main`, and it *calls the decision procedure* — so compiling it for
-`thumbv7em-none-eabihf` is what shows the prover itself, and not just the types
-around it, is code the qualified compiler accepts for the target. The target has
-no test harness, so its verdict tests run on the host instead, under
-`cargo test --workspace --features std`.
+"SPARK" and "gnatprove" are AdaCore's. This project is not connected with AdaCore.
 
-[Ferrocene]: https://ferrocene.dev/
+## Contracts in Rust itself
+
+Rust has experimental attributes of its own, `#[core::contracts::requires(…)]` and
+`#[core::contracts::ensures(…)]` ([rust-lang/rust#128044](https://github.com/rust-lang/rust/issues/128044)),
+which check a contract while the program runs. They need a nightly compiler. When their form
+is settled it is the one that `verif` should read.
