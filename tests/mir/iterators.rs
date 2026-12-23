@@ -394,3 +394,235 @@ pub fn may_not_fit_cannot_prove_this(xs: &[u8]) -> u32 { xs.iter().map(|x| *x as
 "#,
     );
 }
+
+/// `&mut I` is an iterator, and what is taken of it is gone from the one behind it.
+#[test]
+fn an_iterator_that_is_borrowed_goes_on_where_it_was_left() {
+    told_apart(
+        r#"
+spec! { ensures: ret == 2 }
+pub fn first_two(xs: &[u8; 4]) -> usize {
+    let mut it = xs.iter();
+    let _ = it.by_ref().take(2).count();
+    it.count()
+}
+spec! { ensures: ret == 4 }
+pub fn first_two_cannot_prove_this(xs: &[u8; 4]) -> usize {
+    let mut it = xs.iter();
+    let _ = (&mut it).take(2).count();
+    it.count()
+}
+spec! { requires: xs.len() > 20, ensures: ret == xs.len() - 20 }
+pub fn many(xs: &[u8]) -> usize {
+    let mut it = xs.iter();
+    let _ = it.by_ref().take(20).count();
+    it.count()
+}
+spec! { requires: xs.len() > 20, ensures: ret == xs.len() }
+pub fn many_cannot_prove_this(xs: &[u8]) -> usize {
+    let mut it = xs.iter();
+    let _ = it.by_ref().take(20).count();
+    it.count()
+}
+spec! { ensures: ret == 0 }
+pub fn all_of_it(xs: &[u8]) -> usize {
+    let mut it = xs.iter();
+    let _ = it.by_ref().map(|x| *x / 2).max();
+    it.count()
+}
+spec! { ensures: ret == 4 }
+pub fn one_cannot_prove_this(xs: &[u8; 4]) -> usize {
+    let mut it = xs.iter();
+    let mut two = it.by_ref().enumerate().take(2);
+    two.next();
+    it.count()
+}
+spec! { ensures: ret == 4 }
+pub fn passed_on_cannot_prove_this(xs: &[u8; 4]) -> usize {
+    let mut it = xs.iter();
+    two_of(&mut it);
+    it.count()
+}
+fn two_of<'a, I: Iterator<Item = &'a u8>>(it: I) { it.take(2).count(); }
+spec! { requires: xs[1] == 0 && xs[0] != 0, ensures: ret == 2 }
+pub fn broken_off(xs: &[u8; 4]) -> usize {
+    let mut it = xs.iter();
+    for x in &mut it { if *x == 0 { break; } }
+    it.count()
+}
+spec! { ensures: ret == 4 }
+pub fn broken_off_cannot_prove_this(xs: &[u8; 4]) -> usize {
+    let mut it = xs.iter();
+    for x in it.by_ref() { if *x == 0 { break; } }
+    it.count()
+}
+"#,
+    );
+}
+
+/// After the item that a search ends at, no closure is run, and the rest is still there.
+#[test]
+fn nothing_is_asked_for_after_a_search_ended() {
+    told_apart(
+        r#"
+spec! { requires: xs[0] == 1 || xs[0] != 0 && xs[1] != 0, ensures: true }
+pub fn no_panic(xs: &[u8; 2]) -> bool { xs.iter().map(|x| 100 / x).any(|y| y == 100) }
+spec! { requires: xs[0] == 2 || xs[0] != 0 && xs[1] != 0, ensures: true }
+pub fn a_panic_cannot_prove_this(xs: &[u8; 2]) -> bool {
+    xs.iter().map(|x| 100 / x).any(|y| y == 100)
+}
+spec! { requires: xs[0] == 1 || xs[1] == 1, ensures: ret == if xs[0] == 1 { 1 } else { 2 } }
+pub fn runs(xs: &[u8; 3]) -> u32 {
+    let mut n = 0;
+    let _ = xs.iter().map(|x| { n += 1; *x }).any(|x| x == 1);
+    n
+}
+spec! { requires: xs[0] == 1 || xs[1] == 1, ensures: ret == 3 }
+pub fn runs_cannot_prove_this(xs: &[u8; 3]) -> u32 {
+    let mut n = 0;
+    let _ = xs.iter().map(|x| { n += 1; *x }).any(|x| x == 1);
+    n
+}
+spec! { requires: xs[0] == 1 || xs[1] == 1, ensures: ret == if xs[0] == 1 { 2 } else { 1 } }
+pub fn rest(xs: &[u8; 3]) -> usize {
+    let mut it = xs.iter();
+    let _ = it.any(|x| *x == 1);
+    it.count()
+}
+spec! { requires: xs[0] == 1 || xs[1] == 1, ensures: ret == 1 }
+pub fn rest_cannot_prove_this(xs: &[u8; 3]) -> usize {
+    let mut it = xs.iter();
+    let _ = it.by_ref().map(|x| *x).any(|x| x == 1);
+    it.count()
+}
+"#,
+    );
+}
+
+/// From the back, a longer iterator is made as short as it has to be by asking it for items
+/// that nobody gets, and those that are skipped in front are not asked for.
+#[test]
+fn from_the_back_other_items_are_asked_for() {
+    none_is_proved(
+        r#"
+spec! { requires: ys[2] == 0 && ys[0] != 0 && ys[1] != 0, ensures: true }
+pub fn zip_cannot_prove_this(xs: &[u8; 2], ys: &[u8; 3]) -> usize {
+    xs.iter().zip(ys.iter().map(|y| 100 / y)).rev().count()
+}
+spec! { requires: ys[2] == 0 && ys[0] != 0 && ys[1] != 0, ensures: true }
+pub fn last_cannot_prove_this(xs: &[u8; 2], ys: &[u8; 3]) -> bool {
+    xs.iter().zip(ys.iter().map(|y| 100 / y)).next_back().is_some()
+}
+spec! {
+    requires: xs.len() > 20 && ys.len() == xs.len() + 1 && ys[ys.len() - 1] == 0,
+    requires: (0..xs.len()).all(|i| ys[i] != 0),
+    ensures: true,
+}
+pub fn many_cannot_prove_this(xs: &[u8], ys: &[u8]) -> usize {
+    xs.iter().zip(ys.iter().map(|y| 100 / y)).rev().count()
+}
+spec! { requires: ys[2] == 0 && ys[0] != 0 && ys[1] != 0, ensures: true }
+pub fn take_cannot_prove_this(ys: &[u8; 3]) -> usize {
+    ys.iter().map(|y| 100 / y).take(2).rev().count()
+}
+spec! { requires: ys.len() > 20 && ys[20] == 0 && (0..20).all(|i| ys[i] != 0), ensures: true }
+pub fn take_many_cannot_prove_this(ys: &[u8]) -> usize {
+    ys.iter().map(|y| 100 / y).take(20).rev().count()
+}
+spec! { ensures: ret == 3 }
+pub fn skip_cannot_prove_this(ys: &[u8; 3]) -> u32 {
+    let mut n = 0;
+    let _ = ys.iter().map(|y| { n += 1; *y }).skip(2).rev().count();
+    n
+}
+"#,
+    );
+}
+
+/// Whether a `zip` asks its first iterator again when the second has ended is different from
+/// one version of `std` to the next, so nothing may depend on it.
+#[test]
+fn how_often_a_zip_asks_its_first_iterator_is_not_known() {
+    for n in [2, 3] {
+        none_is_proved(&format!(
+            r#"
+spec! {{ ensures: ret == {n} }}
+pub fn counted_cannot_prove_this(xs: &[u8; 3], ys: &[u8; 2]) -> u32 {{
+    let mut n = 0;
+    let _ = xs.iter().map(|x| {{ n += 1; *x }}).zip(ys).count();
+    n
+}}
+spec! {{ ensures: ret == {n} }}
+pub fn looped_cannot_prove_this(xs: &[u8; 3], ys: &[u8; 2]) -> u32 {{
+    let mut n = 0;
+    for _ in xs.iter().map(|x| {{ n += 1; *x }}).zip(ys) {{}}
+    n
+}}
+"#
+        ));
+    }
+    told_apart(
+        r#"
+spec! { ensures: ret == 2 }
+pub fn both(xs: &[u8; 2], ys: &[u8; 2]) -> u32 {
+    let mut n = 0;
+    let _ = xs.iter().map(|x| { n += 1; *x }).zip(ys).count();
+    n
+}
+spec! { ensures: ret == 2 }
+pub fn both_cannot_prove_this(xs: &[u8; 2], ys: &[u8; 1]) -> u32 {
+    let mut n = 0;
+    let _ = ys.iter().map(|x| { n += 1; *x }).zip(xs).count();
+    n
+}
+"#,
+    );
+}
+
+/// Where a search ended is known for any number of items, and so is what comes after it.
+#[test]
+fn a_search_leaves_what_comes_after() {
+    told_apart(
+        r#"
+spec! {
+    ensures: ret.0.is_none_or(|i| ret.1 == xs.len() - i - 1),
+    ensures: ret.0.is_some() || ret.1 == 0,
+}
+pub fn word(xs: &[u8]) -> (Option<usize>, usize) {
+    let mut it = xs.iter();
+    let end = it.position(|x| *x == b' ');
+    (end, it.count())
+}
+spec! { ensures: ret.0.is_none_or(|i| ret.1 == xs.len() - i) }
+pub fn word_cannot_prove_this(xs: &[u8]) -> (Option<usize>, usize) {
+    let mut it = xs.iter();
+    let end = it.position(|x| *x == b' ');
+    (end, it.count())
+}
+spec! { ensures: ret.is_none_or(|i| i > 0 && i < xs.len() && xs[i] == 7) }
+pub fn second(xs: &[u8]) -> Option<usize> {
+    let mut it = xs.iter().enumerate();
+    let _ = it.any(|(_, x)| *x == 7);
+    it.find(|(_, x)| **x == 7).map(|(i, _)| i)
+}
+spec! { ensures: ret.is_none_or(|i| i > 1) }
+pub fn second_cannot_prove_this(xs: &[u8]) -> Option<usize> {
+    let mut it = xs.iter().enumerate();
+    let _ = it.any(|(_, x)| *x == 7);
+    it.find(|(_, x)| **x == 7).map(|(i, _)| i)
+}
+spec! { ensures: ret.is_none_or(|x| x > 3) }
+pub fn halves(xs: &[u8]) -> Option<u8> {
+    let mut it = xs.iter().map(|x| x / 2).filter(|x| *x > 3);
+    let _ = it.find(|x| *x == 9);
+    it.max()
+}
+spec! { ensures: ret.is_none_or(|x| x > 4) }
+pub fn halves_cannot_prove_this(xs: &[u8]) -> Option<u8> {
+    let mut it = xs.iter().map(|x| x / 2).filter(|x| *x > 3);
+    let _ = it.find(|x| *x == 9);
+    it.max()
+}
+"#,
+    );
+}

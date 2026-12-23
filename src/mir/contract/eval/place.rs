@@ -114,12 +114,6 @@ impl Eval<'_, '_> {
             }
             v => return Err(self.not_a(i, &v, "a number")),
         };
-        // An array has the length of its type, and `rustc` refuses this too.
-        if let (Some(i), Some(n), false) = (constant(at_word), constant(seq.len), seq.growable) {
-            if i >= n {
-                return Err(format!("`{}` has no element {i}: its length is {n}", show(e)));
-            }
-        }
         let len = self.s.cx.settled(seq.len);
         // An element past the end is no value in particular, so a clause that names one holds
         // only if it would hold whatever it were. Where it is known to be past the end, the

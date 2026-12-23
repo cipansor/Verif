@@ -49,10 +49,12 @@ fn untyped() -> Ty {
 }
 
 impl<'a> Machine<'_, 'a> {
-    /// A `Range` or `RangeInclusive`, as an iterator over a type with a known step.
+    /// A `Range` or `RangeInclusive`, as an iterator over a type with a known step, or a
+    /// `&mut` to an iterator, which is one itself.
     fn as_iter(&self, v: Value) -> Option<Iter> {
         match v {
             Value::Iter(it) => Some(*it),
+            Value::Ref(place) => Some(Iter::At(place)),
             Value::Record(ref def, _)
                 if matches!(def.name.as_str(), "std::ops::Range" | "std::ops::RangeInclusive") =>
             {
@@ -135,10 +137,12 @@ impl<'a> Machine<'_, 'a> {
         // `next` and the short-circuiting consumers take the iterator by reference and
         // leave the rest of it behind.
         let (at, it) = match this {
-            Value::Ref(at) => {
-                let v = st.mem.read_target(self.cx, &at);
-                (Some(at), self.as_iter(v))
-            }
+            Value::Ref(mut at) => loop {
+                match st.mem.read_target(self.cx, &at) {
+                    Value::Ref(further) => at = further,
+                    v => break (Some(at), self.as_iter(v)),
+                }
+            },
             v => (None, self.as_iter(v)),
         };
         let Some(it) = it else {
@@ -148,7 +152,7 @@ impl<'a> Machine<'_, 'a> {
         let done = self.attempt(|m| m.iterate(st, c, at.clone(), it)).or_else(|(why, found)| {
             // Not one by one, so all of them at once.
             match self.consume(&mut again, c, &all, true)? {
-                Some(v) => self.used_up(again, c, at, v).map(Some),
+                Some((v, left)) => self.used_up(again, c, at, v, left).map(Some),
                 None => {
                     self.report.obligations.extend(found);
                     Err(why)
@@ -158,16 +162,17 @@ impl<'a> Machine<'_, 'a> {
         done.transpose()
     }
 
-    /// What a consumer returns that leaves nothing of the iterator, or nothing that is known.
+    /// What a consumer returns, and what it leaves of the iterator.
     fn used_up(
         &self,
         mut st: State,
         c: &StdCall<'_>,
         at: Option<Target>,
         v: Value,
+        left: Iter,
     ) -> Result<Vec<(State, Value)>, Stuck> {
         if let Some(at) = at {
-            if st.mem.write_target(self.cx, &at, Self::from_iter(Iter::Lost)).is_err() {
+            if st.mem.write_target(self.cx, &at, Self::from_iter(left)).is_err() {
                 return Err(c.refuse("on an iterator that could not be followed"));
             }
         }
@@ -183,9 +188,8 @@ impl<'a> Machine<'_, 'a> {
                     let len = self.cx.settled(s.len);
                     Some(Value::Iter(Box::new(Self::elements(at, len))))
                 }
-                // `&mut I` is an iterator that leaves the rest behind, which a value
-                // here cannot do.
-                _ => None,
+                Value::Ref(further) => self.iter_over(st, Value::Ref(further)),
+                v => self.as_iter(v).map(|_| Value::Ref(at)),
             },
             Value::Seq(s) => {
                 let len = self.cx.settled(s.len);
@@ -201,7 +205,7 @@ impl<'a> Machine<'_, 'a> {
         mut st: State,
         c: &StdCall<'_>,
         at: Option<Target>,
-        mut it: Iter,
+        whole: Iter,
     ) -> Result<Option<Vec<(State, Value)>>, Stuck> {
         let depth = c.call.depth;
         let boxed = |it: Iter| Value::Iter(Box::new(it));
@@ -209,7 +213,8 @@ impl<'a> Machine<'_, 'a> {
             Value::Word(v, _) => m.fixed(v),
             _ => None,
         };
-        // The adapters only wrap what they are given.
+        // The adapters only wrap what they are given. On a `&mut I` that is the `&mut`.
+        let it = at.clone().map_or_else(|| whole.clone(), Iter::At);
         let adapted = match c.method() {
             "copied" | "cloned" => {
                 // Cloning an item the crate declares runs its `clone`.
@@ -263,9 +268,10 @@ impl<'a> Machine<'_, 'a> {
         if let Some(v) = adapted {
             return Ok(Some(vec![(st, v)]));
         }
+        let mut it = whole;
 
-        if let Some(v) = self.consume(&mut st, c, &it, false)? {
-            return self.used_up(st, c, at, v).map(Some);
+        if let Some((v, left)) = self.consume(&mut st, c, &it, false)? {
+            return self.used_up(st, c, at, v, left).map(Some);
         }
         let v = match c.method() {
             "next" | "next_back" | "nth" => {
@@ -510,7 +516,8 @@ impl<'a> Machine<'_, 'a> {
         self.follow(st, &p.item)
     }
 
-    /// Pull items until there are no more, or until `step` says it is done.
+    /// Pull items until there are no more, or until `step` says it is done. From then on the
+    /// iterator is not asked, and what is left of it is what there was.
     fn each(
         &mut self,
         st: &mut State,
@@ -520,25 +527,28 @@ impl<'a> Machine<'_, 'a> {
         mut step: impl FnMut(&mut Self, &mut State, Pulled) -> Result<Pred, Stuck>,
     ) -> Result<(), Stuck> {
         let mut stopped = smt::truth(false);
-        let mut left_open = false;
         let mut open = 0;
+        let mut next = it.clone();
         for _ in 0..=MAX_ITEMS {
             if self.out_of_budget() {
                 return Err(format!("`{name}` ran out of time"));
             }
-            let mut rest = it.clone();
-            let p = self.pull(st, &mut rest, depth, name)?;
+            let goes_on = smt::not(stopped);
+            let p = match self.remaining(&next) {
+                Some(_) => self.pull(st, &mut next, depth, name)?,
+                None => self.ask_where(st, goes_on, &mut next, depth, name)?,
+            };
+            *it = match smt::truth_of(goes_on) {
+                Some(true) => next.clone(),
+                _ => self.moved(goes_on, next.clone(), it),
+            };
             match p.settled() {
-                Some(false) => {
-                    *it = if left_open { Iter::Lost } else { rest };
-                    return Ok(());
-                }
+                Some(false) => return Ok(()),
                 Some(true) => {}
                 None => {
                     open += 1;
-                    let more = smt::and(p.some, smt::not(stopped));
+                    let more = smt::and(p.some, goes_on);
                     if self.find(smt::and(st.path, more)) == Verdict::Unsat {
-                        *it = if left_open { Iter::Lost } else { rest };
                         return Ok(());
                     }
                     if open > MAX_OPEN {
@@ -549,20 +559,80 @@ impl<'a> Machine<'_, 'a> {
             st.absorb(self.cx);
             stopped = step(self, st, p)?;
             st.absorb(self.cx);
-            match smt::truth_of(stopped) {
-                Some(true) => {
-                    *it = if left_open { Iter::Lost } else { rest };
-                    return Ok(());
-                }
-                Some(false) => *it = rest,
-                // How far it got depends on the input.
-                None => {
-                    left_open = true;
-                    *it = rest;
-                }
+            if smt::truth_of(stopped) == Some(true) {
+                return Ok(());
             }
         }
         Err(needs_length(name))
+    }
+
+    /// The iterator at a place.
+    fn there(&self, st: &State, place: &Target) -> Option<Iter> {
+        self.as_iter(st.mem.read_target(self.cx, place))
+    }
+
+    fn leave(&self, st: &mut State, place: &Target, it: Iter) -> Result<(), Stuck> {
+        let left = st.mem.write_target(self.cx, place, Self::from_iter(it));
+        left.map_err(|_| "an iterator that could not be followed".into())
+    }
+
+    /// The same iterator with nothing of it left where it is. What is behind it there is
+    /// known where a consumer goes through the `whole` of it.
+    pub(super) fn taken(&self, st: &mut State, it: &Iter, whole: bool) -> Result<Iter, Stuck> {
+        // The first items of one, where they can be counted.
+        if let (Iter::Take(i, n), true) = (it, whole) {
+            if let Iter::At(place) = &**i {
+                let there = self.there(st, place).ok_or("an iterator that is not known")?;
+                if self.remaining(&there).is_some() && self.discards_all(&there, "").is_ok() {
+                    self.leave(st, place, self.without(&there, *n, false))?;
+                    return Ok(Iter::Take(Box::new(there), *n));
+                }
+            }
+        }
+        let mut inner = |i: &Iter, whole| self.taken(st, i, whole).map(Box::new);
+        Ok(match it {
+            Iter::At(place) => {
+                let there = self.there(st, place).ok_or("an iterator that is not known")?;
+                let there = self.taken(st, &there, whole)?;
+                self.leave(st, place, if whole { Iter::Queue(Vec::new()) } else { Iter::Lost })?;
+                there
+            }
+            Iter::Elements { .. } | Iter::Range(_) | Iter::Queue(_) | Iter::Lost => it.clone(),
+            Iter::Copied(i) => Iter::Copied(inner(i, whole)?),
+            Iter::Enumerate(i, n) => Iter::Enumerate(inner(i, whole)?, *n),
+            Iter::Rev(i) => Iter::Rev(inner(i, whole)?),
+            Iter::Map(i, f) => Iter::Map(inner(i, whole)?, f.clone()),
+            Iter::Filter(i, f) => Iter::Filter(inner(i, whole)?, f.clone()),
+            Iter::FilterMap(i, f) => Iter::FilterMap(inner(i, whole)?, f.clone()),
+            Iter::SkipWhile(i, f) => Iter::SkipWhile(inner(i, whole)?, f.clone()),
+            Iter::Skip(i, n) => Iter::Skip(inner(i, whole)?, *n),
+            Iter::Chain(a, b) => Iter::Chain(inner(a, whole)?, inner(b, whole)?),
+            Iter::Take(i, n) => Iter::Take(inner(i, false)?, *n),
+            Iter::StepBy(i, step, first) => Iter::StepBy(inner(i, false)?, *step, *first),
+            Iter::TakeWhile(i, f, ended) => Iter::TakeWhile(inner(i, false)?, f.clone(), *ended),
+            Iter::Zip(a, b) => Iter::Zip(inner(a, false)?, inner(b, false)?),
+            Iter::Front(..) | Iter::Past(..) | Iter::Kept(..) => {
+                return Err("an iterator that is not known".into());
+            }
+        })
+    }
+
+    /// The next item, or the last one, of the iterator at a place.
+    fn pull_there(
+        &mut self,
+        st: &mut State,
+        place: &Target,
+        back: bool,
+        depth: u32,
+        name: &str,
+    ) -> Result<Pulled, Stuck> {
+        let mut there = self.there(st, place).ok_or_else(|| stopped(name))?;
+        let p = match back {
+            true => self.pull_back(st, &mut there, depth, name)?,
+            false => self.pull(st, &mut there, depth, name)?,
+        };
+        self.leave(st, place, there)?;
+        Ok(p)
     }
 
     /// The next item.
@@ -581,6 +651,7 @@ impl<'a> Machine<'_, 'a> {
                 Pulled { some, item }
             }
             Iter::Range(v) => self.range_next(v, false).ok_or_else(|| unknown(name))?,
+            Iter::At(place) => self.pull_there(st, place, false, depth, name)?,
             Iter::Copied(inner) => {
                 let p = self.pull(st, inner, depth, name)?;
                 let item = self.behind(st, &p);
@@ -634,7 +705,7 @@ impl<'a> Machine<'_, 'a> {
             }
             // The second is asked only when the first had one.
             Iter::Zip(a, b) => {
-                let p = self.pull(st, a, depth, name)?;
+                let p = self.pull_first(st, a, b, depth, name)?;
                 let q = self.pull_where(st, p.some, b, depth, name)?;
                 Pulled { some: q.some, item: Value::tuple(vec![p.item, q.item]) }
             }
@@ -650,7 +721,7 @@ impl<'a> Machine<'_, 'a> {
             }
             // Which item comes next depends on the input.
             Iter::Filter(..) | Iter::FilterMap(..) | Iter::SkipWhile(..) => {
-                self.queue(st, it, depth, name)?;
+                self.queue(st, it, false, depth, name)?;
                 self.pull(st, it, depth, name)?
             }
             Iter::Queue(items) => self.take_first(items.iter_mut()),
@@ -668,6 +739,48 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// The next item of the first iterator of a `zip`.
+    ///
+    /// Whether it is asked for one when the second has none left is not documented, and `std`
+    /// does it with one version and one consumer and not with the next. So it has to make no
+    /// difference.
+    fn pull_first(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        second: &Iter,
+        depth: u32,
+        name: &str,
+    ) -> Result<Pulled, Stuck> {
+        let (mark, before, first) = (self.mark(), st.clone(), it.clone());
+        let pulled = self.pull(st, it, depth, name);
+        if pulled.is_ok() && !self.is_noticed(&mark, &before.mem, st) {
+            return pulled;
+        }
+        let after = self.mark();
+        let has = self.pull(&mut before.clone(), &mut second.clone(), depth, name);
+        let has = has.map_or(smt::truth(false), |p| p.some);
+        let mut ended = before.clone();
+        ended.assume(smt::not(has));
+        let is_asked = !self.is_dead(ended.path)
+            && (self.pull(&mut ended, &mut first.clone(), depth, name).is_err()
+                || self.is_noticed(&after, &before.mem, &ended));
+        self.forget(&after);
+        if is_asked || pulled.is_err() {
+            self.forget(&mark);
+            // What it does as long as the second has more is certain.
+            let mut inside = before;
+            inside.assume(has);
+            let sure = self.attempt(|m| m.pull(&mut inside, &mut first.clone(), depth, name));
+            sure.map_err(|(why, _)| why)?;
+            return Err(format!(
+                "`{name}` where the first iterator of a `zip` can panic or write for an item \
+                 that the second has none for"
+            ));
+        }
+        pulled
+    }
+
     /// The next item of an iterator that is asked for one only where `when` holds.
     fn pull_where(
         &mut self,
@@ -677,19 +790,34 @@ impl<'a> Machine<'_, 'a> {
         depth: u32,
         name: &str,
     ) -> Result<Pulled, Stuck> {
-        match smt::truth_of(when) {
-            Some(true) => return self.pull(st, it, depth, name),
-            Some(false) => return Ok(Pulled::none()),
-            None => {}
-        }
         let mut next = it.clone();
+        let p = self.ask_where(st, when, &mut next, depth, name)?;
+        match smt::truth_of(when) {
+            Some(true) => *it = next,
+            Some(false) => {}
+            None => *it = self.moved(when, next, it),
+        }
+        Ok(p)
+    }
+
+    /// The same, and the iterator is the one after it was asked.
+    fn ask_where(
+        &mut self,
+        st: &mut State,
+        when: Pred,
+        it: &mut Iter,
+        depth: u32,
+        name: &str,
+    ) -> Result<Pulled, Stuck> {
+        if smt::truth_of(when) == Some(true) {
+            return self.pull(st, it, depth, name);
+        }
         let mut pulled = None;
         self.guarded(st, when, |m, mut st| {
-            pulled = Some(m.pull(&mut st, &mut next, depth, name)?);
+            pulled = Some(m.pull(&mut st, it, depth, name)?);
             Ok(vec![(st, Value::unit())])
         })?;
         let Some(p) = pulled else { return Ok(Pulled::none()) };
-        *it = self.moved(when, next, it);
         Ok(Pulled { some: smt::and(when, p.some), item: p.item })
     }
 
@@ -718,6 +846,7 @@ impl<'a> Machine<'_, 'a> {
                 Pulled { some, item: self.cx.element_at(of, at) }
             }
             Iter::Range(v) => self.range_next(v, true).ok_or_else(|| unknown(name))?,
+            Iter::At(place) => self.pull_there(st, place, true, depth, name)?,
             Iter::Copied(inner) => {
                 let p = self.pull_back(st, inner, depth, name)?;
                 let item = self.behind(st, &p);
@@ -736,7 +865,8 @@ impl<'a> Machine<'_, 'a> {
                 let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
                 self.if_reached(st, p.some, item)
             }
-            Iter::Skip(inner, n) => {
+            // Those that are skipped are not asked for from the back.
+            Iter::Skip(inner, n) if self.remaining(inner).is_some() => {
                 let k = std::mem::replace(n, usize_word(0));
                 self.skip(st, inner, k, depth, name)?;
                 self.pull_back(st, inner, depth, name)?
@@ -753,72 +883,93 @@ impl<'a> Machine<'_, 'a> {
             }
             // Which item is last depends on all of them.
             it => {
-                self.queue(st, it, depth, name)?;
+                self.queue(st, it, true, depth, name)?;
                 self.pull_back(st, it, depth, name)?
             }
         })
     }
 
     /// Work out every item now. That is only the same thing as working them out when
-    /// they are asked for if doing it early cannot be noticed.
+    /// they are asked for if doing it early cannot be noticed. From the `back`, items are
+    /// thrown away that would never come from the front, so the closures run on all there are.
     fn queue(
         &mut self,
         st: &mut State,
         it: &mut Iter,
+        back: bool,
         depth: u32,
         name: &str,
     ) -> Result<(), Stuck> {
-        let marks = self.report.obligations.len();
-        let before = st.mem.clone();
+        if back {
+            for inner in it.asks_mut().into_iter().flatten() {
+                if self.remaining(inner).is_none() && !matches!(inner, Iter::Queue(_)) {
+                    self.queue(st, inner, back, depth, name)?;
+                }
+            }
+        }
+        let (mark, before, all) = (self.mark(), st.clone(), it.clone());
+        let kept = self.attempt(|m| m.items(st, it, false, depth, name));
+        let kept = kept.map_err(|(why, _)| why)?;
+        if !self.is_noticed(&mark, &before.mem, st) {
+            *it = Iter::Queue(kept);
+            return Ok(());
+        }
+        self.forget(&mark);
+        if !back {
+            // Up to the first one that there is, they are asked for, so a panic is one.
+            let (mut st, mut it) = (before, all);
+            let sure = self.attempt(|m| m.items(&mut st, &mut it, true, depth, name));
+            sure.map_err(|(why, _)| why)?;
+        }
+        Err(format!("`{name}` over a closure that can panic or write"))
+    }
+
+    /// Every item of an iterator that drops some, each with whether it is there, or those up
+    /// to the `first` that is.
+    fn items(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        first: bool,
+        depth: u32,
+        name: &str,
+    ) -> Result<Vec<(Pred, Value)>, Stuck> {
         let mut kept = Vec::new();
-        match &mut *it {
-            Iter::Filter(inner, f) => {
-                let f = f.clone();
-                self.each(st, inner, depth, name, |m, st, p| {
-                    m.discards(&p, name)?;
-                    let arg = m.borrowed(&p.item);
-                    let keep = m.test(st, p.some, &f, vec![arg], depth)?;
-                    kept.push((keep, p.item));
-                    Ok(smt::truth(false))
-                })?;
-            }
-            Iter::FilterMap(inner, f) => {
-                let f = f.clone();
-                self.each(st, inner, depth, name, |m, st, p| {
-                    let made = m.apply(st, p.some, &f, vec![p.item.clone()], &untyped(), depth)?;
-                    let made = m.cx.some_of(&made);
-                    let (some, item) = match p.settled() {
-                        Some(false) => (smt::truth(false), Value::Unknown),
-                        _ => made.ok_or_else(|| format!("`{name}` over items not known"))?,
-                    };
-                    kept.push((smt::and(p.some, some), item));
-                    Ok(smt::truth(false))
-                })?;
-            }
+        let mut any = smt::truth(false);
+        let mut keep = |there: Pred, item: Value| {
+            kept.push((there, item));
+            any = smt::or(any, there);
+            if first { any } else { smt::truth(false) }
+        };
+        match it {
+            Iter::Filter(inner, f) => self.each(st, inner, depth, name, |m, st, p| {
+                m.discards(&p, name)?;
+                let arg = m.borrowed(&p.item);
+                Ok(keep(m.test(st, p.some, f, vec![arg], depth)?, p.item))
+            })?,
+            Iter::FilterMap(inner, f) => self.each(st, inner, depth, name, |m, st, p| {
+                let made = m.apply(st, p.some, f, vec![p.item.clone()], &untyped(), depth)?;
+                let made = m.cx.some_of(&made);
+                let (some, item) = match p.settled() {
+                    Some(false) => (smt::truth(false), Value::Unknown),
+                    _ => made.ok_or_else(|| format!("`{name}` over items not known"))?,
+                };
+                Ok(keep(smt::and(p.some, some), item))
+            })?,
             Iter::SkipWhile(inner, f) => {
-                let f = f.clone();
                 let mut begun = smt::truth(false);
                 self.each(st, inner, depth, name, |m, st, p| {
                     m.discards(&p, name)?;
                     let arg = m.borrowed(&p.item);
                     let asked = smt::and(p.some, smt::not(begun));
-                    let still = m.test(st, asked, &f, vec![arg], depth)?;
+                    let still = m.test(st, asked, f, vec![arg], depth)?;
                     begun = smt::or(begun, smt::and(asked, smt::not(still)));
-                    kept.push((smt::and(p.some, begun), p.item));
-                    Ok(smt::truth(false))
+                    Ok(keep(smt::and(p.some, begun), p.item))
                 })?;
             }
-            it => self.each(st, it, depth, name, |_, _, p| {
-                kept.push((p.some, p.item));
-                Ok(smt::truth(false))
-            })?,
+            it => self.each(st, it, depth, name, |_, _, p| Ok(keep(p.some, p.item)))?,
         }
-        let quiet = self.report.obligations[marks..].iter().all(|o| o.is_discharged());
-        if !quiet || !st.mem.changes_since(self.cx, &before).is_empty() {
-            return Err(format!("`{name}` over a closure that can panic or write"));
-        }
-        *it = Iter::Queue(kept);
-        Ok(())
+        Ok(kept)
     }
 
     /// Take the first item that is there; the others stay.
@@ -1007,6 +1158,8 @@ impl<'a> Machine<'_, 'a> {
             Iter::Elements { of: Elements::Owned(s), .. } if self.needs_drop(&s.elem)? => {
                 Err(destroys(name))
             }
+            // What is there is not looked at here.
+            Iter::At(_) => Err(destroys(name)),
             Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) => self.discards_all(i, name),
             Iter::Filter(i, _) | Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => {
                 self.discards_all(i, name)

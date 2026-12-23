@@ -4,6 +4,7 @@ use crate::mir::contract::Truth;
 use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::loops::{LoopContracts, Loops};
+use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
@@ -50,6 +51,13 @@ pub(crate) struct Machine<'m, 'a> {
 /// A path that cannot go on, with what stopped it. The report names it, and a report
 /// that names one is not a proof.
 pub(crate) type Stuck = String;
+
+/// A place in the report.
+pub(crate) struct Mark {
+    obligations: usize,
+    unknown: usize,
+    owed: usize,
+}
 
 impl<'m, 'a> Machine<'m, 'a> {
     pub(crate) fn new(
@@ -197,17 +205,36 @@ impl<'m, 'a> Machine<'m, 'a> {
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<R, Stuck>,
     ) -> Result<R, (Stuck, Vec<Obligation>)> {
-        let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
-        let owed = self.owed.as_ref().map(Vec::len);
-        work(self).map_err(|why| {
-            if let (Some(all), Some(n)) = (&mut self.owed, owed) {
-                all.truncate(n);
-            }
-            if !self.halted {
-                self.report.unknown_paths.truncate(marks.1);
-            }
-            (why, self.report.obligations.split_off(marks.0))
-        })
+        let mark = self.mark();
+        work(self).map_err(|why| (why, self.forget(&mark)))
+    }
+
+    /// How much there is in the report by now.
+    pub(crate) fn mark(&self) -> Mark {
+        let obligations = self.report.obligations.len();
+        let unknown = self.report.unknown_paths.len();
+        Mark { obligations, unknown, owed: self.owed.as_ref().map_or(0, Vec::len) }
+    }
+
+    /// Take out of the report what came after a mark.
+    pub(crate) fn forget(&mut self, since: &Mark) -> Vec<Obligation> {
+        if let Some(owed) = &mut self.owed {
+            owed.truncate(since.owed);
+        }
+        if !self.halted {
+            self.report.unknown_paths.truncate(since.unknown);
+        }
+        self.report.obligations.split_off(since.obligations)
+    }
+
+    /// Whether what ran since a mark can panic, or wrote something.
+    pub(crate) fn is_noticed(&self, since: &Mark, before: &Memory, st: &State) -> bool {
+        let owed = self.owed.iter().flat_map(|all| &all[since.owed..]);
+        let mut owed = owed.map(|(reached, _)| *reached);
+        self.report.unknown_paths.len() > since.unknown
+            || self.report.obligations[since.obligations..].iter().any(|o| !o.is_discharged())
+            || owed.any(|reached| self.find(reached) != Verdict::Unsat)
+            || !st.mem.changes_since(self.cx, before).is_empty()
     }
 
     /// Whether to stop here, saying so in the report the first time.

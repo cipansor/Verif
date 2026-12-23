@@ -692,6 +692,9 @@ impl<'a> Symbols<'a> {
                 back: word(*back, *b2),
             },
             (Iter::Range(x), Iter::Range(y)) => Iter::Range(self.select(c, x, y)),
+            (Iter::At(x), Iter::At(y)) => {
+                Iter::At(Target::Either(c, Rc::new(x.clone()), Rc::new(y.clone())))
+            }
             (Iter::Copied(x), Iter::Copied(y)) => Iter::Copied(inner(x, y)?),
             (Iter::Rev(x), Iter::Rev(y)) => Iter::Rev(inner(x, y)?),
             (Iter::Enumerate(x, n), Iter::Enumerate(y, m)) => {
@@ -721,6 +724,8 @@ impl<'a> Symbols<'a> {
                 Iter::Elements { of: of.clone(), len: *len, front, back }
             }
             Iter::Range(v) => Iter::Range(self.havoc(v, label)),
+            // Where it is does not change, and what is there is a place of its own.
+            Iter::At(place) => Iter::At(place.clone()),
             Iter::Copied(x) => Iter::Copied(inner(x)?),
             Iter::Rev(x) => Iter::Rev(inner(x)?),
             Iter::Enumerate(x, _) => {

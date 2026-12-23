@@ -1,6 +1,7 @@
 //! Iterators nobody chose, over slices of any length, against the machine that runs them.
 //!
-//! Each program is one chain: where it begins, some adapters, and what is asked of it. It is
+//! Each program is one chain: where it begins, some adapters, and what is asked of it, or of
+//! a part of it first and then of what that left, or how often its closure was run. It is
 //! compiled and run on a few inputs, and what it does there becomes its contract. One of the
 //! inputs is long, so the verifier cannot follow the items one by one and answers for all of
 //! them at once. As for the random programs, the true contract must not be refuted, a false
@@ -23,6 +24,12 @@ impl Says for bool { fn says(&self) -> String { format!("ret == {self}") } }
 impl<T: std::fmt::Display> Says for Option<T> {
     fn says(&self) -> String {
         match self { None => "ret.is_none()".into(), Some(x) => format!("ret == Some({x})") }
+    }
+}
+impl<A: Says, B: Says> Says for (A, B) {
+    fn says(&self) -> String {
+        let (a, b) = (self.0.says().replace("ret", "ret.0"), self.1.says().replace("ret", "ret.1"));
+        format!("({a} && {b})")
     }
 }
 impl Says for Vec<u8> {
@@ -101,6 +108,18 @@ const ENDS: [(&str, &str); 19] = [
     (".collect::<Vec<u8>>().is_sorted()", "bool"),
 ];
 
+/// What is taken of an iterator that is used again.
+const PARTS: [(&str, &str); 8] = [
+    ("it.next()", "Option<u8>"),
+    ("it.nth(1)", "Option<u8>"),
+    ("it.any(|x| x == 3)", "bool"),
+    ("it.by_ref().take(k).count()", "usize"),
+    ("it.by_ref().take(2).map(|x| x as u32).sum()", "u32"),
+    ("it.by_ref().take_while(|x| *x != 5).last()", "Option<u8>"),
+    ("{ let mut n = 0; for x in it.by_ref() { if x == 5 { break; } n ^= x; } n }", "u8"),
+    ("{ let mut n = 0; while let Some(x) = it.next() { n ^= x; if n > 3 { break; } } n }", "u8"),
+];
+
 struct Dice(u64);
 
 impl Dice {
@@ -139,13 +158,43 @@ impl Input {
 /// How many inputs each program gets.
 const INPUTS: usize = 6;
 
-fn chain(dice: &mut Dice) -> (String, &'static str) {
-    let mut text = BEGINS[dice.roll(BEGINS.len())].to_string();
-    for _ in 0..dice.roll(4) {
-        text += ADAPTERS[dice.roll(ADAPTERS.len())];
-    }
+/// The body, what it returns, and whether the items are followed one by one, which is no good
+/// for many of them.
+fn chain(dice: &mut Dice) -> (String, String, bool) {
+    let adapted = |dice: &mut Dice, mut text: String, most: usize| {
+        for _ in 0..dice.roll(most + 1) {
+            text += ADAPTERS[dice.roll(ADAPTERS.len())];
+        }
+        text
+    };
+    let begin = BEGINS[dice.roll(BEGINS.len())].to_string();
+    let text = adapted(dice, begin, 3);
     let (end, ret) = ENDS[dice.roll(ENDS.len())];
-    (text + end, ret)
+    match dice.roll(6) {
+        0 | 1 => {}
+        2 => {
+            // How often a closure in front of all of it was run.
+            let text = adapted(dice, "xs.iter().map(|x| { n += 1; *x })".into(), 3);
+            let all = format!("let mut n = 0u32;\n    let v: {ret} = {text}{end};\n    (n, v)");
+            return (all, format!("(u32, {ret})"), true);
+        }
+        _ => return (text + end, ret.into(), false),
+    }
+    let (part, first) = match dice.roll(3) {
+        0 => {
+            let (end, ret) = ENDS[dice.roll(ENDS.len())];
+            (adapted(dice, "it.by_ref()".into(), 2) + end, ret)
+        }
+        _ => {
+            let (part, ret) = PARTS[dice.roll(PARTS.len())];
+            (part.to_string(), ret)
+        }
+    };
+    let twice = format!(
+        "let mut it = {text};\n    let first: {first} = {part};\n    \
+         let then: {ret} = it{end};\n    (first, then)"
+    );
+    (twice, format!("({first}, {ret})"), part.starts_with('{'))
 }
 
 #[test]
@@ -159,9 +208,9 @@ fn random_chains_give_what_the_verifier_says() {
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     let mut inputs = vec![Input { xs: vec![1; 20], ys: vec![3; 19], k: 18 }];
     inputs.resize_with(INPUTS, || Input { xs: dice.bytes(), ys: dice.bytes(), k: dice.roll(4) });
-    let chains: Vec<(String, &str)> = (0..cases).map(|_| chain(&mut dice)).collect();
+    let chains: Vec<(String, String, bool)> = (0..cases).map(|_| chain(&mut dice)).collect();
     let function = |name: &str, i: usize| {
-        let (body, ret) = &chains[i];
+        let (body, ret, _) = &chains[i];
         format!("pub fn {name}(xs: &[u8], ys: &[u8], k: usize) -> {ret} {{\n    {body}\n}}\n")
     };
 
@@ -190,10 +239,11 @@ fn random_chains_give_what_the_verifier_says() {
     };
     for (&i, row) in &rows {
         let says: Vec<&str> = row.trim_end_matches(';').split(';').collect();
+        let all: Vec<&Input> = inputs.iter().skip(usize::from(chains[i].2)).collect();
+        let says = says.into_iter().skip(inputs.len() - all.len());
         let runs: Vec<(&Input, &str)> =
-            inputs.iter().zip(says).filter(|(_, says)| *says != "panics").collect();
-        if runs.len() < inputs.len() {
-            let all: Vec<&Input> = inputs.iter().collect();
+            all.iter().copied().zip(says).filter(|(_, says)| *says != "panics").collect();
+        if runs.len() < all.len() {
             add(format!("panics{i}"), i, false, &all, &["true".into()]);
         }
         let of: Vec<&Input> = runs.iter().map(|r| r.0).collect();

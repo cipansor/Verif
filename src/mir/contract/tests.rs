@@ -398,7 +398,8 @@ fn a_clause_owes_what_its_operands_need() {
     // A guard that Rust would stop at is a guard here.
     assert_eq!(says("x != 0 && z / x == 7", &at(0, 0)), Says::False);
     assert_eq!(says("n >= s.len() || s[n] == 0", &at(5, 0)), Says::True);
-    refused(&["a[4] == 0", "a[x] == 0", "a[-1] == 0"]);
+    assert_eq!(says("a[4] == 0", &[]), Says::Nothing);
+    refused(&["a[x] == 0", "a[-1] == 0"]);
 }
 
 #[test]

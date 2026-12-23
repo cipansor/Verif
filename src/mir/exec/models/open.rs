@@ -70,7 +70,8 @@ fn is_full(it: &Iter) -> bool {
         Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => is_full(i),
         Iter::Front(i, _) | Iter::Past(i, _) => is_full(i),
         Iter::Zip(a, b) | Iter::Chain(a, b) => is_full(a) && is_full(b),
-        Iter::Filter(..) | Iter::FilterMap(..) | Iter::Queue(_) | Iter::Lost => false,
+        Iter::Filter(..) | Iter::FilterMap(..) => false,
+        Iter::At(_) | Iter::Queue(_) | Iter::Lost => false,
     }
 }
 
@@ -149,7 +150,7 @@ impl Symbols<'_> {
                     if any { u64::MAX.into() } else { i64::MAX as u128 }
                 }
             },
-            Iter::Queue(_) | Iter::Lost => u64::MAX.into(),
+            Iter::At(_) | Iter::Queue(_) | Iter::Lost => u64::MAX.into(),
             Iter::Range(Value::Record(_, parts)) => match parts.first() {
                 Some(Value::Word(_, int)) => 1 << int.width(),
                 _ => u128::MAX >> 8,
@@ -261,9 +262,39 @@ impl Symbols<'_> {
                 let (some, value) = self.some_of(&made.value).ok_or_else(other)?;
                 Item { kept: smt::and(item.kept, some), value, panics: item.panics }
             }
-            Iter::TakeWhile(..) | Iter::SkipWhile(..) | Iter::Queue(_) | Iter::Lost => {
-                return Err(other());
+            Iter::TakeWhile(..) | Iter::SkipWhile(..) => return Err(other()),
+            Iter::At(_) | Iter::Queue(_) | Iter::Lost => return Err(other()),
+        })
+    }
+
+    /// An iterator without its first positions, of which there are at least as many. `None`
+    /// where that is not said like this.
+    fn behind(&self, it: &Iter, n: Var, mem: &Memory) -> Option<Iter> {
+        let inner = |i: &Iter| self.behind(i, n, mem).map(Box::new);
+        Some(match it {
+            Iter::Elements { of, len, front, back } => Iter::Elements {
+                of: of.clone(),
+                len: *len,
+                front: smt::add(*front, n),
+                back: *back,
+            },
+            Iter::Range(Value::Record(def, parts)) if def.name == "std::ops::Range" => {
+                let (start, _, int, _) =
+                    self.ends_of(&Value::Record(def.clone(), parts.clone()))?;
+                let by = convert(n, Int::Usize, int.with_sign(false));
+                let mut parts = parts.clone();
+                parts[0] = Value::Word(smt::add(start, by), int);
+                Iter::Range(Value::Record(def.clone(), parts))
             }
+            Iter::Copied(i) => Iter::Copied(inner(i)?),
+            Iter::Enumerate(i, k) => {
+                Iter::Enumerate(inner(i)?, smt::add(*k, self.kept_before(i, n, mem).ok()?))
+            }
+            Iter::Map(i, f) => Iter::Map(inner(i)?, f.clone()),
+            Iter::Filter(i, f) => Iter::Filter(inner(i)?, f.clone()),
+            Iter::FilterMap(i, f) => Iter::FilterMap(inner(i)?, f.clone()),
+            Iter::Zip(a, b) if is_full(it) => Iter::Zip(inner(a)?, inner(b)?),
+            _ => return None,
         })
     }
 
@@ -334,15 +365,12 @@ fn without_dropped(it: Iter) -> Iter {
     }
 }
 
-/// Whether an iterator can be asked for fewer items from its end than it has.
-fn ends_early(it: &Iter) -> bool {
-    match it {
-        Iter::Zip(..) | Iter::Take(..) | Iter::StepBy(..) => true,
-        Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Skip(i, _) => ends_early(i),
-        Iter::Map(i, _) | Iter::Filter(i, _) | Iter::FilterMap(i, _) => ends_early(i),
-        Iter::Chain(a, b) => ends_early(a) || ends_early(b),
-        _ => false,
-    }
+/// How an iterator is asked for its items: for the `whole` of them, or for some, and from the
+/// `back`, where a longer one is made as short as the other first by asking it.
+#[derive(Clone, Copy)]
+struct Asked {
+    whole: bool,
+    back: bool,
 }
 
 /// What a consumer goes through: the items at `0..n`, and the memory that they are in.
@@ -397,15 +425,15 @@ type Key = Rc<dyn Fn(&Symbols<'_>, Var) -> Result<Item, String>>;
 
 impl Machine<'_, '_> {
     /// Answer a consumer of any number of items, or `None` where they can be pulled one by
-    /// one, or where this cannot say what comes out. The iterator is used up. `any` is for
-    /// a few items as well.
+    /// one, or where this cannot say what comes out. With it comes what is left of the
+    /// iterator. `any` is for a few items as well.
     pub(crate) fn consume(
         &mut self,
         st: &mut State,
         c: &StdCall<'_>,
         it: &Iter,
         any: bool,
-    ) -> Result<Option<Value>, Stuck> {
+    ) -> Result<Option<(Value, Iter)>, Stuck> {
         let m = c.method();
         let stops = matches!(m, "all" | "any" | "find" | "position");
         let whole =
@@ -415,16 +443,21 @@ impl Machine<'_, '_> {
         }
         // What this could not finish leaves nothing behind.
         let mut after = st.clone();
-        if self.are_few(st, it, any) {
+        let Ok(it) = self.taken(&mut after, it, whole) else { return Ok(None) };
+        if self.are_few(st, &it, any) {
             return Ok(None);
         }
         let found = self.attempt(|m| {
-            let o = m.open(&mut after, it, c.name(), whole)?;
+            let o = m.open(&mut after, &it, c.name(), whole)?;
             m.found(&mut after, c, &o)
         });
-        let Ok(Some(value)) = found else { return Ok(None) };
+        let Ok(Some((value, until))) = found else { return Ok(None) };
+        let left = match until {
+            None => Some(Iter::Queue(Vec::new())),
+            Some(n) => self.cx.behind(&it, n, &after.mem),
+        };
         *st = after;
-        Ok(Some(value))
+        Ok(Some((value, left.unwrap_or(Iter::Lost))))
     }
 
     /// A `Vec` of any number of items, or `None` as for a consumer.
@@ -436,12 +469,13 @@ impl Machine<'_, '_> {
         name: &str,
         any: bool,
     ) -> Result<Option<Value>, Stuck> {
-        if self.are_few(st, it, any) {
+        let mut after = st.clone();
+        let Ok(it) = self.taken(&mut after, it, true) else { return Ok(None) };
+        if self.are_few(st, &it, any) {
             return Ok(None);
         }
-        let mut after = st.clone();
         let opened = self.attempt(|m| {
-            let o = m.open(&mut after, it, name, true)?;
+            let o = m.open(&mut after, &it, name, true)?;
             m.runs_through(&mut after, o.n, &o.kept(), false)?;
             let len = m.cx.kept_before(&o.items, o.n, &o.mem)?;
             Ok((o, len))
@@ -470,22 +504,23 @@ impl Machine<'_, '_> {
     fn open(&mut self, st: &mut State, it: &Iter, name: &str, whole: bool) -> Result<Open, Stuck> {
         self.discards_all(it, name)?;
         let mem = st.mem.clone();
-        let items = self.placed(st, it, &mem, whole)?;
+        let items = self.placed(st, it, &mem, Asked { whole, back: false })?;
         let n = self.cx.positions(&items, &mem).ok_or("how many items there are is not known")?;
         Ok(Open { items, n, mem })
     }
 
     /// The same iterator with the position found where one that depends on its items ends or
-    /// begins. `whole` says that it is asked for all of its items.
+    /// begins.
     fn placed(
         &mut self,
         st: &mut State,
         it: &Iter,
         mem: &Memory,
-        whole: bool,
+        asked: Asked,
     ) -> Result<Iter, Stuck> {
+        let Asked { whole, back } = asked;
         let inner = |m: &mut Self, st: &mut State, i: &Iter, whole: bool| {
-            let items = m.placed(st, i, mem, whole)?;
+            let items = m.placed(st, i, mem, Asked { whole, back })?;
             let n = m.cx.positions(&items, mem).ok_or("how many items there are is not known")?;
             Ok::<_, Stuck>(Open { items, n, mem: mem.clone() })
         };
@@ -504,11 +539,7 @@ impl Machine<'_, '_> {
             Iter::Filter(i, f) => Iter::Filter(boxed(inner(self, st, i, whole)?), f.clone()),
             Iter::FilterMap(i, f) => Iter::FilterMap(boxed(inner(self, st, i, whole)?), f.clone()),
             Iter::Rev(i) => {
-                let o = inner(self, st, i, whole)?;
-                if ends_early(i) {
-                    self.quiet(st, o.n, &o.kept())?;
-                }
-                Iter::Rev(boxed(o))
+                Iter::Rev(Box::new(self.placed(st, i, mem, Asked { whole, back: true })?))
             }
             Iter::StepBy(i, step, first) => {
                 let o = inner(self, st, i, whole)?;
@@ -519,6 +550,9 @@ impl Machine<'_, '_> {
                 let (a, b) = (inner(self, st, a, false)?, inner(self, st, b, false)?);
                 // The first is asked once more than the second has items.
                 self.quiet(st, a.n, &a.kept())?;
+                if back {
+                    self.quiet(st, b.n, &b.kept())?;
+                }
                 Iter::Zip(kept(self, st, a)?, kept(self, st, b)?)
             }
             Iter::Chain(a, b) => {
@@ -527,6 +561,9 @@ impl Machine<'_, '_> {
             }
             Iter::Take(i, n) => {
                 let o = inner(self, st, i, false)?;
+                if back {
+                    self.quiet(st, o.n, &o.kept())?;
+                }
                 Iter::Take(kept(self, st, o)?, *n)
             }
             Iter::Skip(i, n) => {
@@ -569,32 +606,51 @@ impl Machine<'_, '_> {
         Ok(at)
     }
 
-    /// What a consumer finds.
-    fn found(&mut self, st: &mut State, c: &StdCall<'_>, o: &Open) -> Result<Option<Value>, Stuck> {
+    /// What a consumer finds, and for one that ends early how many positions it went past.
+    fn found(
+        &mut self,
+        st: &mut State,
+        c: &StdCall<'_>,
+        o: &Open,
+    ) -> Result<Option<(Value, Option<Var>)>, Stuck> {
         let (m, n) = (c.method(), o.n);
-        let kept = o.kept();
-        Ok(Some(match m {
-            "all" | "any" | "find" | "position" => {
-                let test = o.tested(&c.arg(1), m != "all");
-                self.runs_through(st, n, &test, true)?;
-                let none = self.none(within(n), &test)?;
-                match m {
-                    "all" => return Ok(Some(Value::Bool(none))),
-                    "any" => return Ok(Some(Value::Bool(smt::not(none)))),
-                    _ => {}
-                }
+        if !matches!(m, "all" | "any" | "find" | "position") {
+            return Ok(self.gone_through(st, c, o)?.map(|v| (v, None)));
+        }
+        let test = o.tested(&c.arg(1), m != "all");
+        self.runs_through(st, n, &test, true)?;
+        let none = self.none(within(n), &test)?;
+        let found = smt::not(none);
+        let at = self.cx.hidden(64);
+        let before = self.none(within(at), &test)?;
+        let here = smt::and(smt::ult(at, n), (test)(self.cx, at)?.ends);
+        st.assume(smt::implies(found, smt::and(here, before)));
+        let past = smt::ite(found, smt::add(at, number(1)), n);
+        let value = match m {
+            "all" => Value::Bool(none),
+            "any" => Value::Bool(found),
+            _ => {
                 let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
-                let found = smt::not(none);
-                let at = self.cx.hidden(64);
-                let before = self.none(within(at), &test)?;
-                let here = smt::and(smt::ult(at, n), (test)(self.cx, at)?.ends);
-                st.assume(smt::implies(found, smt::and(here, before)));
                 let hit = match m {
                     "find" => self.cx.item(&o.items, at, &o.mem)?.value,
                     _ => Value::usize(self.cx.kept_before(&o.items, at, &o.mem)?),
                 };
                 Value::some(&def, found, hit)
             }
+        };
+        Ok(Some((value, Some(past))))
+    }
+
+    /// What a consumer makes of all the items.
+    fn gone_through(
+        &mut self,
+        st: &mut State,
+        c: &StdCall<'_>,
+        o: &Open,
+    ) -> Result<Option<Value>, Stuck> {
+        let (m, n) = (c.method(), o.n);
+        let kept = o.kept();
+        Ok(Some(match m {
             "last" => {
                 let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
                 self.runs_through(st, n, &kept, false)?;

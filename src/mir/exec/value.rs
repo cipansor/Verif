@@ -275,6 +275,8 @@ pub(crate) enum Iter {
     },
     /// `ops::Range` or `ops::RangeInclusive`, as the record it is.
     Range(Value),
+    /// `&mut I`: the iterator at a place, and what is not asked for stays there.
+    At(Target),
     Copied(Box<Iter>),
     Enumerate(Box<Iter>, Var),
     Rev(Box<Iter>),
@@ -300,6 +302,24 @@ pub(crate) enum Iter {
     Queue(Vec<(Pred, Value)>),
     /// Stopped by a consumer that quits early, at a place that depends on the input.
     Lost,
+}
+
+impl Iter {
+    /// The iterators that this one asks.
+    pub(crate) fn asks_mut(&mut self) -> [Option<&mut Iter>; 2] {
+        match self {
+            Iter::Elements { .. } | Iter::Range(_) | Iter::At(_) => [None, None],
+            Iter::Queue(_) | Iter::Lost => [None, None],
+            Iter::Zip(a, b) | Iter::Chain(a, b) => [Some(a), Some(b)],
+            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Skip(i, _) => {
+                [Some(i), None]
+            }
+            Iter::Take(i, _) | Iter::StepBy(i, ..) | Iter::Map(i, _) => [Some(i), None],
+            Iter::Filter(i, _) | Iter::FilterMap(i, _) => [Some(i), None],
+            Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => [Some(i), None],
+            Iter::Front(i, _) | Iter::Past(i, _) | Iter::Kept(i, _) => [Some(i), None],
+        }
+    }
 }
 
 /// Where the item at an index is, for each index that was asked for.
