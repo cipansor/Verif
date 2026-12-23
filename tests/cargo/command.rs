@@ -9,12 +9,11 @@ fn the_exit_code_tells_a_failure_from_a_run_that_was_none() {
     let p = Project::library(HOLDS);
     p.verif("").exits(0).says(&["demo (lib)", "inc", "1 verified, 0 failed", "all contracts held"]);
     p.write("src/lib.rs", FAILS);
-    let at = format!("{}:2", p.path("src/lib.rs").display());
     p.verif("").exits(1).says(&[
         "seven",
         "FAILED: postcondition `ret == 7` — x = 0",
         "did not pass",
-        &at,
+        "at src/lib.rs:2",
     ]);
     // A contract nobody can read is not a pass.
     p.write("src/lib.rs", &HOLDS.replace("ret == x + 1", "ret == nonsense"));

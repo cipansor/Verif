@@ -131,7 +131,9 @@ pub struct Unchecked {
 impl fmt::Display for Site {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(file) = &self.file {
-            write!(f, "{}:", file.display())?;
+            let here = std::env::current_dir().ok();
+            let short = here.and_then(|d| Some(file.strip_prefix(d).ok()?.to_path_buf()));
+            write!(f, "{}:", short.as_deref().unwrap_or(file).display())?;
         }
         write!(f, "{}:{}", self.line, self.col)
     }
