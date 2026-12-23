@@ -3,6 +3,7 @@
 use crate::mir::exec;
 use crate::mir::link::Linked;
 use crate::mir::parse::At;
+use crate::mir::parse::path::readable;
 use crate::mir::verify::report::{FnOutcome, Reason, Site};
 #[cfg(test)]
 use crate::mir::{parse, spec::Specs};
@@ -64,7 +65,7 @@ pub(super) fn check(
     // result.
     if let Some(ob) = report.first_failure() {
         return FnOutcome::Failed {
-            kind: ob.kind.to_string(),
+            kind: readable(&ob.kind.to_string()),
             detail: ob.failure_detail(),
             clause: ob.clause.clone(),
             at: sites(&ob.at),
@@ -78,7 +79,7 @@ pub(super) fn check(
     });
     let unexplored = report.unknown_paths.iter().map(|u| (u.why.clone(), &u.at));
     for (why, at) in unexplored.chain(undecided) {
-        let reason = Reason { why, at: sites(at) };
+        let reason = Reason { why: readable(&why), at: sites(at) };
         // Paths that part and stop at one place have one reason.
         if !reasons.contains(&reason) {
             reasons.push(reason);

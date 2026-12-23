@@ -102,6 +102,40 @@ fn two_methods_of_one_label_keep_a_verdict_each() {
     }
 }
 
+/// A method of a type's own `impl` and one of a trait that has the same name, and one trait
+/// with two arguments, go by names of their own, and can be asked for by them.
+#[test]
+fn every_method_has_a_name_of_its_own() {
+    let Some(_) = rustc() else { return };
+    let source = "pub struct S(pub u8);\n\
+                  pub trait L { fn len(&self) -> u8; }\n\
+                  impl S {\n    /// ensures: ret == 1\n    pub fn len(&self) -> u8 { 1 }\n}\n\
+                  impl L for S {\n    /// ensures: ret == 2\n    fn len(&self) -> u8 { 1 }\n}\n\
+                  impl From<u8> for S {\n    /// ensures: ret.0 == x\n    \
+                  fn from(x: u8) -> S { S(x) }\n}\n\
+                  impl From<u16> for S {\n    /// ensures: ret.0 == 0\n    \
+                  fn from(x: u16) -> S { S(x as u8) }\n}\n";
+    let files = Files::new(&[("f.rs", source)]);
+    let all = verdicts(&files.verify("f.rs", &probe_opts()));
+    let want = [
+        "<S as From<u16>>::from: failed",
+        "<S as From<u8>>::from: verified",
+        "<S as L>::len: failed",
+        "<S>::len: verified",
+    ];
+    assert_eq!(all, want);
+    let path = files.path("f.rs");
+    for (asked, got) in [
+        ("<S>::len", "<S>::len: verified"),
+        ("<crate::S as L>::len", "<S as L>::len: failed"),
+        ("<S as std::convert::From<u8>>::from", "<S as From<u8>>::from: verified"),
+    ] {
+        let only = [asked.to_string()];
+        let report = verify::verify_file(&path, &only, &probe_opts()).unwrap();
+        assert_eq!(verdicts(&report), [got], "asked for {asked}");
+    }
+}
+
 /// The number of threads and the time a verdict takes do not show in a report.
 #[test]
 fn the_functions_of_a_file_can_be_checked_at_once() {

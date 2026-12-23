@@ -41,6 +41,10 @@ fn run(args: Args) -> Result<bool, String> {
         print!("{}", args::HELP);
         return Ok(true);
     }
+    if args.version {
+        println!("cargo-verif {}", env!("CARGO_PKG_VERSION"));
+        return Ok(true);
+    }
     let plan = project::plan(&args)?;
     let processors = std::thread::available_parallelism().map_or(1, usize::from);
     let mut opts = MirOptions {

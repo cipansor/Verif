@@ -2,7 +2,8 @@
 
 use crate::mir::link::Linked;
 use crate::mir::parse;
-use crate::mir::parse::path::{is_path_suffix, tail};
+use crate::mir::parse::Ty;
+use crate::mir::parse::path::{is_path_suffix, readable, tail};
 use crate::mir::spec::krate::{Owner, TraitId};
 use crate::mir::verify::report::Unchecked;
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,7 +123,7 @@ impl Targets {
         }
         for (t, names) in self.found.iter_mut().zip(&all) {
             let own = names.iter().find(|n| used[n.as_str()] == 1);
-            t.label = own.or(names.last()).cloned().unwrap_or_default();
+            t.label = readable(own.or(names.last()).map_or("", String::as_str));
         }
     }
 
@@ -140,7 +141,12 @@ impl Targets {
         if only.is_empty() {
             return (self.found.clone(), Vec::new());
         }
-        let is = |name: &str, want: &str| name == want || is_path_suffix(name, want);
+        let is = |name: &str, want: &str| {
+            let (name, want) = (readable(name), readable(want));
+            name == want
+                || is_path_suffix(&name, &want)
+                || without_modules(&name) == without_modules(&want)
+        };
         let path = |body: usize| env.source(body).map_or("", |f| f.path.as_str());
         let mut out: Vec<Target> = Vec::new();
         let mut unknown = Vec::new();
@@ -184,10 +190,45 @@ fn names(env: &Linked<'_>, body: usize) -> Vec<String> {
     let Owner::Impl(i) = f.owner else { return vec![f.path.clone()] };
     let b = &env.specs.krate.impls[i];
     let mut out = vec![f.name.clone(), format!("{}::{}", b.label, f.name)];
-    if let Some(of) = &b.of {
-        out.push(format!("<{} as {}>::{}", b.ty.label(), of.path, f.name));
-    }
+    // With the type as it is written, and the trait with its arguments: one impl of a trait
+    // for `Vec<u8>` and another for `Vec<u16>`, or of `From<u8>` and `From<u16>`.
+    let trait_ = b.of.as_ref().map(|of| match of.args.is_empty() {
+        true => format!(" as {}", of.path),
+        false => {
+            let args: Vec<String> = of.args.iter().map(Ty::label).collect();
+            format!(" as {}<{}>", of.path, args.join(", "))
+        }
+    });
+    out.push(format!("<{}{}>::{}", b.ty.label(), trait_.unwrap_or_default(), f.name));
     out.push(env.prog.fns[body].name.clone());
+    out
+}
+
+/// A name with the module of every type and trait in it left out: `<a::S as b::T>::f` is
+/// `<S as T>::f`. A function's own path stays.
+fn without_modules(name: &str) -> String {
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some(c) = rest.chars().next() {
+        let word = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        if word == 0 {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let after = &rest[word..];
+        // A module, or a type that a path goes on from: kept only at the very start, where
+        // it is the function's own.
+        let module = after.starts_with("::")
+            && after[2..].starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '<');
+        if !(module && !out.is_empty()) {
+            out.push_str(&rest[..word]);
+        } else {
+            rest = &after[2..];
+            continue;
+        }
+        rest = after;
+    }
     out
 }
 

@@ -27,6 +27,7 @@ fn the_exit_code_tells_a_failure_from_a_run_that_was_none() {
     p.verif("no.rs").exits(2).says(&["there is no file"]);
     p.verif("-p other").exits(2).says(&["no package `other`", "demo"]);
     p.verif("--help").exits(0).says(&["Usage: cargo verif"]);
+    p.verif("-V").exits(0).says(&[concat!("cargo-verif ", env!("CARGO_PKG_VERSION"))]);
     let nowhere = Project::new(&[]);
     nowhere.verif("").exits(2).says(&["no Cargo.toml"]);
 }

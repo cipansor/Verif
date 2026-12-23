@@ -6,7 +6,10 @@
 pub const DEFAULT_UNWIND: u32 = 9;
 
 /// How deep same-dump calls are inlined.
-pub const DEFAULT_INLINE_DEPTH: u32 = 4;
+///
+/// On 22 published crates, eight decides what four did in the same time; where it stops,
+/// it is more often at what stood in the way than at the limit.
+pub const DEFAULT_INLINE_DEPTH: u32 = 8;
 
 /// How many blocks one function may run before the search is abandoned.
 ///

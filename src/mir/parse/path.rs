@@ -175,6 +175,28 @@ fn impl_type_len(s: &str) -> usize {
     s.len()
 }
 
+/// A text with each `<impl at FILE:L:C: L:C>` of a name in it shortened to the file's name
+/// and the line, which is where a reader finds it, and does not change when the crate is in
+/// another directory.
+pub(crate) fn readable(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("<impl at ") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + "<impl at ".len()..];
+        let Some(end) = after.find('>') else { break };
+        // From the right, since a path can have a colon of its own.
+        let start = after[..end].split(": ").next().unwrap_or_default();
+        let mut parts = start.rsplitn(3, ':').skip(1);
+        let (line, file) = (parts.next().unwrap_or_default(), parts.next().unwrap_or(start));
+        let file = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        out.push_str(&format!("<impl at {file}:{line}>"));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +234,19 @@ mod tests {
         assert_eq!(split_last("f"), ("", "f"));
         assert!(is_path_suffix("a::b::c", "b::c") && !is_path_suffix("a::bc", "c"));
         assert!(!is_path_suffix("a", "a"));
+    }
+
+    #[test]
+    fn an_impl_is_shown_by_its_file_and_line() {
+        for (from, to) in [
+            ("m::<impl at /a/b/src/m.rs:66:1: 66:43>::len", "m::<impl at m.rs:66>::len"),
+            (
+                "`<impl at C:\\x\\y.rs:7:1: 9:2>::f` and `<impl at z.rs:1:1: 1:9>::g`",
+                "`<impl at y.rs:7>::f` and `<impl at z.rs:1>::g`",
+            ),
+            ("<S as T>::f", "<S as T>::f"),
+        ] {
+            assert_eq!(readable(from), to);
+        }
     }
 }

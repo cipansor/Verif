@@ -35,6 +35,7 @@ What to do with the result:
       --cache DIR           where to keep verdicts between runs
       --no-cache            keep none
   -q, --quiet               no messages from Cargo
+  -V, --version             the version of this tool
 
 VERIF_RUSTC names the compiler, and VERIF_TIME_BUDGET_MS limits the time for one function.
 
@@ -55,6 +56,7 @@ pub enum Cache {
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
     pub help: bool,
+    pub version: bool,
     pub files: Vec<PathBuf>,
     pub functions: Vec<String>,
     pub all_functions: bool,
@@ -123,6 +125,7 @@ impl Args {
             let mut plain = true;
             match flag.as_str() {
                 "-h" | "--help" => out.help = true,
+                "-V" | "--version" => out.version = true,
                 "--workspace" | "--all" => out.workspace = true,
                 "--all-functions" => out.all_functions = true,
                 "--no-cache" => {
