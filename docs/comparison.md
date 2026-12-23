@@ -32,7 +32,7 @@ The honest split:
 | Scope | bit-vectors, booleans, bounded quantifiers | first-order + arithmetic + more | — |
 | Maturity | a sketch | industrial | widely used |
 
-That table is an argument. [`examples/comparison/`](../examples/comparison/README.md)
+That table is an argument. `examples/comparison/`
 is the evidence: three ordinary functions — a guarded `sat_add`, a `clamp`, and a
 counted `sum_to` — written for `verif`, Kani, Verus, Prusti, SPARK, Coq and
 Lean, each tool asked to prove the same properties and then asked to *refuse* the

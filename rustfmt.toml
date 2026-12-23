@@ -1,5 +1,3 @@
-# The house style, written down so `cargo fmt --check` can hold it (gate 1).
-# `Max` is what the hand-formatted sources already used: a call or a literal that
-# fits in the line stays on the line.
+# A call or a literal that fits in the line stays on it.
 max_width = 100
 use_small_heuristics = "Max"

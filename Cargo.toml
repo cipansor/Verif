@@ -1,18 +1,13 @@
 [workspace]
-# `verif` and the proved-arithmetic sibling. The `tools/mir-oracle` crate is
-# deliberately *not* a member: it links rustc internals behind
-# `#![feature(rustc_private)]`, so it builds only on a nightly with `rustc-dev`.
-# Making it a member would make `cargo build --workspace` require a nightly, which
-# is exactly what a stable, zero-dependency crate must not do. It is built by name
-# (`cargo build -p mir-oracle`) with the oracle toolchain, and `exclude` keeps
-# cargo from trying to pull it in through the `tools/` glob.
+# `tools/mir-oracle` needs a nightly compiler and its internals, so it is no member. A member
+# would make every build of the workspace need them too.
 members = ["verif-arithmetic"]
 exclude = ["tools/mir-oracle"]
 resolver = "2"
 
 [package]
 name = "verif"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 description = "In-code formal verification for Rust: an embedded bit-blasting SMT decision procedure, a symbolic DSL, contracts and a machine-checked proof kernel. SPARK-inspired, no_std, no external dependencies."
@@ -23,68 +18,26 @@ documentation = "https://docs.rs/verif"
 readme = "README.md"
 keywords = ["formal-verification", "smt", "no_std", "safety-critical", "contracts"]
 categories = ["no-std", "embedded", "development-tools::testing"]
-# `libb2.rlib`, `libt.rlib` and friends are *compiled output*: the oracle runs leave them
-# next to the source they compiled, and a `git add -A` used to sweep them in. They are
-# untracked now (and gate 16 fails if they come back), but a `cargo package` from a dirty
-# tree would still sweep them into the `.crate`, so they are excluded by name here too.
-#
-# `.openhands/` is agent memory at the repository root. `verif`'s crate directory *is* the
-# root, so the directory is inside the crate and `cargo package` would otherwise include it
-# (it is also in `.gitignore`, but an ignore rule is not a guarantee against a future
-# `git add -A`, and this crate ships to a registry).
 exclude = ["*.rlib", "target/", ".sweep/", ".openhands/"]
 
 [dependencies]
-# The only dependency, and it is a sibling in this repository, not a registry
-# crate: the proved integer primitives, which are `no_std`, `#![forbid(unsafe_code)]`
-# and dependency-free themselves. The point of the split is that the *runtime*
-# arithmetic a safety build ships links `core` and nothing else, while this crate
-# keeps the symbolic `smt` engine that cross-checks those proofs. Gate 4 of
-# `scripts/gate.sh` enforces that no *external* crate ever joins this list.
-#
-# The `version` is required even though the build resolves the `path`: `cargo package`
-# strips the `path` when it writes the `.crate` and leaves the version behind, so a
-# path-only dependency makes the manifest unpackagable ("all dependencies must have a
-# version requirement specified when packaging"). It is a semver *requirement*, not an
-# equality: the two crates version independently, so a `verif` patch that needs no
-# sibling change keeps the requirement here (e.g. `0.2.0` still requires `^0.1.0`).
-# Raise it only when `verif` starts using something the sibling does not have yet.
-verif-arithmetic = { path = "verif-arithmetic", version = "0.1.0" }
+# In this repository too, and with no dependency of its own. Packaging drops the path and
+# keeps the version, which has to be raised when something new of it is used.
+verif-arithmetic = { path = "verif-arithmetic", version = "0.2.0" }
 
-# docs.rs builds with default features unless told otherwise, and the default here is *no*
-# features (`no_std`). Without this, the published docs would silently omit every `std`-only
-# item -- the whole `mir` frontend, the proc-macro surface, the file-backed tools -- and a
-# reader would see a crate smaller than the one that ships. `--all-features` documents the
-# union, and the doc gate (step 14) already builds all three configurations (default,
-# `std`, all-features) with `-D warnings`.
-#
-# No `rustdoc-args`: nothing here is gated on a `docsrs` cfg (the crate is stable, uses no
-# nightly rustdoc features, and marks platform-specific items with `#[cfg(feature = "std")]`
-# rather than `#[doc(cfg)]`), so defining one would be a flag with no reader.
+# Without this, docs.rs has only what works without `std`, and not the frontend.
 [package.metadata.docs.rs]
 all-features = true
 
 [features]
-# No default features: the crate is `no_std` + zero-dependency out of the box,
-# which is what a bare-metal safety build wants. `std` only adds the thread-local
-# arena used by the host-side test suite.
+# Without `std` the crate needs no allocator and no operating system. With it there are the
+# frontend for Rust source, the commands, and an arena for each thread.
 default = []
 std = []
 
-# `examples/bare_metal.rs` is `#![no_std]` and has no `main`, so it cannot be a normal
-# binary example -- `cargo` would look for a `main` on a target that has no runtime to
-# start one. Building it as a library example is what lets the *qualified* toolchain
-# compile the decision procedure for `thumbv7em-none-eabihf` (see
-# `tools/ferrocene/run.sh`), which is the whole point of the file: the prover is code in
-# the artifact, so it has to build for the artifact's target. `cargo test --example
-# bare_metal` still runs its `#[cfg(test)]` module on the host.
-# `cargo verif`: the command-line entry point (U2). It needs `std` for the MIR
-# frontend and for `std::process`, so it is built only when the `std` feature is
-# on -- `required-features` makes cargo skip it under `--no-default-features`, so
-# the bare-metal build is unaffected.
 [[bin]]
 name = "cargo-verif"
-path = "src/bin/cargo-verif.rs"
+path = "src/bin/cargo-verif/main.rs"
 required-features = ["std"]
 
 [[bin]]
@@ -95,25 +48,12 @@ required-features = ["std"]
 [[example]]
 name = "bare_metal"
 crate-type = ["lib"]
-# Examples are not tested by default, so its host-side verdict tests would be built and
-# then ignored -- exactly the "gate that silently did not run" this repository keeps
-# finding. `test = true` makes `cargo test --workspace --features std` execute them and
-# count them.
+# It has no `main`, so that it builds for a target without a runtime, and it has tests.
 test = true
 
 [profile.release]
 opt-level = 2
 
-# The exhaustive enumerations in `verif-arithmetic`'s proofs are tight integer
-# loops, and an unoptimised build runs them roughly eight times slower than
-# `prove::ENUM_BUDGET`'s comment assumes. A `2^32` walk costs ~21 s in the default
-# test profile and ~2.6 s with `opt-level = 2`, which is the difference between a
-# gate that stalls on one obligation and one that finishes the suite.
-#
-# `debug-assertions` and `overflow-checks` are left **on** deliberately. This is an
-# arithmetic crate: the tests that exercise `checked_*` and `saturating_*` are
-# exactly where a silent wrap would hide, so the speed must not be bought by
-# turning off the checks that would catch it. Optimising while keeping them on is
-# the trade that costs nothing.
+# The tests try every input of many functions. The overflow checks stay on.
 [profile.test]
 opt-level = 2

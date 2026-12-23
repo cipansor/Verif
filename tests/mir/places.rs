@@ -1,6 +1,6 @@
 //! Fields, elements, references and writes: one store for a place, however it is spelled.
 
-use crate::driver::probe_opts;
+use crate::support::probe_opts;
 use crate::support::{assert_refuted, outcome, rustc, verify_realistic, verify_src};
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
@@ -141,9 +141,7 @@ fn array_elements_are_independent_inputs_not_one_aliased_variable() {
 /// The corpus tripwires for the write/read-store desync, asserted end to end.
 ///
 /// Each of these contracts is *false* and the frontend used to prove one of them.
-/// The corpus (`examples/mir_targets/realistic.rs`) carries them so
-/// `examples/mir_coverage` measures the shape; this pins the verdict so a
-/// regression is a test failure rather than a quiet false proof.
+/// The corpus (`examples/mir_targets/realistic.rs`) carries them.
 #[test]
 fn a_write_cannot_prove_a_stale_contract() {
     let names = [
@@ -2366,13 +2364,12 @@ pub fn chain_must_be_read(a: [u8; 4], i: usize) -> u8 {
     a[i]
 }
 "#;
-    let Some(rustc) = rustc() else { return };
+    let Some(_) = rustc() else { return };
     let dir = std::env::temp_dir().join(format!("verif-chain-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("chain.rs");
     std::fs::write(&file, src).expect("write probe");
-    let report =
-        verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
+    let report = verify::verify_file(&file, &[], &probe_opts()).expect("frontend");
     let o = outcome(&report, "chain_must_be_read");
     match o {
         FnOutcome::Failed { detail, .. } => assert!(

@@ -496,3 +496,14 @@ pub fn boom_or(r: Result<u8, Boom>) -> u8 {
         }
     }
 }
+
+/// A destructor is run like any call, so what is in it has to be modelled too: a value
+/// wider than the engine's words is a reason to stop, and not to crash.
+#[test]
+fn a_destructor_with_a_128_bit_value_is_refused() {
+    let source = "pub struct W;\nimpl Drop for W {\n    \
+                  fn drop(&mut self) { let b = 1u64 as u128 * 3; let _ = b; }\n}\n\
+                  /// ensures: ret == 1\npub fn f() -> u8 { let _w = W; 1 }\n";
+    let Some(o) = verify_src("f", source) else { return };
+    assert!(matches!(o, FnOutcome::Incomplete { .. }) && o.to_string().contains("64"), "{o}");
+}

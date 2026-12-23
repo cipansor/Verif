@@ -168,17 +168,6 @@ print(f"package: {len(CRATES)} manifest(s) complete, "
       f"LICENSE/README/NOTICE present, attribution covers {attributed_total} project(s)")
 PY
 
-# No compiled artifact may be tracked. Gate 16 of scripts/gate.sh checks this
-# too, but this script is the one a contributor runs on its own, and the check is
-# two lines. `.gitignore` cannot help a file that is already tracked.
-if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  artifacts=$(git ls-files | grep -E '(^|/)(target/|\.sweep/)|\.rlib$|\.rmeta$|\.d$|\.o$|\.bc$|__pycache__' || true)
-  if [ -n "$artifacts" ]; then
-    printf '%s\n' "$artifacts" >&2
-    bad "build artifacts are tracked"
-  fi
-fi
-
 if [ "$fail" -eq 0 ]; then
   echo "package: ok"
 fi

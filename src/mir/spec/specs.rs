@@ -64,6 +64,11 @@ impl Specs {
         &self.krate.text
     }
 
+    /// The files the crate is in, with its root first.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.krate.files.iter().flatten().map(PathBuf::as_path)
+    }
+
     /// A place, as a report names it: the file, when there is more than one, and the line.
     pub(crate) fn locate(&self, at: Place) -> (Option<PathBuf>, usize) {
         (self.krate.files.get(at.file).cloned().flatten(), at.pos.line)

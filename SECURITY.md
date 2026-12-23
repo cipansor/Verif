@@ -39,18 +39,18 @@ In scope:
   This includes the bit-blaster disagreeing with Rust's own wrapping arithmetic,
   the two engines (`smt` and `sat`/`bitblast`) disagreeing on the same term
   graph, and a counterexample that does not replay against the compiled function.
-- **The `unsafe` code.** There are two `unsafe` blocks in `src/`, both in the
-  `no_std` build and both taking `&mut` to a `static mut` that the type system
-  cannot see: the term arena `CTX` (`src/smt/`) and the CNF/solver pair
-  `CNF`/`SOLVER` (`src/sat/`). Each is guarded by the crate's own discipline
-  rather than by the compiler — the arenas are `!Send`/`!Sync` and a bare-metal
-  build is single-threaded — and a way to reach either that breaks that
-  discipline, in particular from more than one thread on bare metal or
-  re-entrantly from an interrupt, is in scope. The unsafe-surface gate in
-  `scripts/gate.sh` pins the count and requires a `// SAFETY:` justification on every block, so this
-  paragraph cannot drift from the code.
-- **The MIR frontend.** `verif::mir` shells out to `rustc --emit=mir` and
-  parses the textual dump. A crafted or merely unusual input that makes the
+- **The `unsafe` code.** It is in the `no_std` build only, where the arenas of the engine
+  are statics behind a lock of the crate's own. All of it is:
+
+  - unsafe in `src/table.rs`: `unsafe impl<T: Send> Sync for Exclusive<T>`
+  - unsafe in `src/table.rs`: `f(unsafe { &mut *self.value.get() })`
+
+  A way for two callers to be inside `Exclusive::with` at the same time, from two threads or
+  from an interrupt, is in scope. An interrupt handler that starts a proof while the code it
+  interrupted is in one waits forever, which is documented. A test compares this list with
+  the code.
+- **The MIR frontend.** `verif::mir` runs `rustc` and
+  parses the MIR it prints. A crafted or merely unusual input that makes the
   parser accept something it should refuse (rather than failing closed) is in
   scope.
 - **The exported query.** `smtscript` writes SMT-LIB2 that an external solver

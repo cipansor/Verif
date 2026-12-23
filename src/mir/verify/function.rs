@@ -1,35 +1,21 @@
 //! One function against its contract.
 
+use crate::mir::exec;
 use crate::mir::link::Linked;
-use crate::mir::parse::{MirFn, MirProgram};
-use crate::mir::spec::Specs;
 use crate::mir::verify::report::FnOutcome;
-use crate::mir::{exec, parse};
-use crate::smt;
-use crate::smt::Verdict;
-use std::collections::BTreeMap;
+#[cfg(test)]
+use crate::mir::{parse, spec::Specs};
 
-/// Verify one function from a parsed program plus its source contracts.
-///
-/// There is no clock on it: a verdict must not depend on how fast the machine is. The
-/// tools that go over a whole crate use [`verify_function_budgeted`].
-pub fn verify_function(prog: &MirProgram, f: &MirFn, specs: &Specs) -> FnOutcome {
-    verify_function_budgeted(prog, f, specs, None)
-}
-
-/// [`verify_function`] with a limit on the time it may take.
-///
-/// The limit only ever turns a would-be verdict into `Incomplete`; it cannot produce
-/// one. See [`DEFAULT_TIME_BUDGET`](crate::mir::exec::DEFAULT_TIME_BUDGET).
-pub fn verify_function_budgeted(
-    prog: &MirProgram,
-    f: &MirFn,
+/// Verify one function of a parsed dump.
+#[cfg(test)]
+pub(crate) fn verify_function(
+    prog: &parse::MirProgram,
+    f: &parse::MirFn,
     specs: &Specs,
-    time_budget: Option<std::time::Duration>,
 ) -> FnOutcome {
     let env = Linked::new(prog, specs);
     match env.number(f) {
-        Some(body) => check(&env, body, time_budget, true),
+        Some(body) => check(&env, body, None, true),
         None => FnOutcome::Skipped { reason: format!("`{}` is not in this dump", f.name) },
     }
 }
@@ -85,15 +71,4 @@ pub(super) fn check(
         obligations: report.obligations.len(),
         panics_ruled_out: report.panics_ruled_out(),
     }
-}
-
-/// Map from name to parsed function, for callers that want to inspect the IR.
-pub fn functions(mir: &str) -> BTreeMap<String, MirFn> {
-    parse::parse_program(mir).fns.into_iter().map(|f| (f.name.clone(), f)).collect()
-}
-
-/// The `Verdict` for a predicate, as a convenience for callers that want to ask
-/// a one-off question of the engine under the same arena discipline.
-pub fn decide(p: crate::smt::Pred) -> Verdict {
-    smt::with_fresh(|| smt::prove(p))
 }

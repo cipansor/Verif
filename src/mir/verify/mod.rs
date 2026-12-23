@@ -1,53 +1,37 @@
-//! The end-to-end driver: source in, verdicts out.
+//! Source in, verdicts out.
 //!
-//! This is the layer that ties the three stages together and owns the two
-//! things the other modules cannot know about: how to get MIR out of `rustc`,
-//! and how to decide *which* functions to verify. It is also where the honesty
-//! of the whole frontend is enforced, in one rule:
+//! [`Dump`] is one crate as one build of it is: the MIR `rustc` made, the source with its
+//! contracts, and the configuration both were read with. [`verify_file`] makes the dump of a
+//! file and checks it. [`Call`] makes the dump of a crate Cargo is building, from the very
+//! command Cargo gives `rustc`; `cargo verif` and `verif-wrap` are that with [`wrap`].
 //!
-//! > A function is reported verified only when every obligation was proved
-//! > *and* every path was explored. A cutoff is reported as a cutoff.
-//!
-//! That rule is why [`FnOutcome`] has a distinct `Incomplete` state instead of
-//! folding cutoffs into `Verified`.
+//! A function is reported verified only when every obligation was proved *and* every path
+//! was explored. What stopped short of that is [`FnOutcome::Incomplete`], with the reason.
 
-mod artifacts;
+mod call;
 mod driver;
+mod dump;
 mod edition;
-#[cfg(test)]
-mod edition_tests;
-mod emit;
-#[cfg(test)]
-mod extern_probe_tests;
+mod externs;
 mod function;
-mod json;
-mod manifest;
 mod options;
-#[cfg(test)]
-mod render_tests;
 mod replay;
 mod report;
 mod targets;
+#[cfg(test)]
+mod tests;
 mod toml;
 
-pub use driver::{
-    tool_time_budget, verify_file, verify_file_opts, verify_file_with, verify_file_with_opts,
-    verify_mir_text, verify_mir_text_budgeted,
-};
+pub use call::{Call, wrap};
+pub use driver::{verify_file, verify_mir};
+pub use dump::Dump;
 pub use edition::{Edition, edition_from_manifest, resolve_edition};
-pub use emit::{MirSource, emit_mir, emit_mir_opts, emit_mir_with, emit_mir_with_opts};
-pub use function::{decide, functions, verify_function, verify_function_budgeted};
-pub use options::{
-    MirOptions, Profile, crate_options, crate_options_for, crate_options_with, extern_options,
-    extern_options_with,
-};
+pub use externs::extern_options;
+#[cfg(test)]
+pub(crate) use function::verify_function;
+pub use options::{MirOptions, tool_time_budget};
 pub use replay::emit_test_source;
 pub use report::{FileReport, FnOutcome, Unchecked};
 pub use targets::function_names;
-// The report types are part of the public verdict surface -- `FnOutcome`
-// carries a `MirReport` -- so they are re-exported here rather than leaving a
-// crate-internal type in a public signature.
-/// The default the whole-crate tools fall back to when `VERIF_TIME_BUDGET_MS` is
-/// unset; see [`tool_time_budget`].
-pub use crate::mir::exec::DEFAULT_TIME_BUDGET;
-pub use crate::mir::exec::{MirReport, Obligation, ObligationKind};
+
+pub use crate::mir::exec::{DEFAULT_TIME_BUDGET, MirReport, Obligation, ObligationKind};

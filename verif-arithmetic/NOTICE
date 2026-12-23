@@ -22,4 +22,4 @@ by this crate. It is named because the crate documentation compares itself to it
   this crate or of the parent.
 
 The crate itself depends on nothing at all. Its default build links `core` and
-nothing else, which the parent repository's gate 5 enforces.
+nothing else, which the parent repository checks.

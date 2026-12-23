@@ -451,3 +451,44 @@ fn the_tcb_names_files_that_exist() {
     }
     assert!(checked >= 5, "docs/tcb.md must name at least 5 repository paths; found {checked}");
 }
+
+/// `unsafe` is where the compiler stops checking, so the security policy lists all of it,
+/// and each has its reason above it.
+#[test]
+fn the_unsafe_code_is_what_the_security_policy_lists() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    let mut dirs = vec![root.join("src"), root.join("verif-arithmetic/src")];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for file in files {
+        let name = file.strip_prefix(root).unwrap().display().to_string();
+        let mut reason = false;
+        for line in std::fs::read_to_string(&file).unwrap().lines() {
+            let line = line.trim();
+            // The word in a comment or a text is about it and is none.
+            let code = line.split("//").next().unwrap().split('"').next().unwrap();
+            let words = code.split(|c: char| !c.is_alphanumeric() && c != '_');
+            if words.filter(|w| *w == "unsafe").count() > 0 {
+                assert!(reason, "{name}: no `// SAFETY:` above `{line}`");
+                let code = code.trim().trim_end_matches(['{', '}', ';']).trim();
+                found.push(format!("`{name}`: `{code}`"));
+            }
+            let between = line.starts_with("// ") || line.starts_with("#[");
+            reason = between && (reason || line.starts_with("// SAFETY:"));
+        }
+    }
+    let policy = std::fs::read_to_string(root.join("SECURITY.md")).unwrap();
+    let listed: Vec<&str> =
+        policy.lines().filter_map(|l| l.trim().strip_prefix("- unsafe in ")).collect();
+    assert_eq!(found, listed);
+}

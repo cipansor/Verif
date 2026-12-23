@@ -1,28 +1,10 @@
-//! Independent probe corpus: ordinary Rust, not shaped for the verifier.
+//! Ordinary functions that were written by a reviewer and not for this tool, with contracts
+//! that hold. What is not proved here is what the frontend cannot do yet, so a function is not
+//! changed to make it pass. `cargo verif --edition 2024` on this file prints which those are.
 //!
-//! Written by an external reviewer (see the PR #8 review, appendix), not by the
-//! process that writes the verifier, so it is the honest answer to "how much
-//! ordinary Rust can this tool decide?". The contracts are deliberately true, so
-//! every `incomplete` is a *coverage* gap, not a wrong contract.
-//!
-//! The contracts are written as `spec! { … }` blocks, inline above each item, so
-//! the specification and the code it describes are one artifact: the same file is
-//! compiled, executed and verified. The macro is defined locally as a no-op, so
-//! this file still builds with a bare `rustc` and imports nothing from `verif`.
-//!
-//! The score is tracked in `ROADMAP.md` (Phase 1's exit criterion is defined on
-//! this file). Do not edit a function to make it decide: add a new one and leave
-//! the old one as the record. Regenerate the score with:
-//!
-//! ```text
-//! cargo run --features std --example mir_coverage -- examples/mir_targets/everyday.rs
-//! ```
+//! `spec!` is defined here, so that the file is one that `rustc` compiles on its own.
 #![allow(dead_code)]
 
-
-// The contract blocks below are *data for the verifier*, not code this file runs.
-// A no-op definition keeps the corpus ordinary Rust: it still builds with a bare
-// `rustc`, imports nothing from `verif`, and the macro expands to nothing.
 macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
 
 spec! {

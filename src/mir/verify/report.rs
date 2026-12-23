@@ -1,7 +1,9 @@
-//! The result vocabulary: one outcome per function, one report per file.
+//! The result vocabulary: one outcome per function, one report per crate.
 
 use crate::mir::exec::MirReport;
 use crate::mir::verify::edition::Edition;
+use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
 
 /// What happened to one function.
@@ -11,7 +13,7 @@ pub enum FnOutcome {
     Verified {
         /// How many obligations were discharged.
         obligations: usize,
-        /// How many of those were rustc-emitted panic conditions.
+        /// How many of those were panics `rustc` or the standard library put there.
         panics_ruled_out: usize,
     },
     /// A definite failure, with the obligation that failed.
@@ -21,18 +23,17 @@ pub enum FnOutcome {
         /// The counterexample, as variable assignments.
         detail: String,
     },
-    /// Not decided: a budget, an unmodelled construct, or an open obligation.
-    /// This is *not* a pass.
+    /// Not decided: a budget, an unmodelled construct, or an open obligation. This is
+    /// *not* a pass.
     Incomplete {
-        /// The obligations that were discharged before the path was cut short.
+        /// What was found out before the run was cut short.
         report: Box<MirReport>,
-        /// Why the verification is incomplete: budgets, unmodelled constructs,
-        /// or obligations the engine could not decide.
+        /// Why there is no verdict.
         reasons: Vec<String>,
     },
-    /// The function was skipped, with the reason.
+    /// Not checked at all.
     Skipped {
-        /// Why the function was not verified at all.
+        /// Why not.
         reason: String,
     },
 }
@@ -44,8 +45,8 @@ impl FnOutcome {
     }
 }
 
-impl std::fmt::Display for FnOutcome {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for FnOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FnOutcome::Verified { obligations, panics_ruled_out } => write!(
                 f,
@@ -54,44 +55,32 @@ impl std::fmt::Display for FnOutcome {
             FnOutcome::Failed { kind, detail } => write!(f, "FAILED: {kind} — {detail}"),
             FnOutcome::Incomplete { reasons, .. } => {
                 write!(f, "incomplete ({} reason(s))", reasons.len())?;
-                for r in reasons.iter().take(3) {
-                    write!(f, "\n      - {r}")?;
-                }
-                Ok(())
+                reasons.iter().take(3).try_for_each(|r| write!(f, "\n      - {r}"))
             }
             FnOutcome::Skipped { reason } => write!(f, "skipped: {reason}"),
         }
     }
 }
 
-/// The result for a whole file.
+/// The result for a whole crate.
 #[derive(Clone, Debug, Default)]
 pub struct FileReport {
-    /// The file these results are about.
+    /// The crate's root file.
     pub source: PathBuf,
-    /// The edition the file was compiled under.
-    ///
-    /// A `verified` that does not say which edition it holds under is only half a
-    /// claim: the edition changes the lowering, so the verdict is about *this*
-    /// edition's program. It is `None` only for a run whose MIR text was supplied
-    /// directly (tests), where no edition was involved.
+    /// The edition it was compiled under. `None` when only the text of a dump was given.
     pub edition: Option<Edition>,
-    /// One outcome per verified function, in contract order.
+    /// One outcome per function checked, in the order of the source.
     pub outcomes: Vec<(String, FnOutcome)>,
-    /// The source `(file, line)` of each reported function, keyed by the report key.
-    /// A diagnostic convenience -- a report that says `v1:u8 = 224` names the variable
-    /// but not where the function is, and `cargo verif` puts the file and line in its
-    /// SARIF `artifactLocation`/`region`. The file is `Some` for a multi-file crate
-    /// (the module a method lives in, via the line map) and `None` for a single-file
-    /// source, where the root file is implied. The line is `0` when the scanner could
-    /// not place the function, never a guessed line.
-    pub lines: std::collections::BTreeMap<String, (Option<PathBuf>, usize)>,
+    /// Where each of them is: the file, unless only a text was given, and the line.
+    pub lines: BTreeMap<String, (Option<PathBuf>, usize)>,
     /// Contracts that were checked on nothing. A non-empty list means the run covered
     /// less than the source asked for.
     pub missing: Vec<Unchecked>,
     /// Functions with a contract that a `#[cfg]` leaves out of the build that was
     /// checked. Another build has them, and this report says nothing about it.
     pub left_out: Vec<Unchecked>,
+    /// Names that were asked for and that no function here has.
+    pub unknown: Vec<String>,
 }
 
 /// A contract no body was checked against.
@@ -101,14 +90,14 @@ pub struct Unchecked {
     pub name: String,
     /// Why it was not checked. Empty when the name says it all.
     pub why: String,
-    /// The file it is in, when the crate has more than one.
+    /// The file it is in, unless only a text was given.
     pub file: Option<PathBuf>,
     /// The line it is on.
     pub line: usize,
 }
 
-impl std::fmt::Display for Unchecked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Unchecked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.why.as_str() {
             "" => write!(f, "{}", self.name),
             why => write!(f, "{}: {why}", self.name),
@@ -117,35 +106,58 @@ impl std::fmt::Display for Unchecked {
 }
 
 impl FileReport {
+    fn count(&self, which: fn(&FnOutcome) -> bool) -> usize {
+        self.outcomes.iter().filter(|(_, o)| which(o)).count()
+    }
+
     /// How many functions were fully verified.
     pub fn verified(&self) -> usize {
-        self.outcomes.iter().filter(|(_, o)| o.is_verified()).count()
+        self.count(FnOutcome::is_verified)
     }
 
     /// How many functions had a definite counterexample.
     pub fn failed(&self) -> usize {
-        self.outcomes.iter().filter(|(_, o)| matches!(o, FnOutcome::Failed { .. })).count()
+        self.count(|o| matches!(o, FnOutcome::Failed { .. }))
     }
 
     /// How many functions were left undecided.
     pub fn incomplete(&self) -> usize {
-        self.outcomes.iter().filter(|(_, o)| matches!(o, FnOutcome::Incomplete { .. })).count()
+        self.count(|o| matches!(o, FnOutcome::Incomplete { .. }))
     }
 
     /// How many functions were skipped outright.
     pub fn skipped(&self) -> usize {
-        self.outcomes.iter().filter(|(_, o)| matches!(o, FnOutcome::Skipped { .. })).count()
+        self.count(|o| matches!(o, FnOutcome::Skipped { .. }))
     }
 
-    /// True only when nothing failed, nothing was incomplete, nothing was
-    /// skipped, and every contracted function was found. A skipped function is
-    /// *not* a pass: it means a contract could not be read, so the function was
-    /// never checked, and counting it as clean would turn an unreadable contract
-    /// into a green report.
+    /// True when every function that was to be checked is verified and every contract was
+    /// checked. A contract that could not be read, or found no body, is not a pass.
     pub fn is_clean(&self) -> bool {
-        self.failed() == 0
-            && self.incomplete() == 0
-            && self.skipped() == 0
-            && self.missing.is_empty()
+        self.verified() == self.outcomes.len() && self.missing.is_empty() && self.unknown.is_empty()
+    }
+}
+
+/// One entry per function, and where to look for each that is not verified.
+impl fmt::Display for FileReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let at = |f: &mut fmt::Formatter<'_>, file: Option<&PathBuf>, line: usize| {
+            let file = file.unwrap_or(&self.source).display();
+            if line > 0 { writeln!(f, "      at {file}:{line}") } else { Ok(()) }
+        };
+        for (name, outcome) in &self.outcomes {
+            writeln!(f, "  {name:<28} {outcome}")?;
+            if let Some((file, line)) = self.lines.get(name).filter(|_| !outcome.is_verified()) {
+                at(f, file.as_ref(), *line)?;
+            }
+        }
+        for m in &self.missing {
+            let why = if m.why.is_empty() { "" } else { ": " };
+            writeln!(f, "  {:<28} NOT CHECKED{why}{}", m.name, m.why)?;
+            at(f, m.file.as_ref(), m.line)?;
+        }
+        for m in &self.left_out {
+            writeln!(f, "  {:<28} not in this build", m.name)?;
+        }
+        self.unknown.iter().try_for_each(|n| writeln!(f, "  {n:<28} no such function"))
     }
 }

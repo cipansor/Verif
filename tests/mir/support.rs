@@ -1,6 +1,5 @@
 //! Shared drivers: which compiler, which corpus, and how a verdict is asserted.
 
-use crate::driver::probe_opts;
 use verif::mir::verify::FnOutcome;
 use verif::mir::{spec, verify};
 
@@ -25,7 +24,7 @@ pub(super) fn rustc() -> Option<String> {
 }
 
 pub(super) fn verify_all() -> Option<verify::FileReport> {
-    let rustc = rustc()?;
+    rustc()?;
     let only: Vec<String> = [
         "clamp",
         "rate_limit",
@@ -66,7 +65,7 @@ pub(super) fn verify_all() -> Option<verify::FileReport> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    match verify::verify_file_with(&rustc, std::path::Path::new(TARGET), &only) {
+    match verify::verify_file(std::path::Path::new(TARGET), &only, &verify::MirOptions::default()) {
         Ok(r) => Some(r),
         Err(e) => panic!("frontend failed: {e}"),
     }
@@ -97,11 +96,6 @@ pub(super) fn assert_refuted(report: &verify::FileReport, name: &str) {
     );
 }
 
-pub(super) fn report_source_hint() -> &'static str {
-    "hint: the frontend reads the MIR of examples/mir_targets/actuator.rs; \
-     run examples/mir_demo.rs to see the per-function report"
-}
-
 /// The values a rendered counterexample gives two arguments, as bit patterns.
 pub(super) fn parse_cex_args(detail: &str, names: (&str, &str)) -> (Option<u64>, Option<u64>) {
     let of = |name: &str| {
@@ -123,13 +117,15 @@ pub(super) fn verify_realistic(only: &[&str]) -> Option<verify::FileReport> {
     let (mir, specs) = DUMP
         .get_or_init(|| {
             let source = std::path::Path::new(REALISTIC);
-            let mir = verify::emit_mir_with(&rustc()?, source).expect("the corpus compiles");
-            let text = std::fs::read_to_string(source).expect("the corpus is there");
-            Some((mir, spec::extract_crate(source, &text)))
+            rustc()?;
+            let dump = verify::Dump::of_file(source, &verify::MirOptions::default());
+            let dump = dump.expect("the corpus compiles");
+            let specs = dump.specs().expect("the corpus is there");
+            Some((dump.mir, specs))
         })
         .as_ref()?;
     let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
-    Some(verify::verify_mir_text(mir, specs, &only).expect("a report"))
+    Some(verify::verify_mir(mir, specs, &only, &verify::MirOptions::default()))
 }
 
 /// Verify one function from an inline source and return its outcome.
@@ -175,37 +171,64 @@ pub(super) fn assert_not_dropped(name: &str, src: &str, present: bool, missing: 
     );
 }
 
-/// A source file of its own for one probe, removed when the value is dropped.
-///
-/// Tests run in parallel, so every probe needs a path nobody else has. The counter
-/// is deliberately shared by *every* helper below: each used to own one, two of
-/// them spelled their directory the same way, and a pair of tests then wrote and
-/// deleted each other's `probe.rs` whenever their counts happened to line up.
-struct Probe {
-    dir: std::path::PathBuf,
-    file: std::path::PathBuf,
+/// The options for a file that is in no package: the edition is this crate's own.
+pub(super) fn probe_opts() -> verify::MirOptions {
+    verify::MirOptions { edition: Some(verify::Edition::Rust2024), ..Default::default() }
 }
 
-impl Probe {
-    fn new(src: &str) -> Probe {
+/// What an outcome is, without its details.
+pub(super) fn verdict(o: &FnOutcome) -> &'static str {
+    match o {
+        FnOutcome::Verified { .. } => "verified",
+        FnOutcome::Failed { .. } => "failed",
+        FnOutcome::Incomplete { .. } => "incomplete",
+        FnOutcome::Skipped { .. } => "skipped",
+    }
+}
+
+/// Some source files in a directory of their own, removed with the value.
+///
+/// Tests run in parallel, so no two of these have the same directory.
+pub(super) struct Files(std::path::PathBuf);
+
+impl Files {
+    pub(super) fn new(files: &[(&str, &str)]) -> Files {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("verif-probe-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the probe directory");
-        let file = dir.join("probe.rs");
-        std::fs::write(&file, src).expect("write probe");
-        Probe { dir, file }
+        // One path for each file, so that a report's can be compared with it.
+        let out = Files(std::fs::canonicalize(&dir).expect("the directory is there"));
+        files.iter().for_each(|(name, text)| out.write(name, text));
+        out
     }
 
-    fn verify(&self, rustc: &str, opts: &verify::MirOptions) -> verify::FileReport {
-        verify::verify_file_with_opts(rustc, &self.file, &[], opts).expect("frontend")
+    pub(super) fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+
+    pub(super) fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        std::fs::create_dir_all(path.parent().expect("a file is in a directory")).unwrap();
+        std::fs::write(path, text).expect("write a source file");
+    }
+
+    pub(super) fn verify(&self, root: &str, opts: &verify::MirOptions) -> verify::FileReport {
+        verify::verify_file(&self.path(root), &[], opts).expect("the files compile")
     }
 }
 
-impl Drop for Probe {
+impl Drop for Files {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// The report on one source text, or `None` with no `rustc` to ask.
+fn report_on(src: &str, opts: &verify::MirOptions) -> Option<verify::FileReport> {
+    rustc()?;
+    Some(Files::new(&[("probe.rs", src)]).verify("probe.rs", opts))
 }
 
 /// The outcome of `name` in a one-off source, or `None` with no `rustc` to ask.
@@ -235,7 +258,7 @@ pub(super) fn verify_src_with(
     src: &str,
     opts: &verify::MirOptions,
 ) -> Option<FnOutcome> {
-    let report = Probe::new(src).verify(&rustc()?, opts);
+    let report = report_on(src, opts)?;
     let o = report.outcomes.into_iter().find(|(n, _)| n == name).map(|(_, o)| o);
     assert_not_dropped(name, src, o.is_some(), &names(&report.missing));
     o
@@ -250,8 +273,7 @@ pub(super) fn names(missing: &[verify::Unchecked]) -> Vec<String> {
 /// "must be present" guard of [`verify_src`] -- for the trait-contract tests,
 /// whose whole point is that a declaration has *no* outcome of its own.
 pub(super) fn verify_all_outcomes(src: &str) -> (Vec<(String, FnOutcome)>, Vec<String>) {
-    let rustc = rustc().expect("a toolchain to dump MIR with");
-    let report = Probe::new(src).verify(&rustc, &probe_opts());
+    let report = report_on(src, &probe_opts()).expect("a toolchain to dump MIR with");
     (report.outcomes, names(&report.missing))
 }
 
@@ -263,7 +285,7 @@ pub(super) fn verify_all_outcomes(src: &str) -> (Vec<(String, FnOutcome)>, Vec<S
 /// read a *caller* and confirm what happened to a *callee* in the same run, so
 /// this hands back every outcome and lets the test pick.
 pub(super) fn verify_all_src(src: &str) -> Option<Vec<(String, FnOutcome)>> {
-    Some(Probe::new(src).verify(&rustc()?, &probe_opts()).outcomes)
+    Some(report_on(src, &probe_opts())?.outcomes)
 }
 
 /// The outcome for `name` out of a multi-function run.

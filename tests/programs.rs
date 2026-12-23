@@ -154,7 +154,9 @@ impl Maker {
         if depth == 0 || self.r.chance(3) {
             return if self.r.chance(2) { self.constant() } else { self.var() };
         }
-        let op = self.r.pick(&[smt::add, smt::sub, smt::mul, smt::band, smt::bxor, smt::udiv]);
+        const OPS: [fn(Var, Var) -> Var; 6] =
+            [smt::add, smt::sub, smt::mul, smt::band, smt::bxor, smt::udiv];
+        let op = self.r.pick(&OPS);
         let (x, y) = (self.expr(depth - 1), self.expr(depth - 1));
         if self.r.chance(6) { smt::ite(smt::ult(x, y), x, y) } else { op(x, y) }
     }

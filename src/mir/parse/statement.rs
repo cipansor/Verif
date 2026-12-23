@@ -293,6 +293,10 @@ pub(super) fn parse_stmt_or_term(line: &str) -> Result<Stmt, Term> {
     if t == "unreachable" {
         return Err(Term::Unreachable);
     }
+    // Where unwinding goes on, or ends. No path that is followed leads there.
+    if t == "resume" || t.starts_with("terminate(") {
+        return Err(Term::Unknown(t.to_string()));
+    }
     if let Some(r) = t.strip_prefix("switchInt(") {
         return or_unknown(parse_switch(r));
     }

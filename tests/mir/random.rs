@@ -659,8 +659,8 @@ fn random_programs_do_what_the_verifier_says() {
             .chunks(share)
             .map(|part| {
                 let only: Vec<String> = part.iter().map(|w| w.0.clone()).collect();
-                let (rustc, src, opts) = (&rustc, &src, &opts);
-                let work = move || verify::verify_file_with_opts(rustc, src, &only, opts);
+                let (src, opts) = (&src, &opts);
+                let work = move || verify::verify_file(src, &only, opts);
                 std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(s, work).unwrap()
             })
             .collect();

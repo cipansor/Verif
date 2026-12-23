@@ -71,9 +71,7 @@ impl TimeBudget {
 
     /// The refusal a function reports when the clock stopped it.
     ///
-    /// The hint leads, because a report column truncates the detail (72 chars in
-    /// `mir_coverage`) and a truncated message that has lost `VERIF_TIME_BUDGET_MS`
-    /// names a problem with no fix.
+    /// The hint leads, because it is what the reader can do.
     pub fn reason(&self, paths: usize) -> String {
         format!(
             "time budget exhausted (VERIF_TIME_BUDGET_MS=0 disables it); stopped after \

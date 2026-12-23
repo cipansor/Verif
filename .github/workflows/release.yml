@@ -112,6 +112,9 @@ jobs:
       # NOTICE. No compiler catches that, and a release is the last moment to.
       - run: sh scripts/check_package.sh
 
+      - name: Test what is published
+        run: cargo test --workspace --features std
+
       # Dry-run first: this catches a manifest that will not package before
       # anything is uploaded, and an upload cannot be undone. No `--strict`: a
       # crate that depends on another here is legitimately "blocked" until that

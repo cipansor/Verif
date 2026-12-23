@@ -1,99 +1,62 @@
-# The trusted computing base, and the semantics it reasons about
+# What a proof rests on
 
-Part of the [`verif` README](../README.md). This is roadmap item **A4**.
+Part of the [`verif` README](../README.md).
 
-A verifier is only worth what its trusted computing base (TCB) is worth. This
-document states what `verif` trusts, the semantics it reasons about, and the
-evidence that each layer is what it claims — so a reader can decide whether a
-`verified` line is strong enough for their use, rather than taking it on faith.
+`verified` says that every input which the precondition allows was covered. This is what has to
+be right for that to be true, and how each part is checked. Everything else, such as the
+reports and the commands, can be wrong without making something false look proved.
 
-## What is trusted
+| what | what it could get wrong | how it is checked |
+| --- | --- | --- |
+| `rustc` | what the function does | Not here. The MIR that is read is the one the compiler goes on from, so a wrong step after it is not seen. |
+| `src/mir/parse/` | reading the MIR, which is text | `tools/mir-oracle/` compares each local, place, operand, number and jump with the compiler's own data |
+| `src/mir/spec/` | reading the contracts, the layouts and the `cfg`s of the source | the types that the MIR prints beside the fields are compared with the layouts on every run |
+| `src/mir/link/` | which body and which contract is which | what is not certain is refused, and `tests/mir/` has crates with equal names in all places |
+| `src/mir/contract/` | the meaning of a clause | clauses are evaluated and compared with what Rust computes for them, in `tests/mir/` |
+| `src/mir/exec/` | the meaning of the MIR and of the modelled functions | counterexamples are run as tests against the compiled function, and the corpora in `examples/mir_targets/` have a false twin for the contracts that hold |
+| `src/smt/` | a simplification or a circuit | `tests/formulas.rs` tries random formulas on every input, and larger ones with z3 |
+| `src/sat/` | "there is no solution" | `src/sat/tests.rs` compares it with trying every assignment |
+| `src/mir/verify/` | what is compiled, and with which options | `cargo verif` takes them from Cargo, and `tests/cargo/` has crates that depend on them |
 
-The TCB is everything that, if wrong, could turn a false statement into a
-`verified` one. It is deliberately small, and each item names the check that
-holds it.
+An input that the engine reports is evaluated on the formula before it is shown, so a wrong
+circuit can lose a counterexample but not invent one.
 
-| trusted | why it is trusted | evidence |
-|---|---|---|
-| **`rustc`'s MIR** (`--emit=mir`) | the frontend reads the MIR rustc lowers the source to; if rustc mis-lowers, the proof is about the wrong program | `tools/mir-oracle` compares the text parser's reading against `rustc_public`'s typed MIR (structural shape: blocks + panic guards); the crate's own tests run under several toolchains |
-| **the MIR text parser** (`src/mir/parse/`) | it is the only reader of the dump | a 20 000-input mutation fuzz (`no_input_panics_the_reader`) pins totality; the oracle above pins the reading; a nightly/stable/MSRV matrix pins toolchain-shaped spellings |
-| **the contract scanner** (`src/mir/spec/`) | contracts come from the *source text* (a `///` clause or a `spec! { … }` block), not from MIR | the same mutation fuzz on `spec::extract`; a clause-shaped line it does not take is *refused*, never ignored |
-| **the symbolic executor** (`src/mir/exec/`) | it turns a function's MIR into obligations | the panic replay (`tests/mir/`) feeds each reported MIR counterexample back into the *compiled* function and requires the panic; the corpus-wide `no_cannot_prove_entry_is_ever_verified`. |
-| **the solver** (`src/smt/`) | it simplifies a formula, turns it into circuits, and decides those with a binary decision diagram | `src/smt/tests/` checks every rule and every circuit against Rust's operators for all inputs of small widths; `tests/formulas.rs` checks whole random formulas; the oracles (`z3diff`, `kanidiff`, `verusdiff`) compare with other tools; an input it reports is run through the formula first |
-| **the SAT solver** (`src/sat/`) | the same circuits go to it when a diagram grows too large, and "no solution" from it is a proof | `src/sat/tests.rs` compares it with trying every assignment |
-| **the SMT-LIB2 exporter** (`src/smtscript.rs`) | it lets an *independent* solver re-check a query | the exported text is parsed by an independent reader (`tests/formulas.rs`) and by z3 (`examples/z3diff.rs`, a corpus of tautologies per operator) |
+## What is modelled
 
-Everything **outside** that table is untrusted and must not be load-bearing for a
-verdict — with one exception that is easy to miss: **`cargo-verif`'s input
-selection is not presentation.** Choosing the source, the compiler, the
-`--extern`/`-L` options and the edition (`crate_options`) decides *which program*
-the proof covers, so a wrong choice there is a proof about a different program,
-not a mislabelled verdict. The *renderers* (human/JSON/SARIF) and the scoreboard
-are presentation: they read a `FileReport` the executor produced, and a bug there
-can mislabel a verdict but cannot change it.
+**Values.** A value has the shape of its type. An integer, a `bool` or a `char` is a word of its
+width with its type, and arithmetic on it is Rust's. A struct, tuple or array has its parts, an
+enum its tag and the payload of each variant, and a slice or `Vec` its length and its elements.
+A reference is the place that it points to. A place that is written through it is written, and
+one that is not known makes what might be there unknown.
 
-## The semantics of the supported MIR subset
+**Paths.** Each path from the start of the function is run with the conditions it took. A panic
+must be unreachable, and at a `return` the postcondition must follow. Overflow, a division by
+zero and an index out of bounds are the checks that `rustc` puts in the MIR, and they are
+checked with overflow checks on unless the profile that is built turns them off.
 
-A value is a **bit-vector of a declared width and signedness** — the frontend's
-`Val::Sym(Var, Sign)`, where `Sign` is `Signed`, `Unsigned`, or `Unknown` (a value
-whose type the dump did not print). `Sign::Unknown` is a *refusal* at every
-signedness-sensitive site (an ordering, a division, a widening cast), because a
-guessed sign is a wrong value, not a weaker proof. A `bool` is a one-bit
-predicate (`Val::Bool`); an aggregate is its parts (`Val::Agg`) or, where a part
-is unmodelled, `Val::Unknown` — and an `Unknown` operand makes the obligation
-unreadable, which is a refusal, never a pass.
+**Loops.** A loop without an invariant is run up to a number of times, and one that goes on is
+reported. With an invariant, everything that an iteration can change is made arbitrary, the
+invariant is assumed, and it is shown to hold on entry and after the iteration. With a
+`variant` the loop is also shown to end.
 
-Execution walks the basic blocks under a **path condition** `path`: a predicate
-that is the conjunction of the guards on the way to the current point. An
-obligation is a `path ⇒ goal` query:
+**Calls.** A function with a body in the crate is run. One without is replaced by its contract,
+whose precondition is checked at the call. A recursive call is replaced by the contract too, and
+only when a `decreases` clause gets smaller with each call. Some functions of the standard
+library have a model of what is documented for them.
 
-- a **postcondition** is `path ⇒ post` — `Valid` is the proof, and an `Unsat`
-  postcondition (true on *no* input) is the strongest failure;
-- a **panic** (a rustc-emitted overflow/divide-by-zero assert, an `assert!`, an
-  `unreachable!`, a diverging call) is `path` reachable — discharged by `Unsat`,
-  and a `Valid` panic (fires on *every* input) is the worst case with no witness;
-- a **loop** with `invariant:` is cut at the header: the head is **havoced** (every
-  local the loop can write, directly or through a reference, replaced by a fresh
-  value), the invariant is assumed over that arbitrary state, and three
-  obligations are emitted — initiation on entry, preservation across one
-  iteration, and exit (`I ∧ ¬guard ⇒ post`); a `variant:` adds a decrease
-  obligation evaluated in two different states (the havoced head, and the body's
-  symbolic post-state);
-- a **call** is reasoned about through the callee's contract: its `requires` is an
-  obligation, its `ensures` is assumed of a fresh return value, and its frame is
-  checked against the derived write set; a call to a callee whose body is absent
-  is answered from its contract, and a self-call with `decreases:` is answered by
-  induction;
-- an obligation that the executor cannot decide is reported `incomplete` with the
-  reason — a budget, an unmodelled construct, or an open obligation — and a
-  report is `verified` only when every obligation is discharged and every path
-  explored.
+**Contracts.** `requires` is assumed and `ensures` is checked for the final state. Both are Rust
+expressions with Rust's types, and what `rustc` would reject in one is refused.
 
-Arithmetic is bit-vector arithmetic with **exact** overflow predicates (e.g. an
-unsigned product wraps exactly when `y ≠ 0 ∧ x > MAX / y`, and the signed case is
-a division of a range end by the constant). A `Ty::Ref` is modelled as its
-referent (single-owner: a `&mut` write reaches the caller's storage on return;
-there is no aliasing model beyond that). Division and shifts are exact
-(`smt::divmod`, `smt::shift_var`), with `y = 0` and an out-of-range shift amount
-given defined values that rustc's own guards then report.
+## What is refused
 
-## What is *not* in the semantics, and is therefore refused
+`unsafe` code that uses pointers as numbers, floating point, atomics and threads, integers of
+128 bits, a call without a body, contract or model, and targets whose pointers do not have 64
+bits. A function that needs one of these on some path is reported as incomplete with the
+reason. That is no proof, and `cargo verif` fails on it.
 
-The logic is bit-vectors and booleans only. The frontend **refuses** (reports
-`incomplete` or `skipped`, never a proof) on: floating point; concurrency and
-atomics; raw pointers and aliasing beyond a single-owner reference; unbounded
-loops with no `invariant:`/`unwind:` (a *missing contract*, not an unmodelled
-construct); a nested `?` whose payload is itself an enum; a `&mut &mut T` across a
-call; a 128-bit type (past the engine's 64-bit words); and any value whose type the
-dump did not print where the answer would depend on it. Each refusal is the
-honest direction: a lost proof, never a false one.
+## What nobody checked
 
-## How this document is held honest
-
-The table's evidence is run by `scripts/gate.sh` (the oracles skip, *reported*,
-when their tool is absent — a skipped oracle is not a passed one). The
-`SOUNDNESS.md` ledger records every false proof the project has produced, with the
-fixture that fails if its fix is undone. The README states plainly that a
-`verified` today means "a check ran", not "the checker is qualified" — **this crate
-has no qualification evidence, and this TCB document is not a substitute for
-external review**, which is the half of A4 that remains open.
+The project has no qualification and had no review by an outside party. `SOUNDNESS.md` has the
+false proofs that were found so far. There were many, most of them in the frontend, and there
+is no reason to think that the last one is found. For software where a wrong proof can hurt
+somebody, use this in addition to what the standard asks for and not in its place.

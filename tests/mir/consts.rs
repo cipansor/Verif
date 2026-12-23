@@ -559,7 +559,7 @@ fn a_branching_const_does_not_fold_to_its_first_arm() {
 /// The front end must not panic on a source that ends inside an unclosed block
 /// comment.
 ///
-/// `verify_file_with` scans the source for contracts *before* it runs rustc, so a
+/// `verify_file` scans the source for contracts *before* it runs rustc, so a
 /// malformed file reaches `const_generic_params`. A `const` generic parameter
 /// followed by an unterminated `/*` runs the comment skip to end-of-file; if the
 /// skip then steps past the buffer, the slice panics. Malformed source is rustc's

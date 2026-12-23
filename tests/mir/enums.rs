@@ -1,8 +1,8 @@
 //! Enums, `Option`, `Result`, `?` and their tags.
 
-use crate::driver::probe_opts;
 use crate::support::{
-    assert_refuted, outcome, probe_opts_with_cfgs, verify_realistic, verify_src, verify_src_with,
+    assert_refuted, outcome, pick, probe_opts, probe_opts_with_cfgs, verdict, verify_all_src,
+    verify_realistic, verify_src, verify_src_with,
 };
 use verif::mir::verify::FnOutcome;
 
@@ -1108,4 +1108,80 @@ fn a_nested_enum_match_is_not_the_outer_tag() {
         !matches!(bad, FnOutcome::Verified { .. }),
         "the inner tag is not the outer one, so `ret == 0` must not be proved, got {bad}"
     );
+}
+
+/// Which enum a field has is its struct's to say, whatever else has the name: every arm of
+/// a `match` on it can be reached, and no other.
+#[test]
+fn a_field_has_the_variants_of_its_own_enum() {
+    let arms = "{ Op::A => 1, Op::B => 2 }";
+    let cases = [
+        ("alone", "pub enum Op { A, B } pub struct C { pub op: Op }", "&C"),
+        ("in a tuple struct", "pub enum Op { A, B } pub struct C(Op);", "&C"),
+        (
+            "with one of the name in another module",
+            "pub enum Op { A, B } pub struct C { pub op: Op } pub mod b { pub enum Op { Other } }",
+            "&C",
+        ),
+        (
+            "as a type argument besides",
+            "pub enum Op { A, B }
+             pub struct C { pub op: Op, pub marker: core::marker::PhantomData<Op> }",
+            "&C",
+        ),
+        (
+            "with a const parameter of the name",
+            "pub enum Op { A, B } pub struct C<T: Copy, const Op: usize> { pub op: Op, pub t: T }",
+            "&C<u8, 4>",
+        ),
+        (
+            "behind a field that is not in this build",
+            "pub enum Small { Only } pub enum Op { A, B }
+             pub struct C { #[cfg(any())] pub spare: Small, pub op: Op }",
+            "&C",
+        ),
+        (
+            "through a type parameter of the name",
+            "pub enum Op { A, B }
+             pub mod a { pub enum Op { Only } pub struct C /* it */ <Op> { pub op: Op } }",
+            "&a::C<Op>",
+        ),
+    ];
+    for (what, items, ty) in cases {
+        let field = if items.contains("C(Op)") { "c.0" } else { "c.op" };
+        let source = format!(
+            "{items}\n/// ensures: ret >= 1 && ret <= 2\npub fn good(c: {ty}) -> u8 {{ match {field} {arms} }}\n\
+             /// ensures: ret == 1\npub fn first(c: {ty}) -> u8 {{ match {field} {arms} }}\n\
+             /// ensures: ret == 2\npub fn second(c: {ty}) -> u8 {{ match {field} {arms} }}\n"
+        );
+        let Some(all) = verify_all_src(&source) else { return };
+        let got = ["good", "first", "second"].map(|f| verdict(pick(&all, f)));
+        assert_eq!(got, ["verified", "failed", "failed"], "{what}");
+    }
+}
+
+/// A field that is written is what was written, by the function itself or by one it calls.
+#[test]
+fn a_match_reads_the_variant_a_field_was_given() {
+    let items = "#[derive(Clone, Copy)] pub enum Op { A, B } pub struct C { pub op: Op }
+                 fn set(c: &mut C) { c.op = Op::B; }
+                 fn pick(c: &C) -> u8 { match c.op { Op::A => 1, Op::B => 2 } }";
+    let cases = [
+        ("", "let mut c = C { op: Op::A }; c.op = Op::B; pick(&c)"),
+        ("c: &mut C", "c.op = Op::B; match c.op { Op::A => 1, Op::B => 2 }"),
+        ("c: &mut C", "set(c); match c.op { Op::A => 1, Op::B => 2 }"),
+        (
+            "d: C",
+            "let mut c = C { op: Op::A }; if let Op::A = d.op { set(&mut c) } else { c = d } pick(&c)",
+        ),
+    ];
+    for (i, (params, body)) in cases.iter().enumerate() {
+        let source = format!(
+            "{items}\n/// ensures: ret == 2\npub fn good({params}) -> u8 {{ {body} }}\n\
+             /// ensures: ret == 1\npub fn stale({params}) -> u8 {{ {body} }}\n"
+        );
+        let Some(all) = verify_all_src(&source) else { return };
+        let got = ["good", "stale"].map(|f| verdict(pick(&all, f)));
+        assert_eq!(got, ["verified", "failed"], "case {i}: {body}");
+    }
 }

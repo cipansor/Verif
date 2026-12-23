@@ -92,3 +92,12 @@ pub mod prelude {
         assert_proof, check, contract, proof, spec, verify, verify_exhaustive, verify_implies,
     };
 }
+
+/// The Rust in the documents is compiled and run with the tests.
+#[cfg(doctest)]
+mod documents {
+    #[doc = include_str!("../README.md")]
+    struct Readme;
+    #[doc = include_str!("../docs/build-time.md")]
+    struct BuildTime;
+}

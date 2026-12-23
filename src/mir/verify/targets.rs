@@ -2,10 +2,11 @@
 
 use crate::mir::link::Linked;
 use crate::mir::parse;
-use crate::mir::parse::path::tail;
+use crate::mir::parse::path::{is_path_suffix, tail};
 use crate::mir::spec::krate::{Owner, TraitId};
 use crate::mir::verify::report::Unchecked;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// One function to check.
 #[derive(Clone, Debug)]
@@ -25,11 +26,12 @@ pub(super) struct Targets {
 }
 
 impl Targets {
-    /// Find the body of every function with a contract, its own or its trait's.
+    /// Find the body of every function with a contract, its own or its trait's, or of every
+    /// function there is.
     ///
-    /// A contract that ends up on no body is in `missing`: one nobody checks and nobody
-    /// mentions would read as one that holds.
-    pub(super) fn find(env: &Linked<'_>) -> Targets {
+    /// What ends up on no body is in `missing`: a contract nobody checks and nobody mentions
+    /// would read as one that holds.
+    pub(super) fn find(env: &Linked<'_>, all: bool) -> Targets {
         let krate = &env.specs.krate;
         let unchecked = |name: &str, why: String, at| {
             let (file, line) = env.specs.locate(at);
@@ -44,7 +46,7 @@ impl Targets {
                     kept.insert(*t);
                 }
             }
-            if !f.has_body || (f.contract.is_none() && promise.is_none()) {
+            if !f.has_body || !(all || f.contract.is_some() || promise.is_some()) {
                 continue;
             }
             match env.body(s) {
@@ -87,6 +89,24 @@ impl Targets {
         out
     }
 
+    /// Leave out what is not in one of these files, unless there are none.
+    ///
+    /// The labels stay as they are, so a function goes by one name however it is asked for.
+    pub(super) fn within(mut self, env: &Linked<'_>, files: &[PathBuf]) -> Targets {
+        let real = |f: &Path| std::fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
+        let files: Vec<PathBuf> = files.iter().map(|f| real(f)).collect();
+        let inside = |file: Option<&Path>| {
+            files.is_empty() || file.is_some_and(|f| files.contains(&real(f)))
+        };
+        self.found.retain(|t| {
+            let at = env.source(t.body).and_then(|f| env.specs.locate(f.at).0);
+            inside(at.as_deref())
+        });
+        self.missing.retain(|m| inside(m.file.as_deref()));
+        self.left_out.retain(|m| inside(m.file.as_deref()));
+        self
+    }
+
     /// Give each target the shortest name that is its alone.
     ///
     /// A free function goes by its path. A method goes by its own name, then with its
@@ -116,27 +136,37 @@ impl Targets {
         }
     }
 
-    /// The targets to check: all of them, or those `only` names.
+    /// The targets to check, all of them or those `only` names, and the names in `only`
+    /// that nothing here has.
     ///
     /// A name with no contract behind it is looked up in the dump, so that asking for a
-    /// function by name checks it for panics rather than answering nothing.
-    pub(super) fn select(&self, env: &Linked<'_>, only: &[String]) -> Vec<Target> {
+    /// function by name checks it for panics rather than answering nothing. What was not
+    /// asked for is not reported unchecked either.
+    pub(super) fn select(
+        &mut self,
+        env: &Linked<'_>,
+        only: &[String],
+    ) -> (Vec<Target>, Vec<String>) {
         if only.is_empty() {
-            return self.found.clone();
+            return (self.found.clone(), Vec::new());
         }
+        let is = |name: &str, want: &str| name == want || is_path_suffix(name, want);
         let path = |body: usize| env.source(body).map_or("", |f| f.path.as_str());
         let mut out: Vec<Target> = Vec::new();
+        let mut unknown = Vec::new();
         for want in only {
             let names = |t: &Target| {
-                let printed = &env.prog.fns[t.body].name;
-                [t.label.as_str(), printed, path(t.body)]
-                    .iter()
-                    .any(|n| n == want || crate::mir::parse::path::is_path_suffix(n, want))
+                let printed = env.prog.fns[t.body].name.as_str();
+                [t.label.as_str(), printed, path(t.body)].iter().any(|n| is(n, want))
             };
             let mut hits: Vec<Target> = self.found.iter().filter(|t| names(t)).cloned().collect();
-            if hits.is_empty() {
+            let mut unchecked = self.missing.iter().chain(&self.left_out);
+            if hits.is_empty() && !unchecked.any(|m| is(&m.name, want)) {
                 let f = env.prog.get(want).and_then(|f| env.number(f));
                 hits.extend(f.map(|body| Target { label: want.clone(), body }));
+                if hits.is_empty() {
+                    unknown.push(want.clone());
+                }
             }
             for t in hits {
                 if !out.iter().any(|o| o.body == t.body) {
@@ -144,7 +174,10 @@ impl Targets {
                 }
             }
         }
-        out
+        let asked = |m: &Unchecked| only.iter().any(|want| is(&m.name, want));
+        self.missing.retain(asked);
+        self.left_out.retain(asked);
+        (out, unknown)
     }
 }
 

@@ -7,7 +7,7 @@
 //! They fall into four families: drop glue (F1/F2/F3), unwinding (F4/F5), edition
 //! resolution (F6/F7), and width/precision (F8/F9).
 
-use crate::driver::probe_opts;
+use crate::support::probe_opts;
 use crate::support::{rustc, verify_src};
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
@@ -921,7 +921,7 @@ pub fn panics_on_drop() -> u8 {
 
 #[test]
 fn the_second_review_duplicate_and_const_len_findings_are_refused() {
-    let Some(rustc) = rustc() else { return };
+    let Some(_) = rustc() else { return };
     // A `const out__len` has nothing to do with `out.len()`, which is 1 after one push.
     for (n, e) in [("sr_c3_0", 0u64), ("sr_c3_1", 1u64)] {
         let src = format!(
@@ -945,7 +945,7 @@ fn the_second_review_duplicate_and_const_len_findings_are_refused() {
     .unwrap();
     let lib = dir.join("lib.rs");
     std::fs::write(&lib, "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\n#[cfg(unix)]\n#[path = \"a_unix.rs\"]\npub mod platform;\n#[cfg(not(unix))]\n#[path = \"a_other.rs\"]\npub mod platform;\n").unwrap();
-    let rep = verify::verify_file_with_opts(&rustc, &lib, &[], &probe_opts()).expect("verify");
+    let rep = verify::verify_file(&lib, &[], &probe_opts()).expect("verify");
     let o = rep.outcomes.iter().find(|(n, _)| n == "platform::f").map(|(_, o)| o);
     assert!(matches!(o, Some(FnOutcome::Verified { .. })), "got {o:?}");
     assert_eq!(rep.outcomes.len(), 1);
@@ -959,7 +959,7 @@ fn a_reexported_trait_contract_across_inclusions_is_refused_not_verified() {
     // cannot be known to agree, so the shared impl must be REFUSED (never Verified), not
     // checked against an arbitrary trait's postcondition (here a violating ret==7 against
     // the re-exported T::value == 9). Control: the direct impl satisfies the contract.
-    let Some(rustc) = rustc() else { return };
+    let Some(_) = rustc() else { return };
     let dir = std::env::temp_dir().join(format!("verif-reexport-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -985,8 +985,7 @@ fn a_reexported_trait_contract_across_inclusions_is_refused_not_verified() {
         ),
     )
     .unwrap();
-    let rep = verify::verify_file_with_opts(&rustc, &dir.join("lib.rs"), &[], &probe_opts())
-        .expect("verify");
+    let rep = verify::verify_file(&dir.join("lib.rs"), &[], &probe_opts()).expect("verify");
     let _ = std::fs::remove_dir_all(&dir);
     let find = |want: &str| {
         rep.outcomes

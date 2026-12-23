@@ -31,7 +31,7 @@ impl Presence {
 }
 
 /// The configuration a crate is built with.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CfgSet {
     /// `name` or `name="value"`, as `rustc --print cfg` writes them.
     set: BTreeSet<String>,
@@ -88,6 +88,16 @@ impl CfgSet {
         let mut set = CfgSet::from_args(args).set;
         set.extend(String::from_utf8_lossy(&out.stdout).lines().map(normal));
         Ok(CfgSet { set, complete: true })
+    }
+
+    /// All of a build's options, as [`CfgSet::describe`] writes them.
+    pub(crate) fn complete<'a>(options: impl Iterator<Item = &'a str>) -> CfgSet {
+        CfgSet { set: options.map(normal).collect(), complete: true }
+    }
+
+    /// The value of an option that has one.
+    pub(crate) fn value(&self, name: &str) -> Option<&str> {
+        self.set.iter().find_map(|o| o.strip_prefix(name)?.strip_prefix("=\"")?.strip_suffix('"'))
     }
 
     /// The configuration, one option a line, for a key that must change with it.

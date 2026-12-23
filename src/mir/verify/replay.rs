@@ -1,30 +1,31 @@
 //! Turning a counterexample into a `#[test]`.
 
 use crate::mir::parse::Ty;
+use crate::mir::spec::Specs;
 use crate::mir::spec::krate::{Owner, Param};
-use crate::mir::spec::{Build, Specs};
-use crate::mir::verify::options::Profile;
 use crate::mir::verify::report::{FileReport, FnOutcome};
 
 /// Emit a `#[test]` that calls a function on the input that makes it panic.
 ///
 /// The test fails for as long as the function panics there, and passes once it is fixed.
 /// The values are the counterexample's, in the order of the parameters in the source.
+/// `profile` is the Cargo profile the crate was checked under: a panic can be there in one
+/// and not in another.
 ///
 /// Only a panic becomes a test. A postcondition that fails would have to be written again
 /// in Rust.
 pub fn emit_test_source(
-    file: &std::path::Path,
+    specs: &Specs,
     report: &FileReport,
     name: &str,
-    profile: Profile,
+    profile: &str,
 ) -> Result<String, String> {
     let outcome = report.outcomes.iter().find(|(n, _)| n == name).map(|(_, o)| o);
     let Some(FnOutcome::Failed { kind, detail }) = outcome else {
-        return Err(format!(
-            "`{name}` did not fail with a counterexample, so there is nothing to \
-             reproduce (only a `Failed` outcome becomes a test)"
-        ));
+        return Err(match outcome {
+            Some(o) => format!("`{name}` has no counterexample to reproduce: {o}"),
+            None => format!("`{name}` was not checked"),
+        });
     };
     if !kind.starts_with("panic") {
         return Err(format!(
@@ -32,9 +33,7 @@ pub fn emit_test_source(
              to reproduce, so it is not emitted as a test"
         ));
     }
-    let src = std::fs::read_to_string(file)
-        .map_err(|e| format!("could not read {}: {e}", file.display()))?;
-    let params = parameters(&Specs::read(Some(file), &src, &Build::default()), name)?;
+    let params = parameters(specs, name)?;
     // `a = 1, b = 2` -> (a, 1), (b, 2). The value is emitted verbatim: an integer
     // literal infers the parameter's type, and one that does not fit fails to
     // compile rather than silently changing the input.
@@ -45,33 +44,25 @@ pub fn emit_test_source(
         .collect();
     let mut args = Vec::new();
     for (pname, ty) in &params {
-        let Some((_, v)) = values.iter().find(|(n, _)| n == pname) else {
-            return Err(format!(
-                "the counterexample does not assign `{pname}`, so the call cannot be built"
-            ));
+        // One that is not there does not matter, and 0 is what it was checked with.
+        let any = match ty {
+            Ty::Bool => "false",
+            Ty::Char => "'\\0'",
+            _ => "0",
         };
+        let v = values.iter().find(|(n, _)| n == pname).map_or(any, |(_, v)| v);
         args.push(render_arg(pname, ty, v)?);
     }
     let sanitized: String =
         name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    // The panic may exist only under the profile it was found in -- a release build
-    // without overflow checks wraps where a debug build panics -- so the test says
-    // which profile to replay it under. A `cargo test` in the default profile would
-    // then pass while the bug is present, which is the one outcome a reproduction
-    // must not have.
-    let (label, cmd) = match profile {
-        // `cargo test` runs the *test* profile, which a crate may configure apart from
-        // `dev` (`[profile.test] overflow-checks = false` would make the reproduction
-        // pass with the bug present), so the command names the profile explicitly.
-        Profile::Debug => ("dev", "cargo test --profile dev"),
-        Profile::Release => ("release", "cargo test --release"),
-    };
+    // `cargo test` builds with the `test` profile, whose settings can be other ones.
     Ok(format!(
         "#[test]\nfn {sanitized}_reproduces_the_counterexample() {{\n    \
-         // `verif` refuted `{name}` under the `{label}` profile: {kind} at `{detail}`.\n    \
+         // `verif` refuted `{name}` under the `{profile}` profile: {kind} at `{detail}`.\n    \
          // While the bug exists this call panics, so the test fails; fix the\n    \
          // function and it passes.\n    \
-         // Replay it with `{cmd}`: the profile decides whether the panic exists.\n    \
+         // Replay it with `cargo test --profile {profile}`: the profile decides whether\n    \
+         // the panic exists.\n    \
          let _ = {name}({});\n}}\n",
         args.join(", ")
     ))
@@ -96,15 +87,11 @@ fn parameters(specs: &Specs, name: &str) -> Result<Vec<(String, Ty)>, String> {
 /// The report prints a value the way the source would, so all this decides is whether it
 /// is one: a parameter that is not a number, a `bool` or a `char` is shown part by part.
 /// The literal has no suffix and takes the parameter's type.
-pub(super) fn render_arg(
-    pname: &str,
-    ty: &crate::mir::parse::Ty,
-    raw: &str,
-) -> Result<String, String> {
+pub(super) fn render_arg(pname: &str, ty: &Ty, raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     let ok = match ty {
-        crate::mir::parse::Ty::Bool => matches!(raw, "true" | "false"),
-        crate::mir::parse::Ty::Char => raw.starts_with('\''),
+        Ty::Bool => matches!(raw, "true" | "false"),
+        Ty::Char => raw.starts_with('\''),
         ty => ty.width().is_some_and(|w| w <= 64) && raw.parse::<i128>().is_ok(),
     };
     match ok {

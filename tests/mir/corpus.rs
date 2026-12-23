@@ -4,40 +4,20 @@ use crate::support::{TARGET, rustc, verify_realistic};
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
 
-/// The independent corpus, scored, so the number in `ROADMAP.md` cannot drift.
-///
-/// `everyday.rs` is ordinary Rust written by an external reviewer, not shaped for
-/// the tool, so it is the honest measure of coverage (unlike `realistic.rs`, about
-/// a third of which is adversarial fixtures). Phase 1's exit criterion in
-/// `ROADMAP.md` is defined on it.
-///
-/// The assertion is a *floor*, not the exact score: adding a function that decides
-/// must not fail the test, but a change that makes the tool decide *fewer* of them
-/// -- a regression -- must. The exact score is printed by `mir_coverage`, which is
-/// what `ROADMAP.md` quotes.
-///
-/// The count is `Verified` only, which is what `mir_coverage` counts. Counting
-/// `Failed` too would let the floor and the scoreboard disagree: a corpus function
-/// that turned from `verified` into `refuted` keeps the test's number and lowers
-/// the printed one. `everyday.rs` is ordinary Rust that is supposed to *hold*, so a
-/// refutation here is a bug, not coverage -- it is asserted against separately.
+/// The contracts of `everyday.rs`, which are written by somebody else about ordinary code, hold.
 #[test]
 fn the_independent_corpus_does_not_regress() {
     const EVERYDAY: &str = "examples/mir_targets/everyday.rs";
-    let Some(rustc) = rustc() else { return };
-    let report = match verify::verify_file_with(&rustc, std::path::Path::new(EVERYDAY), &[]) {
+    let Some(_) = rustc() else { return };
+    let report = match verify::verify_file(
+        std::path::Path::new(EVERYDAY),
+        &[],
+        &verify::MirOptions::default(),
+    ) {
         Ok(r) => r,
         Err(e) => panic!("frontend failed: {e}"),
     };
-    // A `Failed` is a *contract* failure only when the obligation that failed is a
-    // claim the source made: a postcondition, a vacuous precondition, a loop
-    // invariant. A `Failed` on a **panic** (or `unreachable`) obligation is not a
-    // bug in the frontend -- it is the tool correctly reporting that the body can
-    // panic. `sum_iter` (`v.iter().sum()`) is ordinary Rust whose unguarded
-    // addition *does* overflow for `[u32::MAX, 1]`, and `everyday.rs` documents it
-    // as "may overflow": rejecting every `Failed` would fail a correct panic
-    // finding the moment iterator support lands. So the assertion is per kind, not
-    // per outcome -- the panic family is allowed, the contract family is not.
+    // A sum that can overflow is one that the corpus has on purpose, so a panic is no mistake.
     let refuted: Vec<&str> = report
         .outcomes
         .iter()
@@ -49,65 +29,34 @@ fn the_independent_corpus_does_not_regress() {
         })
         .map(|(n, _)| n.as_str())
         .collect();
-    assert!(
-        refuted.is_empty(),
-        "everyday.rs is ordinary Rust whose *contracts* must hold, so a contract \
-         refutation is a bug: {refuted:?}. A corpus function that is genuinely false \
-         belongs in a tripwire fixture, not here. (A panic or unreachable failure is a \
-         legitimate finding and is allowed.)"
-    );
-    let verified =
-        report.outcomes.iter().filter(|(_, o)| matches!(o, FnOutcome::Verified { .. })).count();
-    assert!(
-        verified >= 17,
-        "everyday.rs verified {verified} of {} functions, down from 17 (81%); a regression \
-         dropped coverage of ordinary Rust below Phase 1's 80% exit criterion. Run: cargo run \
-         --features std --example mir_coverage -- {EVERYDAY}",
-        report.outcomes.len()
-    );
+    assert!(refuted.is_empty(), "{refuted:?}");
 
-    // The three original gaps are *walls*, not budget problems: each is a claim the
-    // engine cannot decide at the width the source uses, and a `verified` on any of
-    // them would be a false proof of an unbounded claim. The corpus keeps the gap and
-    // adds a *decidable companion* per gap rather than editing the original, so both
-    // halves are pinned: the wall stays undecided, and the companion verifies. A
-    // change that "fixes" a wall by widening a budget would turn the first assertion
-    // red, and one that breaks the bounded shape turns the second red.
+    // What it cannot decide yet may be proved some day, and is not refuted. The one that can
+    // overflow may be. Each has a smaller one that is proved.
     let outcome_of = |name: &str| {
-        report
-            .outcomes
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, o)| o)
-            .unwrap_or_else(|| panic!("`{name}` must be reported by `everyday.rs`"))
+        let found = report.outcomes.iter().find(|(n, _)| n == name);
+        found.map(|(_, o)| o).unwrap_or_else(|| panic!("`{name}` is not reported"))
     };
-    for gap in ["div_unwrap", "sum_iter", "tri"] {
+    for gap in ["div_unwrap", "tri"] {
         let o = outcome_of(gap);
-        // These three are *completeness* limits today (`Incomplete`), not soundness
-        // ones: their contracts are sound, so a future `Verified` is a *good* outcome.
-        // `sum_iter` has no precondition, so it can legitimately overflow (a panic
-        // finding is fine there); `tri` and `div_unwrap` are panic-free under their
-        // declared preconditions, so *any* failure there would be a false finding.
-        let false_finding = match gap {
-            "sum_iter" => matches!(
-                o,
-                FnOutcome::Failed { kind, .. }
-                    if !(kind.starts_with("panic") || kind.starts_with("reachable"))
-            ),
-            _ => matches!(o, FnOutcome::Failed { .. }),
-        };
-        assert!(
-            !false_finding,
-            "`{gap}` has a sound contract; a contract failure (or, for the panic-free \
-             `tri`/`div_unwrap`, a panic finding) would be a false finding, got: {o}"
-        );
+        assert!(!matches!(o, FnOutcome::Failed { .. }), "`{gap}`: {o}");
     }
-    for companion in ["div_unwrap_byte", "sum_iter_bounded", "tri_bounded"] {
-        let o = outcome_of(companion);
-        assert!(
-            o.is_verified(),
-            "`{companion}` is the decidable companion of a wall and must verify, got: {o}"
-        );
+    for smaller in ["div_unwrap_byte", "sum_iter_bounded", "tri_bounded"] {
+        let o = outcome_of(smaller);
+        assert!(o.is_verified(), "`{smaller}`: {o}");
+    }
+}
+
+/// How many functions of each corpus are verified. A change that makes it fewer lost a proof
+/// that somebody has, and one that makes it more can say so here.
+#[test]
+fn no_proof_of_a_corpus_is_lost() {
+    let Some(_) = rustc() else { return };
+    for (corpus, floor) in [("actuator", 18), ("everyday", 22), ("realistic", 701)] {
+        let file = format!("examples/mir_targets/{corpus}.rs");
+        let opts = verify::MirOptions { jobs: 4, ..Default::default() };
+        let report = verify::verify_file(file.as_ref(), &[], &opts).expect("a report");
+        assert!(report.verified() >= floor, "{corpus}: {} of {floor}", report.verified());
     }
 }
 
@@ -127,14 +76,13 @@ fn the_independent_corpus_does_not_regress() {
 #[test]
 fn every_edition_compiles_the_corpus_to_the_same_verdicts() {
     use verify::Edition;
-    let Some(rustc) = rustc() else { return };
+    let Some(_) = rustc() else { return };
     let editions = [Edition::Rust2015, Edition::Rust2018, Edition::Rust2021, Edition::Rust2024];
     let mut baseline: Option<Vec<(String, String)>> = None;
     for ed in editions {
         let opts = verify::MirOptions { edition: Some(ed), ..Default::default() };
-        let report =
-            verify::verify_file_with_opts(&rustc, std::path::Path::new(TARGET), &[], &opts)
-                .unwrap_or_else(|e| panic!("frontend failed under {}: {e}", ed.as_str()));
+        let report = verify::verify_file(std::path::Path::new(TARGET), &[], &opts)
+            .unwrap_or_else(|e| panic!("frontend failed under {}: {e}", ed.as_str()));
         // The verdict *shape*, so a `Failed { kind }` change is caught too, not
         // only a `Verified`/`Failed` flip.
         let shape: Vec<(String, String)> =
@@ -165,7 +113,7 @@ fn every_edition_compiles_the_corpus_to_the_same_verdicts() {
 #[test]
 fn a_2021_only_file_is_verified_under_its_own_edition() {
     use verify::Edition;
-    let Some(rustc) = rustc() else { return };
+    let Some(_) = rustc() else { return };
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nextern \"C\" {\n    fn abs(x: i32) -> i32;\n}\nspec! {\n    ensures: ret == x,\n}\npub fn f(x: u8) -> u8 { x }\n";
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -175,7 +123,7 @@ fn a_2021_only_file_is_verified_under_its_own_edition() {
     std::fs::write(&file, src).expect("write probe");
 
     let opts21 = verify::MirOptions { edition: Some(Edition::Rust2021), ..Default::default() };
-    let report = verify::verify_file_with_opts(&rustc, &file, &[], &opts21)
+    let report = verify::verify_file(&file, &[], &opts21)
         .expect("a 2021 file with `extern \"C\"` must compile under 2021");
     let o = report.outcomes.iter().find(|(n, _)| n == "f").map(|(_, o)| o.clone());
     assert!(
@@ -187,7 +135,7 @@ fn a_2021_only_file_is_verified_under_its_own_edition() {
     // rather than a verdict. That is the evidence the edition is *used*.
     let opts24 = verify::MirOptions { edition: Some(Edition::Rust2024), ..Default::default() };
     assert!(
-        verify::verify_file_with_opts(&rustc, &file, &[], &opts24).is_err(),
+        verify::verify_file(&file, &[], &opts24).is_err(),
         "the 2021-only file must be refused under 2024, not silently compiled"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -203,7 +151,7 @@ fn a_2021_only_file_is_verified_under_its_own_edition() {
 /// found happened before `rustc` was ever invoked.
 #[test]
 fn a_package_that_omits_an_edition_is_verified_as_2015() {
-    let Some(rustc) = rustc() else { return };
+    let Some(_) = rustc() else { return };
     // `VERIF_EDITION` is a deliberate *override* -- it is what the edition matrix
     // uses to force a file that has a manifest under another edition -- so it wins
     // over the manifest and this test cannot assert the manifest default while it
@@ -225,10 +173,9 @@ fn a_package_that_omits_an_edition_is_verified_as_2015() {
 
     // No explicit edition: the manifest supplies it. A refusal here is the bug.
     let opts = verify::MirOptions { edition: None, ..Default::default() };
-    let (text, edition) = verify::emit_mir_with_opts(&rustc, &file, &opts)
+    let dump = verify::Dump::of_file(&file, &opts)
         .expect("a package without an `edition` must resolve to Cargo's 2015 default");
-    assert_eq!(edition, verify::Edition::Rust2015, "the default edition is 2015");
-    assert!(!text.is_empty(), "MIR must be emitted for the package");
+    assert_eq!(dump.edition, verify::Edition::Rust2015, "the default edition is 2015");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

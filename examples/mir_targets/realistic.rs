@@ -1,82 +1,16 @@
-//! Realistic Rust shapes, as a *coverage baseline* rather than a gate.
+//! A corpus of functions with contracts, by what they need of the frontend.
 //!
-//! `actuator.rs` next to this file is a regression corpus: every function in it
-//! is expected to be decided, and the test suite asserts that. This file is the
-//! opposite. It is a sample of the Rust a verifier meets in the wild, most of
-//! which the frontend does *not* decide yet, and `examples/mir_coverage.rs`
-//! reports which. Nothing here asserts a verdict, so adding a shape that fails
-//! is the point rather than a broken test: it is how the gap is measured.
+//! Most contracts hold. One that does not is the twin of one that does, and its name says so:
+//! `..._cannot_prove_this`, `..._tripwire` or `..._is_refused`. The tests in `tests/mir/` have
+//! what is reported of each, and `cargo verif --edition 2024` on this file prints it.
 //!
-//! The contracts are written as `spec! { … }` blocks, inline above each item, so
-//! the specification and the code it describes are one artifact: the same file is
-//! compiled, executed and verified. The macro is defined locally as a no-op, so
-//! this file still builds with a bare `rustc` and imports nothing from `verif` --
-//! a coverage baseline is most useful when it is ordinary Rust a reader could
-//! paste into their own crate.
-//!
-//! Every shape below is decided: fields of by-value and by-reference structs,
-//! tuple components, slice lengths and elements, fixed-size array lengths and
-//! elements, `core::num` intrinsics and loops with invariants. The three
-//! tripwires (`field_alias_tripwire`, `slice_alias_tripwire`,
-//! `array_alias_tripwire`) *fail*, which is the evidence that two fields or two
-//! elements are two distinct inputs rather than one aliased variable.
-//!
-//! A second group at the end is the *soundness* tripwires: each is a false
-//! contract that the frontend once proved because a write updated one of two
-//! stores a place was held in, or because a generated binding could shadow a real
-//! argument. They must fail (or be refused) for the same reason the alias
-//! tripwires must: a `verified` verdict there is a proof of something untrue.
-//!
-//! The families this file was written to measure, and where each stands:
-//!
-//! * **Fields, elements and lengths.** *Closed.* A contract can name `c.lo` and
-//!   `c.hi` on a by-value struct, `xs[0]` and `xs.len()` on a slice, and `a[0]`
-//!   and `a.len()` on a fixed-size array. A slice's length is a symbolic input;
-//!   an array's length is a type constant, so it is bound to `N` rather than to
-//!   a fresh variable.
-//! * **Loops have no invariant.** *Partly closed.* A loop without one is
-//!   unwound to `DEFAULT_UNWIND` and reported incomplete; writing the invariant
-//!   makes the frontend cut on it instead (`sum_to`, `count_up` and
-//!   `count_evens` all carry one and verify). The invariant is not *inferred* —
-//!   you supply the induction hypothesis, as in SPARK.
-//! * **`core` is not modelled.** *Closed for the `num` intrinsics.*
-//!   `checked_*`, `saturating_*`, `wrapping_*` and `overflowing_*` are computed
-//!   in the frontend from their operands rather than by reading `core`'s MIR.
-//!   So are the unary operators — `neg` and `abs` in all four families — the
-//!   six bit counts (`count_ones`, `count_zeros`, `leading_zeros`,
-//!   `leading_ones`, `trailing_zeros` and `trailing_ones`), the `bool`
-//!   predicate `is_power_of_two`, and the mixed-signedness additions
-//!   (`wrapping_add_signed`, `saturating_add_signed`, `checked_add_signed`,
-//!   `overflowing_add_signed` and their `_unsigned` counterparts).
-//!   Division is the one narrowing: only `checked_div`/`checked_rem` are
-//!   modelled, because every other family — `overflowing_*` included — panics on
-//!   a zero divisor and hiding that panic is not something a proof may do. A
-//!   `(T, bool)` return read through `ret.1` reaches the component a modelled
-//!   call wrote, which is the tuple-family coverage the `overflowing_*` block at
-//!   the end pins.
-//!
-//! Keep the functions small. The point is to isolate one capability per
-//! function, so a change that adds it moves exactly one row from `incomplete`
-//! to `verified`.
+//! `spec!` is defined here, so that the file is one that `rustc` compiles on its own.
 
-// Some modelled shapes (`cast_unsigned`/`cast_signed`, `is_multiple_of`, the signed
-// `midpoint`) are unstable library features on the MSRV floor (1.85), so this corpus
-// needs the feature gate to compile there. `rustc` only honours the gate on a
-// bootstrap or a nightly, so `mir::verify` sets `RUSTC_BOOTSTRAP=1` for a source
-// that declares one -- see `emit_mir_with_opts`. The gate is inert on current
-// stable, where those methods are already stable.
+// Some of the methods are not stable in the oldest compiler that is supported. They are in
+// the newer ones, where this does nothing.
 #![feature(integer_sign_cast, unsigned_is_multiple_of, num_midpoint_signed)]
 #![allow(dead_code, clippy::all)]
 
-// ---------------------------------------------------------------------------
-// Must verify today: these are the shapes the frontend already decides.
-// They are here so the scoreboard has a floor that must not regress.
-// ---------------------------------------------------------------------------
-
-
-// The contract blocks below are *data for the verifier*, not code this file runs.
-// A no-op definition keeps the corpus ordinary Rust: it still builds with a bare
-// `rustc`, imports nothing from `verif`, and the macro expands to nothing.
 macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
 
 spec! {

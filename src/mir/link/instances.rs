@@ -5,7 +5,7 @@ use crate::mir::parse::path::substitute_text;
 use crate::mir::parse::{
     Block, Callee, Const, MirFn, Operand, Rvalue, Stmt, Term, Ty, parse_const, parse_rvalue,
 };
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 /// Generic bodies made concrete, kept for as long as the dump is.
 ///
@@ -13,7 +13,7 @@ use std::cell::OnceCell;
 /// is.
 #[derive(Debug, Default)]
 pub(super) struct Instances {
-    first: OnceCell<Box<Instance>>,
+    first: OnceLock<Box<Instance>>,
 }
 
 #[derive(Debug)]
@@ -21,7 +21,7 @@ struct Instance {
     body: usize,
     bindings: Bindings,
     f: MirFn,
-    next: OnceCell<Box<Instance>>,
+    next: OnceLock<Box<Instance>>,
 }
 
 impl Instances {
@@ -41,7 +41,7 @@ impl Instances {
             n += 1;
         }
         let f = make(n, &bindings);
-        &at.get_or_init(|| Box::new(Instance { body, bindings, f, next: OnceCell::new() })).f
+        &at.get_or_init(|| Box::new(Instance { body, bindings, f, next: OnceLock::new() })).f
     }
 
     pub(super) fn bindings(&self, n: usize) -> Option<Bindings> {

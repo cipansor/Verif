@@ -6,6 +6,8 @@
 
 mod smtlib;
 
+use std::io::Write;
+use std::process::{Command, Stdio};
 use verif::smt::{self, Pred, Shift, Var, Verdict, evaluate, evaluate_pred, find_model, prove};
 use verif::smtscript::Query;
 
@@ -428,4 +430,119 @@ fn a_formula_that_is_gone_is_not_written() {
         let text = Query::new(&[], smt::truth(true)).assuming(&[gone]).to_smtlib2();
         assert_eq!(text, "; refused: the formula is from another arena\n");
     });
+}
+
+/// The engine and z3 on the same text, for formulas too large to try every input of.
+///
+/// It needs Python with the `z3-solver` package, which `scripts/gate.sh z3` sees to.
+#[test]
+#[ignore = "needs z3"]
+fn z3_gives_the_same_answers() {
+    let mut texts = Vec::new();
+    let mut ours = Vec::new();
+    let mut undecided = 0;
+    for seed in 0..3000u64 {
+        smt::with_fresh(|| {
+            let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let w = r.pick(&[8, 12, 16, 32, 64]);
+            let vars = [smt::var(w), smt::var(w), smt::var(w)];
+            let p = large(&mut r, &vars, 3);
+            match prove(p) {
+                Verdict::Unknown => undecided += 1,
+                v => {
+                    texts.push(Query::new(&vars, p).to_smtlib2());
+                    ours.push(v.is_proved());
+                }
+            }
+        });
+    }
+    let script = "import sys, z3\n\
+                  for text in sys.stdin.read().split('\\0'):\n    \
+                  s = z3.Solver(); s.set('timeout', 20000)\n    \
+                  s.add(z3.parse_smt2_string(text)); print(s.check())\n";
+    let mut z3 = Command::new("python3")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("python3 runs");
+    z3.stdin.take().unwrap().write_all(texts.join("\0").as_bytes()).unwrap();
+    let out = z3.wait_with_output().unwrap();
+    let answers = String::from_utf8(out.stdout).unwrap();
+    let answers: Vec<&str> = answers.lines().collect();
+    assert!(
+        out.status.success() && answers.len() == texts.len(),
+        "z3 refused text {}",
+        answers.len()
+    );
+    // The text asserts the opposite, so nothing satisfies it when the formula is proved.
+    let wrong = |i: &usize| answers[*i] == if ours[*i] { "sat" } else { "unsat" };
+    if let Some(i) = (0..texts.len()).find(wrong) {
+        panic!("proved: {}, z3: {}\n{}", ours[i], answers[i], texts[i]);
+    }
+    let proved = ours.iter().filter(|p| **p).count();
+    println!("{} formulas, {proved} proved, {undecided} undecided", texts.len());
+    assert!(proved > 200 && texts.len() - proved > 200 && undecided < 600);
+}
+
+/// A formula over words of 8 to 64 bits. Half of them say that a term is equal to one that
+/// is another way to write it, or almost.
+fn large(r: &mut Random, vars: &[Var; 3], depth: u32) -> Pred {
+    if r.below(2) == 0 {
+        let (_, compare, _) = r.pick(&COMPARISONS);
+        let (_, connect, _) = r.pick(&CONNECTIVES);
+        let p = compare(large_word(r, vars, depth), large_word(r, vars, depth));
+        return connect(p, compare(large_word(r, vars, 1), large_word(r, vars, 1)));
+    }
+    let w = smt::bits(vars[0]);
+    let (a, b, c) =
+        (large_word(r, vars, 1), large_word(r, vars, 1), large_word(r, vars, depth - 1));
+    let one = smt::word(1, w);
+    let zero = smt::word(0, w);
+    let p = smt::ult(a, b);
+    let (x, y) = r.pick(&[
+        (smt::add(a, smt::add(b, c)), smt::add(smt::add(c, a), b)),
+        (smt::sub(a, b), smt::add(a, smt::add(smt::bxor(b, smt::all_ones(w)), one))),
+        (smt::add(a, b), smt::add(smt::bxor(a, b), smt::shl(smt::band(a, b), 1))),
+        (smt::mul(a, smt::word(6, w)), smt::add(smt::shl(a, 2), smt::shl(a, 1))),
+        (smt::band(a, smt::bor(b, c)), smt::bor(smt::band(a, b), smt::band(a, c))),
+        (smt::ite(p, a, b), smt::ite(smt::ule(b, a), b, a)),
+        (smt::lshr(smt::lshr(a, 2), 3), smt::lshr(a, 5)),
+        (smt::ashr(a, u32::from(w) - 1), smt::ite(smt::slt(a, zero), smt::all_ones(w), zero)),
+        (smt::udiv(a, smt::word(4, w)), smt::lshr(a, 2)),
+        (smt::urem(a, smt::word(8, w)), smt::band(a, smt::word(7, w))),
+        (smt::truncate(smt::sign_extend(smt::truncate(a, 7), w), 7), smt::truncate(a, 7)),
+    ]);
+    // One that is off by one, or that forgets a term.
+    match r.below(4) {
+        0 => smt::eq(x, smt::add(y, one)),
+        1 => smt::eq(x, smt::sub(y, smt::band(c, one))),
+        _ => smt::eq(x, y),
+    }
+}
+
+fn large_word(r: &mut Random, vars: &[Var; 3], depth: u32) -> Var {
+    let w = smt::bits(vars[0]);
+    if depth == 0 || r.below(5) == 0 {
+        return match r.below(4) {
+            0 => smt::word(low(wide(r.below(1 << 20)) - (1 << 19), w), w),
+            _ => r.pick(vars),
+        };
+    }
+    let (a, k) = (large_word(r, vars, depth - 1), r.below(u64::from(w) + 2) as u32);
+    match r.below(7) {
+        0 => smt::shl(a, k),
+        1 => smt::lshr(a, k),
+        2 => smt::ashr(a, k),
+        3 => smt::sign_extend(smt::truncate(a, 1 + r.below(7) as u8), w),
+        4 => {
+            let p = smt::sle(large_word(r, vars, depth - 1), a);
+            smt::ite(p, a, large_word(r, vars, depth - 1))
+        }
+        // What is cheap at every width. The products and quotients are above, by a number.
+        n => {
+            let (_, op, _) = WORDS[[0, 1, 3, 4, 5][(n as usize + k as usize) % 5]];
+            op(a, large_word(r, vars, depth - 1))
+        }
+    }
 }

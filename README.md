@@ -58,10 +58,10 @@ all obligations discharged
 - [The idea in one paragraph](#the-idea-in-one-paragraph)
 - [The three ways this crate proves something](#the-three-ways-this-crate-proves-something)
 - [What is in the box](#what-is-in-the-box)
-- [Two ways to use the verifier: at build time, or on the target](docs/build-time.md#two-ways-to-use-the-verifier-at-build-time-or-on-the-target)
-- [Building and testing](docs/testing.md#building-and-testing)
+- [Two ways to use the verifier: at build time, or on the target](docs/build-time.md)
+- [Building and testing](docs/testing.md)
 - [Coverage scoreboard](#coverage-scoreboard)
-- [Layout](docs/layout.md#layout)
+- [Layout](docs/layout.md)
 
 **[Proving a program](docs/internals.md#verification-conditions-are-generated-not-hand-written)**
 
@@ -130,19 +130,14 @@ you.
 
 ```toml
 [dependencies]
-verif = "0.2"
+verif = "0.3"
 
 # The host-side tools (the MIR frontend, the file-backed helpers) need `std`.
 # The engine itself does not: the default build is `no_std` and links `core`
 # and nothing else, which is what a bare-metal safety build wants.
 [dev-dependencies]
-verif = { version = "0.2", features = ["std"] }
+verif = { version = "0.3", features = ["std"] }
 ```
-
-> **Which version to depend on.** `0.2` is the current release: the in-code `spec!`
-> spelling, the `verif!` refusal and the doc-comment migration all landed in it, and
-> a crate on an older `0.1.x` does not have them. `tests/readme.rs` pins the `"0.2"`
-> requirement, so this paragraph and that test move together on the next bump.
 
 There is nothing else to add: `verif`'s only dependency is `verif-arithmetic`,
 which is itself `no_std` and dependency-free, so the artifact's crates.io supply

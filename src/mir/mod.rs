@@ -44,12 +44,13 @@
 //! allocator-free, `no_std` engine. Nothing about the core changed; only the
 //! front door is a host program.
 
-pub mod cache;
+mod cache;
 pub(crate) mod contract;
 pub(crate) mod exec;
 pub(crate) mod intrinsics;
 pub(crate) mod link;
+#[doc(hidden)]
+pub mod outline;
 pub(crate) mod parse;
-pub mod shape;
 pub mod spec;
 pub mod verify;

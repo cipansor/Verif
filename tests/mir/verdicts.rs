@@ -1,10 +1,8 @@
 //! What each outcome means: proofs, refutations, vacuity, and replay on the compiled function.
 
 use crate::actuator::*;
-use crate::driver::probe_opts;
-use crate::support::{
-    TARGET, outcome, parse_cex_args, report_source_hint, rustc, verify_all, verify_realistic,
-};
+use crate::support::probe_opts;
+use crate::support::{TARGET, outcome, parse_cex_args, rustc, verify_all, verify_realistic};
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
 
@@ -24,7 +22,7 @@ fn guarded_functions_verify() {
         "clamp_bounds",
     ] {
         let o = outcome(&report, name);
-        assert!(o.is_verified(), "{name} should verify, got: {o}\n{}", report_source_hint());
+        assert!(o.is_verified(), "{name} should verify, got: {o}");
     }
 }
 
@@ -371,10 +369,11 @@ fn verified_signed_functions_do_not_panic_concretely() {
 /// unverified one that still looks green.
 #[test]
 fn a_missing_contracted_function_is_reported() {
-    let Some(rustc) = rustc() else { return };
+    let Some(_) = rustc() else { return };
     let only = vec!["no_such_function".to_string()];
-    let report = verify::verify_file_with(&rustc, std::path::Path::new(TARGET), &only)
-        .expect("the file itself should still parse");
+    let report =
+        verify::verify_file(std::path::Path::new(TARGET), &only, &verify::MirOptions::default())
+            .expect("the file itself should still parse");
     assert!(report.outcomes.is_empty(), "nothing should have been verified for an absent function");
 }
 
@@ -432,30 +431,20 @@ fn nested_predicate_parentheses_parse() {
 
 /// A scoped `debug` alias must not rename a parameter.
 ///
-/// `inline_saves_arg` prints `debug a => _1;` at function level and then
-/// `debug saved => _1;` inside `scope 1`, because `let saved = a;` reuses `_1`.
-/// When the later line overwrote the earlier one, the parameter `a` disappeared
-/// and `ensures: ret == a` was skipped as unreadable. The function verifying at
-/// all is the check; this pins the names directly so the failure is legible.
+/// `inline_saves_arg` prints `debug a => _1;` and then, in a scope, `debug saved => _1;`:
+/// `let saved = a;` needs no local of its own. The parameter is still called `a`.
 #[test]
 fn a_scoped_debug_alias_does_not_rename_a_parameter() {
-    let Some(rustc) = rustc() else { return };
-    let mir = verify::emit_mir_with(&rustc, std::path::Path::new(TARGET))
-        .expect("emit MIR for the target file");
-    // The parameter is named `a`, and the `ensures` names it, so the contract
-    // must be readable. A skip here is the bug.
-    let report = verify::verify_file_with(
-        &rustc,
-        std::path::Path::new(TARGET),
-        &["inline_saves_arg".to_string()],
-    )
-    .expect("verify");
+    let Some(_) = rustc() else { return };
+    let dump = verify::Dump::of_file(TARGET.as_ref(), &Default::default()).expect("a dump");
+    let only = ["inline_saves_arg".to_string()];
+    let report = verify::verify_file(TARGET.as_ref(), &only, &Default::default()).expect("verify");
     let (_, o) = report.outcomes.first().expect("one outcome");
     assert!(
         !matches!(o, FnOutcome::Skipped { .. }),
         "the contract names the parameter `a` and must be readable, got: {o}"
     );
-    assert!(mir.contains("debug a => _1;"), "the parameter binding is expected in the dump");
+    assert!(dump.mir.contains("debug a => _1;"), "the parameter binding is expected in the dump");
 }
 
 /// An unreadable `ensures` must not be folded into `true`.
@@ -466,7 +455,7 @@ fn a_scoped_debug_alias_does_not_rename_a_parameter() {
 /// it clean.
 #[test]
 fn an_unreadable_ensures_is_reported_not_ignored() {
-    let Some(rustc) = rustc() else { return };
+    let Some(_) = rustc() else { return };
     let dir = std::env::temp_dir().join("verif_unreadable_ensures");
     let _ = std::fs::create_dir_all(&dir);
     let src = dir.join("u.rs");
@@ -475,8 +464,7 @@ fn an_unreadable_ensures_is_reported_not_ignored() {
         "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == nonsense_name,\n}\npub fn f(a: u8) -> u8 { a }\n",
     )
     .expect("write source");
-    let report = verify::verify_file_with_opts(&rustc, &src, &["f".to_string()], &probe_opts())
-        .expect("verify");
+    let report = verify::verify_file(&src, &["f".to_string()], &probe_opts()).expect("verify");
     let (_, o) = report.outcomes.first().expect("one outcome");
     assert!(
         matches!(o, FnOutcome::Skipped { .. }),

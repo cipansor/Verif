@@ -1,6 +1,6 @@
 //! Trait identity: which body or contract a trait method denotes.
 
-use crate::driver::probe_opts;
+use crate::support::probe_opts;
 use crate::support::{outcome, pick, rustc, verify_all_outcomes, verify_realistic, verify_src};
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
@@ -919,13 +919,12 @@ fn two_sibling_modules_do_not_share_a_contract() {
 #[test]
 fn a_cfg_excluded_contract_does_not_steal_a_compiled_body() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub mod a {\n    spec! {\n        ensures: ret == 1,\n    }\n    pub fn f() -> u8 { 1 }\n}\npub mod b {\n    pub mod a {\n        spec! {\n            ensures: ret == 1,\n        }\n        #[cfg(any())]\n        pub fn f() -> u8 { 2 }\n    }\n}\n";
-    let rustc = rustc().expect("rustc");
+    let _ = rustc().expect("rustc");
     let dir = std::env::temp_dir().join(format!("verif-cfg-steal-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("probe.rs");
     std::fs::write(&file, src).expect("write probe");
-    let report =
-        verify::verify_file_with_opts(&rustc, &file, &[], &probe_opts()).expect("frontend");
+    let report = verify::verify_file(&file, &[], &probe_opts()).expect("frontend");
     let _ = std::fs::remove_dir_all(&dir);
     let outcomes: Vec<&str> = report.outcomes.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(outcomes, ["a::f"], "the function that was compiled is the one to check");
