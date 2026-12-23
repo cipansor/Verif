@@ -1,4 +1,4 @@
-//! Parse the textual MIR dump that `rustc --emit=mir` prints.
+//! Parse the MIR that `rustc` prints.
 //!
 //! This is deliberately a parser for the *printed* form rather than a compiler
 //! plugin. Reaching into `rustc`'s internals would mean pinning a nightly and

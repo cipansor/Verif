@@ -4,7 +4,7 @@ use crate::mir::parse::ir::Const;
 use crate::mir::parse::place::type_in_impl_path;
 use crate::mir::parse::ty::Ty;
 
-/// Parse a Rust string literal exactly as `rustc --emit=mir` prints it.
+/// Parse a Rust string literal exactly as the MIR has it.
 ///
 /// The dump writes a `str` constant with double quotes and Rust's own escapes
 /// (`"a\"b"`, `"\u{1f600}"`), so the raw text between the quotes is not the value.
@@ -58,7 +58,7 @@ pub fn parse_str_literal(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// Parse a Rust *byte*-string literal as `rustc --emit=mir` prints it (`b"…"`).
+/// Parse a Rust *byte*-string literal as the MIR has it (`b"…"`).
 ///
 /// The dump escapes a byte string byte by byte, so a non-ASCII byte appears as
 /// `\xNN` rather than as a `char`; the escapes are decoded to raw bytes, not to

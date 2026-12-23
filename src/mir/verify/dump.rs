@@ -21,7 +21,7 @@ pub struct Dump {
     pub cfg: CfgSet,
     /// Whether an overflow panics in this build.
     pub overflow_checks: bool,
-    /// What `rustc --emit=mir` writes.
+    /// The MIR, as the compiler prints it.
     pub mir: String,
 }
 

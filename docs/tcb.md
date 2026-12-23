@@ -13,7 +13,7 @@ reports and the commands, can be wrong without making something false look prove
 | `src/mir/spec/` | reading the contracts, the layouts and the `cfg`s of the source | the types that the MIR prints beside the fields are compared with the layouts on every run |
 | `src/mir/link/` | which body and which contract is which | what is not certain is refused, and `tests/mir/` has crates with equal names in all places |
 | `src/mir/contract/` | the meaning of a clause | clauses are evaluated and compared with what Rust computes for them, in `tests/mir/` |
-| `src/mir/exec/` | the meaning of the MIR and of the modelled functions | counterexamples are run as tests against the compiled function, and the corpora in `examples/mir_targets/` have a false twin for the contracts that hold |
+| `src/mir/exec/` | the meaning of the MIR and of the modelled functions | random programs and random chains of iterators are compiled and run, and what they returned must not be refuted, nor anything else proved; counterexamples are run as tests against the compiled function; and contracts that hold have a false twin, in the corpora of `examples/mir_targets/` and in the tests |
 | `src/smt/` | a simplification or a circuit | `tests/formulas.rs` tries random formulas on every input, and larger ones with z3 |
 | `src/sat/` | "there is no solution" | `src/sat/tests.rs` compares it with trying every assignment |
 | `src/mir/verify/` | what is compiled, and with which options | `cargo verif` takes them from Cargo, and `tests/cargo/` has crates that depend on them |
@@ -34,6 +34,12 @@ must be unreachable, and at a `return` the postcondition must follow. Overflow, 
 zero and an index out of bounds are the checks that `rustc` puts in the MIR, and they are
 checked with overflow checks on unless the profile that is built turns them off.
 
+**Quantifiers, sums and counts.** `all`, `contains` or `sum` over a sequence of any length is a
+variable, and a query that mentions it is given facts about it: what holds of the whole holds
+of each element that the query is about, and a sum with one term more is larger by that term. A
+proof rests on these facts alone. An input that seems to go against the claim is believed only
+after everything was written out for the lengths it has.
+
 **Loops.** A loop without an invariant is run up to a number of times, and one that goes on is
 reported. With an invariant, everything that an iteration can change is made arbitrary, the
 invariant is assumed, and it is shown to hold on entry and after the iteration. With a
@@ -43,6 +49,10 @@ invariant is assumed, and it is shown to hold on entry and after the iteration. 
 whose precondition is checked at the call. A recursive call is replaced by the contract too, and
 only when a `decreases` clause gets smaller with each call. Some functions of the standard
 library have a model of what is documented for them.
+
+**`unsafe` blocks.** What they promise is assumed. References are taken to be valid and apart
+from each other, and an access through a raw pointer to be inside what it points at, wherever
+the place is known. Undefined behaviour is not looked for.
 
 **Contracts.** `requires` is assumed and `ensures` is checked for the final state. Both are Rust
 expressions with Rust's types, and what `rustc` would reject in one is refused.

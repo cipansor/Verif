@@ -46,9 +46,10 @@ Part of the [`verif` README](../README.md).
 │   └── bare_metal.rs   the engine without `std`, and the others that use it as a library
 ├── tools/
 │   ├── mir-oracle/     the reader of the MIR against the compiler's own data
+│   ├── compare/        the same programs for Kani and Verus, and the script that times all three
 │   └── ferrocene/      building with the qualified compiler
 ├── scripts/
 │   ├── gate.sh         every check there is
 │   └── publish.py      the release, and the checks of the packages and links beside it
-└── docs/               what the README links to
+└── docs/               what the README links to, and `notes.md` for who changes the code
 ```

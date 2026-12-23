@@ -1,167 +1,65 @@
 # Contributing
 
-Thank you for helping. This crate is maintained by Yayasan Pesantren Cipansor
-and contributors, and contributions of every size are welcome: a new obligation
-in the proof suite, one more differential case, a documentation fix, or a bug
-report.
+Contributions of every size are welcome: a program that `verif` gets wrong, a function of the
+standard library that it does not know, a correction of a sentence.
 
-## Ground rules
-
-The crate's whole point is that its safety claims are checkable, so a change is
-expected to keep them checkable:
-
-- **No dependency beyond the standard library**, ever, in the default build. The
-  crate is `no_std` and links `core` and nothing else. `scripts/gate.sh` step 5
-  fails the moment a registry or git dependency appears in the tree. A test
-  oracle (z3, Kani, Verus, Lean, Coq) is a *subprocess*, never a dependency.
-- **`no_std` by default.** `std` is a feature and adds only the host-side tools
-  (the MIR frontend, the file-backed helpers). The engine that ships to a
-  microcontroller must build for `thumbv7em-none-eabihf`; gate 4 checks it.
-- **`unsafe` is confined and justified.** The two `unsafe` blocks that exist are
-  in the `no_std` arena (`src/smt/`) and the CNF/solver pair (`src/sat/`),
-  each guarded by the crate's own single-threaded discipline. Every block needs
-  a `// SAFETY:` comment, and gate 17 pins the count so a new one cannot slip in
-  unnoticed. New `unsafe` needs a reason that the safe alternatives cannot meet.
-- **A proof must not outrun reality.** If you add a decision procedure or a
-  shortcut, add the differential test that would catch it disagreeing with the
-  thing it is supposed to model. The oracles in `tests/` and `examples/` exist
-  for exactly this; a proof with no independent check is a claim, not evidence.
-- **Fail closed.** An input the engine cannot handle must answer `Unknown` or
-  refuse, never guess `Valid`. See the honesty tests in `tests/wp.rs`.
-- **Typed results, not strings.** Verdicts are enums (`Verdict`, `Search`,
-  `Outcome`) with `Display`, never a stringly-typed answer.
-- **Documented public API.** The crate denies `missing_docs`, and gate 15
-  builds the docs with `-D warnings`, so an intra-doc link to a renamed item is
-  a build failure rather than a dead link on docs.rs. The same step resolves
-  every internal link in `README.md` (`scripts/check_doc_links.py`), so the
-  hand-written contents list cannot rot into dead anchors.
-- **A README example that runs.** `README.md` is the crate's front page on
-  crates.io and its first doctest; keep the flagship example compiling. The
-  crate-level docs in `src/lib.rs` are the docs.rs front page and carry their own
-  doctests, so `cargo test` runs them too.
-
-## Before you open a pull request
-
-Run the same gates CI runs. One script, eighteen checks:
+## Running the checks
 
 ```sh
-sh scripts/gate.sh
+sh scripts/gate.sh             # every check there is
+sh scripts/gate.sh lint test   # two of them
 ```
 
-It must print `ALL GATES GREEN`. The gates are: clippy on both feature sets,
-the test suite with a count that fails on failure, the Ferrocene qualified build
-(skipped when absent), the `no_std` bare-metal build, the zero-dependency check,
-the z3/Kani/Verus/`rustc_public`/Lean/Coq differential oracles, the comparison
-fixtures, the MSRV build on the declared floor, the documentation build (rustdoc
-`-D warnings` plus the `README.md` link check), the
-build-artifact check, the pinned-`unsafe` check, and the build-time zero-cost
-check. A gate that *skips* says so; it is not the same as a gate that passed, and
-the output keeps the two apart.
+[How it is tested](docs/testing.md) says what each one does. One whose tools are not installed
+is left out, and the last line says so. CI runs all of them.
 
-Two checks are worth running as well, because they cover things no compiler can:
+[Layout](docs/layout.md) says where things are, and [How it works](docs/internals.md) why they
+are as they are.
 
-```sh
-python3 scripts/check_actions_pinned.py
-sh scripts/check_package.sh
-```
+## What a change has to keep
 
-The first fails if a GitHub Action is referenced by a mutable tag instead of a
-commit SHA. The second is the packaging hygiene check: it verifies that each
-crate's manifest is complete enough to publish (description, license, keywords,
-categories, `rust-version`, `readme`), that each crate directory carries the
-`LICENSE`/`README.md`/`NOTICE` a `.crate` should ship, that no compiled artifact
-is tracked, and that every third-party project named in the code is also named in
-`NOTICE`.
+- **Never guess.** What is not understood is `Unknown`, `incomplete` or `skipped`. A proof that
+  is missing costs somebody an afternoon, and one that is false can cost much more.
+- **A test that fails without the change.** Take the change out once and look. For something new
+  that can be verified, add two functions: one with a contract that holds, and one with a
+  contract that nearly does, whose name ends in `_cannot_prove_this`.
+- **An oracle that is not the code itself.** Rust's own arithmetic, a run of the program, z3 or
+  the compiler's data can say what is right. A number that was copied from the output cannot.
+- **No dependency**, also not for tests or in a feature. Another program can be called by a test
+  if the test is left out where it is not installed.
+- **The engine without `std` and without an allocator.** `sh scripts/gate.sh small` builds it for
+  a microcontroller.
+- **`unsafe` only where it is.** `SECURITY.md` lists every use of it, and a test compares the
+  list with the code.
+- **The oldest compiler that is supported**, 1.85. Something newer needs `rust-version` in
+  `Cargo.toml` to be raised in the same change.
+- **Documentation that is true.** Every public item has some. The examples in the README and in
+  the guide are compiled and verified by the tests.
 
-If you use a language or library feature newer than the declared minimum
-(`rust-version` in `Cargo.toml`, currently 1.85), raise that field in the same
-change. Edition 2024 is what fixes the floor at 1.85. Gate 14 compiles both
-crates against the declared floor, so a stale floor fails there rather than
-shipping as a false promise.
+A false proof is fixed in a commit of its own, and the next one adds a row to
+[`SOUNDNESS.md`](SOUNDNESS.md).
 
-## What makes a good contribution
+## Commits and releases
 
-### A new proof or obligation
+The first line of a commit is what the release notes will say: they are made from the commits
+that touched a crate since its last release, and there is no other changelog. So write what
+changes for somebody who uses it. `python3 scripts/publish.py --tag verif-v<version> --notes`
+prints them.
 
-State the obligation in the crate that can decide it. A property over an 8- or
-16-bit domain belongs in `verif-arithmetic`, where the proof is an exhaustive
-enumeration that needs nothing but `core`. A property that needs symbolic
-reasoning over a wider domain belongs in `verif`'s `smt` engine. When both can
-state it, state it in both: `tests/oracle.rs` cross-checks the enumeration
-against the symbolic engine, and the disagreement is the interesting event.
+The two crates have versions of their own, and a release is a tag that names one of them:
+`verif-v0.3.0`, or `verif-arithmetic-v0.2.0`, which has to be released first when `verif` needs
+something new in it. Pushing the tag is the whole release. The workflow checks the tag against
+the manifest and uploads with a token that crates.io gives it for that one time.
 
-### Tests
-
-Test the real code path. Do not reach for a mock unless there is no other way,
-and say why in a comment when you do. Prefer a case transcribed from an
-authority, a standard, or an independent implementation over one that restates
-your own code.
-
-For a claim that a proof is *sound*, hand-picked cases are not enough on their
-own. The differential harnesses (`tests/differential.rs`,
-`tests/modular_differential.rs`, `tests/op_differential.rs`) generate cases and
-compare the engine's answer against execution; add to them rather than writing a
-second curated table.
-
-### Documentation
-
-If you change behaviour, update `README.md`. It is the crate's documentation on
-crates.io, and it is compiled, so a documented example that no longer works
-fails the build.
-
-## Versioning and releases
-
-The two crates version independently, in their own `Cargo.toml`. A release is
-named per crate, `<crate>-v<version>`, and publishes exactly that crate — there
-is no bare `v<version>` tag, because one tag cannot say which crate it means.
-`scripts/publish.py` derives the publish order from the manifests and dry-runs
-each crate; `verif` depends on `verif-arithmetic`, so the sibling must be on
-crates.io before the parent can be packaged.
-
-Pushing the tag is the whole release: `release.yml` verifies the tag against the
-manifest and the checked-out commit, then uploads. It authenticates by **trusted
-publishing** — GitHub mints an OIDC token that crates.io exchanges for a
-short-lived upload token — so there is no `CARGO_REGISTRY_TOKEN` secret to
-configure and no long-lived credential in the repository. The registration is
-keyed to this repository *and* to the workflow's file name, so renaming
-`release.yml` breaks the exchange until the crates.io setting is updated.
-
-Below 1.0 the level follows Cargo's compatibility rule, which is not the same as
-above it, because `^0.1.0` accepts `0.1.1` but not `0.2.0`:
-
-| Level | `0.1.0` becomes | When |
-| --- | --- | --- |
-| `patch` | `0.1.1` | A compatible fix |
-| `minor` | `0.2.0` | New functionality, or any breaking change below 1.0 |
-| `major` | `1.0.0` | A deliberate move to a stable API |
-
-Adding a public function is a **minor** bump. Maintainers tag and publish; a
-contributor does not need a crates.io token.
-
-### Where the release notes come from
-
-There is no `CHANGELOG.md` on purpose, and it is not a gap. The release notes are
-generated from git at release time: `scripts/publish.py --tag <crate>-v<version>
---notes` prints the commit subjects that touched *that* crate since its previous
-tag (scoped by pathspec, so the sibling's commits do not appear in the parent's
-notes and vice versa), and `.github/workflows/release.yml` passes that text to
-`gh release create`. A hand-maintained changelog would be a second copy of the
-same facts, and a second copy is exactly the kind that goes stale silently — the
-defect this repository refuses everywhere else. So the policy is: **write the
-commit subject as the changelog line**, because that is what a reader will see.
-`python3 scripts/publish.py --tag <crate>-v<version> --notes` prints the notes
-for a tag without publishing anything, if you want to check the wording before
-tagging.
+Below 1.0 a change that breaks something, or adds something, raises the second number, and
+anything else the third.
 
 ## Reporting a bug
 
-Open an issue with the input that triggers it, what you expected, and what
-happened. A false `Valid` is a **soundness bug** — see [`SECURITY.md`](SECURITY.md)
-and report it privately rather than in a public issue.
+Open an issue with the function, what you expected and what was reported. If something false was
+`verified`, follow [`SECURITY.md`](SECURITY.md) instead, and do not make it public yet.
 
 ## License
 
-By contributing you agree that your contribution is licensed under the Apache
-License, Version 2.0 ([`LICENSE`](LICENSE)). There is no contributor licence
-agreement to sign. Add yourself to the contributors list in the pull request if
-you would like to be credited.
+What you contribute is licensed under the Apache License, Version 2.0 ([`LICENSE`](LICENSE)).
+There is no agreement to sign.

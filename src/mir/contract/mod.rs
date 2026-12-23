@@ -11,7 +11,7 @@
 //! * a reference stands for what it points at, so `c` and `*c` are one thing;
 //! * `ret.Ok` names the payload of a variant, and an atom that names the payload of
 //!   a variant the value is not is neither true nor false (see [`Truth`]);
-//! * arithmetic on inputs wraps instead of panicking.
+//! * a clause that would panic, or a part of it that has no value, does not hold.
 
 mod ast;
 mod eval;

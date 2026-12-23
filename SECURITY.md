@@ -1,8 +1,7 @@
 # Security Policy
 
-The trusted computing base — what a `verified` line trusts, and the check behind
-each layer — is written down in [`docs/tcb.md`](docs/tcb.md). A soundness bug is a
-false `Valid`; that is the vulnerability class this policy is about.
+What a `verified` rests on is written down in [`docs/tcb.md`](docs/tcb.md). A false proof is
+the kind of vulnerability that this policy is about.
 
 ## Reporting a vulnerability
 
@@ -36,9 +35,9 @@ In scope:
 
 - **Soundness of the engine.** A `Verdict::Valid`, a `Certificate`, or a
   discharged obligation that is not backed by the formula it claims to be about.
-  This includes the bit-blaster disagreeing with Rust's own wrapping arithmetic,
-  the two engines (`smt` and `sat`/`bitblast`) disagreeing on the same term
-  graph, and a counterexample that does not replay against the compiled function.
+  This includes a circuit or a rule that disagrees with Rust's own arithmetic, the
+  decision diagram and the SAT solver disagreeing on one formula, and a counterexample
+  that does not make the compiled function panic.
 - **The `unsafe` code.** It is in the `no_std` build only, where the arenas of the engine
   are statics behind a lock of the crate's own. All of it is:
 
@@ -49,10 +48,10 @@ In scope:
   from an interrupt, is in scope. An interrupt handler that starts a proof while the code it
   interrupted is in one waits forever, which is documented. A test compares this list with
   the code.
-- **The MIR frontend.** `verif::mir` runs `rustc` and
-  parses the MIR it prints. A crafted or merely unusual input that makes the
-  parser accept something it should refuse (rather than failing closed) is in
-  scope.
+- **The MIR frontend.** `verif::mir` runs `rustc` and reads the MIR it prints. A function
+  that is reported `verified` although an input that its `requires` allows breaks its
+  contract or makes it panic is in scope, however unusual the function is, unless it needs
+  `unsafe` code that breaks Rust's own rules.
 - **The exported query.** `smtscript` writes SMT-LIB2 that an external solver
   will read. A formula whose export does not mean what the engine proved is in
   scope.
@@ -62,12 +61,10 @@ Out of scope:
 - A reported `Unknown`, `Incomplete`, or a refusal. Those are the engine
   declining to answer, which is the intended behaviour at the scaling wall and
   at the frontend's modelling limits.
-- A wrong answer from an oracle (z3, Kani, Verus) that disagrees with a correct
-  engine answer. The oracles are test-only and are not dependencies.
+- A wrong answer from another tool that a test asks, such as z3.
 - Anything that requires a modified build of the crate or of `rustc`.
 - Denial of service that needs an unbounded input the caller supplies anyway
-  (the obligation cap and the SAT conflict budget are the documented defences,
-  and they answer `Unknown` rather than hanging).
+  (every search has a bound, and the answer there is `Unknown`).
 
 ## What this crate does not protect against
 
@@ -81,7 +78,7 @@ Stated plainly, so a report is not spent on a non-goal:
 - **Zero dependencies is a security property, and it is checked in CI.** The
   crate links nothing but `core` (and `std` for the host tools), so there is no
   third-party supply chain inside the verified artifact. The "no
-  external dependencies" gate in `scripts/gate.sh` enforces this.
+  external dependencies" part of `scripts/gate.sh package` enforces this.
 
 ## Supported versions
 

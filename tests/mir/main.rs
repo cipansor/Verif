@@ -49,6 +49,7 @@ mod driver;
 mod drops;
 mod enums;
 mod found;
+mod guide;
 mod intrinsics;
 mod iterators;
 mod language;

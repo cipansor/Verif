@@ -11,7 +11,7 @@
 //! ```text
 //!   source ──► spec ─────► contracts ──► contract ─┐
 //!     │                                            ▼
-//!     └─ rustc --emit=mir ──► parse ──► link ──► exec ──► obligations ──► smt ──► verdict
+//!     └─ rustc, MIR as text ─► parse ──► link ──► exec ──► obligations ──► smt ──► verdict
 //! ```
 //!
 //! * [`spec`] reads the *source*: the contracts, and the types, constants and `impl`s they
