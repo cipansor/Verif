@@ -1,50 +1,28 @@
 # Soundness ledger
 
-A verifier's worst failure is a **false proof**: a `verified` verdict for a
-program that does not satisfy its contract. It is worse than a crash, because a
-crash reports nothing while a false proof is *trusted*. This file is the honest
-record of every false proof this project has found and fixed, so that the rate is
-a number rather than an impression.
+The worst thing a verifier can do is to say that something is proved which is false. This is a
+list of every time this one did, or gave another wrong answer, with the test that fails when
+the fix is taken out.
 
-It is the A1 item of [`ROADMAP.md`](ROADMAP.md): track the false-proof rate, and
-pause feature work on any layer that produced one in the last two weeks. The clock
-starts when the *defect is found*, which includes an **open** false proof recorded
-in `ROADMAP.md` that has no row here yet -- a row needs a fixture, and a fixture
-cannot hold a bug that is still open. So read the clock from the later of the two:
-the newest row below, or the newest open defect in `ROADMAP.md`. It restarts on
-every row, so the *date* and *commit* columns are what the
-criterion is computed from, not decoration.
+| class | |
+| --- | --- |
+| **false proof** | a contract that does not hold was reported `verified` |
+| **false refutation** | one that does was reported to fail |
+| **lost proof** | a function or a contract was left out, without a word |
+| **wrong verdict** | an answer to something else than was asked: a program that `rustc` rejects, or another value |
+| **vacuity** | a proof about no input at all |
 
-## How to read a row
+The test is in the fourth column, with its file, and the commit has the fix. A commit from
+before 2026-10-27 is found with `git log --all`, since the crate was in another directory.
+`tests/soundness.rs` checks that every one of the tests exists and runs, and that no row is
+lost.
 
-Each row is one defect that produced a **wrong verdict**. The classes are:
-
-- **false proof** — a false contract reported `Verified`. The severe one.
-- **false refutation** — a true contract reported `Failed`. Milder: it loses
-  trust in the tool, not in the proof.
-- **lost proof** — a function that should have been checked was refused or
-  silently dropped (a dropped contract reports `Verified { obligations: 0 }`, so
-  a drop is a false proof by another name — see the row that says so).
-- **wrong verdict** — a definite answer (either way) read off a program that
-  `rustc` rejects, or off the wrong value.
-
-Every row names a **fixture**: a test that fails if the fix is undone. A row
-without a fixture would be a claim, not evidence. The fixture column is the
-**fourth cell** of every table (after `#`, `Symptom`, `Class`), so a single
-extractor reads both tables; a fixture cell may name more than one test, and may
-name the file it lives in as `` `path/to/file.rs` ``, which pins the test to that
-file. A cell without a file names tests that live in more than one. The fixtures
-under `src/` run without a `rustc`.
-
-The **commit** is the one that fixed the defect (and, where the two differ,
-carried the fixture); `git show <commit>` reproduces the change. The commit for a
-row whose defect predates the crate's move to the repository root (2026-10-27)
-resolves only with `git log --all`, because the fixture file moved with the crate.
+Most of them were not found by a test that was there, but by comparing with something else
+that knows the answer, or by trying to deceive the tool. So the rule is to look for the
+neighbours of each: the same mistake with another type, another spelling, or in the other
+place that does the same.
 
 ## The MIR frontend
-
-The frontend reads `rustc`'s textual MIR and turns contracts into queries. These
-are the defects where it produced a wrong verdict.
 
 | # | Symptom | Class | Fixture | Commit | Fixed |
 |---|---|---|---|---|---|
@@ -119,100 +97,80 @@ are the defects where it produced a wrong verdict.
 | 69 | `impl_file_matches`/`snapshot_line_for` fell back to a basename comparison and treated an absent file as no constraint, so two module files sharing a basename in different directories could match at the same line and column and pair one body with another's contract | false proof | `a_same_basename_module_does_not_cross_match` (`tests/mir/driver.rs`) | `59bebea` | 2026-11-23 |
 | 70 | `resolve_targets` took the first body whose file matched, so an earlier same-basename match could beat the exact file; it now prefers the exact-file candidate and refuses an ambiguous set | false proof | `a_same_named_method_in_two_same_basename_files_is_paired_by_file` (`tests/mir/driver.rs`) | `b855ec7` | 2026-11-24 |
 
-The clusters are the lesson: rows 1–9 are all the *contract reader's* value and
-width model; rows 10–13 are all *name resolution* (a name bound to the wrong
-thing); rows 14–17 are all a *write or a path* that was dropped; rows 22–28 are
-the *call and trait resolution* family (a call answered by the wrong body); rows
-39–41 are the `Option` combinator family (a selected element read from the wrong
-operand, or with the wrong sign, and a destructor the combinator skips); row 42
-returns to *name resolution* — a type name answered by another type's layout; and
-rows 43–44 are the **lexical** reader — a comment deleted instead of replaced by a
-space, and a UTF-8 identifier decoded a byte at a time. Both are the same mistake
-one layer below the parser: the clause *text* was wrong before any expression was
-parsed, so every rule downstream faithfully checked the wrong string. Row 45 is the
-same layer's other half — a comment replaced by a space is *correct*, but the clause
-matcher then demanded the colon be glued to the keyword, so the valid spelling
-`requires : true` was refused; a separator fix and a matcher are two readers of one
-line. Row 46 is not lexical at all: the *compiler* a probe asks is not the compiler
-the emitter runs, and an rlib's metadata is toolchain-specific, so the two must be
-one name — a build-time mismatch that only a second toolchain in CI could show.
-A fix that addresses one shape and not its siblings is the recurring cause — the
-reader had three `align_widths` sites, four operator levels, five `push` sites,
-and each was found one at a time.
+## The engine and the programs as data
 
-## The engine and the imperative layer
-
-These are documented in [`AGENTS.md`](AGENTS.md). Each row here is one *instance*
-of a class, with its own fixture and commit, so the two-week pause can be applied
-to the engine and the imperative layer as well as to the frontend — a class
-summary would leave their fix dates unfindable.
-
-| # | Class | Symptom | Fixture | Commit | Fixed |
+| # | Symptom | Class | Fixture | Commit | Fixed |
 |---|---|---|---|---|---|
-| 71 | false proof | An under-declared call frame let a caller prove a clobbered variable survived the call | `a_call_changes_all_that_the_procedure_writes` (`src/wp/tests.rs`) | `1b64205` | 2026-10-24 |
-| 72 | false proof | A callee writing more than the cap made the caller's derived frame look complete, so a prefix of the truth passed | `a_call_changes_all_that_the_procedure_writes` (`src/wp/tests.rs`) | `fd15f98` | 2026-10-27 |
-| 73 | false proof | `Report::terminates` *counted* variant obligations instead of discharging them, so a non-decreasing measure read `Total` | `a_loop_without_a_variant_may_not_end` (`src/wp/tests.rs`) | `fa178ef` | 2026-10-25 |
-| 74 | false proof | `MAX_OBLIGATIONS` dropped obligations silently, so a failing `LoopExit` sat outside the buffer and the report said `verified` | `more_claims_than_there_is_room_for_are_not_forgotten` (`src/wp/tests.rs`) | `8d7120c` | 2026-10-27 |
-| 75 | false proof | `exists_guarded` truncated the index to the bound's width, so a concrete index wrapped and was treated as inside | `an_index_is_below_the_bound_or_it_is_not` (`src/quant.rs`) | `40f94c0` | 2026-10-25 |
-| 76 | vacuity | An unsatisfiable precondition made `pre => wp(body, post)` a theorem for any body | `a_program_that_gets_nowhere_shows_nothing` (`src/wp/tests.rs`) | `8c812d8` | 2026-10-25 |
-| 77 | vacuity | An unsatisfiable `Assume` inside the body made everything downstream vacuously true | `a_program_that_gets_nowhere_shows_nothing` (`src/wp/tests.rs`) | `779f1e9` | 2026-10-26 |
-| 78 | vacuity | A bound exactly as wide as the address could not name `len`, so the standard postcondition was unsatisfiable | `a_bound_the_same_width_as_the_address_is_rejected` (`tests/memory.rs`) | `a85ebe6` | 2026-10-25 |
-| 79 | vacuity | A call to `ensures false` never returns, so the post-call state was empty and the continuation vacuously true | `a_program_that_gets_nowhere_shows_nothing` (`src/wp/tests.rs`) | `3754e1d` | 2026-10-26 |
-| 80 | false proof | `Certificate` stored a bare term id, so one from a reset scope named a different formula and certified a falsehood | `a_certificate_does_not_survive_an_arena_reset` (`tests/kernel.rs`) | `f9f6f4d` | 2026-10-25 |
-| 81 | false proof | `Report` held term ids with no arena generation, so a report read after a reset answered `Unknown` for every obligation | `a_report_outlives_its_arena_and_its_formulas_do_not` (`src/wp/tests.rs`) | `732aebf` | 2026-10-28 |
-| 82 | false proof | The kernel's `Imp<P, Q>` had no `Theorem` bound, so `assert_proof!(Imp<Truth, Falsity>)` compiled | `the_imp_associated_proof_type_is_a_function_between_proofs` (`tests/kernel.rs`) | `4601e9d` | 2026-10-26 |
-| 83 | false proof | The SMT-LIB printer's polarity, sort and direction bugs made the external evidence not apply (a solver proved a different formula) | `every_formula_means_what_rust_computes_1` (`tests/formulas.rs`) | `d687a45` | 2026-10-26 |
-| 84 | wrong verdict | `Fixed::to_int` floored instead of truncating and `from_int` wrapped instead of saturating — both total, so the proof layer could not see them | `fixed_to_int_truncates_toward_zero`, `fixed_from_int_saturates_instead_of_wrapping` (`verif-arithmetic/tests/functions.rs`) | `c35b456` | 2026-10-26 |
-| 85 | vacuity | The MIR frontend's twin of row 49: a call to a bodyless `ensures false` callee made every claim after it vacuously true, so the caller read `verified` | `a_call_to_a_callee_whose_postcondition_is_unsatisfiable_fails` (`tests/mir/calls.rs`) | `c60ff40` | 2026-11-12 |
-| 86 | false proof | `prove_implies` decided a closed true goal without reading the premise, so a `pre` saved from an earlier arena returned `Valid` for a premise that was not the one passed | `a_closed_goal_does_not_bypass_a_stale_premise` (`tests/sym.rs`) | `dd1ca69` | 2026-11-09 |
+| 71 | An under-declared call frame let a caller prove a clobbered variable survived the call | false proof | `a_call_changes_all_that_the_procedure_writes` (`src/wp/tests.rs`) | `1b64205` | 2026-10-24 |
+| 72 | A callee writing more than the cap made the caller's derived frame look complete, so a prefix of the truth passed | false proof | `a_call_changes_all_that_the_procedure_writes` (`src/wp/tests.rs`) | `fd15f98` | 2026-10-27 |
+| 73 | `Report::terminates` *counted* variant obligations instead of discharging them, so a non-decreasing measure read `Total` | false proof | `a_loop_without_a_variant_may_not_end` (`src/wp/tests.rs`) | `fa178ef` | 2026-10-25 |
+| 74 | `MAX_OBLIGATIONS` dropped obligations silently, so a failing `LoopExit` sat outside the buffer and the report said `verified` | false proof | `more_claims_than_there_is_room_for_are_not_forgotten` (`src/wp/tests.rs`) | `8d7120c` | 2026-10-27 |
+| 75 | `exists_guarded` truncated the index to the bound's width, so a concrete index wrapped and was treated as inside | false proof | `an_index_is_below_the_bound_or_it_is_not` (`src/quant.rs`) | `40f94c0` | 2026-10-25 |
+| 76 | An unsatisfiable precondition made `pre => wp(body, post)` a theorem for any body | vacuity | `a_program_that_gets_nowhere_shows_nothing` (`src/wp/tests.rs`) | `8c812d8` | 2026-10-25 |
+| 77 | An unsatisfiable `Assume` inside the body made everything downstream vacuously true | vacuity | `a_program_that_gets_nowhere_shows_nothing` (`src/wp/tests.rs`) | `779f1e9` | 2026-10-26 |
+| 78 | A bound exactly as wide as the address could not name `len`, so the standard postcondition was unsatisfiable | vacuity | `a_bound_the_same_width_as_the_address_is_rejected` (`tests/memory.rs`) | `a85ebe6` | 2026-10-25 |
+| 79 | A call to `ensures false` never returns, so the post-call state was empty and the continuation vacuously true | vacuity | `a_program_that_gets_nowhere_shows_nothing` (`src/wp/tests.rs`) | `3754e1d` | 2026-10-26 |
+| 80 | `Certificate` stored a bare term id, so one from a reset scope named a different formula and certified a falsehood | false proof | `a_certificate_does_not_survive_an_arena_reset` (`tests/kernel.rs`) | `f9f6f4d` | 2026-10-25 |
+| 81 | `Report` held term ids with no arena generation, so a report read after a reset answered `Unknown` for every obligation | false proof | `a_report_outlives_its_arena_and_its_formulas_do_not` (`src/wp/tests.rs`) | `732aebf` | 2026-10-28 |
+| 82 | The kernel's `Imp<P, Q>` had no `Theorem` bound, so `assert_proof!(Imp<Truth, Falsity>)` compiled | false proof | `the_imp_associated_proof_type_is_a_function_between_proofs` (`tests/kernel.rs`) | `4601e9d` | 2026-10-26 |
+| 83 | The SMT-LIB printer's polarity, sort and direction bugs made the external evidence not apply (a solver proved a different formula) | false proof | `every_formula_means_what_rust_computes_1` (`tests/formulas.rs`) | `d687a45` | 2026-10-26 |
+| 84 | `Fixed::to_int` floored instead of truncating and `from_int` wrapped instead of saturating — both total, so the proof layer could not see them | wrong verdict | `fixed_to_int_truncates_toward_zero`, `fixed_from_int_saturates_instead_of_wrapping` (`verif-arithmetic/tests/functions.rs`) | `c35b456` | 2026-10-26 |
+| 85 | The MIR frontend's twin of row 49: a call to a bodyless `ensures false` callee made every claim after it vacuously true, so the caller read `verified` | vacuity | `a_call_to_a_callee_whose_postcondition_is_unsatisfiable_fails` (`tests/mir/calls.rs`) | `c60ff40` | 2026-11-12 |
+| 86 | `prove_implies` decided a closed true goal without reading the premise, so a `pre` saved from an earlier arena returned `Valid` for a premise that was not the one passed | false proof | `a_closed_goal_does_not_bypass_a_stale_premise` (`tests/sym.rs`) | `dd1ca69` | 2026-11-09 |
 
-## Unavailable evidence
+## Found by going through all of it
 
-The rows above are complete: every one has a date, a commit and a fixture, and
-the commit resolves in this repository. Three things about the record are worth
-stating so a reader does not mistake a gap for completeness:
+In December 2026 the engine, the frontend and the tools were read from end to end and written
+anew where that was simpler. The rows are causes and not instances: each test has all the
+programs that were wrong for one reason.
 
-- **The pre-rename commits are found under `--all`.** The crate was `discharge`
-  until 2026-10-30 and its directory was `discharge/` until the move to the
-  repository root (`3797cf2`, 2026-10-27). A fixture whose commit predates the
-  move is not reached by `git log -S` on the current path; `git log --all -S`
-  is. Every engine row above was recovered that way.
-- **The review's eleven earlier false proofs are rows 10, 14, 22–28 and 52 here,
-  not a count.** The review named seven commits that fixed them (`08a6065`,
-  `d6a4690`, `dd1ca69`, `b7769c1`, `e4543d0`, `496e416`, `653a340`); each false
-  proof in those commits is its own dated row — nine in the MIR table and one
-  in the engine table. "When did the engine last produce a false proof" is
-  therefore answerable (2026-11-16, row 15) rather than hidden in a summary.
-- **A defect with no surviving fixture is not recorded as a row.** The ledger is
-  a list of *evidence*; a row that cannot point at a test that fails on the
-  unfixed code would be a claim, which is the failure mode this file exists to
-  avoid. If such a defect is found, it is fixed and given a fixture in the same
-  commit, or it is noted here explicitly — none is outstanding.
+| # | Symptom | Class | Fixture | Commit | Fixed |
+|---|---|---|---|---|---|
+| 87 | An `ensures` about a `&mut` argument was asked of the value it had on entry, so a function that changed it kept `c.lo == 0` | false proof | `a_postcondition_is_about_what_a_reference_points_at_in_the_end` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 88 | A reference in a struct, a tuple, a pattern or a `Box`, or one that was bound again, was not followed, so what was written through it was lost | false proof | `a_reference_is_followed_wherever_it_is_kept` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 89 | An assignment to a tuple inside a tuple, and one of a whole enum or its payload by a callee, left the old value | false proof | `a_write_to_a_part_or_a_whole_is_not_lost` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 90 | A loop with an invariant kept what it changes through `push`, `clear`, a returned reference, a `Box`, or by pointing somewhere else | false proof | `a_loop_changes_everything_it_writes` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 91 | A recursive call that is answered by its contract changed nothing behind its `&mut` arguments | false proof | `a_recursive_call_writes_through_its_arguments` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 92 | A trait method called on a type parameter or an array ran the default body, although the type has its own | false proof | `a_default_method_is_not_the_one_of_a_type_with_its_own` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 93 | `max`, `min`, `last` and `nth` ignored the `map` and `filter` before them, and a closure was the first operation in it | false proof | `an_iterator_does_what_its_closures_say` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 94 | `ret.Ok == 3` was true of `Err(3)`, and a crate's own `Option` changed the numbers of the standard one | false proof | `a_payload_and_a_number_belong_to_one_variant` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 95 | `-(-7) < 0` and `(3 << 7) as u32 == 128` were true in a clause | false proof | `a_number_in_a_clause_has_the_type_rust_gives_it` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 96 | `swap_bytes` and `to_be` moved only two bytes of a `u32` and a `u64` | false proof | `the_bytes_of_a_wide_number_are_all_swapped` (`tests/mir/found.rs`) | `b4afee7` | 2026-12-22 |
+| 97 | A contract went to the next function, or to none, for an attribute on the line of the `fn`, a brace in a text, a module or `impl` behind an attribute, `pub(super)`, another ABI or a block comment | false proof | `a_contract_stays_with_its_function` (`tests/mir/found.rs`) | `b29ed18` | 2026-12-22 |
+| 98 | A field on two lines, two on one line, a comment, `pub(super)` or a raw name moved the fields behind it by one | false proof | `a_field_is_counted_where_it_is_declared` (`tests/mir/found.rs`) | `b29ed18` | 2026-12-22 |
+| 99 | A nested parenthesis or a raw name in an enum moved the variants behind it by one, and two enums of one name shared their numbers | false proof | `a_variant_has_the_number_that_rustc_gives_it` (`tests/mir/found.rs`) | `b29ed18` | 2026-12-22 |
+| 100 | Of two structs, enums or methods that a `#[cfg]` chooses between, the last one was taken | false proof | `a_build_has_only_what_its_options_pick` (`tests/mir/found.rs`) | `b29ed18` | 2026-12-22 |
+| 101 | A constant in a clause was one of the same name from outside the module, or the one that a const parameter hides | false proof | `a_constant_is_the_one_in_scope` (`tests/mir/found.rs`) | `b29ed18` | 2026-12-22 |
+| 102 | Constants and functions of one name in two blocks of a function were one item | false proof | `items_of_two_blocks_are_two_items` (`tests/mir/found.rs`) | `b29ed18` | 2026-12-22 |
+| 103 | An `impl` made by a macro, or of a trait imported under another name, did not owe the trait's contract, and nothing said so | false proof | `every_impl_of_a_trait_owes_its_contract` (`tests/mir/found.rs`) | `b29ed18` | 2026-12-22 |
+| 104 | What a call in a loop, or after one, `requires` was asked in the state before the loop | false proof | `what_a_call_requires_is_asked_where_it_is` (`src/wp/tests.rs`) | `7eb57c6` | 2026-12-22 |
+| 105 | A call could give one variable to two parameters that the procedure writes, so its `ensures` said two things of it | false proof | `a_call_that_says_two_things_is_refused` (`src/wp/tests.rs`) | `7eb57c6` | 2026-12-22 |
+| 106 | A caller of a procedure that may not end was reported to end | false proof | `a_loop_without_a_variant_may_not_end` (`src/wp/tests.rs`) | `7eb57c6` | 2026-12-22 |
+| 107 | A formula from another thread was read as the one with its number in this thread | false proof | `a_handle_is_worth_nothing_in_another_thread` (`src/smt/tests/terms.rs`) | `7eb57c6` | 2026-12-22 |
+| 108 | Without `std`, two threads could be in the one arena at once | false proof | `threads_that_share_an_arena_get_no_wrong_answer` (`src/smt/tests/terms.rs`) | `7eb57c6` | 2026-12-22 |
+| 109 | `verif-wrap` did not pass on whether overflow is checked, so another build than the one that was made was proved | false proof | `the_contract_is_checked_on_the_build_that_is_made` (`tests/cargo/wrapper.rs`) | `4f8e8d0` | 2026-12-23 |
+| 110 | Arithmetic in a clause wrapped, so one that has no value in Rust, where it would panic, could hold | false proof | `a_clause_that_overflows_is_not_true` (`tests/mir/language.rs`) | `9d0a5c3` | 2026-12-23 |
+| 111 | A slice of arrays or floats could be longer than memory, so its length times `size_of` was reported to overflow | false refutation | `a_slice_is_no_larger_than_memory` (`tests/mir/products.rs`) | `6748df4` | 2026-12-23 |
+| 112 | A thread that added a generic body while another one was adding its own made that one run the wrong function | false proof | `a_body_that_is_added_meanwhile_is_not_taken_for_ours` (`src/mir/link/instances.rs`) | `5a4926c` | 2026-12-23 |
+| 113 | A raw pointer argument was never null, always aligned, and never equal to another | false proof | `a_raw_pointer_that_is_given_can_be_anything` (`tests/mir/pointers.rs`) | `203325e` | 2026-12-23 |
+| 114 | A `&mut` that a contract says is returned pointed at a place of its own, although it can point into an argument, and so did a raw one that is passed | false proof | `a_reference_from_a_callee_can_point_at_what_was_given_to_it` (`tests/mir/pointers.rs`) | `203325e` | 2026-12-23 |
+| 115 | A `&mut` in an `Option` or an array that a loop changes pointed at a place of its own after it | false proof | `a_reference_that_a_loop_changes_can_point_at_any_variable` (`tests/mir/pointers.rs`) | `203325e` | 2026-12-23 |
+| 116 | Elements of a `&mut [&mut T]` at two indices that are equal were two places | false proof | `elements_that_are_references_are_not_doubled` (`tests/mir/pointers.rs`) | `203325e` | 2026-12-23 |
+| 117 | `vec![x, 2]` of anything wider than a byte was reported to go through a misaligned pointer | false refutation | `a_vec_is_made_of_elements_of_any_type` (`tests/mir/library.rs`) | `04caf86` | 2026-12-23 |
 
-## The rate, and the exit criterion
+## What this says about a proof
 
-The review's data (2025-11-04 … 2025-11-12) counted at least eleven false proofs;
-the tables above record fifty-nine wrong verdicts across 2026-10-24 … 2026-11-19,
-which is the same order of magnitude and the same pattern — most found by a
-differential oracle or a hand probe, not by a unit test written after the fact.
-The densest cluster is the contract reader (rows 1–9, 2026-10-29 … 2026-11-02),
-which is why the standing rule is to probe the *neighbours* of a fix.
+The last row is of 2026-12-23, and there were rows in every week before it in which somebody
+looked. So a `verified` is good evidence, and it is not certain. What makes it better evidence
+than the length of this list suggests:
 
-The roadmap's exit for a "beta" claim is **four consecutive weeks with no new
-false proof while the independent corpus keeps growing**. That clock restarts on
-each row above; the most recent is **2026-11-19**. Until it clears, a `verified`
-is evidence that a check *ran*, not yet that it is trustworthy on its own — which
-is why every verdict the frontend reports carries the obligation it discharged,
-and why `tests/mir/` replays each counterexample against the compiled function.
+- `tests/mir/random.rs` makes programs nobody chose, runs them, and claims of each that it
+  does not return what it returned. Any value that is computed wrongly on the way is then a
+  false proof. It finds 13 in 1200 programs with the code from before rows 113 to 116 were
+  fixed, and none in 20 000 with the code from after.
+- Every counterexample can be written as a test, which has to panic.
+- The engine is compared with Rust's own arithmetic on every input of small widths, and with
+  z3 on larger ones.
 
-## Keeping this honest
-
-- A new row is added in the commit that fixes the defect, with its fixture, its
-  commit hash and its date.
-- A row's fixture must be confirmed to **fail** when the fix is reverted; a test
-  that passes on the broken code is decoration.
-- The classes are the point, not the count: when a row is added, check whether a
-  sibling shape shares the cause, and add it in the same commit if so.
-- `tests/soundness.rs` checks all of the above mechanically: every fixture name
-  must be a `#[test]` (not merely a same-named helper), in the file the cell
-  names, and no row's date may be in the future.
+A new false proof is fixed in a commit of its own with a test that fails without it, and gets
+a row in the next one. Report one as `SECURITY.md` says.

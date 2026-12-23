@@ -199,3 +199,26 @@ fn a_pin_is_the_one_value_a_condition_leaves() {
         assert_eq!(pins(truth(false)), []);
     });
 }
+
+/// Without `std` there is one arena for the whole program. A thread that starts over in it
+/// takes the terms of another away, which leaves that one without an answer and not with a
+/// wrong one.
+#[cfg(not(feature = "std"))]
+#[test]
+fn threads_that_share_an_arena_get_no_wrong_answer() {
+    std::thread::scope(|s| {
+        for k in 0..4 {
+            s.spawn(move || {
+                for _ in 0..200 {
+                    with_fresh(|| {
+                        let x = var(8);
+                        let some = ult_const(x, 100 + k);
+                        assert!(!prove(some).is_proved());
+                        let all = ult_const(band(x, word(1, 8)), 2);
+                        assert!(matches!(prove(all), Verdict::Valid | Verdict::Unknown));
+                    });
+                }
+            });
+        }
+    });
+}

@@ -138,37 +138,16 @@ fn is_date(s: &str) -> bool {
         )
 }
 
+/// How many rows there are. A row is added with this number, and none is taken away.
+const ROWS: u32 = 117;
+
 #[test]
-fn the_ledger_keeps_a_row_for_every_defect_in_both_tables() {
-    // The two tables are a *record*, so a row that silently vanishes is a lost
-    // piece of evidence. The split is the section header between them: rows before
-    // it are the MIR frontend, rows after it are the engine and imperative layer.
+fn the_ledger_keeps_every_row() {
     let ledger = std::fs::read_to_string(root().join("SOUNDNESS.md")).expect("ledger");
-    let split = ledger
-        .find("## The engine and the imperative layer")
-        .expect("the engine section header must exist");
-    let (mir, engine) = ledger.split_at(split);
-    // The MIR table's rows are numbered 1..=70 and the engine table's 71..=86; the
-    // counts are asserted exactly so adding or dropping a defect is a deliberate
-    // edit to this number, made in the same commit as the row.
-    assert_eq!(rows(mir).len(), 70, "the MIR table must keep its 70 rows");
-    assert_eq!(rows(engine).len(), 16, "the engine table must keep its 16 rows");
-    // And the numbering is contiguous across the two, so a row cannot be renumbered
-    // into a gap without the check noticing.
-    let nums: Vec<u32> = ledger
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let rest = l.strip_prefix("| ")?;
-            let n = rest.split('|').next()?.trim();
-            n.parse::<u32>().ok()
-        })
-        .collect();
-    assert_eq!(
-        nums,
-        (1..=86).collect::<Vec<u32>>(),
-        "the ledger's row numbers must be 1..=86 with no gaps or duplicates"
-    );
+    let number = |l: &str| l.trim().strip_prefix("| ")?.split('|').next()?.trim().parse().ok();
+    let numbers: Vec<u32> = ledger.lines().filter_map(number).collect();
+    assert_eq!(numbers, (1..=ROWS).collect::<Vec<u32>>());
+    assert_eq!(rows(&ledger).len(), ROWS as usize);
 }
 
 #[test]
@@ -195,12 +174,6 @@ fn the_soundness_ledger_names_fixtures_that_are_tests() {
     }
 
     let rows = rows(&ledger);
-    assert!(
-        rows.len() >= 86,
-        "the ledger must keep its rows (70 MIR + 16 engine); found {}",
-        rows.len()
-    );
-
     let mut checked = 0usize;
     for row in &rows {
         // A fixture cell names one or more tests, and may name a file to pin the
@@ -240,7 +213,7 @@ fn the_soundness_ledger_names_fixtures_that_are_tests() {
             }
         }
     }
-    assert!(checked >= 35, "the ledger must name real fixtures, not only prose; checked {checked}");
+    assert!(checked >= ROWS as usize, "only {checked} rows name a test");
 }
 
 /// `Some(())` when `name` is a `#[test]` in the file whose relative path ends
@@ -340,11 +313,11 @@ fn utc_today() -> String {
 }
 
 #[test]
-fn the_ledger_has_a_row_for_every_class_the_roadmap_names() {
+fn the_ledger_says_what_its_classes_are() {
     let ledger = std::fs::read_to_string(root().join("SOUNDNESS.md")).expect("ledger");
-    // The four classes are the vocabulary the ledger defines; a row that used an
+    // The five classes are the vocabulary the ledger defines; a row that used an
     // undefined class would not be classifiable by a reader.
-    for class in ["false proof", "false refutation", "lost proof", "wrong verdict"] {
+    for class in ["false proof", "false refutation", "lost proof", "wrong verdict", "vacuity"] {
         assert!(ledger.contains(class), "the ledger must define and use the class `{class}`");
     }
 }
