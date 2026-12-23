@@ -60,6 +60,15 @@ pub(crate) const fn mask(width: u8) -> u64 {
     if width >= 64 { u64::MAX } else { (1 << width) - 1 }
 }
 
+/// Where the search for a node in the table starts.
+fn first_bucket(n: &Node) -> usize {
+    let mut h = u64::from(n.op as u8) | u64::from(n.width) << 8 | u64::from(n.a) << 32;
+    h = (h ^ (h >> 31)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= u64::from(n.b) | u64::from(n.c) << 32;
+    h = (h ^ (h >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (h >> 32) as usize % BUCKETS
+}
+
 impl Terms {
     constructor! {
         pub(crate) fn new() -> Terms {
@@ -146,13 +155,27 @@ impl Terms {
         ids.iter().copied().find(|&i| i < FIRST)
     }
 
+    /// Take back every term from an id on.
+    ///
+    /// The last one put in the table took a bucket that was empty, so nothing that is there
+    /// was put behind it, and it can be emptied again.
+    #[cfg(feature = "std")]
+    pub(crate) fn forget(&mut self, from: usize) {
+        while self.len > from {
+            let id = self.len - 1;
+            let entry = u64::from(self.stamp) << 32 | id as u64;
+            let mut i = first_bucket(&self.node(id as Id));
+            while self.bucket[i] != entry {
+                i = (i + 1) % BUCKETS;
+            }
+            self.bucket[i] = 0;
+            self.len = id;
+        }
+    }
+
     /// The term with this node, made if there is none.
     pub(crate) fn intern(&mut self, n: Node) -> Id {
-        let mut h = u64::from(n.op as u8) | u64::from(n.width) << 8 | u64::from(n.a) << 32;
-        h = (h ^ (h >> 31)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        h ^= u64::from(n.b) | u64::from(n.c) << 32;
-        h = (h ^ (h >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let mut i = (h >> 32) as usize % BUCKETS;
+        let mut i = first_bucket(&n);
         // Half the buckets are empty even when the arena is full.
         loop {
             let entry = self.bucket[i];

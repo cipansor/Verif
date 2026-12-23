@@ -32,6 +32,14 @@ impl Solver {
 }
 
 impl Gates for Solver {
+    fn guess(&mut self) -> Option<Bit> {
+        Some(self.fresh())
+    }
+
+    fn require(&mut self, any: &[Bit]) {
+        self.add(any);
+    }
+
     fn and(&mut self, a: Bit, b: Bit) -> Bit {
         let (a, b) = (a.min(b), a.max(b));
         if a == TRUE || a == b {

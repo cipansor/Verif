@@ -6,7 +6,7 @@
 //! constants never reaches a circuit.
 
 use crate::smt::arena::{Terms, mask};
-use crate::smt::limits::MAX_SPINE;
+use crate::smt::limits::{MAX_SPINE, MAX_STEP_BITS};
 use crate::smt::semantics::{apply, signed};
 use crate::smt::term::{Id, Node, Op};
 
@@ -221,8 +221,48 @@ impl Terms {
             // `(x - y) + y`
             Op::Add if na.op == Op::Sub && na.b == b => Some(na.a),
             Op::Add if nb.op == Op::Sub && nb.b == a => Some(nb.a),
+            Op::Mul => self.product(a, b, w).or_else(|| self.product(b, a, w)),
             _ => None,
         }
+    }
+
+    /// `(x + 1) * y` is `x * y + y`.
+    ///
+    /// What a step of a loop does to a product is then one more addition to the product that
+    /// was there, which no circuit has to find out. The number can be inside a widening,
+    /// `(x + 1) as u32 * y`, where the addition may have wrapped before it.
+    fn product(&mut self, a: Id, b: Id, w: u8) -> Option<Id> {
+        let (inner, v) = match self.widened(a) {
+            Some((x, false)) => (x, self.width(x)),
+            Some(_) => return None,
+            None => (a, w),
+        };
+        let n = self.node(inner);
+        let k = (n.op == Op::Add).then(|| self.value(n.b)).flatten()?;
+        // What is added, or taken away.
+        let less = k.wrapping_neg() & mask(v);
+        let (step, op, back) = match k <= less {
+            true => (k, Op::Add, Op::Sub),
+            false => (less, Op::Sub, Op::Add),
+        };
+        if step.count_ones() > MAX_STEP_BITS {
+            return None;
+        }
+        let x = self.resize(n.a, w);
+        let whole = self.binary(Op::Mul, x, b);
+        let step_w = self.number(step, w);
+        let more = self.binary(Op::Mul, b, step_w);
+        let out = self.binary(op, whole, more);
+        if v == w {
+            return Some(out);
+        }
+        // It wrapped when the sum is less than what was added, or what it is taken from is.
+        let step = self.number(step, v);
+        let wrapped = self.binary(Op::Ult, if op == Op::Add { inner } else { n.a }, step);
+        let (by, zero) = (self.number(u64::from(v), w), self.number(0, w));
+        let lost = self.binary(Op::Shl, b, by);
+        let lost = self.ite(wrapped, lost, zero);
+        Some(self.binary(back, out, lost))
     }
 
     fn division(&mut self, op: Op, a: Id, y: Option<u64>, w: u8) -> Option<Id> {
@@ -302,6 +342,9 @@ impl Terms {
         }
         let (na, nb) = (self.node(a), self.node(b));
         let Some(y) = y else {
+            if let Some(same) = self.same_sum(a, b, w) {
+                return Some(self.truth(same));
+            }
             if na.op == Op::Not && nb.op == Op::Not {
                 return Some(self.binary(Op::Eq, na.a, nb.a));
             }

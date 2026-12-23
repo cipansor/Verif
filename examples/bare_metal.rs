@@ -44,8 +44,9 @@ pub fn limits_are_restored() -> Verdict {
 /// More than the solver has room for.
 pub fn too_much() -> Verdict {
     smt::with_fresh(|| {
-        let (a, b, c) = (var(64), var(64), var(64));
-        ((a + b) * c).eq(a * c + b * c).prove()
+        // Whether a number is the product of two others.
+        let factor = || smt::truncate(var(32), 64);
+        (factor() * factor()).ne(word(3_221_225_473 * 2_863_311_551, 64)).prove()
     })
 }
 

@@ -156,9 +156,10 @@ fn a_clause_can_call_the_functions_of_the_crate() {
 }
 
 /// A function that panics has no value, so a clause that calls it owes that it does not. One
-/// that writes, or whose value depends on how long it runs, is no use to a clause.
+/// that writes, or whose value depends on how long it runs, is no use to a clause. Nor is a
+/// shift by more than there is.
 #[test]
-fn a_function_without_a_value_is_refused_in_a_clause() {
+fn what_has_no_value_is_refused_in_a_clause() {
     if rustc().is_none() {
         return;
     }
@@ -175,6 +176,9 @@ fn a_function_without_a_value_is_refused_in_a_clause() {
         spec! { ensures: ret == sum(xs) }
         pub fn long(xs: &[u8]) -> u32 { sum(xs) }
 
+        spec! { ensures: ret == 1 << k }
+        pub fn shifted(k: u8) -> u8 { 1u8.wrapping_shl(k as u32) }
+
         fn never() -> u8 { panic!() }
         spec! { ensures: ret == never() }
         pub fn nothing() -> u8 { 3 }
@@ -187,6 +191,7 @@ fn a_function_without_a_value_is_refused_in_a_clause() {
         ("panics", "not to panic"),
         ("writes", "takes a `&mut`"),
         ("long", "cannot be used in a contract"),
+        ("shifted", "`k` to be less than 8"),
         ("nothing", "never returns"),
         ("unknown", "cannot call `missing`"),
     ] {

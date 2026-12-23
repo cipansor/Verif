@@ -2,10 +2,13 @@
 //! and what a query does when there is no answer.
 
 mod circuits;
+mod facts;
 mod queries;
 // These make more terms than the smaller tables hold, and are about the same code.
 #[cfg(feature = "std")]
 mod rules;
+#[cfg(feature = "std")]
+mod simplify;
 mod terms;
 
 use crate::smt::term::Op;

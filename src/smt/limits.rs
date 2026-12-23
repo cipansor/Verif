@@ -52,3 +52,6 @@ pub(crate) const MAX_DEPTH: usize = 1 << 12;
 
 /// How many conjuncts are looked through for one that decides a new one.
 pub(crate) const MAX_SPINE: usize = 16;
+
+/// How many bits of a number may be set for a sum with it to be multiplied out.
+pub(crate) const MAX_STEP_BITS: u32 = 2;

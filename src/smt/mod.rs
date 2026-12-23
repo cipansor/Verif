@@ -41,13 +41,17 @@ mod build;
 mod cone;
 pub(crate) mod engine;
 mod eval;
+mod facts;
 pub(crate) mod gates;
 mod limits;
 mod ops;
 #[cfg(feature = "std")]
 mod pins;
+mod polynomial;
 mod query;
 mod semantics;
+#[cfg(feature = "std")]
+mod simplify;
 mod solve;
 mod subst;
 pub(crate) mod term;

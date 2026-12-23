@@ -1,0 +1,116 @@
+//! A question that was made smaller against every input of the one that was asked.
+
+use crate::sat::Budget;
+use crate::smt::engine::with_engine;
+use crate::smt::*;
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) % n
+    }
+
+    fn word(&mut self, vars: &[Var], depth: u32) -> Var {
+        let w = bits(vars[0]);
+        if depth == 0 || self.below(4) == 0 {
+            return match self.below(4) {
+                0 => word(self.below(1 << w), w),
+                _ => vars[self.below(vars.len() as u64) as usize],
+            };
+        }
+        let mut of = || self.word(vars, depth - 1);
+        let (a, b) = (of(), of());
+        match self.below(8) {
+            0 | 1 => add(a, b),
+            2 | 3 => sub(a, b),
+            4 => mul(a, b),
+            5 => shl(a, self.below(3) as u32),
+            6 => ite(self.fact(vars, depth - 1), a, b),
+            _ => bxor(a, all_ones(w)),
+        }
+    }
+
+    fn fact(&mut self, vars: &[Var], depth: u32) -> Pred {
+        if depth > 0 && self.below(3) == 0 {
+            let (p, q) = (self.fact(vars, depth - 1), self.fact(vars, depth - 1));
+            return match self.below(4) {
+                0 => and(p, q),
+                1 => or(p, q),
+                2 => not(iff(p, q)),
+                _ => iff(p, q),
+            };
+        }
+        let (a, b) = (self.word(vars, depth), self.word(vars, depth));
+        match self.below(6) {
+            0 | 1 => eq(a, b),
+            2 => ult(a, b),
+            3 => ule(a, b),
+            4 => eq(truncate(a, 7), truncate(b, 7)),
+            _ => slt(a, b),
+        }
+    }
+}
+
+#[test]
+fn a_smaller_question_has_the_same_answers() {
+    let mut r = Random(0x9e37_79b9_7f4a_7c15);
+    let mut kinds = [0; 2];
+    for round in 0..3000 {
+        with_fresh(|| {
+            let vars = [var(3), var(3), var(3)];
+            let flag = var(1);
+            let n = 2 + r.below(4);
+            let mut p = truth(true);
+            for _ in 0..n {
+                p = and(p, r.fact(&vars, 2));
+            }
+            if r.below(3) == 0 {
+                p = and(p, iff(flag.eq_val(1), r.fact(&vars, 1)));
+            }
+            let holds = |of: &dyn Fn(u32) -> u64| evaluate_pred(p, |i| Some(of(i))).unwrap();
+            let all = 1u64 << 10;
+            let number = |k: u64| move |i: u32| k >> (3 * i) & if i == 3 { 1 } else { 7 };
+            let answers = (0..all).filter(|k| holds(&number(*k))).count() as u64;
+            // The arena is as it was, with this among its terms.
+            let terms = term_count();
+            let (found, input) = with_engine(|e| {
+                let id = e.terms.open(p.0);
+                e.smaller_for_test(id, &Budget::default())
+            });
+            assert_eq!(term_count(), terms);
+            match found {
+                Some(true) => {
+                    kinds[0] += 1;
+                    assert!(holds(&|i| input[i as usize]), "round {round}: {input:?}");
+                }
+                Some(false) => {
+                    kinds[1] += 1;
+                    assert_eq!(answers, 0, "round {round}");
+                }
+                None => panic!("round {round}: no answer"),
+            }
+        });
+    }
+    assert!(kinds.iter().all(|k| *k > 500), "{kinds:?}");
+}
+
+/// What a loop leaves is an equation, and what it says about a product then holds of all.
+#[test]
+fn what_equations_say_is_used() {
+    with_fresh(|| {
+        let (s, i, n) = (var(64), var(64), var(64));
+        let one = word(1, 64);
+        // `s == i * (i - 1) && n < i && i <= n + 1` where the sum stops at `n`.
+        let left = and(eq(s, mul(i, sub(i, one))), and(ult(n, i), ule(i, add(n, one))));
+        assert_eq!(prove_implies(left, eq(s, mul(n, add(n, one)))), Verdict::Valid);
+        let wrong = prove_implies(left, eq(s, mul(n, n)));
+        let Verdict::Counterexample(c) = wrong else { panic!("{wrong}") };
+        let of = |i| c.value_of(i).unwrap();
+        assert_eq!(of(1), of(2) + 1, "{c}");
+        assert_eq!(of(0), of(1).wrapping_mul(of(2)), "{c}");
+    });
+}

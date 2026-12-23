@@ -90,14 +90,27 @@ impl Eval<'_, '_> {
     }
 
     pub(super) fn shift(&self, op: BinOp, a: Known, eb: &Expr) -> Result<Known, String> {
-        let b = self.known(eb, None)?;
-        let (Value::Word(_, int), Value::Word(..)) = (self.settled(&a), self.settled(&b)) else {
+        // A shift by a number that is not known has to be by less than the width.
+        let outer = self.computed.replace(false);
+        let b = self.known(eb, None);
+        let computed = self.computed.replace(outer);
+        self.computed.set(outer || computed);
+        let b = b?;
+        let (Value::Word(_, int), Value::Word(n, by)) = (self.settled(&a), self.settled(&b)) else {
             return Err("a shift needs two numbers".into());
         };
+        if int == Int::Char || by == Int::Char {
+            return Err("a `char` is not shifted, and nothing is by one".into());
+        }
         let Some(n) = b.exact else {
-            return Err("a shift amount in a contract must be a constant".into());
+            // Read without its sign, a negative number is too large already.
+            let below = smt::ult_const(n, u64::from(int.width()));
+            self.need(below, format!("`{}` to be less than {}", show(eb), int.width()), !computed);
+            let value = binary(op, &self.settled(&a), &self.settled(&b));
+            let given = smt::and(a.given, b.given);
+            return Ok(Known { given, ..Known::plain(value) });
         };
-        if int == Int::Char || !(0..i128::from(int.width())).contains(&n) {
+        if !(0..i128::from(int.width())).contains(&n) {
             return Err(format!("a `{}` cannot be shifted by {n}", int.name()));
         }
         if let Some(x) = a.exact {

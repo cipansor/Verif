@@ -302,7 +302,7 @@ fn no_two_integer_types_meet() {
                 refused(&[&format!("({a} {op} {b}) == 0")]);
             }
             // A shift's amount has a type of its own.
-            refused(&[&format!("({a} << {b}) == 0")]);
+            reads(&[&format!("({a} << {b}) == 0")]);
         }
     }
     refused(&[
@@ -332,7 +332,6 @@ fn a_shift_is_refused_at_the_width_of_its_operand() {
         "(x >> 8) == 0",
         "(255 >> 8) <= x",
         "(x << -1) == 0",
-        "(x >> z) == 0",
         // The amount is an `i32` of its own, 256 rather than the 0 it is at eight bits.
         "x >> (2 << 7) == 0",
     ]);
@@ -553,7 +552,15 @@ impl Dice {
             }
             5 | 6 => {
                 let n = if self.roll(4) == 0 { "8" } else { self.pick(&["0", "1", "3", "7"]) };
-                format!("({a} {} {n})", self.pick(&["<<", ">>"]))
+                let op = self.pick(&["<<", ">>"]);
+                match self.roll(3) {
+                    0 => {
+                        // One that can be too large is something the contract owes.
+                        let (ty, n) = (self.pick(&INTS), self.pick(&["0", "1", "3", "7"]));
+                        format!("({a} {op} ({} & {n}))", self.int(ty, depth - 1))
+                    }
+                    _ => format!("({a} {op} {n})"),
+                }
             }
             7 => {
                 let op = self.pick(&["add", "sub", "mul"]);

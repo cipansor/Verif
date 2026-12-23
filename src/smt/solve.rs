@@ -1,6 +1,7 @@
 //! Deciding a formula.
 
 use crate::sat::{Answer, Budget};
+use crate::smt::blast::{Bits, Lessons};
 use crate::smt::engine::{Engine, Why};
 use crate::smt::gates::{FALSE, TRUE};
 use crate::smt::limits::EFFORT;
@@ -60,29 +61,124 @@ impl Engine {
             return if (v == 1) == want { Found::All } else { Found::None };
         }
         self.cone.collect(&self.terms, [p].into_iter());
+        if let Some(found) = self.by_diagram(p, want, EFFORT[0].0) {
+            return self.checked(p, want, found);
+        }
+        #[cfg(feature = "std")]
+        let found = self.search_smaller(p, want, budget);
+        #[cfg(not(feature = "std"))]
+        let found = self.effort(p, want, budget);
+        self.checked(p, want, found)
+    }
+
+    /// Look for an input of a question that is made smaller first.
+    #[cfg(feature = "std")]
+    fn search_smaller(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
+        let (before, ill_formed) = (self.terms.len, self.terms.ill_formed);
+        let asked = if want { p } else { self.terms.not(p) };
+        let (q, gone) = self.simplify(asked);
+        self.cone.collect(&self.terms, [p].into_iter());
+        self.no_input();
+        let found = match self.terms.value(q) {
+            Some(0) => Found::None,
+            Some(_) => Found::All,
+            None => {
+                self.cone.collect(&self.terms, [q].into_iter());
+                self.effort(q, true, budget)
+            }
+        };
+        let found = match found {
+            // For all inputs that have what is gone be what it was replaced by. That is how
+            // it will be with the zeros that the input starts with.
+            Found::All if !gone.is_empty() => Found::Some,
+            found => found,
+        };
+        if let Found::Some = found {
+            self.recover(&gone);
+        }
+        self.terms.forget(before);
+        self.terms.ill_formed = ill_formed;
+        self.cone.collect(&self.terms, [p].into_iter());
+        found
+    }
+
+    /// Put both engines on a question that is not a constant, for longer and longer.
+    fn effort(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
         let mut found = Found::Unknown(Why::GaveUp);
+        let mut apart = Bits::sets_apart(&self.terms, &self.cone);
         for (steps, part) in EFFORT {
-            found = match self.by_diagram(p, want, steps) {
-                Some(found) => found,
-                None => {
-                    let visits = budget.visits / part;
-                    self.by_search(p, want, &budget.with(visits))
+            if let Some(by_diagram) = self.by_diagram(p, want, steps) {
+                return by_diagram;
+            }
+            let budget = budget.with(budget.visits / part);
+            if apart {
+                found = self.set_apart(p, want, &budget);
+                if !matches!(found, Found::Unknown(Why::GaveUp)) {
+                    break;
                 }
-            };
+                apart = false;
+            }
+            found = self.by_search(p, want, None, &budget);
             if !matches!(found, Found::Unknown(Why::GaveUp)) {
                 break;
             }
         }
-        if let Found::Some = found {
-            // The input is checked by running the formula on it. A mistake in a circuit or
-            // in either engine cannot become a counterexample that is none.
-            self.evaluate(|e, i| Some(e.model[i as usize]));
-            if self.result(p) != Some(u64::from(want)) {
-                debug_assert!(false, "the engine found an input that is none");
+        found
+    }
+
+    /// An answer about `p`, unless it is an input that is none.
+    fn checked(&mut self, p: Id, want: bool, found: Found) -> Found {
+        if matches!(found, Found::Some) && !self.is_input(p, want) {
+            // A mistake in a circuit or in either engine cannot become a counterexample that
+            // is none.
+            debug_assert!(false, "the engine found an input that is none");
+            return Found::Unknown(Why::GaveUp);
+        }
+        found
+    }
+
+    /// Decide without the circuits of the products, learning from each input that is none.
+    fn set_apart(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
+        let mut lessons = Lessons::NONE;
+        loop {
+            let found = self.by_search(p, want, Some(&lessons), budget);
+            if !matches!(found, Found::Some) || self.is_input(p, want) {
+                return found;
+            }
+            let is_set = |b| self.solver.is_set(b);
+            if !lessons.learn(&self.bits, &self.terms, &self.cone, is_set) {
                 return Found::Unknown(Why::GaveUp);
             }
         }
-        found
+    }
+
+    /// Whether the facts about products, with some lessons, leave an input for `p`.
+    #[cfg(test)]
+    pub(super) fn allows(&mut self, p: Id, lessons: &Lessons) -> bool {
+        self.cone.collect(&self.terms, [p].into_iter());
+        !matches!(self.by_search(p, true, Some(lessons), &Budget::default()), Found::None)
+    }
+
+    /// Whether there is an input for `p`, and which, by way of a smaller question.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn smaller_for_test(
+        &mut self,
+        p: Id,
+        budget: &Budget,
+    ) -> (Option<bool>, std::vec::Vec<u64>) {
+        self.cone.collect(&self.terms, [p].into_iter());
+        let found = match self.search_smaller(p, true, budget) {
+            Found::All | Found::Some => Some(true),
+            Found::None => Some(false),
+            Found::Unknown(_) => None,
+        };
+        (found, self.model[..8].to_vec())
+    }
+
+    /// Whether running the formula on the input that was found gives what was looked for.
+    fn is_input(&mut self, p: Id, want: bool) -> bool {
+        self.evaluate(|e, i| Some(e.model[i as usize]));
+        self.result(p) == Some(u64::from(want))
     }
 
     /// Clear the input of every variable the formula has.
@@ -101,6 +197,7 @@ impl Engine {
         let built = self.bits.build(
             &self.terms,
             &self.cone,
+            None,
             &mut self.diagram,
             |d, var, bit| d.input(var, bit),
             |d| d.full,
@@ -123,12 +220,13 @@ impl Engine {
         })
     }
 
-    /// Decide by search.
-    fn by_search(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
+    /// Decide by search. With `apart`, products are not computed, so an input may be none.
+    fn by_search(&mut self, p: Id, want: bool, apart: Option<&Lessons>, budget: &Budget) -> Found {
         self.solver.reset();
         let built = self.bits.build(
             &self.terms,
             &self.cone,
+            apart,
             &mut self.solver,
             |s, _, _| s.fresh(),
             |s| s.is_full(),

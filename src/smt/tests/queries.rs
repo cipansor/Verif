@@ -72,8 +72,9 @@ fn a_counterexample_says_when_it_is_not_all() {
 #[cfg(feature = "std")]
 fn a_query_ends_when_its_time_does() {
     with_fresh(|| {
-        let (a, b, c) = (var(32), var(32), var(32));
-        let hard = eq(mul(mul(a, b), c), mul(a, mul(b, c)));
+        // The factors of a product of two primes.
+        let factor = || truncate(var(32), 64);
+        let hard = not(eq(mul(factor(), factor()), word(3221225473 * 2863311551, 64)));
         let start = std::time::Instant::now();
         let soon = start + std::time::Duration::from_millis(50);
         let v = crate::smt::until::prove_implies(truth(true), hard, Some(soon));
