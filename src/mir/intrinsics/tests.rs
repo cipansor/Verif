@@ -4,7 +4,6 @@
 //! The method is called by name on both sides, so a line here cannot compare a model
 //! with a method it does not stand for.
 
-use super::kinds::{MUL_MAX_WIDTH, POW_MAX_WIDTH};
 use super::{Outcome, classify, eval, eval::is_modelled, pow_exponent_fits};
 use crate::smt::{self, Var};
 
@@ -180,13 +179,13 @@ fn multiplication() {
 
 #[test]
 fn division() {
-    each!(u8 u16 u32 i8 i16 i32 => { binary!(T; checked_div checked_rem); });
+    each!(u8 u16 u32 u64 i8 i16 i32 i64 => { binary!(T; checked_div checked_rem); });
 }
 
 /// The families that wrap or clamp still panic on a zero divisor, in every build.
 #[test]
 fn a_family_does_not_make_division_total() {
-    each!(u8 u16 i8 i16 => {
+    each!(u8 u16 u64 i8 i16 i64 => {
         let ys = inputs::<T>();
         panics::<T, T, T>("wrapping_div", &ys, |x, y| (y != 0).then(|| x.wrapping_div(y)), |_, _| None);
         panics::<T, T, T>("wrapping_rem", &ys, |x, y| (y != 0).then(|| x.wrapping_rem(y)), |_, _| None);
@@ -197,12 +196,12 @@ fn a_family_does_not_make_division_total() {
 /// `MIN / -1` overflows, and `/` panics on it even where overflow checks are off.
 #[test]
 fn euclidean_division() {
-    each!(u8 u16 i8 i16 => {
+    each!(u8 u16 u64 i8 i16 i64 => {
         let ys = inputs::<T>();
         panics::<T, T, T>("div_euclid", &ys, T::checked_div_euclid, |_, _| None);
         panics::<T, T, T>("rem_euclid", &ys, T::checked_rem_euclid, |_, _| None);
     });
-    each!(u8 u16 => {
+    each!(u8 u16 u64 => {
         let up = |x: T, y: T| (y != 0).then(|| x.div_ceil(y));
         panics::<T, T, T>("div_ceil", &inputs(), up, |_, _| None);
     });
@@ -239,7 +238,7 @@ fn methods_newer_than_the_oldest_compiler() {
         let name = if T::SIGNED { "cast_unsigned" } else { "cast_signed" };
         agree::<T, u8>(name, &[0], T::WIDTH, |x, _| Did::Value(x.bits()));
     });
-    each!(u8 u16 => {
+    each!(u8 u16 u64 => {
         agree::<T, T>("is_multiple_of", &inputs(), T::WIDTH, |x, y| {
             Did::Bool(if y == 0 { x == 0 } else { x % y == 0 })
         });
@@ -352,7 +351,7 @@ fn powers() {
 /// folds are separate code, so this compares each with Rust rather than with the other.
 #[test]
 fn a_constant_exponent_reaches_wider_bases() {
-    each!(u8 i8 u16 i16 u32 i32 => {
+    each!(u8 i8 u16 i16 u32 i32 u64 i64 => {
         for e in [0u32, 1, 2, 3, 4, 7, 8, 13, 31, 32, 255] {
             smt::with_fresh(|| {
                 let x = smt::var(T::WIDTH);
@@ -370,7 +369,6 @@ fn a_constant_exponent_reaches_wider_bases() {
             });
         }
     });
-    const { assert!(POW_MAX_WIDTH < MUL_MAX_WIDTH) };
     let (x, e) = (smt::var(16), smt::var(32));
     let op = classify("wrapping_pow").expect("a power");
     assert!(eval(op, x, e, 16, false, 16).is_none(), "a symbolic exponent stays narrow");
@@ -434,9 +432,6 @@ fn what_is_not_defined_is_refused() {
         // An amount reduced by masking is the remainder only at a power of two.
         ("rotate_left", 12, false),
         ("wrapping_shl", 24, false),
-        // Past what the engine holds.
-        ("checked_div", 64, false),
-        ("saturating_mul", 64, false),
     ] {
         let op = classify(m).unwrap_or_else(|| panic!("`{m}` is a name"));
         assert!(!is_modelled(op, w, signed), "`{m}` at {w} bits, signed: {signed}");

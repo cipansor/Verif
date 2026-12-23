@@ -127,43 +127,18 @@ pub(super) fn ceil_div(a: i128, b: i128) -> i128 {
     if a % b != 0 && (a < 0) == (b < 0) { q + 1 } else { q }
 }
 
-/// Whether a *signed* `v * c` wraps at width `w`, for a constant `c`.
+/// Whether a signed `v * c` wraps at width `w`, for a constant `c`.
 ///
-/// `x * c` is monotone in `x` on each side of zero, so the exact product leaves the
-/// `w`-bit signed range on a *prefix* `x < lo` or a *suffix* `x > hi`. Both bounds are
-/// a division of the range end by `c` rounded one way or the other, computed exactly
-/// in `i128`.
-///
-/// That is the whole point of the construction: **nothing here needs the product**,
-/// only the two bounds, so it works at `w == 64` where the general path has no wider
-/// width to compute the product in and refuses. The general path's comment says the
-/// gap is deliberate because a weaker predicate there would be worse than a refusal;
-/// this is not weaker, it is exact -- `x * c` is inside the range exactly when `x` is
-/// between the bounds -- which is why it is worth having rather than a compromise.
-///
-/// `c == 0` is the one constant the formula cannot take: the bounds are a division by
-/// `c`, and it is the only one that would divide by zero. `c == 1` is a cheap early
-/// return and the formula agrees with it anyway.
-///
-/// `c == -1` is deliberately *not* in the set, which is the one place this construction
-/// is easy to get wrong by hand. `-1 * MIN` is `2^(w-1)`, and the largest signed value is
-/// `2^(w-1) - 1` -- so multiplying by minus one *does* overflow, at exactly `MIN`. (It is
-/// easy to say instead that `MIN * -1` "wraps back to `MIN`", which is true of the
-/// *wrapped* result and is precisely the overflow.) An earlier version of this function
-/// special-cased `-1` as never wrapping, which was wrong and is caught by
-/// `a_signed_constant_multiply_overflow_is_exact` at `2-bit -2 * -1`.
+/// The product grows or falls steadily with `v`, so it is in range exactly when `v` is
+/// between two bounds, and each is an end of the range divided by `c`. No product is
+/// built, which is what makes this work at 64 bits. Multiplying by minus one does
+/// overflow, at `MIN`.
 fn signed_mul_wraps_at(v: Var, c: i128, w: u8) -> Pred {
     if c == 0 || c == 1 {
         return smt::truth(false);
     }
     let (mn, mx) = signed_range(w);
-    // For `c > 0` the product leaves low when `x * c < mn` and high when `x * c > mx`,
-    // so the bounds are `mn / c` rounded up and `mx / c` rounded down.
-    //
-    // For `c < 0` the product is decreasing, and the two ends swap: `x` below
-    // `floor(mn / |c|) + 1` gives a product *above* `mx`, and `x` above `2^(w-1) / |c|`
-    // gives one *below* `mn`. Getting the swap right is the whole difficulty of the
-    // negative case, and it is checked against brute force in the test below.
+    // Below zero the product falls as `v` grows, so the two ends change places.
     let (lo, hi) = if c > 0 {
         (ceil_div(mn, c), mx / c)
     } else {
@@ -172,9 +147,6 @@ fn signed_mul_wraps_at(v: Var, c: i128, w: u8) -> Pred {
     };
     let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
     let mut wraps = smt::truth(false);
-    // A bound outside the range describes no `x` at all, so the guard is dropped
-    // rather than built: `slt(x, MIN)` would be a constant `false` term, and a
-    // constant term in a predicate is noise the diagram does not need.
     if lo > mn {
         wraps = smt::or(wraps, smt::slt(v, smt::word((lo as u64) & mask, w)));
     }
@@ -187,184 +159,61 @@ fn signed_mul_wraps_at(v: Var, c: i128, w: u8) -> Pred {
 /// The condition under which `x op y` does not fit its type, or `None` for an
 /// operator that has none.
 ///
-/// It is exact. rustc lowers `a + b` to the wrapped sum and an `assert` on this
-/// condition, so one that missed an overflow would report a function that panics as
-/// one that does not.
-pub(crate) fn overflow_pred(op: BinOp, x: Var, y: Var, int: Int) -> Option<Pred> {
-    // The sign is the operand's, read from the operand, for the same reason
-    // `eval_binary` does: a wrong sign here is a wrong overflow predicate, and an
-    // overflow predicate that is too weak is an overflow the tool calls safe.
-    let (w, signed) = (int.width(), int.is_signed());
+/// It is exact: a compiler lowers `a + b` to the wrapped sum and an `assert` on this
+/// condition, so one that missed an overflow would report a function that panics as one
+/// that does not. It is the only such rule here. `checked_mul`, `pow`, `sum` and a
+/// contract's own arithmetic ask it too.
+pub(crate) fn overflow_pred(op: BinOp, x: Var, y: Var, signed: bool) -> Option<Pred> {
     Some(match op {
-        // Unsigned `x + y` wraps exactly when the sum is below `x`: that is the
-        // carry out of the top bit, and the unsigned order tracks it.
-        //
-        // Signed addition is a *different* condition, and getting it wrong is
-        // unsound rather than merely weak. The carry test is not enough: `127 + 1`
-        // at `i8` carries into a result that is *below* `127` read unsigned, so
-        // the unsigned test happens to fire there — but it also fires on `-1 + 1`
-        // (no overflow, result `0`), and it misses `-128 + -1`, whose sum `127u8`
-        // carries yet lands below `127`... in a direction that depends on which
-        // operand you compare against. The sign rule is the sound one and has no
-        // such cases: the result is wrong exactly when the operands agree in sign
-        // and the result disagrees with them.
+        // The operands agree in sign and the result does not.
         BinOp::Add if signed => {
-            let sum = smt::add(x, y);
-            let same_sign = smt::iff(smt::negative(x), smt::negative(y));
-            smt::and(same_sign, smt::xor(smt::negative(x), smt::negative(sum)))
+            let same = smt::iff(smt::negative(x), smt::negative(y));
+            smt::and(same, smt::xor(smt::negative(x), smt::negative(smt::add(x, y))))
         }
         BinOp::Add => smt::ult(smt::add(x, y), x),
-        // Unsigned `x - y` wraps exactly when `x < y` (the borrow).
-        //
-        // Signed subtraction wraps when the operands *differ* in sign and the
-        // result takes the sign of the subtrahend: `x - y` is wrong exactly when
-        // `x` and `y` disagree and the result agrees with `y`.
+        // The operands differ in sign and the result has the second one's.
         BinOp::Sub if signed => {
-            let diff = smt::sub(x, y);
             let differ = smt::xor(smt::negative(x), smt::negative(y));
-            smt::and(differ, smt::iff(smt::negative(y), smt::negative(diff)))
+            smt::and(differ, smt::iff(smt::negative(y), smt::negative(smt::sub(x, y))))
         }
         BinOp::Sub => smt::ult(x, y),
-        // `x * y` wraps exactly when the exact product needs more than `w` bits.
-        //
-        // Neither sign needs a wide product. Unsigned `x * y` wraps exactly when
-        // `y != 0 && x > MAX / y`; the *signed* form is `|x| > limit / |y|` with
-        // `y != 0`, where `limit` is `2^(w-1) - 1` for same signs and `2^(w-1)` for
-        // different ones. Both are divisions, and both are exact rather than
-        // sufficient, which matters because a too-weak predicate here would make
-        // the `assert` look dischargeable and report an overflowing function as
-        // panic-free. The signed form used to widen to `2w` and compare with the
-        // sign-extended wrapped result -- the BDD wall -- which is why it refused
-        // past 16 bits; see the arms below.
-        BinOp::Mul => {
-            // Both operands constant: the product is a literal, so the overflow
-            // is a literal too. This arm is reachable only once an argument can
-            // be pinned to a constant by its precondition (`a == 3` with the body
-            // `a * 2`), which makes the *other* operand constant as well; rustc
-            // folds a genuinely constant body before the frontend sees it. Without
-            // this arm the pair fell through to the general path below, which has
-            // no sound predicate at `w == 64` and returned `None`, so a query whose
-            // every input was known came back `incomplete`.
-            let both = match (constant(x), constant(y)) {
-                (Some(xr), Some(yr)) => Some((xr, yr)),
-                _ => None,
-            };
-            if let Some((xr, yr)) = both {
-                let wraps = if signed {
-                    let p = as_signed(xr, w) * as_signed(yr, w);
-                    let (mn, mx) = signed_range(w);
-                    p < mn || p > mx
-                } else {
-                    let p = (xr as u128) * (yr as u128);
-                    let max = if w >= 64 { u64::MAX as u128 } else { (1u128 << w) - 1 };
-                    p > max
-                };
-                return Some(smt::truth(wraps));
-            }
-            // A *constant* operand makes the test exact and cheap: `x * c` wraps,
-            // for unsigned operands, exactly when `x > MAX / c`, and `MAX / c` is a
-            // compile-time constant, so the whole predicate is one comparison --
-            // no divider and no `2w`-bit multiplier. `i * 4` -- an index scaled by
-            // an element size -- is the common shape.
-            //
-            // Unsigned only. The signed case has one case per combination of the
-            // three signs, and a predicate that is too weak there is a false proof
-            // rather than a refusal, so it takes `signed_mul_wraps_at` rather than
-            // this comparison.
-            let const_side = match (constant(x), constant(y)) {
-                // `(v, k)`: the non-constant operand and the constant one.
-                (Some(_), None) => Some((y, x)),
-                (None, Some(_)) => Some((x, y)),
-                _ => None,
-            };
-            if let Some((v, k)) = const_side {
-                let raw = constant(k).expect("the constant side, just matched");
-                if !signed {
-                    let max = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-                    // `c <= 1` is both cases where `MAX / c + 1` would not fit in
-                    // `w` bits: `c == 0` never wraps, and `c == 1` cannot exceed
-                    // `MAX`. The predicate is the sound one for every other `c`.
-                    return Some(if raw <= 1 {
-                        smt::truth(false)
-                    } else {
-                        smt::uge_const(v, max / raw + 1)
-                    });
-                }
-                // Signed, and the same idea with a range that has two ends. This is
-                // the case the general path below cannot reach at `w == 64`, and the
-                // reason a scaled index in signed code stayed `incomplete`.
-                return Some(signed_mul_wraps_at(v, as_signed(raw, w), w));
-            }
-            // Non-constant operands, unsigned. `x * y` wraps exactly when
-            // `y != 0 && x > MAX / y`, and the division is *exact* rather than
-            // sufficient: for `y != 0`, `x * y > MAX` iff `x > floor(MAX / y)`, and
-            // `y == 0` can never wrap. No `2w`-bit product is built, so this costs
-            // the divider the engine already has rather than the multiplier that is
-            // the BDD scaling wall -- and it works at `w == 64`, where there is no
-            // width left to widen to and the widened test below cannot exist at all.
-            //
-            // The shape is deliberately the one the guard in the saturation idiom is
-            // written in (`if b != 0 && a > MAX / b`), in the same operand order, so
-            // the two terms are structurally identical. That is what lets the boolean
-            // fold in `smt::bin_bool` collapse `guard && !guard` to `false` without
-            // ever blasting the divider: the difference between a verdict and
-            // `Unknown` for a `u16` saturating multiply, whose guard is exactly this
-            // predicate.
-            if !signed {
-                let max = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-                let nonzero = smt::not(smt::eq(y, smt::word(0, w)));
-                let over = smt::ult(smt::udiv(smt::word(max, w), y), x);
-                return Some(smt::and(nonzero, over));
-            }
-            // Signed, non-constant, and no longer widened.
-            //
-            // The old path widened both operands to `2w`, multiplied there and
-            // compared with the sign-extension of the wrapped result. That is a
-            // `2w`-bit multiplier -- the BDD scaling wall this crate documents -- so
-            // it was refused past 16 bits, and every signed multiply of two
-            // non-constant values in `i32`/`i64` code came back `incomplete`. The
-            // refusal was justified by the comment that "there is no division form
-            // that is exact for every combination of the three signs". That is
-            // false, and the exact form is the one below, which is the same safe
-            // interval `signed_mul_wraps_at` computes for a constant operand:
-            // `|x|` against the largest magnitude the divisor permits.
-            //
-            // Only two signs matter, not three. Same signs multiply positive, so
-            // the bound is `mx = 2^(w-1) - 1`; different signs multiply negative, so
-            // it is `2^(w-1)`, the magnitude of `mn`. `|mn|` is one past `mx`, which
-            // is why the two ends are not one number, and it is exactly the `-1` in
-            // `MIN * -1` -- that pair is the different-signs bound reached at the
-            // extreme, so it needs no special case here (unlike the round-trip
-            // formulation, which cannot see it and has to name it).
-            //
-            // Magnitudes rather than signed operands: the division is unsigned, and
-            // negating `MIN` wraps back to `MIN`, whose bit pattern *is* `2^(w-1)`,
-            // so the plain wrapping subtract is the right magnitude for every input
-            // -- the same reasoning the signed divider above uses. No `2w`-bit
-            // product is built, so this works at `w == 64`, where the old path had
-            // no predicate at all.
-            let (_, mx) = signed_range(w);
-            let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-            let zero = smt::word(0, w);
-            let magnitude = |v: Var| smt::ite(smt::negative(v), smt::sub(zero, v), v);
-            // `y != 0`, so the division is defined. The engine gives `x / 0` a
-            // defined value rather than trapping it, so without this the zero divisor
-            // would contribute an answer of its own -- and `x * 0` never overflows.
-            let nonzero = smt::not(smt::eq(y, zero));
-            // The largest `|x|` that pairs with this `|y|` and stays in range, chosen
-            // by whether the product is positive or negative.
-            let same_sign = smt::iff(smt::negative(x), smt::negative(y));
-            let limit = smt::ite(
-                same_sign,
-                smt::word((mx as u64) & mask, w),
-                smt::word(1u64 << (w - 1), w),
-            );
-            // `|x| > floor(limit / |y|)`, unsigned. `udiv` truncates, so the
-            // comparison is strict and equality is the safe boundary -- `42 * 3` is
-            // `126` and `43 * 3` is `129`, and the test below probes either side.
-            let over = smt::ult(smt::udiv(limit, magnitude(y)), magnitude(x));
-            smt::and(nonzero, over)
-        }
+        BinOp::Mul => product_overflows(x, y, smt::bits(x), signed),
         _ => return None,
     })
+}
+
+/// Whether `x * y` needs more than `w` bits.
+///
+/// It is asked as a division, `|x| > limit / |y|`, which is exact at every width where a
+/// product of `2w` bits could not be held. It is also how a guard in a program asks it
+/// (`a > MAX / b`), so the two are one term.
+fn product_overflows(x: Var, y: Var, w: u8, signed: bool) -> Pred {
+    let max = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+    match (constant(x), constant(y)) {
+        (Some(a), Some(b)) if signed => {
+            let (mn, mx) = signed_range(w);
+            return smt::truth(!(mn..=mx).contains(&(as_signed(a, w) * as_signed(b, w))));
+        }
+        (Some(a), Some(b)) => return smt::truth(u128::from(a) * u128::from(b) > u128::from(max)),
+        (Some(c), None) | (None, Some(c)) => {
+            let v = if constant(x).is_some() { y } else { x };
+            return match (signed, c) {
+                (true, _) => signed_mul_wraps_at(v, as_signed(c, w), w),
+                (false, 0 | 1) => smt::truth(false),
+                (false, _) => smt::uge_const(v, max / c + 1),
+            };
+        }
+        (None, None) => {}
+    }
+    let zero = smt::word(0, w);
+    let nonzero = smt::not(smt::eq(y, zero));
+    if !signed {
+        return smt::and(nonzero, smt::ult(smt::udiv(smt::word(max, w), y), x));
+    }
+    // Two of one sign may reach `MAX`, two of different signs `MIN`, which is one more.
+    // `MIN` negated wraps to its own bits, and those are its magnitude.
+    let magnitude = |v: Var| smt::ite(smt::negative(v), smt::sub(zero, v), v);
+    let same = smt::iff(smt::negative(x), smt::negative(y));
+    let limit = smt::ite(same, smt::word(max >> 1, w), smt::word(1u64 << (w - 1), w));
+    smt::and(nonzero, smt::ult(smt::udiv(limit, magnitude(y)), magnitude(x)))
 }

@@ -1,0 +1,354 @@
+//! Functions of the standard library, each with a contract that says what it does and with
+//! one that it does not keep.
+
+use crate::support::told_apart;
+
+/// `Vec` operations that move elements: each says where every element went.
+#[test]
+fn a_vec_can_be_built_and_changed_in_the_middle() {
+    told_apart(
+        r#"
+spec! {
+    requires: a.len() <= 1000 && b.len() <= 1000,
+    ensures: ret.len() == a.len() + b.len(),
+    ensures: (0..a.len()).all(|k| ret[k] == a[k]),
+    ensures: (0..b.len()).all(|k| ret[a.len() + k] == b[k]),
+}
+pub fn concat(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut v = a.to_vec();
+    v.extend_from_slice(b);
+    v
+}
+spec! {
+    requires: a.len() <= 1000 && b.len() <= 1000 && a.len() > 0,
+    ensures: ret[0] == b[0],
+}
+pub fn concat_cannot_prove_this(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut v = a.to_vec();
+    v.extend_from_slice(b);
+    v
+}
+spec! {
+    requires: i <= v.len() && v.len() < 1000,
+    ensures: ret.len() == v.len() + 1 && ret[i] == x,
+    ensures: (0..i).all(|k| ret[k] == v[k]),
+    ensures: (i..v.len()).all(|k| ret[k + 1] == v[k]),
+}
+pub fn insert(v: &Vec<u8>, i: usize, x: u8) -> Vec<u8> {
+    let mut w = v.clone();
+    w.insert(i, x);
+    w
+}
+spec! { requires: v.len() < 1000, ensures: true }
+pub fn insert_cannot_prove_this(v: &Vec<u8>, i: usize, x: u8) -> Vec<u8> {
+    let mut w = v.clone();
+    w.insert(i, x);
+    w
+}
+spec! {
+    requires: i < v.len(),
+    ensures: ret.1 == v[i] && ret.0.len() == v.len() - 1,
+    ensures: (0..i).all(|k| ret.0[k] == v[k]),
+    ensures: (i..v.len() - 1).all(|k| ret.0[k] == v[k + 1]),
+}
+pub fn remove(v: Vec<u8>, i: usize) -> (Vec<u8>, u8) {
+    let mut w = v;
+    let x = w.remove(i);
+    (w, x)
+}
+spec! {
+    requires: i < v.len(),
+    ensures: i + 1 == v.len() || ret.0[i] == v[v.len() - 1],
+    ensures: ret.1 == v[i],
+}
+pub fn swap_remove(v: Vec<u8>, i: usize) -> (Vec<u8>, u8) {
+    let mut w = v;
+    let x = w.swap_remove(i);
+    (w, x)
+}
+spec! { requires: i < v.len(), ensures: i + 1 == v.len() || ret.0[i] == v[i] }
+pub fn swap_remove_cannot_prove_this(v: Vec<u8>, i: usize) -> (Vec<u8>, u8) {
+    let mut w = v;
+    let x = w.swap_remove(i);
+    (w, x)
+}
+spec! { requires: n <= v.len(), ensures: ret.len() == n }
+pub fn truncate(v: Vec<u8>, n: usize) -> Vec<u8> { let mut v = v; v.truncate(n); v }
+spec! { ensures: ret.len() == old(a.len()) && a.len() == 0 }
+pub fn take_vec(a: &mut Vec<u8>) -> Vec<u8> { std::mem::take(a) }
+spec! { requires: n < 100, ensures: ret.len() == n && (0..n).all(|k| ret[k] == x) }
+pub fn vec_fill(x: u8, n: usize) -> Vec<u8> { vec![x; n] }
+"#,
+    );
+}
+
+/// `vec![..]` goes through functions that are hidden and that differ between compilers.
+#[test]
+fn vec_is_what_was_written_in_it() {
+    told_apart(
+        r#"
+spec! { ensures: ret[2] == (x, true) && ret.len() == 3 }
+pub fn vec_macro(x: u8) -> Vec<(u8, bool)> { vec![(1, false), (2, false), (x, true)] }
+spec! { ensures: ret.len() == 0 }
+pub fn vec_macro_cannot_prove_this(x: u8) -> Vec<u8> { vec![1, x] }
+spec! { ensures: ret == v.len() }
+pub fn vec_of_vec(v: &[u8]) -> usize { let w = vec![0u8; v.len()]; w.len() }
+"#,
+    );
+}
+
+#[test]
+fn a_slice_can_be_cut_copied_and_compared() {
+    told_apart(
+        r#"
+spec! { ensures: true }
+pub fn split_cannot_prove_this(xs: &[u8], n: usize) -> usize {
+    let (a, _) = xs.split_at(n);
+    a.len()
+}
+spec! { ensures: ret == (xs.len() > 0 && xs[0] == 1) }
+pub fn first(xs: &[u8]) -> bool {
+    match xs.split_first() { Some((1, rest)) => rest.len() + 1 == xs.len(), _ => false }
+}
+spec! {
+    requires: xs.len() >= 4,
+    ensures: xs[1] == a && xs[2] == b && xs[0] == old(xs[0]) && xs[3] == old(xs[3]),
+}
+pub fn copy(xs: &mut [u8], a: u8, b: u8) { xs[1..3].copy_from_slice(&[a, b]); }
+spec! { ensures: true }
+pub fn copy_cannot_prove_this(xs: &mut [u8], ys: &[u8]) { xs.copy_from_slice(ys); }
+spec! { ensures: (0..xs.len()).all(|k| xs[k] == v) }
+pub fn fill(xs: &mut [u8], v: u8) { xs.fill(v) }
+spec! { ensures: ret == (xs.len() >= 2 && xs[0] == 1 && xs[1] == 2) }
+pub fn starts(xs: &[u8]) -> bool { xs.starts_with(&[1, 2]) }
+spec! {
+    ensures: ret == (xs.len() >= 2 && xs[xs.len() - 2] == 1 && xs[xs.len() - 1] == 2),
+}
+pub fn ends(xs: &[u8]) -> bool { xs.ends_with(&[1, 2]) }
+spec! { ensures: ret == (xs.len() == 2 && xs[0] == 1 && xs[1] == 2) }
+pub fn equal(xs: &[u8]) -> bool { xs == [1, 2] }
+spec! { ensures: ret == if a <= b && b <= xs.len() { b - a } else { 99 } }
+pub fn get_range(xs: &[u8], a: usize, b: usize) -> usize {
+    match xs.get(a..b) { Some(r) => r.len(), None => 99 }
+}
+spec! { ensures: ret == if b < xs.len() { b + 1 } else { 0 } }
+pub fn get_incl(xs: &[u8], b: usize) -> usize {
+    match xs.get(..=b) { Some(r) => r.len(), None => 0 }
+}
+"#,
+    );
+}
+
+#[test]
+fn a_slice_has_chunks_and_windows() {
+    told_apart(
+        r#"
+spec! { ensures: ret == xs.len() / 2 }
+pub fn exact(xs: &[u8]) -> usize { xs.chunks_exact(2).count() }
+spec! { ensures: ret == xs.len() / 3 + (if xs.len() % 3 == 0 { 0 } else { 1 }) }
+pub fn chunks(xs: &[u8]) -> usize { xs.chunks(3).len() }
+spec! { ensures: ret == (if xs.len() < 2 { 0 } else { xs.len() - 1 }) }
+pub fn windows(xs: &[u8]) -> usize { xs.windows(2).count() }
+spec! { requires: xs.len() == 5, ensures: ret == xs[4] }
+pub fn last_chunk(xs: &[u8]) -> u8 {
+    let c = xs.chunks(2).last().unwrap();
+    if c.len() == 1 { c[0] } else { 0 }
+}
+spec! {
+    requires: xs.len() <= 4,
+    ensures: ret == ((1..xs.len()).all(|i| xs[i - 1] <= xs[i])),
+}
+pub fn sorted(xs: &[u8]) -> bool { xs.windows(2).all(|w| w[0] <= w[1]) }
+spec! {
+    requires: xs.len() <= 4,
+    ensures: ret == ((1..xs.len()).all(|i| xs[i - 1] < xs[i])),
+}
+pub fn sorted_cannot_prove_this(xs: &[u8]) -> bool { xs.windows(2).all(|w| w[0] <= w[1]) }
+spec! {
+    requires: xs.len() == 4,
+    ensures: xs[0] == old(xs[1]) && xs[1] == old(xs[0]) && xs[2] == old(xs[3]),
+}
+pub fn swap_pairs(xs: &mut [u8]) { for c in xs.chunks_exact_mut(2) { c.swap(0, 1); } }
+"#,
+    );
+}
+
+#[test]
+fn iterators_are_paired_and_joined() {
+    told_apart(
+        r#"
+spec! {
+    requires: a.len() <= 3 && b.len() <= 3,
+    ensures: ret == (a.len() == b.len() && (0..a.len()).all(|i| a[i] == b[i])),
+}
+pub fn eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x == y)
+}
+spec! { ensures: ret == a.len().min(b.len()) }
+pub fn zip_len(a: &[u8], b: &[u8]) -> usize { a.iter().zip(b).count() }
+spec! { ensures: ret == a.len().min(b.len()), requires: a.len() <= 3 && b.len() <= 3 }
+pub fn zip_len_loop(a: &[u8], b: &[u8]) -> usize {
+    let mut n = 0;
+    for _ in a.iter().zip(b) { n += 1; } n
+}
+spec! { requires: a.len() <= 3 && b.len() <= 3, ensures: ret == a.len() + b.len() }
+pub fn chain_len(a: &[u8], b: &[u8]) -> usize {
+    let mut n = 0;
+    for _ in a.iter().chain(b) { n += 1; } n
+}
+spec! { requires: a.len() == 2, ensures: ret == a[1] }
+pub fn chain_last(a: &[u8; 2]) -> u8 {
+    let mut l = 0;
+    for x in [7].iter().chain(a) { l = *x; } l
+}
+spec! { requires: a.len() == 2, ensures: ret == a[0] }
+pub fn chain_last_cannot_prove_this(a: &[u8; 2]) -> u8 {
+    let mut l = 0;
+    for x in [7].iter().chain(a) { l = *x; } l
+}
+"#,
+    );
+}
+
+/// What is left of an iterator that a function is given is any slice.
+#[test]
+fn an_iterator_can_be_an_input() {
+    told_apart(
+        r#"
+pub struct It<'a> { pub inner: std::slice::Iter<'a, u8> }
+spec! { ensures: ret.is_none() || ret.Some <= 255 }
+pub fn step(it: &mut It) -> Option<u8> { it.inner.next().copied() }
+spec! { ensures: true }
+pub fn step_cannot_prove_this(it: &mut It) -> u8 { *it.inner.next().unwrap() }
+spec! { requires: n < 1000 }
+pub fn both_ends(it: std::slice::Iter<'_, u8>, n: usize) -> usize {
+    let mut it = it;
+    let before = it.len();
+    let took = it.next().is_some() as usize + it.next_back().is_some() as usize;
+    assert!(it.len() + took == before);
+    took + n
+}
+"#,
+    );
+}
+
+/// Tuples and options by their parts, and a type of the crate by the one method that it has to write.
+#[test]
+fn values_are_ordered_as_rust_orders_them() {
+    told_apart(
+        r#"
+spec! { ensures: ret == (a.0 < b.0 || a.0 == b.0 && a.1 < b.1) }
+pub fn tuple_less(a: (u8, u8), b: (u8, u8)) -> bool { a < b }
+spec! { ensures: ret.0 == a.0.max(b.0) }
+pub fn tuple_max(a: (u8, u8), b: (u8, u8)) -> (u8, u8) { a.max(b) }
+spec! {
+    ensures: ret == (a.is_none() && b.is_some() || a.is_some() && b.is_some() && a.Some < b.Some),
+}
+pub fn option_less(a: Option<u8>, b: Option<u8>) -> bool { a < b }
+spec! { ensures: ret == (a.is_none() || a.Some != 3) }
+pub fn option_ref(a: Option<&u8>) -> bool { a != Some(&3) }
+spec! {
+    ensures: ret[0] <= ret[1] && ret[1] <= ret[2],
+    ensures: ret[0] == a.min(b).min(c) && ret[2] == a.max(b).max(c),
+}
+pub fn sort3(a: i8, b: i8, c: i8) -> [i8; 3] { let mut v = [a, b, c]; v.sort(); v }
+spec! { ensures: ret[0] == a }
+pub fn sort_cannot_prove_this(a: i8, b: i8, c: i8) -> [i8; 3] {
+    let mut v = [a, b, c];
+    v.sort();
+    v
+}
+#[derive(PartialEq, Eq, Clone, Copy)] pub struct V(pub u8);
+impl PartialOrd for V { fn partial_cmp(&self, o: &V) -> Option<std::cmp::Ordering> { o.0.partial_cmp(&self.0) } }
+spec! { ensures: ret == (a.0 > b.0) }
+pub fn lt(a: V, b: V) -> bool { a < b }
+spec! { ensures: ret == (a.0 >= b.0) }
+pub fn lt_cannot_prove_this(a: V, b: V) -> bool { a < b }
+spec! { ensures: ret == (a.0 <= b.0) }
+pub fn ge(a: V, b: V) -> bool { a >= b }
+pub struct W(pub u8);
+impl PartialEq for W { fn eq(&self, o: &W) -> bool { self.0 / 2 == o.0 / 2 } }
+spec! { ensures: ret == (a.0 / 2 != b.0 / 2) }
+pub fn ne(a: &W, b: &W) -> bool { a != b }
+"#,
+    );
+}
+
+#[test]
+fn numbers_and_flags_have_their_other_methods() {
+    told_apart(
+        r#"
+spec! { requires: xs.len() == 8, ensures: ret == xs[0] as u16 + 256 * xs[1] as u16 }
+pub fn words(xs: &[u8]) -> u16 {
+    let mut r = 0;
+    for (i, c) in xs.chunks_exact(2).enumerate() { if i == 0 { r = u16::from_le_bytes([c[0], c[1]]); } } r
+}
+spec! { ensures: ret == x }
+pub fn round(x: u32) -> u32 { u32::from_be_bytes(x.to_be_bytes()) }
+spec! { ensures: ret == x.swap_bytes() }
+pub fn crossed(x: u32) -> u32 { u32::from_be_bytes(x.to_le_bytes()) }
+spec! { ensures: ret == x }
+pub fn crossed_cannot_prove_this(x: u32) -> u32 { u32::from_be_bytes(x.to_le_bytes()) }
+spec! { ensures: ret == b[0] as i16 * 256 + b[1] as i16 || b[0] > 127 }
+pub fn be(b: [u8; 2]) -> i16 { i16::from_be_bytes(b) }
+spec! {
+    ensures: ret.is_some() == (x < 100),
+    ensures: ret.is_none() || ret.Some == x + 1,
+}
+pub fn then(x: u8) -> Option<u8> { (x < 100).then(|| x + 1) }
+spec! { ensures: ret.is_some() }
+pub fn then_cannot_prove_this(x: u8) -> Option<u8> { (x < 100).then_some(x) }
+spec! { ensures: true }
+pub fn then_adds_cannot_prove_this(x: u8) -> Option<u8> { (x > 100).then(|| x + 1) }
+spec! { ensures: true }
+pub fn misaligned_cannot_prove_this(b: &[u8; 8]) -> u32 {
+    let p = &b[1] as *const u8 as *const u32;
+    unsafe { *p }
+}
+"#,
+    );
+}
+
+#[test]
+fn a_type_has_the_size_that_rust_fixes() {
+    told_apart(
+        r#"
+spec! { ensures: ret == 31 }
+pub fn size() -> usize {
+    std::mem::size_of::<u64>() + std::mem::size_of::<[u16; 3]>() + std::mem::size_of::<bool>() + std::mem::size_of::<&[u8]>()
+}
+spec! { ensures: ret == 8 }
+pub fn align() -> usize { std::mem::align_of::<u64>() }
+spec! { ensures: *a == 0 && ret == old(*a) }
+pub fn take(a: &mut u32) -> u32 { std::mem::take(a) }
+"#,
+    );
+}
+
+/// Text that is written runs the `fmt` of what is in it, so only the library's own is allowed.
+#[test]
+fn formatting_changes_nothing_a_contract_can_see() {
+    told_apart(
+        r#"
+use std::fmt;
+pub struct Few(pub u8);
+impl fmt::Display for Few {
+    spec! { ensures: true }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 > 3 {
+            return f.write_str("many");
+        }
+        write!(f, "{}", self.0)
+    }
+}
+pub struct Part(pub u8);
+impl Part {
+    spec! { ensures: true }
+    pub fn show_cannot_prove_this(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("x")?;
+        write!(f, "{:?}", 1 / self.0)
+    }
+}
+"#,
+    );
+}

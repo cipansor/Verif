@@ -301,7 +301,7 @@ impl Ty {
                 // A length that is not a literal (`[u8; N]`) is not a length this
                 // reader knows, and `0` would be a wrong one.
                 return match parts[1].trim().trim_end_matches("_usize").parse::<u64>() {
-                    Ok(n) => Ty::Array(Box::new(Ty::parse(&parts[0])), n),
+                    Ok(n) => Ty::Array(Box::new(Ty::parse(parts[0])), n),
                     Err(_) => Ty::Other(s.to_string()),
                 };
             }

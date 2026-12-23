@@ -175,6 +175,13 @@ fn update(cx: &Symbols<'_>, v: &mut Value, path: &[Step], new: Value) -> Result<
             set_element(Rc::make_mut(&mut s.contents), *at, value);
             Ok(())
         }
+        (Value::Seq(s), Step::Window(from, len)) if rest.is_empty() => {
+            let Value::Seq(new) = new else { return Err(Lost) };
+            let (outer, inner) = (s.contents.clone(), new.contents);
+            s.text = None;
+            s.contents = Rc::new(Contents::Splice { from: *from, len: *len, inner, outer });
+            Ok(())
+        }
         (Value::Boxed(inner), Step::Unbox) => update(cx, inner, rest, new),
         _ => Err(Lost),
     }
@@ -194,6 +201,11 @@ pub(crate) fn set_element(c: &mut Contents, at: Index, value: Value) {
             set_element(Rc::make_mut(b), at, value);
         }
         Contents::From(by, inner) => set_element(Rc::make_mut(inner), at.plus(*by), value),
+        // Only one of the two is read at any index.
+        Contents::Splice { from, inner, outer, .. } => {
+            set_element(Rc::make_mut(inner), at.minus(*from), value.clone());
+            set_element(Rc::make_mut(outer), at, value);
+        }
     }
 }
 

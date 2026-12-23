@@ -1,13 +1,14 @@
 //! Calls through a trait of the standard library.
 
 use crate::mir::exec::call::Call;
+use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::layout::{Shape, ty_label, type_name};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::models::numeric::one;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Contents, EnumValue, Rest, Seq, Step, Value};
+use crate::mir::exec::value::{Contents, EnumValue, Loc, Rest, Seq, Step, Target, Value};
 use crate::mir::parse::{Int, Ty};
 use crate::smt;
 use std::collections::BTreeSet;
@@ -20,7 +21,22 @@ impl<'a> Machine<'_, 'a> {
             return None;
         }
         match (name.as_str(), c.method()) {
-            ("Ord" | "PartialOrd" | "PartialEq", _) => self.comparison(st, c),
+            ("Ord" | "PartialOrd" | "PartialEq", _)
+                if matches!(c.path.self_ty, Some(Ty::Ref { .. })) =>
+            {
+                self.comparison_behind(st, c)
+            }
+            ("Ord" | "PartialOrd" | "PartialEq", _) => {
+                self.default_comparison(&st, c).or_else(|| self.comparison(st, c))
+            }
+            ("ToOwned", "to_owned") | ("ToString", "to_string")
+                if matches!(
+                    self.cx.layouts.shape(c.path.self_ty.as_ref()?),
+                    Shape::Str | Shape::String | Shape::Slice(_)
+                ) =>
+            {
+                self.seq_method(st, c)
+            }
             ("From" | "Into" | "TryFrom" | "TryInto", _) => self.conversion(st, c),
             ("Default", "default") => {
                 let v = self.default_of(&c.call.ret)?;
@@ -98,7 +114,7 @@ impl<'a> Machine<'_, 'a> {
             let name =
                 format!("<{} as std::convert::{tr}<{}>>::{m}", ty_label(&to), ty_label(from));
             let resolved = self.env.resolve(&self.cx.layouts, &name);
-            if resolved != crate::mir::exec::callee::Resolved::Elsewhere {
+            if resolved != Resolved::Elsewhere {
                 return Some(self.dispatch(st, &Call { name, ..c.call.clone() }));
             }
         }
@@ -148,6 +164,15 @@ impl<'a> Machine<'_, 'a> {
             Shape::Vec(elem) => Self::empty(elem),
             Shape::String => Self::empty(Ty::U8),
             Shape::Box(t) => Value::Boxed(Box::new(self.default_of(&t)?)),
+            // `&[]` and `""`.
+            Shape::Pointer { to, .. } if !matches!(ty, Ty::Ptr(_)) => {
+                let empty = match self.cx.layouts.shape(&to) {
+                    Shape::Slice(elem) => Value::array(elem, Vec::new()),
+                    Shape::Str => Value::array(Ty::U8, Vec::new()),
+                    _ => return None,
+                };
+                Value::Ref(Target::At(Loc::slot(self.cx.outside(empty))))
+            }
             _ => return None,
         })
     }
@@ -159,22 +184,98 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// Whether a clone of a value of this type is certainly the same value.
+    pub(crate) fn copies(&self, ty: &Ty) -> bool {
+        let library = |s: &Shape| match s {
+            Shape::Record(def) => def.name.is_empty() || def.is_std(),
+            Shape::Enum(def) => def.is_std(),
+            Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } => !mutable,
+            Shape::Opaque(_) => false,
+            _ => true,
+        };
+        match self.cx.layouts.shape(ty) {
+            // What a shared reference points at is not cloned with it.
+            Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } => !mutable,
+            _ => self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &library),
+        }
+    }
+
+    /// A comparison of references, which is the one of what they point at.
+    fn comparison_behind(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        // `max` gives back one of the references, and a slice is compared with an array
+        // through one.
+        let mixed = c.path.trait_args.iter().any(|t| !matches!(t, Ty::Ref { .. }));
+        if mixed || matches!(c.method(), "max" | "min" | "clamp") {
+            return self.comparison(st, c);
+        }
+        let behind = |t: &Ty| match t {
+            Ty::Ref { to, .. } => Some(ty_label(to)),
+            _ => None,
+        };
+        let args: Option<Vec<String>> = c.path.trait_args.iter().map(behind).collect();
+        let args = match args?.join(", ") {
+            none if none.is_empty() => none,
+            args => format!("<{args}>"),
+        };
+        let (ty, tr) = (behind(c.path.self_ty.as_ref()?)?, c.path.trait_path.as_ref()?);
+        let name = format!("<{ty} as {tr}{args}>::{}", c.method());
+        let one_less = |v: &Value| match self.cx.force(v) {
+            Value::Ref(at) => Some(st.mem.read_target(self.cx, &at)),
+            _ => None,
+        };
+        let args = c.call.args.iter().map(one_less).collect::<Option<Vec<_>>>()?;
+        Some(self.dispatch(st, &Call { name, args, ..c.call.clone() }))
+    }
+
+    /// `a < b` and `a != b` on a type of the crate, which the traits define by its
+    /// `partial_cmp` and `eq`.
+    fn default_comparison(&mut self, st: &State, c: &StdCall<'_>) -> Model {
+        let (tr, by, holds): (_, _, &[u32]) = match c.method() {
+            "ne" => ("PartialEq", "eq", &[]),
+            "lt" => ("PartialOrd", "partial_cmp", &[0]),
+            "le" => ("PartialOrd", "partial_cmp", &[0, 1]),
+            "gt" => ("PartialOrd", "partial_cmp", &[2]),
+            "ge" => ("PartialOrd", "partial_cmp", &[1, 2]),
+            _ => return None,
+        };
+        let ty = ty_label(c.path.self_ty.as_ref()?);
+        let args: Vec<String> = c.path.trait_args.iter().map(ty_label).collect();
+        let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+        let name = format!("<{ty} as {tr}{args}>::{by}");
+        if !matches!(self.env.resolve(&self.cx.layouts, &name), Resolved::Body(..)) {
+            return None;
+        }
+        let ordering = Ty::Other("std::option::Option<std::cmp::Ordering>".into());
+        let ret = if by == "eq" { Ty::Bool } else { ordering };
+        let known = |m: &Self, v: Value| match m.cx.force(&v) {
+            Value::Bool(p) => Some(smt::not(p)),
+            Value::Enum(e) => {
+                let Value::Enum(order) = m.cx.force(e.payload.get(&1)?.first()?) else {
+                    return None;
+                };
+                let any = holds.iter().map(|k| order.is(*k));
+                let any =
+                    any.collect::<Option<Vec<_>>>()?.into_iter().fold(smt::truth(false), smt::or);
+                Some(smt::and(e.is(1)?, any))
+            }
+            _ => None,
+        };
+        let done = match self.dispatch(st.clone(), &Call { name, ret, ..c.call.clone() }) {
+            Ok(done) => done,
+            Err(why) => return Some(Err(why)),
+        };
+        let done = done.into_iter().map(|(st, v)| {
+            let p = known(self, v).ok_or_else(|| c.refuse("has a result that is not known"))?;
+            Ok((st, Value::Bool(p)))
+        });
+        Some(done.collect())
+    }
+
     /// `x.clone()`: a copy, for a type made of the library's own parts. A type the
     /// crate declares may do anything in its `clone`.
     fn clone_of(&mut self, st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
-        let library = |s: &Shape| match s {
-            Shape::Record(def) => def.name.is_empty() || def.is_std(),
-            Shape::Enum(def) => def.is_std(),
-            Shape::Pointer { mutable, .. } => !mutable,
-            Shape::Opaque(_) => false,
-            _ => true,
-        };
-        // What a shared reference points at is not cloned with it.
-        let copied = match self.cx.layouts.shape(ty) {
-            Shape::Pointer { mutable, .. } => !mutable,
-            _ => self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &library),
-        };
+        let copied = self.copies(ty);
         let std_iter = type_name(ty).is_some_and(|n| {
             crate::mir::parse::path::std_path(n).is_some() || n.starts_with("std::slice::Iter")
         });

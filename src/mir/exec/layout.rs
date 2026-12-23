@@ -98,6 +98,10 @@ impl EnumDef {
         self.variants.iter().all(|v| v.payload.fields.is_empty())
     }
 
+    pub(crate) fn payload_len(&self, variant: u32) -> usize {
+        self.variants.get(variant as usize).map_or(0, |v| v.payload.fields.len())
+    }
+
     /// True for an enum of the standard library, which a crate's own enum of the same
     /// name is not.
     pub(crate) fn is_std(&self) -> bool {
@@ -141,7 +145,7 @@ impl EnumDef {
 }
 
 /// What a type is, as far as a value of it can be modelled.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
     Int(Int),
     Bool,
@@ -153,6 +157,11 @@ pub(crate) enum Shape {
     Vec(Ty),
     String,
     Box(Ty),
+    /// `slice::Iter<T>` or `slice::IterMut<T>`.
+    Iter {
+        elem: Ty,
+        mutable: bool,
+    },
     /// `&T`, `&mut T` or a raw pointer.
     Pointer {
         to: Ty,
@@ -258,6 +267,40 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// The size and the alignment of a type, for one that Rust fixes them of.
+    pub(crate) fn size(&self, ty: &Ty) -> Option<(u64, u64)> {
+        if let Ty::U128 | Ty::I128 = ty {
+            return Some((16, 16));
+        }
+        if let Ty::Other(name) = ty {
+            match name.as_str() {
+                "f32" => return Some((4, 4)),
+                "f64" => return Some((8, 8)),
+                _ => {}
+            }
+            let head = type_head(name);
+            if std_path(head) == Some("mem::MaybeUninit") {
+                return self.size(type_args(name).first()?);
+            }
+        }
+        match self.shape(ty) {
+            Shape::Int(int) => Some(u64::from(int.width() / 8)).map(|n| (n, n)),
+            Shape::Bool => Some((1, 1)),
+            Shape::Record(def) if def.name.is_empty() && def.fields.is_empty() => Some((0, 1)),
+            Shape::Array(elem, n) => {
+                let (size, align) = self.size(&elem)?;
+                Some((size.checked_mul(n)?, align))
+            }
+            Shape::Pointer { to, .. } => match self.shape(&to) {
+                Shape::Slice(_) | Shape::Str => Some((16, 8)),
+                // It may be a `dyn Trait`.
+                Shape::Opaque(_) => None,
+                _ => Some((8, 8)),
+            },
+            _ => None,
+        }
+    }
+
     /// Whether every type a value of `ty` is made of passes.
     pub(crate) fn holds_only(
         &self,
@@ -282,14 +325,17 @@ impl<'a> Layouts<'a> {
             Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => {
                 self.holds_only(&t, seen, ok)
             }
+            Shape::Iter { elem, .. } => self.holds_only(&elem, seen, ok),
             _ => true,
         }
     }
 
     /// Whether something can be written through a value of this type that is not part of it.
     pub(crate) fn can_write_through(&self, ty: &Ty) -> bool {
-        let owned =
-            |s: &Shape| !matches!(s, Shape::Pointer { mutable: true, .. } | Shape::Opaque(_));
+        let owned = |s: &Shape| {
+            let out = matches!(s, Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } if *mutable);
+            !out && !matches!(s, Shape::Opaque(_))
+        };
         !self.holds_only(ty, &mut BTreeSet::new(), &owned)
     }
 
@@ -393,6 +439,8 @@ impl<'a> Layouts<'a> {
             ("string::String" | "String", []) => Shape::String,
             ("str", []) => Shape::Str,
             ("boxed::Box" | "Box", [t]) => Shape::Box(t.clone()),
+            ("slice::Iter", [t]) => Shape::Iter { elem: t.clone(), mutable: false },
+            ("slice::IterMut", [t]) => Shape::Iter { elem: t.clone(), mutable: true },
             (path, args) => {
                 let (name, fields) = match (path.strip_prefix("ops::").unwrap_or(path), args) {
                     ("Range", [_]) => ("Range", &["start", "end"][..]),

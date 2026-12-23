@@ -68,9 +68,8 @@ impl<'a> Machine<'_, 'a> {
             return Ok(true);
         }
         match self.cx.layouts.shape(ty) {
-            Shape::Int(_) | Shape::Bool | Shape::Str | Shape::String | Shape::Pointer { .. } => {
-                Ok(false)
-            }
+            Shape::Int(_) | Shape::Bool | Shape::Str | Shape::String => Ok(false),
+            Shape::Pointer { .. } | Shape::Iter { .. } => Ok(false),
             Shape::Record(def) => any(def.fields.iter().map(|f| f.ty.clone()).collect(), seen),
             Shape::Enum(def) => {
                 let fields = def.variants.iter().flat_map(|v| &v.payload.fields);

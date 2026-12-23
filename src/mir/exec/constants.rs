@@ -8,7 +8,7 @@ use crate::mir::exec::state::{Region, State};
 use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
 use crate::mir::parse::path::{tail, type_head};
-use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
+use crate::mir::parse::{ConstItem, MirFn, Ty};
 use crate::smt;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -68,12 +68,13 @@ impl<'a> Machine<'_, 'a> {
     fn size_constant(&self, name: &str) -> Option<Value> {
         let (head, item) = name.rsplit_once("::")?;
         let ty = head.strip_prefix('<')?.strip_suffix(" as std::mem::SizedTypeProperties>")?;
-        let bytes = match Ty::parse(ty) {
-            Ty::Bool => 1,
-            // An integer's alignment is its size.
-            ty => u64::from(Int::of(&ty)?.width() / 8),
+        let known = self.cx.layouts.size(&Ty::parse(ty));
+        let bytes = match item {
+            "SIZE" => known.map(|(size, _)| size),
+            "ALIGN" => known.map(|(_, align)| align),
+            _ => return None,
         };
-        matches!(item, "SIZE" | "ALIGN").then(|| Value::usize(usize_word(bytes)))
+        Some(bytes.map_or(Value::Unknown, |n| Value::usize(usize_word(n))))
     }
 
     /// The value a definition gives.

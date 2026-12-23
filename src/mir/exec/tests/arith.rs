@@ -61,7 +61,8 @@ fn an_overflow_is_exactly_a_result_out_of_range() {
         let (w, points) = (int.width(), samples(int));
         for op in [BinOp::Add, BinOp::Sub, BinOp::Mul] {
             let check = |x: Var, y: Var, xb: &[u64], yb: &[u64]| {
-                let over = overflow_pred(op, x, y, int).expect("these have a condition");
+                let over =
+                    overflow_pred(op, x, y, int.is_signed()).expect("these have a condition");
                 let (xi, yi) =
                     (smt::is_var(x).then(|| smt::index(x)), smt::is_var(y).then(|| smt::index(y)));
                 for &a in xb {
@@ -108,7 +109,12 @@ fn a_constant_product_at_its_edges() {
     let over = |x: i128, c: i128, int: Int| {
         smt::with_fresh(|| {
             let v = smt::var(int.width());
-            let p = overflow_pred(BinOp::Mul, v, smt::word(pattern(c, int), int.width()), int);
+            let p = overflow_pred(
+                BinOp::Mul,
+                v,
+                smt::word(pattern(c, int), int.width()),
+                int.is_signed(),
+            );
             smt::evaluate_pred(p.unwrap(), |_| Some(pattern(x, int)))
         })
     };

@@ -2,8 +2,9 @@
 
 use crate::mir::exec::layout::{EnumDef, Field, Layouts, Shape};
 use crate::mir::parse::Ty;
+use crate::mir::parse::path::{type_args, type_head};
 use crate::mir::spec::Specs;
-use crate::mir::spec::krate::{Owner, SourceFn};
+use crate::mir::spec::krate::{Owner, SourceFn, TraitId, TraitRef};
 use crate::mir::verify::report::{FileReport, FnOutcome};
 
 /// Emit a `#[test]` that calls a function on the input that makes it panic.
@@ -36,8 +37,8 @@ pub fn emit_test_source(
     if detail.contains(", and ") {
         return Err(format!("the counterexample of `{name}` has more values than are shown"));
     }
-    let (f, call) = called(specs, name)?;
     let input = Input { layouts: Layouts::new(&specs.krate), values: assignments(detail) };
+    let (f, call) = called(specs, &input.layouts, name)?;
     let mut args = Vec::new();
     for p in f.params.as_deref().ok_or("its parameters could not be read")? {
         let what = p.name.as_ref().ok_or("a parameter without a name has no value to look up")?;
@@ -58,20 +59,48 @@ pub fn emit_test_source(
     ))
 }
 
-/// The function that a report calls `name`, and how to call it.
-fn called<'a>(specs: &'a Specs, name: &str) -> Result<(&'a SourceFn, String), String> {
+/// The function that a report calls `name`, and how to call it from anywhere in the crate.
+fn called<'a>(
+    specs: &'a Specs,
+    layouts: &Layouts<'_>,
+    name: &str,
+) -> Result<(&'a SourceFn, String), String> {
     let krate = &specs.krate;
     let mut hits = krate.fns.iter().filter_map(|f| match f.owner {
-        Owner::Free => (f.path == name).then(|| (f, f.path.clone())),
+        Owner::Free => (f.path == name).then(|| (f, format!("crate::{}", f.path))),
         Owner::Impl(i) => {
             let of = krate.impls.get(i)?;
-            let ty = of.ty.label();
-            let call = match &of.of {
-                Some(t) => format!("<{ty} as {}>::{}", t.path, f.name),
-                None => format!("<{ty}>::{}", f.name),
+            let whole = |t: &TraitRef| format!("<{} as {}>::{}", of.ty.label(), t.path, f.name);
+            let known = f.name == name
+                || format!("{}::{}", of.label, f.name) == name
+                || of.of.as_ref().is_some_and(|t| whole(t) == name);
+            // What the parameters of the `impl` are is for the compiler to find out.
+            let ty = |t: &Ty| match t {
+                Ty::Other(n) if layouts.declares(type_head(n)) => {
+                    let args = vec!["_"; type_args(n).len()].join(", ");
+                    let args = if args.is_empty() { args } else { format!("<{args}>") };
+                    format!("crate::{}{args}", type_head(n))
+                }
+                t => t.label(),
             };
-            let known = f.name == name || format!("{}::{}", of.label, f.name) == name;
-            (known || call == name).then_some((f, call))
+            let call = match &of.of {
+                Some(t) => {
+                    let path = match &t.id {
+                        TraitId::Local(t) => format!("crate::{}", krate.traits[*t].path),
+                        TraitId::External(path) => in_core(path),
+                        TraitId::Unknown => t.path.clone(),
+                    };
+                    let args: Vec<String> = match of.params.is_empty() {
+                        true => t.args.iter().map(ty).collect(),
+                        false => t.args.iter().map(|_| "_".into()).collect(),
+                    };
+                    let args = args.join(", ");
+                    let args = if args.is_empty() { args } else { format!("<{args}>") };
+                    format!("<{} as {path}{args}>::{}", ty(&of.ty), f.name)
+                }
+                None => format!("<{}>::{}", ty(&of.ty), f.name),
+            };
+            known.then_some((f, call))
         }
         Owner::Trait(_) => None,
     });
@@ -81,6 +110,15 @@ fn called<'a>(specs: &'a Specs, name: &str) -> Result<(&'a SourceFn, String), St
             "`{name}` is not one function of this crate, so how to call it is not known"
         )),
     }
+}
+
+/// The path of a trait for a crate that may be without `std`.
+fn in_core(path: &str) -> String {
+    let rest = path.strip_prefix("std::").filter(|p| {
+        let here = ["cmp", "clone", "convert", "default", "fmt", "hash", "iter", "ops", "str"];
+        here.contains(&p.split("::").next().unwrap_or(""))
+    });
+    rest.map_or(path.to_string(), |rest| format!("core::{rest}"))
 }
 
 /// `a = 1, e is B` as `(a, 1)` and `(e, B)`.
@@ -119,7 +157,9 @@ impl Input<'_> {
                     None => format!("{label}.{i}"),
                 };
                 let fields = self.fields(&def.fields, label)?;
-                match (def.name.as_str(), &def.fields[..]) {
+                let name =
+                    if def.name.is_empty() { "".into() } else { format!("crate::{}", def.name) };
+                match (name.as_str(), &def.fields[..]) {
                     ("", [_]) => format!("({fields},)"),
                     (name, []) if !name.is_empty() => format!("{name} {{}}"),
                     (name, [Field { name: Some(_), .. }, ..]) => format!("{name} {{ {fields} }}"),
@@ -131,6 +171,10 @@ impl Input<'_> {
             Shape::Vec(elem) => format!("vec![{}]", self.elements(&elem, self.len(label)?, label)?),
             Shape::String => format!("String::from({})", self.text(label)?),
             Shape::Box(to) => format!("Box::new({})", self.write(&to, label)?),
+            Shape::Iter { elem, mutable } => {
+                let method = if mutable { "iter_mut" } else { "iter" };
+                format!("[{}].{method}()", self.elements(&elem, self.len(label)?, label)?)
+            }
             Shape::Pointer { .. } if matches!(ty, Ty::Ptr(_)) => return cannot(),
             Shape::Pointer { to, mutable } => {
                 let mark = if mutable { "&mut " } else { "&" };
@@ -164,12 +208,12 @@ impl Input<'_> {
         let v = v.ok_or_else(|| format!("`{label}` has a type without a value"))?;
         // Those of the standard library that are modelled are in the prelude, but for one.
         let path = match (def.is_std(), v.name.as_str()) {
-            (true, "Less" | "Equal" | "Greater") => format!("std::cmp::Ordering::{}", v.name),
+            (true, "Less" | "Equal" | "Greater") => format!("core::cmp::Ordering::{}", v.name),
             (true, "Some" | "None" | "Ok" | "Err") => v.name.clone(),
             (true, _) => {
                 return Err(format!("`{label}` is a `{}`, which cannot be written down", def.name));
             }
-            (false, _) => format!("{}::{}", def.name, v.name),
+            (false, _) => format!("crate::{}::{}", def.name, v.name),
         };
         let fields = self.fields(&v.payload.fields, |k, _| match k {
             0 => format!("{label}.{}", v.name),

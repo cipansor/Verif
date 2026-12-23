@@ -7,12 +7,15 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::convert;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{EnumValue, Value};
+use crate::mir::exec::value::{EnumValue, Index, Value, constant};
 use crate::mir::intrinsics::{self, Intrinsic, Outcome};
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+/// The longest sequences that are compared element by element.
+const MAX_COMPARED: u64 = 64;
 
 impl<'a> Machine<'_, 'a> {
     /// The integer behind any references.
@@ -25,9 +28,58 @@ impl<'a> Machine<'_, 'a> {
 
     /// `u8::checked_add` and the other inherent methods of the primitives.
     pub(crate) fn numeric_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+        if let ("then" | "then_some", Some(Ty::Bool)) = (c.method(), &c.path.self_ty) {
+            let Value::Bool(when) = self.cx.force(&c.arg(0)) else { return None };
+            let def = enum_def(self, &c.call.ret)?;
+            let held = def.variants.get(1)?.payload.fields.first()?.ty.clone();
+            let item = match c.method() {
+                "then" => {
+                    match self.apply(&mut st, when, &c.arg(1), Vec::new(), &held, c.call.depth) {
+                        Ok(v) => v,
+                        Err(why) => return Some(Err(why)),
+                    }
+                }
+                // The value is dropped where it is not used.
+                _ if self.needs_drop(&held).unwrap_or(true) => return None,
+                _ => c.arg(1),
+            };
+            return Some(Ok(vec![(st, Value::some(&def, when, item))]));
+        }
+        if c.method().ends_with("e_bytes") {
+            let done = self.bytes_of(&st, c)?;
+            return Some(Ok(vec![(st, done)]));
+        }
         let op = intrinsics::classify(c.method())?;
         let done = self.numeric(&mut st, c, op);
         Some(done.map(|v| vec![(st, v)]))
+    }
+
+    /// `u32::from_le_bytes(b)`, `x.to_be_bytes()` and the like.
+    fn bytes_of(&mut self, st: &State, c: &StdCall<'_>) -> Option<Value> {
+        let (from, order) = match c.method().strip_suffix("_bytes")?.split_once('_')? {
+            ("from", order) => (true, order),
+            ("to", order) => (false, order),
+            _ => return None,
+        };
+        // A crate is checked only on a host whose byte order the target has.
+        let big = order == "be" || order == "ne" && cfg!(target_endian = "big");
+        let int = Int::of(c.path.self_ty.as_ref()?)?;
+        let w = int.width();
+        let n = u64::from(w / 8);
+        // The place of a byte in memory, by how much it counts.
+        let place = |k: u64| if big { n - 1 - k } else { k };
+        if from {
+            let Value::Seq(s) = self.follow(st, &c.arg(0)) else { return None };
+            let mut word = smt::word(0, w);
+            for k in 0..n {
+                let byte = self.cx.force(&self.cx.element(&s, Index::At(place(k)))).word()?;
+                word = smt::bor(word, smt::shl(smt::truncate(byte, w), 8 * k as u32));
+            }
+            return Some(Value::Word(word, int));
+        }
+        let (x, _) = self.number(st, &c.arg(0))?;
+        let byte = |k: u64| smt::truncate(smt::lshr(x, 8 * place(k) as u32), 8);
+        Some(Value::array(Ty::U8, (0..n).map(|k| Value::Word(byte(k), Int::U8)).collect()))
     }
 
     fn numeric(&mut self, st: &mut State, c: &StdCall<'_>, op: Intrinsic) -> Result<Value, Stuck> {
@@ -144,8 +196,32 @@ impl<'a> Machine<'_, 'a> {
                 match op {
                     BinOp::Eq => Some(same),
                     BinOp::Ne => Some(smt::not(same)),
-                    _ => None,
+                    _ => {
+                        let mut less = smt::truth(false);
+                        for k in 0..x.def.variants.len() as u32 {
+                            if !x.admits(k) || !y.admits(k) || x.def.payload_len(k) == 0 {
+                                continue;
+                            }
+                            let (p, q) = (x.payload.get(&k)?, y.payload.get(&k)?);
+                            less = smt::or(less, smt::and(x.is(k)?, self.first_less(st, p, q)?));
+                        }
+                        let less = smt::and(smt::eq(s, t), less);
+                        // `Err` is above `Ok` and `Some` above `None`: the order of the tags.
+                        let less = smt::or(compare(BinOp::Lt, s, t, false), less);
+                        by_order(op, less, same)
+                    }
                 }
+            }
+            (Value::Seq(x), Value::Seq(y)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+                let (n, m) = (self.cx.settled(x.len), self.cx.settled(y.len));
+                let few = constant(n).or(constant(m)).filter(|n| *n <= MAX_COMPARED)?;
+                let mut same = smt::eq(n, m);
+                for k in 0..few {
+                    let (p, q) =
+                        (self.cx.element(x, Index::At(k)), self.cx.element(y, Index::At(k)));
+                    same = smt::and(same, self.order(st, &p, &q, BinOp::Eq)?);
+                }
+                Some(if op == BinOp::Eq { same } else { smt::not(same) })
             }
             (Value::Record(d, xs), Value::Record(_, ys)) if d.name.is_empty() => {
                 let mut same = smt::truth(true);
@@ -155,11 +231,22 @@ impl<'a> Machine<'_, 'a> {
                 match op {
                     BinOp::Eq => Some(same),
                     BinOp::Ne => Some(smt::not(same)),
-                    _ => None,
+                    _ => by_order(op, self.first_less(st, xs, ys)?, same),
                 }
             }
             _ => None,
         }
+    }
+
+    /// Whether the first of two equally long lists is less at the first place where they
+    /// differ.
+    fn first_less(&self, st: &State, xs: &[Value], ys: &[Value]) -> Option<Pred> {
+        let mut less = smt::truth(false);
+        for (x, y) in xs.iter().zip(ys).rev() {
+            let same = self.order(st, x, y, BinOp::Eq)?;
+            less = smt::or(self.order(st, x, y, BinOp::Lt)?, smt::and(same, less));
+        }
+        Some(less)
     }
 
     /// `max(a, b)` or `min(a, b)`. On a tie `max` gives the second and `min` the first.
@@ -324,7 +411,7 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => return,
         };
-        if let Some(over) = overflow_pred(op, x, y, int) {
+        if let Some(over) = overflow_pred(op, x, y, int.is_signed()) {
             self.overflow_if(st, over, format!("attempt to {what} with overflow"));
         }
     }
@@ -341,4 +428,15 @@ pub(crate) fn enum_def(m: &Machine<'_, '_>, ty: &Ty) -> Option<Rc<EnumDef>> {
         Shape::Enum(def) => Some(def),
         _ => None,
     }
+}
+
+/// A comparison of two values of which it is known when they are less and when equal.
+fn by_order(op: BinOp, less: Pred, same: Pred) -> Option<Pred> {
+    Some(match op {
+        BinOp::Lt => less,
+        BinOp::Le => smt::or(less, same),
+        BinOp::Gt => smt::not(smt::or(less, same)),
+        BinOp::Ge => smt::not(less),
+        _ => return None,
+    })
 }

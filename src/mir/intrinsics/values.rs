@@ -143,39 +143,19 @@ pub(super) fn midpoint(x: Var, y: Var, w: u8, signed: bool) -> Var {
     smt::add(floor, correction)
 }
 
-/// `iN::next_multiple_of`: the smallest multiple of `b` that is `>= a`.
+/// `uN::next_multiple_of`: the least multiple of `y` that is not less than `x`.
 ///
-/// `a + (b - a % b) % b`. The inner `% b` matters: for `a % b == 0` the delta must
-/// be `0`, not `b`, or the result would be the *next* multiple up. The addition is
-/// the wrapping one; on the path where it overflows the value is never read (the
-/// failure predicate is reported instead), so the wrap is not observable.
-///
-/// The result is unsigned (the method is modelled on the unsigned types only), so
-/// the divider is the plain unsigned one.
+/// What is missing is `y` less the remainder, or nothing where there is none.
 pub(super) fn next_multiple_value(x: Var, y: Var) -> Var {
     let r = smt::urem(x, y);
-    let delta = smt::urem(smt::sub(y, r), y);
-    smt::add(x, delta)
+    let more = smt::add(x, smt::sub(y, r));
+    smt::ite(smt::eq_const(r, 0), x, more)
 }
 
-/// The failure predicate of `next_multiple_of`: a zero divisor, or an overflow of
-/// the result.
-///
-/// The overflow is the same `Add` overflow the family predicates use -- the result
-/// is `a + delta`, and `delta = (b - a % b) % b` -- so the flag is exact. A zero
-/// divisor is a failure in its own right, which is why the predicate is
-/// `b == 0 || add_overflows`. The two are a *disjunct*, not a guard: the delta term
-/// is still built at `b == 0`, where `a % 0` is the engine's *defined* value rather
-/// than a hole, but its value cannot change the answer because the `b == 0` disjunct
-/// is already true there.
+/// It fails by a zero divisor, or where the multiple is past the type: then it wraps to
+/// less than `x`.
 pub(super) fn next_multiple_fails(x: Var, y: Var) -> Pred {
-    let delta = smt::urem(smt::sub(y, smt::urem(x, y)), y);
-    let sum = smt::add(x, delta);
-    // `sum < x` is the unsigned-carry test: the wrapped sum is below an addend
-    // exactly when the addition carried out of `w` bits. The same shape the
-    // accumulator proof uses, and it needs no side condition.
-    let overflow = smt::ult(sum, x);
-    smt::or(smt::eq_const(y, 0), overflow)
+    smt::or(smt::eq_const(y, 0), smt::ult(next_multiple_value(x, y), x))
 }
 
 /// `iN::ilog2`/`iN::ilog10`: the integer logarithm.

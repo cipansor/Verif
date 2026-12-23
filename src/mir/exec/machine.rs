@@ -277,9 +277,17 @@ impl<'m, 'a> Machine<'m, 'a> {
                 let verdict = self.find(flow.state.path);
                 self.oblige(ObligationKind::Unreachable, verdict);
             }
-            Term::Assert { cond, negated, msg, target, .. } => {
+            Term::Assert { cond, negated, msg, msg_args, target } => {
+                // How a type is aligned is not always known, but a pointer to a value of
+                // the type is.
+                let address = msg_args.last().filter(|_| msg.contains("misaligned pointer"));
+                let address = address.map(|a| self.operand(frame, &flow.state, a));
+                let aligned = address.and_then(|v| v.word()).is_some_and(|v| {
+                    smt::is_var(v) && self.cx.aligned.borrow().contains(&smt::index(v))
+                });
                 let holds = match self.operand(frame, &flow.state, cond) {
                     Value::Bool(p) => p,
+                    _ if aligned => smt::truth(!*negated),
                     _ => {
                         let what = format!("unmodelled assert condition: {msg}");
                         return Err(self.blame_width(frame, what));

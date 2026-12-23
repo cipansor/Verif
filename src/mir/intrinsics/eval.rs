@@ -1,8 +1,6 @@
 //! From an [`Intrinsic`] and its operands to an [`Outcome`].
 
-use crate::mir::intrinsics::kinds::{
-    BoolKind, DIV_MAX_WIDTH, Family, Intrinsic, MUL_MAX_WIDTH, Outcome, POW_MAX_WIDTH, UnOp,
-};
+use crate::mir::intrinsics::kinds::{BoolKind, Family, Intrinsic, Outcome, POW_MAX_WIDTH, UnOp};
 use crate::mir::intrinsics::overflow::{
     bounds, failure, mixed_add_failure, plain_result, pow_fold, saturation_bound, saturation_end,
 };
@@ -29,9 +27,8 @@ pub fn is_modelled(op: Intrinsic, w: u8, signed: bool) -> bool {
         Intrinsic::Binary(family, op) => match op {
             // The remainder of a division never saturates, so `core` has no such method.
             BinOp::Rem if family == Family::Saturating => false,
-            BinOp::Div | BinOp::Rem => family != Family::Overflowing && w <= DIV_MAX_WIDTH,
-            BinOp::Mul => w <= MUL_MAX_WIDTH,
-            BinOp::Add | BinOp::Sub => true,
+            BinOp::Div | BinOp::Rem => family != Family::Overflowing,
+            BinOp::Add | BinOp::Sub | BinOp::Mul => true,
             _ => false,
         },
         Intrinsic::Unary(family, un) => match un {
@@ -41,19 +38,22 @@ pub fn is_modelled(op: Intrinsic, w: u8, signed: bool) -> bool {
         // The amount is reduced by masking, which is the remainder only at these widths.
         Intrinsic::Shift(family, _) => family != Family::Saturating && w.is_power_of_two(),
         Intrinsic::Rotate(_) => w.is_power_of_two(),
-        Intrinsic::Pow(_) | Intrinsic::PowPanic => w <= MUL_MAX_WIDTH,
         Intrinsic::Abs | Intrinsic::UnsignedAbs | Intrinsic::Signum => signed,
         Intrinsic::Bool(BoolKind::Negative | BoolKind::Positive) => signed,
-        Intrinsic::Bool(BoolKind::Ascii(_) | BoolKind::PowerOfTwo) => !signed,
-        Intrinsic::Bool(BoolKind::MultipleOf) => !signed && w <= DIV_MAX_WIDTH,
-        Intrinsic::DivEuclid | Intrinsic::RemEuclid => w <= DIV_MAX_WIDTH,
+        Intrinsic::Bool(BoolKind::Ascii(_) | BoolKind::PowerOfTwo | BoolKind::MultipleOf) => {
+            !signed
+        }
         Intrinsic::DivCeil | Intrinsic::NextMultipleOf | Intrinsic::CheckedNextMultipleOf => {
-            !signed && w <= DIV_MAX_WIDTH
+            !signed
         }
         Intrinsic::NextPowerOfTwo | Intrinsic::CheckedNextPowerOfTwo => !signed,
         Intrinsic::AsciiCase(_) => !signed && w == 8,
         Intrinsic::ByteSwap | Intrinsic::ByteOrder(_) => w % 8 == 0,
-        Intrinsic::MixedAdd(_)
+        Intrinsic::Pow(_)
+        | Intrinsic::PowPanic
+        | Intrinsic::DivEuclid
+        | Intrinsic::RemEuclid
+        | Intrinsic::MixedAdd(_)
         | Intrinsic::SignednessCast
         | Intrinsic::AbsDiff
         | Intrinsic::Bits(_)

@@ -18,10 +18,11 @@ use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::Value;
-use crate::mir::parse::Ty;
+use crate::mir::exec::value::{Contents, Rest, Seq, Value};
 use crate::mir::parse::path::std_path;
+use crate::mir::parse::{Int, Ty};
 use crate::smt::{self, Pred, Var, Verdict};
+use std::rc::Rc;
 
 /// `None` for a call no model answers.
 pub(crate) type Model = Option<Result<Returns, Stuck>>;
@@ -61,7 +62,10 @@ impl<'a> Machine<'_, 'a> {
         if let Some(done) = self.format_call(&st, &c) {
             return Some(done.map(|v| vec![(st, v)]));
         }
-        let Some(ty) = &c.path.self_ty else { return None };
+        if let Some(v) = self.hidden_function(&st, &c) {
+            return Some(Ok(vec![(st, v)]));
+        }
+        let ty = c.path.self_ty.as_ref()?;
         match self.cx.layouts.shape(ty) {
             Shape::Int(_) | Shape::Bool => {
                 // An inherent method of a primitive can only be `core`'s, and the dump
@@ -76,6 +80,41 @@ impl<'a> Machine<'_, 'a> {
             Shape::Enum(def) if def.is_std() => self.enum_method(st, &c),
             Shape::Record(def) if def.is_std() => self.range_method(st, &c),
             _ => self.free_function(st, &c),
+        }
+    }
+
+    /// The size of a type, and the functions that `vec![..]` calls, which are hidden. An
+    /// older compiler prints these without a module; a crate's own function has been run
+    /// by now.
+    fn hidden_function(&self, st: &State, c: &StdCall<'_>) -> Option<Value> {
+        let module = std_path(&c.path.qualifier).unwrap_or(&c.path.qualifier);
+        match (module, c.method()) {
+            ("vec" | "", "from_elem" | "from_elem_global") => {
+                let elem = c.path.generics.first()?.clone();
+                let Value::Word(len, Int::Usize) = self.cx.force(&c.arg(1)) else { return None };
+                let contents =
+                    Contents::Base { rest: Rest::Fill(Box::new(c.arg(0))), writes: Vec::new() };
+                let contents = Rc::new(contents);
+                let copies = self.copies(&elem);
+                copies.then_some(Value::Seq(Seq {
+                    elem,
+                    len,
+                    growable: true,
+                    text: None,
+                    contents,
+                }))
+            }
+            ("mem" | "", m @ ("size_of" | "align_of")) => {
+                let (size, align) = self.cx.layouts.size(c.path.generics.first()?)?;
+                Some(Value::usize(smt::word(if m == "size_of" { size } else { align }, 64)))
+            }
+            ("boxed", "box_assume_init_into_vec_unsafe") => match self.follow(st, &c.arg(0)) {
+                Value::Seq(s) => Some(Value::Seq(Seq { growable: true, ..s })),
+                _ => None,
+            },
+            // The address of memory that nothing is written to but through the box.
+            ("alloc", "exchange_malloc") => Some(Value::Unknown),
+            _ => None,
         }
     }
 
@@ -96,6 +135,17 @@ impl<'a> Machine<'_, 'a> {
                 };
                 let old = st.mem.read_target(self.cx, &at);
                 if st.mem.write_target(self.cx, &at, c.arg(1)).is_err() {
+                    return Some(Err(c.refuse("of a place that could not be followed")));
+                }
+                one(st, old)
+            }
+            ("mem", "take") => {
+                let Value::Ref(at) = c.arg(0) else {
+                    return Some(Err(c.refuse("of an unknown place")));
+                };
+                let empty = self.default_of(&c.call.ret)?;
+                let old = st.mem.read_target(self.cx, &at);
+                if st.mem.write_target(self.cx, &at, empty).is_err() {
                     return Some(Err(c.refuse("of a place that could not be followed")));
                 }
                 one(st, old)

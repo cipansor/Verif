@@ -192,7 +192,8 @@ impl Eval<'_, '_> {
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
             // In Rust the clause would panic there, so it is not true, and not false.
             let (x, y) = (x.word().expect("a number"), *d);
-            let over = overflow_pred(op, x, y, int).ok_or("the product is not followed")?;
+            let over =
+                overflow_pred(op, x, y, int.is_signed()).ok_or("the product is not followed")?;
             given = smt::and(given, smt::not(over));
         }
         Ok(Known { value: binary(op, &x, &y), exact: None, given, fields: false })

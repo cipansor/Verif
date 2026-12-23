@@ -3,27 +3,11 @@
 use crate::mir::parse::{BinOp, Int};
 use crate::smt::{Pred, Var};
 
-/// The widest bit-vector the divider is asked about.
-///
-/// The engine's divider is exact but large, and a quotient at `u64` is past what the
-/// diagram holds. Above this the model declines, which leaves the path unknown rather
-/// than slow.
-pub const DIV_MAX_WIDTH: u8 = 32;
-
-/// The widest operand whose product the model widens to test for overflow.
-///
-/// An overflow predicate built from the exact product needs `2w` bits, and the engine
-/// holds 64. At 32 bits a constant multiplier folds the predicate without blasting it,
-/// and two symbolic operands are answered `Unknown` after a few seconds. The plain `*`
-/// path reaches further, because it asks a division instead; that form was measured
-/// here and is worse, since these calls carry no written guard for it to cancel against.
-pub const MUL_MAX_WIDTH: u8 = 32;
-
 /// The widest base a `pow` with a symbolic exponent is modelled at.
 ///
 /// The fold is a product and a squaring per exponent bit. At 16 bits it was still
 /// undecided after twelve seconds, where the refusal is immediate. A constant exponent
-/// needs only the steps that run, so it reaches [`MUL_MAX_WIDTH`].
+/// needs only the steps that run, so it has no such limit.
 pub const POW_MAX_WIDTH: u8 = 8;
 
 /// A method of a primitive number this module has a definition for.

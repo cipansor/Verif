@@ -184,7 +184,7 @@ fn names_and_files_choose_what_is_checked() {
     let every = verdicts(&verify::verify_file(&lib, &[], &every).unwrap());
     assert_eq!(every, ["a::plain: failed", "a::two: failed", "one: verified"]);
     let named = check(&["plain", "one"], &[]);
-    assert_eq!(verdicts(&named), ["one: verified", "plain: failed"]);
+    assert_eq!(verdicts(&named), ["a::plain: failed", "one: verified"]);
     assert!(named.missing.is_empty() && named.unknown.is_empty());
     let absent = check(&["a::gone", "nobody"], &[]);
     assert_eq!(

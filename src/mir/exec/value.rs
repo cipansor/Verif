@@ -32,8 +32,9 @@ pub(crate) enum Value {
     /// A closure, by its printed type, with what it captured.
     Closure(Rc<str>, Vec<Value>),
     Iter(Box<Iter>),
-    /// A `core::fmt::Arguments`, as the message it formats to.
-    Message(Rc<str>),
+    /// A `core::fmt::Arguments`, as the message it formats to, and whether formatting it
+    /// runs only the library.
+    Message(Rc<str>, bool),
     /// An input nothing has looked at yet.
     Lazy(Lazy),
 }
@@ -100,6 +101,14 @@ impl Index {
         }
     }
 
+    pub(crate) fn minus(self, by: Var) -> Index {
+        match (self, constant(by)) {
+            (i, Some(0)) => i,
+            (Index::At(k), Some(n)) => Index::At(k.wrapping_sub(n)),
+            _ => Index::of(smt::sub(self.word(), by)),
+        }
+    }
+
     pub(crate) fn plus(self, by: Var) -> Index {
         match (self, constant(by)) {
             (i, Some(0)) => i,
@@ -118,6 +127,8 @@ pub(crate) enum Contents {
     Either(Pred, Rc<Contents>, Rc<Contents>),
     /// The elements of another sequence, from this one on.
     From(Var, Rc<Contents>),
+    /// The elements of `outer`, with `len` of them, from `from` on, taken from `inner`.
+    Splice { from: Var, len: Var, inner: Rc<Contents>, outer: Rc<Contents> },
 }
 
 /// The elements of a sequence nothing has written.
@@ -199,6 +210,16 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    /// How many times its address was cast to another pointee.
+    pub(crate) fn casts(&self) -> usize {
+        match self {
+            Target::At(loc) => {
+                loc.path.iter().rev().take_while(|s| matches!(s, Step::Recast)).count()
+            }
+            Target::Either(_, a, b) => a.casts().max(b.casts()),
+        }
+    }
+
     /// The place before its address was cast to another pointee.
     pub(crate) fn uncast(&self) -> Target {
         match self {
@@ -244,6 +265,8 @@ pub(crate) enum Iter {
     /// The step, and whether the first element is still to come.
     StepBy(Box<Iter>, u64, bool),
     Map(Box<Iter>, Value),
+    Zip(Box<Iter>, Box<Iter>),
+    Chain(Box<Iter>, Box<Iter>),
     Filter(Box<Iter>, Value),
     /// The items still to come, each with the condition under which it is one.
     Queue(Vec<(Pred, Value)>),
@@ -258,6 +281,9 @@ pub(crate) enum Elements {
     Borrowed(Target),
     /// An owned array: an item is the element.
     Owned(Seq),
+    /// The parts of a borrowed sequence of `all` elements: an item is a slice of up to
+    /// `size` of them, which starts `step` after the one before.
+    Parts { of: Target, all: Var, size: u64, step: u64 },
 }
 
 /// An input whose value is made the first time something reads it.

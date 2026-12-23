@@ -115,19 +115,7 @@ impl Targets {
     /// type, then with its trait too: two functions under one name would be one line of
     /// the report.
     fn name(&mut self, env: &Linked<'_>) {
-        let krate = &env.specs.krate;
-        let names = |body: usize| -> Vec<String> {
-            let Some(f) = env.source(body) else { return vec![env.prog.fns[body].name.clone()] };
-            let Owner::Impl(i) = f.owner else { return vec![f.path.clone()] };
-            let b = &krate.impls[i];
-            let mut out = vec![f.name.clone(), format!("{}::{}", b.label, f.name)];
-            if let Some(of) = &b.of {
-                out.push(format!("<{} as {}>::{}", b.ty.label(), of.path, f.name));
-            }
-            out.push(env.prog.fns[body].name.clone());
-            out
-        };
-        let all: Vec<Vec<String>> = self.found.iter().map(|t| names(t.body)).collect();
+        let all: Vec<Vec<String>> = self.found.iter().map(|t| names(env, t.body)).collect();
         let mut used: BTreeMap<&str, usize> = BTreeMap::new();
         for name in all.iter().flatten() {
             *used.entry(name).or_default() += 1;
@@ -156,21 +144,28 @@ impl Targets {
         let path = |body: usize| env.source(body).map_or("", |f| f.path.as_str());
         let mut out: Vec<Target> = Vec::new();
         let mut unknown = Vec::new();
-        for want in only {
-            let names = |t: &Target| {
-                let printed = env.prog.fns[t.body].name.as_str();
-                [t.label.as_str(), printed, path(t.body)].iter().any(|n| is(n, want))
+        let hits = |of: &Targets, want: &str| -> Vec<Target> {
+            let called = |t: &&Target| {
+                let names = names(env, t.body);
+                let mut names = names.iter().map(String::as_str).chain([path(t.body)]);
+                names.any(|n| is(n, want))
             };
-            let mut hits: Vec<Target> = self.found.iter().filter(|t| names(t)).cloned().collect();
+            of.found.iter().filter(called).cloned().collect()
+        };
+        for want in only {
+            let mut chosen = hits(self, want);
             let mut unchecked = self.missing.iter().chain(&self.left_out);
-            if hits.is_empty() && !unchecked.any(|m| is(&m.name, want)) {
-                let f = env.prog.get(want).and_then(|f| env.number(f));
-                hits.extend(f.map(|body| Target { label: want.clone(), body }));
-                if hits.is_empty() {
+            if chosen.is_empty() && !unchecked.any(|m| is(&m.name, want)) {
+                chosen = hits(&Targets::find(env, true), want);
+                if chosen.is_empty() {
+                    let f = env.prog.get(want).and_then(|f| env.number(f));
+                    chosen.extend(f.map(|body| Target { label: want.clone(), body }));
+                }
+                if chosen.is_empty() {
                     unknown.push(want.clone());
                 }
             }
-            for t in hits {
+            for t in chosen {
                 if !out.iter().any(|o| o.body == t.body) {
                     out.push(t);
                 }
@@ -181,6 +176,19 @@ impl Targets {
         self.left_out.retain(asked);
         (out, unknown)
     }
+}
+
+/// What a function can be called, from the shortest name to the one in the dump.
+fn names(env: &Linked<'_>, body: usize) -> Vec<String> {
+    let Some(f) = env.source(body) else { return vec![env.prog.fns[body].name.clone()] };
+    let Owner::Impl(i) = f.owner else { return vec![f.path.clone()] };
+    let b = &env.specs.krate.impls[i];
+    let mut out = vec![f.name.clone(), format!("{}::{}", b.label, f.name)];
+    if let Some(of) = &b.of {
+        out.push(format!("<{} as {}>::{}", b.ty.label(), of.path, f.name));
+    }
+    out.push(env.prog.fns[body].name.clone());
+    out
 }
 
 /// The names of the functions in a dump.

@@ -5,9 +5,9 @@ use crate::mir::exec::layout::{RecordDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Contents, EnumValue, Index, Loc, Rest, Seq, Step, Target, Value};
-use crate::mir::parse::path::type_head;
-use crate::mir::parse::{Const, Int, Operand, Place, Proj, Rvalue, Ty, USIZE_WIDTH, UnOp};
-use crate::smt::{self, Var};
+use crate::mir::parse::path::{std_path, type_args, type_head};
+use crate::mir::parse::{BinOp, Const, Int, Operand, Place, Proj, Rvalue, Ty, USIZE_WIDTH, UnOp};
+use crate::smt::{self, Var, Verdict};
 use std::rc::Rc;
 
 /// The longest `[value; n]` or byte literal kept element by element.
@@ -20,6 +20,10 @@ impl<'a> Machine<'_, 'a> {
         let mut ty = frame.f.ty_of(p.local)?.clone();
         let mut variant = None;
         for step in &p.proj {
+            if let (Proj::Field(_), Some(held)) = (step, self.unwrapped(&ty)) {
+                ty = held;
+                continue;
+            }
             let shape = self.cx.layouts.shape(&ty);
             ty = match (step, shape) {
                 (Proj::Downcast(name), Shape::Enum(def)) => {
@@ -48,6 +52,22 @@ impl<'a> Machine<'_, 'a> {
         Some(ty)
     }
 
+    /// The array in the `MaybeUninit` that `vec![..]` writes its elements to.
+    ///
+    /// How many private types there are around the array depends on the compiler. An array
+    /// has no fields, so each of them is a wrapper and stands for the array itself.
+    fn unwrapped(&self, ty: &Ty) -> Option<Ty> {
+        let held = match ty {
+            Ty::Array(..) => return Some(ty.clone()),
+            Ty::Other(name) if !self.cx.layouts.declares(type_head(name)) => {
+                let std = std_path(type_head(name)) == Some("mem::MaybeUninit");
+                type_args(name).into_iter().next().filter(|_| std)?
+            }
+            _ => return None,
+        };
+        matches!(held, Ty::Array(..)).then_some(held)
+    }
+
     /// Where a place is, or `None` when it goes through a pointer nothing is known
     /// about, or into the raw parts of a `Box`.
     pub(crate) fn locate(&self, frame: &Frame<'a>, st: &State, p: &Place) -> Option<Target> {
@@ -56,8 +76,10 @@ impl<'a> Machine<'_, 'a> {
         for (n, step) in p.proj.iter().enumerate() {
             let boxed =
                 ty.as_ref().is_some_and(|t| matches!(self.cx.layouts.shape(t), Shape::Box(_)));
+            let wrapper = ty.as_ref().is_some_and(|t| self.unwrapped(t).is_some());
             at = match step {
                 Proj::Field(_) if boxed => return None,
+                Proj::Field(_) if wrapper => at,
                 Proj::Field(i) => at.step(Step::Field(*i)),
                 Proj::Downcast(name) => {
                     let Value::Enum(e) = st.mem.read_target(self.cx, &at) else { return None };
@@ -224,13 +246,23 @@ impl<'a> Machine<'_, 'a> {
                     _ => None,
                 };
                 let (of_a, of_b) = (beside(&b), beside(&a));
+                // One false side is enough, whatever the other is.
+                if let (
+                    BinOp::BitAnd,
+                    (Value::Bool(p), Value::Unknown) | (Value::Unknown, Value::Bool(p)),
+                ) = (op, (&a, &b))
+                {
+                    let never = self.find(smt::and(st.path, *p)) == Verdict::Unsat;
+                    return Ok(if never { Value::Bool(smt::truth(false)) } else { Value::Unknown });
+                }
                 binary(*op, &self.untagged(a, of_a), &self.untagged(b, of_b))
             }
             Rvalue::CheckedBinary(op, a, b) => {
                 let (a, b) = (self.operand(frame, st, a), self.operand(frame, st, b));
                 let overflow = match (&a, &b) {
                     (Value::Word(x, t), Value::Word(y, u)) if t == u => {
-                        overflow_pred(*op, *x, *y, *t).map_or(Value::Unknown, Value::Bool)
+                        overflow_pred(*op, *x, *y, t.is_signed())
+                            .map_or(Value::Unknown, Value::Bool)
                     }
                     _ => Value::Unknown,
                 };
@@ -276,6 +308,10 @@ impl<'a> Machine<'_, 'a> {
                 })
             }
             Rvalue::Tuple(ops) => Value::tuple(self.operands(frame, st, ops)),
+            // An older compiler's `vec![..]`: a box around memory that is not written yet.
+            Rvalue::Adt(name, _) if name == "ShallowInitBox" => {
+                Value::Boxed(Box::new(Value::Unknown))
+            }
             Rvalue::Adt(name, ops) => {
                 let parts = self.operands(frame, st, ops);
                 let ty = self.place_ty(frame, dest);
@@ -389,7 +425,12 @@ impl<'a> Machine<'_, 'a> {
                 // A pointer cast to another pointee would read one type's bits as
                 // another's. Dropping an array's length is the one such cast that
                 // reads the same elements.
-                let at = at.uncast();
+                let (before, at) = (at.casts(), at.uncast());
+                // rustc looks at an address through a `*const ()`. That the pointer was
+                // cast before is still known then.
+                if **to == Ty::Unit && before > 0 {
+                    return Value::Ref(at.step(Step::Recast).step(Step::Recast));
+                }
                 let sound = through_box || kind.contains("Unsize") || {
                     match (st.mem.read_target(self.cx, &at), self.cx.layouts.shape(to)) {
                         (Value::Word(_, have), Shape::Int(want)) => have == want,
@@ -402,6 +443,12 @@ impl<'a> Machine<'_, 'a> {
                 Value::Ref(if sound { at } else { at.step(Step::Recast) })
             }
             (v @ (Value::Fn(_) | Value::Closure(..)), _) if kind.contains("FnPointer") => v,
+            // `Box<[T; N]>` to `Box<[T]>`.
+            (v @ Value::Boxed(_), ty) if kind.contains("Unsize") => match self.cx.layouts.shape(ty)
+            {
+                Shape::Box(to) if matches!(self.cx.layouts.shape(&to), Shape::Slice(_)) => v,
+                _ => Value::Unknown,
+            },
             _ => Value::Unknown,
         }
     }
@@ -416,6 +463,9 @@ impl<'a> Machine<'_, 'a> {
         };
         let v = self.cx.hidden(USIZE_WIDTH);
         st.assume(smt::not(smt::eq_const(v, 0)));
+        if at.casts() <= 1 {
+            self.cx.aligned.borrow_mut().insert(smt::index(v));
+        }
         if align > 1 {
             st.assume(smt::eq_const(smt::band(v, usize_word(align - 1)), 0));
         }

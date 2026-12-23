@@ -1,6 +1,6 @@
 //! Slices, strings, arrays, `Vec`, `String` and `Box`.
 
-use crate::mir::exec::layout::Shape;
+use crate::mir::exec::layout::{RecordDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::set_element;
 use crate::mir::exec::models::numeric::{enum_def, one};
@@ -10,12 +10,15 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::value::{
     Contents, Elements, Index, Iter, Rest, Seq, Step, Target, Value, constant,
 };
-use crate::mir::parse::Int;
+use crate::mir::parse::{BinOp, Int};
 use crate::smt::{self, Pred, Var};
 use std::rc::Rc;
 
 /// The longest appended text that is copied byte by byte.
 const MAX_COPIED: u64 = 64;
+
+/// The most elements that are sorted, by comparing each with each.
+const MAX_SORTED: u64 = 8;
 
 impl<'a> Machine<'_, 'a> {
     pub(crate) fn seq_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
@@ -24,6 +27,11 @@ impl<'a> Machine<'_, 'a> {
         match (&shape, c.method()) {
             (Shape::Vec(elem), "new" | "with_capacity") => {
                 return Some(one(st, Self::empty(elem.clone())));
+            }
+            (Shape::Slice(_), "into_vec") => {
+                let Value::Boxed(held) = self.cx.force(&c.arg(0)) else { return None };
+                let Value::Seq(s) = self.cx.force(&held) else { return None };
+                return Some(one(st, Value::Seq(Seq { growable: true, ..s })));
             }
             (Shape::String, "new" | "with_capacity") => {
                 return Some(one(st, Self::empty(crate::mir::parse::Ty::U8)));
@@ -53,6 +61,58 @@ impl<'a> Machine<'_, 'a> {
             "iter" | "iter_mut" if !matches!(shape, Shape::Str | Shape::String) => {
                 done(st, Value::Iter(Box::new(Self::elements(at, len))))
             }
+            "chunks" | "chunks_mut" | "chunks_exact" | "chunks_exact_mut" | "windows"
+                if matches!(shape, Shape::Slice(_) | Shape::Array(..)) =>
+            {
+                let n = self.cx.settled(self.cx.force(&c.arg(1)).word()?);
+                let zero = smt::eq_const(n, 0);
+                let what = if c.method() == "windows" { "window" } else { "chunk" };
+                self.panic_if(&mut st, zero, format!("{what} size must be non-zero"));
+                let Some(size) = constant(n).filter(|n| (1..1 << 32).contains(n)) else {
+                    return fail("of a size that is not a constant");
+                };
+                let whole = smt::udiv(len, usize_word(size));
+                let (step, count) = match c.method() {
+                    "windows" => {
+                        let more = smt::sub(len, usize_word(size - 1));
+                        (1, smt::ite(smt::ult(len, usize_word(size)), usize_word(0), more))
+                    }
+                    "chunks" | "chunks_mut" => {
+                        // One more for what is left over.
+                        let rest = smt::eq(smt::mul(whole, usize_word(size)), len);
+                        (size, smt::ite(rest, whole, smt::add(whole, usize_word(1))))
+                    }
+                    _ => (size, whole),
+                };
+                let of = Elements::Parts { of: at, all: len, size, step };
+                let (front, back) = (usize_word(0), usize_word(0));
+                let it = Iter::Elements { of, len: count, front, back };
+                done(st, Value::Iter(Box::new(it)))
+            }
+            "sort" | "sort_unstable" if matches!(shape, Shape::Slice(_) | Shape::Array(..)) => {
+                let Some(n) = constant(len).filter(|n| *n <= MAX_SORTED) else {
+                    return fail("of more elements than are followed");
+                };
+                let mut all: Vec<Value> =
+                    (0..n).map(|k| self.cx.element(&s, Index::At(k))).collect();
+                for end in (1..all.len()).rev() {
+                    for k in 0..end {
+                        let (a, b) = (all[k].clone(), all[k + 1].clone());
+                        // What is equal in this order is the same value.
+                        let swap = self.order(&st, &b, &a, BinOp::Lt)?;
+                        all[k] = self.cx.select(swap, &b, &a);
+                        all[k + 1] = self.cx.select(swap, &a, &b);
+                    }
+                }
+                let sorted = match Value::array(s.elem.clone(), all) {
+                    Value::Seq(new) => Value::Seq(Seq { contents: new.contents, text: None, ..s }),
+                    other => other,
+                };
+                match st.mem.write_target(self.cx, &at, sorted) {
+                    Ok(()) => done(st, Value::unit()),
+                    Err(_) => fail("of a place that could not be followed"),
+                }
+            }
             "first" | "first_mut" | "last" | "last_mut" | "get" | "get_mut"
                 if !matches!(shape, Shape::Str | Shape::String) =>
             {
@@ -60,9 +120,20 @@ impl<'a> Machine<'_, 'a> {
                 let i = match c.method() {
                     "first" | "first_mut" => usize_word(0),
                     "last" | "last_mut" => smt::sub(len, usize_word(1)),
-                    // A range gives a slice, which is not modelled here.
                     _ => match self.cx.force(&c.arg(1)) {
                         Value::Word(v, Int::Usize) => self.cx.settled(v),
+                        Value::Record(range, ends) => {
+                            let (from, to) = self.ends(&range, &ends, len)?;
+                            // The end of `..=usize::MAX` wraps to 0.
+                            let wraps = match range.name.ends_with("Inclusive") {
+                                true => smt::eq_const(to, 0),
+                                false => smt::truth(false),
+                            };
+                            let inside = smt::and(smt::ule(from, to), smt::ule(to, len));
+                            let window = at.step(Step::Window(from, smt::sub(to, from)));
+                            let some = smt::and(inside, smt::not(wraps));
+                            return done(st, Value::some(&def, some, Value::Ref(window)));
+                        }
                         _ => return None,
                     },
                 };
@@ -72,6 +143,77 @@ impl<'a> Machine<'_, 'a> {
                 };
                 let item = Value::Ref(at.step(Step::Elem(Index::of(i))));
                 done(st, Value::some(&def, inside, item))
+            }
+            "split_at" | "split_at_mut" if shape != Shape::Str => {
+                let Value::Word(mid, _) = self.cx.force(&c.arg(1)) else { return None };
+                let mid = self.cx.settled(mid);
+                self.panic_if(&mut st, smt::ult(len, mid), "mid > len");
+                let left = at.step(Step::Window(usize_word(0), mid));
+                let right = at.step(Step::Window(mid, smt::sub(len, mid)));
+                done(st, Value::tuple(vec![Value::Ref(left), Value::Ref(right)]))
+            }
+            "split_first" | "split_first_mut" | "split_last" | "split_last_mut"
+                if shape != Shape::Str =>
+            {
+                let def = enum_def(self, &c.call.ret)?;
+                let less = smt::sub(len, usize_word(1));
+                let (one, rest) = match c.method().contains("first") {
+                    true => (usize_word(0), usize_word(1)),
+                    false => (less, usize_word(0)),
+                };
+                let one = Value::Ref(at.step(Step::Elem(Index::of(one))));
+                let rest = Value::Ref(at.step(Step::Window(rest, less)));
+                let some = smt::not(smt::eq_const(len, 0));
+                done(st, Value::some(&def, some, Value::tuple(vec![one, rest])))
+            }
+            "to_vec" | "to_owned" | "to_string" => {
+                if !self.copies(&s.elem) {
+                    return None;
+                }
+                done(st, Value::Seq(Seq { growable: true, ..s }))
+            }
+            "bytes" if matches!(shape, Shape::Str | Shape::String) => {
+                done(st, Value::Iter(Box::new(Iter::Copied(Box::new(Self::elements(at, len))))))
+            }
+            "fill"
+                if matches!(shape, Shape::Slice(_) | Shape::Array(..)) && self.copies(&s.elem) =>
+            {
+                let rest = Rest::Fill(Box::new(c.arg(1)));
+                let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
+                match st.mem.write_target(
+                    self.cx,
+                    &at,
+                    Value::Seq(Seq { contents, text: None, ..s }),
+                ) {
+                    Ok(()) => done(st, Value::unit()),
+                    Err(_) => fail("of a place that could not be followed"),
+                }
+            }
+            "copy_from_slice" | "clone_from_slice" if self.copies(&s.elem) => {
+                let Value::Seq(from) = self.follow(&st, &c.arg(1)) else {
+                    return fail("from a slice that is not known");
+                };
+                let other = smt::not(smt::eq(len, self.cx.settled(from.len)));
+                let message =
+                    "copy_from_slice: source slice length does not match destination slice length";
+                self.panic_if(&mut st, other, message);
+                let same = Seq { contents: from.contents, text: from.text, ..s };
+                match st.mem.write_target(self.cx, &at, Value::Seq(same)) {
+                    Ok(()) => done(st, Value::unit()),
+                    Err(_) => fail("to a place that could not be followed"),
+                }
+            }
+            "starts_with" | "ends_with" => {
+                let Value::Seq(part) = self.follow(&st, &c.arg(1)) else { return None };
+                let n = self.cx.settled(part.len);
+                let from = match c.method() {
+                    "starts_with" => usize_word(0),
+                    _ => smt::sub(len, n),
+                };
+                let window = self.cx.part(&Value::Seq(s), Step::Window(from, n));
+                let same = self.order(&st, &window, &Value::Seq(part), BinOp::Eq);
+                let Some(same) = same else { return Some(Err(needs_length(c.name()))) };
+                done(st, Value::Bool(smt::and(smt::ule(n, len), same)))
             }
             "swap" if matches!(shape, Shape::Slice(_) | Shape::Array(..)) => {
                 let (Value::Word(i, _), Value::Word(j, _)) =
@@ -100,12 +242,21 @@ impl<'a> Machine<'_, 'a> {
                 let mut any = smt::truth(false);
                 for k in 0..n {
                     let e = self.cx.element(&s, Index::At(k));
-                    let same = self.order(&st, &e, &c.arg(1), crate::mir::parse::BinOp::Eq)?;
+                    let same = self.order(&st, &e, &c.arg(1), BinOp::Eq)?;
                     any = smt::or(any, same);
                 }
                 done(st, Value::Bool(any))
             }
-            "push" | "pop" | "clear" | "push_str" if s.growable => self.grow(st, c, at, s, len),
+            "push" | "pop" | "clear" | "push_str" | "extend_from_slice" | "truncate" | "insert"
+            | "remove" | "swap_remove"
+                if s.growable
+                    && (shape != Shape::String
+                        || c.method().contains("push_str")
+                        || c.method() == "clear") =>
+            {
+                self.grow(st, c, at, s, len)
+            }
+            "reserve" | "reserve_exact" | "shrink_to_fit" if s.growable => done(st, Value::unit()),
             _ => None,
         }
     }
@@ -148,10 +299,64 @@ impl<'a> Machine<'_, 'a> {
                 }
                 Value::unit()
             }
+            "truncate" => {
+                if self.needs_drop(&s.elem).unwrap_or(true) {
+                    return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
+                }
+                let n = self.cx.force(&c.arg(1)).word()?;
+                let s = Seq { len: smt::ite(smt::ult(n, len), n, len), text: None, ..s };
+                if let Err(e) = write(self, &mut st, s) {
+                    return Some(Err(e));
+                }
+                Value::unit()
+            }
+            "insert" | "remove" | "swap_remove" => {
+                let i = self.cx.settled(self.cx.force(&c.arg(1)).word()?);
+                let (one, old) = (usize_word(1), s.contents.clone());
+                let insert = c.method() == "insert";
+                let outside = if insert { smt::ult(len, i) } else { smt::ule(len, i) };
+                let message = match insert {
+                    true => "insertion index should be <= len",
+                    false => "removal index should be < len",
+                };
+                self.panic_if(&mut st, outside, message);
+                let item = match insert {
+                    true => Value::unit(),
+                    false => self.cx.element(&s, Index::of(i)),
+                };
+                let last = smt::sub(len, one);
+                let after = |from: Var, n: Var, at: Var| Contents::Splice {
+                    from,
+                    len: n,
+                    inner: Rc::new(Contents::From(at, old.clone())),
+                    outer: old.clone(),
+                };
+                let (contents, len) = match c.method() {
+                    "insert" => {
+                        let mut moved = after(smt::add(i, one), smt::sub(len, i), i);
+                        set_element(&mut moved, Index::of(i), c.arg(2));
+                        (moved, smt::add(len, one))
+                    }
+                    "remove" => (after(i, smt::sub(last, i), smt::add(i, one)), last),
+                    _ => {
+                        let mut kept = (*old).clone();
+                        set_element(&mut kept, Index::of(i), self.cx.element(&s, Index::of(last)));
+                        (kept, last)
+                    }
+                };
+                let s = Seq { len, contents: Rc::new(contents), text: None, ..s };
+                if let Err(e) = write(self, &mut st, s) {
+                    return Some(Err(e));
+                }
+                item
+            }
             _ => {
                 let Value::Seq(more) = self.follow(&st, &c.arg(1)) else {
                     return Some(Err(c.refuse("of a text that is not known")));
                 };
+                if !self.copies(&s.elem) {
+                    return None;
+                }
                 let extra = self.cx.settled(more.len);
                 let mut s = s;
                 match constant(extra).filter(|n| *n <= MAX_COPIED) {
@@ -162,10 +367,10 @@ impl<'a> Machine<'_, 'a> {
                             set_element(Rc::make_mut(&mut s.contents), end, b);
                         }
                     }
-                    // The bytes are not followed past here, only how many there are.
                     None => {
-                        let rest = Rest::Unknown;
-                        s.contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
+                        let (outer, inner) = (s.contents.clone(), more.contents);
+                        s.contents =
+                            Rc::new(Contents::Splice { from: len, len: extra, inner, outer });
                     }
                 }
                 s.len = smt::add(len, extra);
@@ -220,23 +425,12 @@ impl<'a> Machine<'_, 'a> {
             // Cutting a `str` also panics inside a character, which the bytes alone
             // would have to be read to rule out.
             Value::Record(def, ends) if def.is_std() && !text => {
-                let word = |k: usize| ends.get(k).and_then(|v| self.cx.force(v).word());
-                let zero = usize_word(0);
-                let (from, to) = match def.name.as_str() {
-                    "std::ops::Range" => (word(0)?, word(1)?),
-                    "std::ops::RangeFrom" => (word(0)?, len),
-                    "std::ops::RangeTo" => (zero, word(0)?),
-                    "std::ops::RangeFull" => (zero, len),
-                    "std::ops::RangeInclusive" => (word(0)?, smt::add(word(1)?, usize_word(1))),
-                    "std::ops::RangeToInclusive" => (zero, smt::add(word(0)?, usize_word(1))),
-                    _ => return None,
-                };
+                let (from, to) = self.ends(&def, &ends, len)?;
                 let inclusive = def.name.ends_with("Inclusive");
                 if inclusive {
                     let wraps = smt::eq_const(to, 0);
                     self.panic_if(&mut st, wraps, "attempt to index slice up to maximum usize");
                 }
-                let (from, to) = (self.cx.settled(from), self.cx.settled(to));
                 let backwards = smt::ult(to, from);
                 self.panic_if(&mut st, backwards, "slice index starts past where it ends");
                 let past = smt::ult(len, to);
@@ -248,9 +442,29 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// Where a range of a sequence of `len` elements starts and where it stops. What
+    /// follows the last `usize` is 0.
+    fn ends(&self, range: &RecordDef, ends: &[Value], len: Var) -> Option<(Var, Var)> {
+        let word = |k: usize| {
+            let end = self.cx.force(ends.get(k)?).word()?;
+            Some(self.cx.settled(end))
+        };
+        let after = |k: usize| Some(smt::add(word(k)?, usize_word(1)));
+        Some(match range.name.as_str() {
+            "std::ops::Range" => (word(0)?, word(1)?),
+            "std::ops::RangeFrom" => (word(0)?, len),
+            "std::ops::RangeTo" => (usize_word(0), word(0)?),
+            "std::ops::RangeFull" => (usize_word(0), len),
+            "std::ops::RangeInclusive" => (word(0)?, after(1)?),
+            "std::ops::RangeToInclusive" => (usize_word(0), after(0)?),
+            _ => return None,
+        })
+    }
+
     pub(crate) fn box_method(&mut self, st: State, c: &StdCall<'_>) -> Model {
         match c.method() {
             "new" => Some(one(st, Value::Boxed(Box::new(c.arg(0))))),
+            "new_uninit" => Some(one(st, Value::Boxed(Box::new(Value::Unknown)))),
             _ => None,
         }
     }

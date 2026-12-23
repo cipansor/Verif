@@ -5,6 +5,7 @@
 //! where there is one, so its panics and its writes count and its value is what it
 //! returned.
 
+use crate::mir::exec::arith::overflow_pred;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
@@ -199,6 +200,12 @@ impl<'a> Machine<'_, 'a> {
             "rev" => Some(boxed(Iter::Rev(Box::new(it.clone())))),
             "map" => Some(boxed(Iter::Map(Box::new(it.clone()), c.arg(1)))),
             "filter" => Some(boxed(Iter::Filter(Box::new(it.clone()), c.arg(1)))),
+            "zip" | "chain" => {
+                let other = self.iter_over(&st, self.cx.force(&c.arg(1)));
+                let Some(other) = other.and_then(|v| self.as_iter(v)) else { return Ok(None) };
+                let (a, b) = (Box::new(it.clone()), Box::new(other));
+                Some(boxed(if c.method() == "zip" { Iter::Zip(a, b) } else { Iter::Chain(a, b) }))
+            }
             "by_ref" => return Ok(at.map(|at| vec![(st, Value::Ref(at))])),
             "skip" | "take" | "step_by" => {
                 let n = fixed(self, 1).filter(|n| *n < 1 << 32);
@@ -267,7 +274,7 @@ impl<'a> Machine<'_, 'a> {
                     if t != int {
                         return Err(format!("`{name}` over items that are not known"));
                     }
-                    if let Some(over) = crate::mir::exec::arith::overflow_pred(op, acc, x, int) {
+                    if let Some(over) = overflow_pred(op, acc, x, int.is_signed()) {
                         let message = match op {
                             BinOp::Add => "attempt to add with overflow",
                             _ => "attempt to multiply with overflow",
@@ -503,6 +510,27 @@ impl<'a> Machine<'_, 'a> {
                 let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
                 Pulled { some: p.some, item }
             }
+            // The second is asked only when the first had one.
+            Iter::Zip(a, b) => {
+                let p = self.pull(st, a, depth, name)?;
+                let mut next = b.clone();
+                let q = self.pull(st, &mut next, depth, name)?;
+                **b = self.moved(p.some, *next, b);
+                let some = smt::and(p.some, q.some);
+                Pulled { some, item: Value::tuple(vec![p.item, q.item]) }
+            }
+            // The second is asked only when the first had none left.
+            Iter::Chain(a, b) => {
+                let p = self.pull(st, a, depth, name)?;
+                if p.settled() == Some(true) {
+                    return Ok(p);
+                }
+                let mut next = b.clone();
+                let q = self.pull(st, &mut next, depth, name)?;
+                **b = self.moved(smt::not(p.some), *next, b);
+                let item = self.replaced(q.some, p.some, p.item, &q.item);
+                Pulled { some: smt::or(p.some, q.some), item }
+            }
             // Which item comes next depends on the input.
             Iter::Filter(..) => {
                 self.queue(st, it, depth, name)?;
@@ -511,6 +539,15 @@ impl<'a> Machine<'_, 'a> {
             Iter::Queue(items) => self.take_first(items.iter_mut()),
             Iter::Lost => return Err(stopped(name)),
         })
+    }
+
+    /// An iterator that went on where the condition holds, and stayed where it does not.
+    fn moved(&self, when: Pred, next: Iter, stayed: &Iter) -> Iter {
+        let boxed = |it: Iter| Value::Iter(Box::new(it));
+        match self.cx.select(when, &boxed(next), &boxed(stayed.clone())) {
+            Value::Iter(it) => *it,
+            _ => Iter::Lost,
+        }
     }
 
     /// The last item.
@@ -655,6 +692,12 @@ impl<'a> Machine<'_, 'a> {
     fn element_at(&self, of: &Elements, at: Var) -> Value {
         match of {
             Elements::Borrowed(t) => Value::Ref(t.step(Step::Elem(Index::of(at)))),
+            Elements::Parts { of, all, size, step } => {
+                let from = smt::mul(at, usize_word(*step));
+                let left = smt::sub(*all, from);
+                let len = smt::ite(smt::ult(left, usize_word(*size)), left, usize_word(*size));
+                Value::Ref(of.step(Step::Window(from, len)))
+            }
             Elements::Owned(s) => match constant(at).zip(constant(s.len)) {
                 Some((k, n)) if k >= n => Value::Unknown,
                 _ => self.cx.element(s, Index::of(at)),
@@ -721,6 +764,11 @@ impl<'a> Machine<'_, 'a> {
             Iter::Copied(inner) | Iter::Enumerate(inner, _) | Iter::Rev(inner) => {
                 self.remaining(inner)
             }
+            Iter::Zip(a, b) => {
+                let (a, b) = (self.remaining(a)?, self.remaining(b)?);
+                Some(smt::ite(smt::ult(a, b), a, b))
+            }
+            Iter::Chain(a, b) => Some(smt::add(self.remaining(a)?, self.remaining(b)?)),
             Iter::Skip(inner, n) => Some(less(self.remaining(inner)?, usize_word(*n))),
             Iter::Take(inner, n) => {
                 let left = self.remaining(inner)?;
@@ -744,6 +792,24 @@ impl<'a> Machine<'_, 'a> {
             Iter::Enumerate(i, k) => {
                 let k = if at_back { k } else { smt::add(k, by) };
                 Iter::Enumerate(inner(&i, at_back), k)
+            }
+            // Both end where the shorter does.
+            Iter::Zip(a, b) if at_back => {
+                let both = self.remaining(it).expect("only counted iterators are shortened");
+                let cut = |i: &Iter| {
+                    let left = self.remaining(i).expect("only counted iterators are shortened");
+                    self.shortened(i, smt::add(less(left, both), by), true)
+                };
+                Iter::Zip(Box::new(cut(&a)), Box::new(cut(&b)))
+            }
+            Iter::Zip(a, b) => Iter::Zip(inner(&a, false), inner(&b, false)),
+            Iter::Chain(a, b) => {
+                let (near, far) = if at_back { (&b, &a) } else { (&a, &b) };
+                let left = self.remaining(near).expect("only counted iterators are shortened");
+                let taken = smt::ite(smt::ult(left, by), left, by);
+                let near = Box::new(self.shortened(near, taken, at_back));
+                let far = Box::new(self.shortened(far, smt::sub(by, taken), at_back));
+                if at_back { Iter::Chain(far, near) } else { Iter::Chain(near, far) }
             }
             Iter::Skip(i, n) if at_back => Iter::Skip(inner(&i, true), n),
             Iter::Skip(i, n) => self.shortened(&i, smt::add(usize_word(n), by), false),
@@ -772,6 +838,10 @@ impl<'a> Machine<'_, 'a> {
                 Err(destroys(name))
             }
             Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) => self.discards_all(i, name),
+            Iter::Zip(a, b) | Iter::Chain(a, b) => {
+                self.discards_all(a, name)?;
+                self.discards_all(b, name)
+            }
             Iter::Skip(i, _) | Iter::Take(i, _) => self.discards_all(i, name),
             _ => Ok(()),
         }

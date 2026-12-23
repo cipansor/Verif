@@ -192,12 +192,17 @@ fn parse_operation(name: &str, inner: &str) -> Option<Rvalue> {
             };
         }
         "SizeOf" | "AlignOf" => {
-            // Every primitive is aligned to its own size.
-            let bytes = Ty::parse(inner).width()?.div_ceil(8);
-            let value = Const::UInt(u128::from(bytes), Some(Ty::Usize));
-            return Some(Rvalue::Use(Operand::Const(value)));
+            // As the constant that a newer compiler reads it from.
+            let item = if name == "SizeOf" { "SIZE" } else { "ALIGN" };
+            let path = format!("<{inner} as std::mem::SizedTypeProperties>::{item}");
+            return Some(Rvalue::Use(Operand::Const(Const::Other(path))));
         }
         _ => {}
+    }
+    if name == "ShallowInitBox" {
+        // Its second argument is a type.
+        let at = parse_operand(split_top_level(inner, ',').first()?)?;
+        return Some(Rvalue::Adt(name.to_string(), vec![at]));
     }
     let mut args = parse_operands(inner)?;
     let mut binary = |op: BinOp, checked: bool| {
@@ -232,7 +237,7 @@ fn parse_switch(rest: &str) -> Option<Term> {
     let mut cases = Vec::new();
     let mut otherwise = None;
     for part in split_top_level(list, ',') {
-        let i = find_top_level_colon(&part)?;
+        let i = find_top_level_colon(part)?;
         let target = parse_bb_ref(&part[i + 1..])?;
         match part[..i].trim() {
             "otherwise" => otherwise = Some(target),

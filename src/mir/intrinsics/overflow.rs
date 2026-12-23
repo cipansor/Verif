@@ -1,5 +1,6 @@
 //! The four overflow families: one failure predicate, four ways to report it.
 
+use crate::mir::exec::overflow_pred;
 use crate::mir::parse::BinOp;
 use crate::smt;
 use crate::smt::{Pred, Var};
@@ -27,93 +28,18 @@ pub(super) fn plain_result(op: BinOp, x: Var, y: Var, signed: bool) -> Option<Va
     })
 }
 
-/// The condition under which the operation is not the plain result.
-///
-/// This is the predicate rustc's `assert` reads, which is what makes a
-/// `saturating_*` and a hand-rolled overflow guard agree.
+/// The condition under which the operation has no result of its type.
 pub(super) fn failure(op: BinOp, x: Var, y: Var, w: u8, signed: bool) -> Option<Pred> {
-    Some(match op {
-        // Unsigned addition wraps exactly when the sum is below `x` — the carry
-        // out of the top bit, which the unsigned order tracks.
-        //
-        // Signed addition is a different condition, and getting it wrong is
-        // unsound rather than merely weak: `-1 + 1` does not overflow but its sum
-        // is below `127` read unsigned, so the unsigned test fires on it. The
-        // sign rule has no such cases — the result is wrong exactly when the
-        // operands agree in sign and the result disagrees with them.
-        BinOp::Add if signed => {
-            let sum = smt::add(x, y);
-            smt::and(
-                smt::iff(smt::negative(x), smt::negative(y)),
-                smt::xor(smt::negative(x), smt::negative(sum)),
-            )
-        }
-        BinOp::Add => smt::ult(smt::add(x, y), x),
-        // Unsigned subtraction wraps exactly when `x < y` (the borrow).
-        BinOp::Sub if signed => {
-            let diff = smt::sub(x, y);
-            smt::and(
-                smt::xor(smt::negative(x), smt::negative(y)),
-                smt::iff(smt::negative(y), smt::negative(diff)),
-            )
-        }
-        BinOp::Sub => smt::ult(x, y),
-        // A product wraps exactly when the exact result needs more than `w` bits.
-        // The predicate is `mul_failure`'s, shared with `pow`, so a `saturating_mul`
-        // and a `pow` step cannot disagree about what a product overflow is.
-        BinOp::Mul => return mul_failure(x, y, w, signed),
-        // Division and remainder fail on a zero divisor. The signed forms fail
-        // on `MIN / -1` as well: the quotient is not representable, and
-        // `checked_div` returns `None` there rather than wrapping.
-        BinOp::Div | BinOp::Rem if signed => {
-            let min = min_value(w)?;
-            let zero_divisor = smt::eq_const(y, 0);
-            let min_by_neg_one =
-                smt::and(smt::eq_const(x, min), smt::eq_const(y, all_ones_value(w)));
-            smt::or(zero_divisor, min_by_neg_one)
-        }
-        BinOp::Div | BinOp::Rem => smt::eq_const(y, 0),
-        _ => return None,
-    })
-}
-
-/// When a `w`-bit product has no representable result.
-///
-/// This is the `Mul` arm of [`failure`], lifted out because `pow` needs it for
-/// every step of its fold: the two must agree on what a product overflow is, and
-/// two copies of a widened multiply could drift. It is exact rather than
-/// sufficient -- a too-weak predicate would make an overflowing function look
-/// panic-free.
-///
-/// The exact result is built by widening: `truncate` zero-extends when the target
-/// is wider, so the operands are widened to `2w` and multiplied exactly there.
-/// Past `2w == 64` the widened multiply is the scaling wall this crate documents,
-/// so the model declines and the caller reports the path unknown. The guard is the
-/// *correctness* condition on the term this function builds -- a `2w`-bit product
-/// the blaster cannot hold -- so it tracks [`MUL_MAX_WIDTH`]: every width that
-/// bound admits (`w <= 32`, so `2w <= 64`) builds a predicate, and a `u64` product
-/// (`2w == 128`, clamped to 64 and equal to `w`) is refused here.
-fn mul_failure(x: Var, y: Var, w: u8, signed: bool) -> Option<Pred> {
-    let wide = w.saturating_mul(2).min(64);
-    if wide <= w || wide > 64 {
-        return None;
+    if !matches!(op, BinOp::Div | BinOp::Rem) {
+        return overflow_pred(op, x, y, signed);
     }
-    Some(if signed {
-        // The `2w`-bit product of two `w`-bit signed values always fits in `2w`
-        // signed bits, so this multiply cannot itself wrap. The result is right
-        // exactly when it equals the `w`-bit wrapped result sign-extended back to
-        // `2w`; comparing a *zero*-extended result would fire on every negative
-        // product.
-        let exact = smt::mul(smt::sign_extend(x, wide), smt::sign_extend(y, wide));
-        let want = smt::sign_extend(smt::mul(x, y), wide);
-        smt::not(smt::eq(exact, want))
-    } else {
-        let exact = smt::mul(smt::truncate(x, wide), smt::truncate(y, wide));
-        // 2^w, as a constant in the widened width.
-        let limit = 1u64 << (w - 1);
-        let limit = limit.saturating_mul(2);
-        smt::uge_const(exact, limit)
-    })
+    let zero = smt::eq_const(y, 0);
+    if !signed {
+        return Some(zero);
+    }
+    // The quotient of `MIN / -1` is one past `MAX`.
+    let by_minus_one = smt::eq_const(y, max_value(w)?);
+    Some(smt::or(zero, smt::and(smt::eq_const(x, min_value(w)?), by_minus_one)))
 }
 
 /// When a mixed-signedness addition has no representable result.
@@ -248,7 +174,7 @@ pub(super) fn pow_fold(x: Var, exp: Var, w: u8, signed: bool) -> Option<(Var, Pr
 /// The value is MIR's plain `*`, the same term a hand-written `a * b` produces, so
 /// the fold's steps cannot disagree with a plain multiply about what wrapping is.
 fn mul_step(a: Var, b: Var, w: u8, signed: bool) -> Option<(Var, Pred)> {
-    Some((smt::mul(a, b), mul_failure(a, b, w, signed)?))
+    Some((smt::mul(a, b), failure(BinOp::Mul, a, b, w, signed)?))
 }
 
 /// The bound `saturating_pow` takes when the result overflows.
@@ -326,9 +252,4 @@ pub(super) fn min_value(w: u8) -> Option<u64> {
         return None;
     }
     Some(1u64 << (w - 1))
-}
-
-/// `-1` as a `w`-bit two's-complement word.
-fn all_ones_value(w: u8) -> u64 {
-    max_value(w).unwrap_or(0)
 }

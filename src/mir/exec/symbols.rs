@@ -4,8 +4,8 @@ use crate::mir::exec::layout::{EnumDef, Layouts, Shape};
 use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::value::{
-    Contents, EnumValue, Index, Iter, Lazy, Loc, Place, Rest, Seq, Slot, Step, Target, Value,
-    constant,
+    Contents, Elements, EnumValue, Index, Iter, Lazy, Loc, Place, Rest, Seq, Slot, Step, Target,
+    Value, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Ty, USIZE_WIDTH};
@@ -48,6 +48,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) answers: RefCell<Vec<Asked>>,
     /// The lengths that are inputs.
     pub(super) lengths: RefCell<Vec<Var>>,
+    /// The addresses of values of the type that the pointer to them has, by variable.
+    pub(super) aligned: RefCell<BTreeSet<u32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +104,7 @@ impl<'a> Symbols<'a> {
             code: None,
             answers: RefCell::default(),
             lengths: RefCell::default(),
+            aligned: RefCell::default(),
         }
     }
 
@@ -351,6 +354,14 @@ impl<'a> Symbols<'a> {
                 Value::Ref(Target::At(Loc::slot(slot)))
             }
             Shape::Box(to) => Value::Boxed(Box::new(self.any_at(&to, label, at("*")))),
+            // What is left of an iterator over a slice is a slice.
+            Shape::Iter { elem, .. } => {
+                let rest = self.sized(elem, false, label, None);
+                let Value::Seq(Seq { len, .. }) = &rest else { return Value::Unknown };
+                let (len, zero) = (*len, smt::word(0, USIZE_WIDTH));
+                let of = Elements::Borrowed(Target::At(Loc::slot(self.outside(rest))));
+                Value::Iter(Box::new(Iter::Elements { of, len, front: zero, back: zero }))
+            }
             Shape::Opaque(_) => Value::Unknown,
         }
     }
@@ -368,17 +379,14 @@ impl<'a> Symbols<'a> {
 
     /// A sequence of any length Rust allows: no allocation is larger than
     /// `isize::MAX` bytes.
+    ///
+    /// Of a type whose size is not known it may be longer, since the type may take no space
+    /// at all; but then nothing can multiply its length by its size either.
     fn sized(&self, elem: Ty, growable: bool, label: &str, place: Option<&Place>) -> Value {
         let len = self.var(USIZE_WIDTH, &format!("{label}.len()"), Show::Int(Int::Usize));
         let len = self.place(len, place.map(|p| p.then("#len")));
         self.lengths.borrow_mut().push(len);
-        let bytes = match self.layouts.shape(&elem) {
-            Shape::Int(int) => Some(u64::from(int.width() / 8)),
-            Shape::Bool => Some(1),
-            // Another type may take no space at all.
-            _ => None,
-        };
-        if let Some(n) = bytes {
+        if let Some((n @ 1.., _)) = self.layouts.size(&elem) {
             self.assume(smt::ule_const(len, i64::MAX as u64 / n));
         }
         self.sequence(elem, len, growable, label, place.cloned())
@@ -466,6 +474,23 @@ impl<'a> Symbols<'a> {
             Contents::From(by, inner) => {
                 let len = len.zip(constant(*by)).and_then(|(n, b)| n.checked_add(b));
                 self.content(inner, at.plus(*by), len)
+            }
+            Contents::Splice { from, len: n, inner, outer } => {
+                // No sequence is long enough for an index in front of it to be small here.
+                let at_inner = at.minus(*from);
+                let inside = smt::ult(at_inner.word(), *n);
+                let taken = || self.content(inner, at_inner, constant(*n));
+                // What was appended to had as many elements as there are in front.
+                let appended = smt::add(*from, *n);
+                let before = match (constant(appended), len) {
+                    (Some(end), Some(len)) if end == len => constant(*from),
+                    _ => len,
+                };
+                match smt::truth_of(inside) {
+                    Some(true) => taken(),
+                    Some(false) => self.content(outer, at, before),
+                    None => self.select(inside, &taken(), &self.content(outer, at, before)),
+                }
             }
             Contents::Base { rest, writes } => {
                 let mut guards: Vec<(Pred, Value)> = Vec::new();
@@ -625,6 +650,8 @@ impl<'a> Symbols<'a> {
             (Iter::Enumerate(x, n), Iter::Enumerate(y, m)) => {
                 Iter::Enumerate(inner(x, y)?, word(*n, *m))
             }
+            (Iter::Zip(x, z), Iter::Zip(y, w)) => Iter::Zip(inner(x, y)?, inner(z, w)?),
+            (Iter::Chain(x, z), Iter::Chain(y, w)) => Iter::Chain(inner(x, y)?, inner(z, w)?),
             (Iter::Map(x, f), Iter::Map(y, g)) if f == g => Iter::Map(inner(x, y)?, f.clone()),
             _ => return None,
         })
@@ -689,7 +716,7 @@ impl<'a> Symbols<'a> {
             | Value::Tag(..)
             | Value::Fn(_)
             | Value::Closure(..)
-            | Value::Message(_)
+            | Value::Message(..)
             | Value::Unknown => Value::Unknown,
         }
     }

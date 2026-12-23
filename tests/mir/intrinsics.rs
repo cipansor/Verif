@@ -1182,15 +1182,9 @@ fn the_next_core_value_methods_are_modelled_with_their_tripwires() {
     }
 }
 
-/// The `u32` product surface is modelled: `wrapping_mul` as a value, and a
-/// `saturating_mul` whose widened `2w == 64` failure predicate is built.
-///
-/// `MUL_MAX_WIDTH` was 16, so every `u32` product reported "past what the model
-/// covers" and `hash_step` — the flagship `u32` example — was `incomplete`. At 32
-/// the value half (`wrapping_mul`) is a plain `w`-bit multiply and settles at once,
-/// and the constant-multiplier `saturating_mul` folds rather than blasting the
-/// 64-bit multiplier. The tripwires pin that the value is the *product* rather
-/// than a constant: a model that answered `0` or the operand would prove them.
+/// Products of `u32` are modelled: `wrapping_mul` as a value, and a `saturating_mul` by a
+/// constant. The tripwires pin that the value is the *product* rather than a constant: a
+/// model that answered `0` or the operand would prove them.
 ///
 /// The pinned-argument equality is the discriminating half: `100000 * 31` is
 /// `3_100_000`, which does not fit a 16-bit result, so a model that wrapped
