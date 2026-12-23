@@ -15,7 +15,7 @@ use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_he
 use crate::mir::parse::{Int, Ty, split_top_level};
 use crate::mir::spec::krate::{self, Crate, Generic, ImplDef, Item, TraitId};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// A named or positional field and its type.
@@ -194,6 +194,24 @@ impl<'a> Layouts<'a> {
         !matches!(self.declared(path), Ok(None))
     }
 
+    /// Whether a path in a contract names the type that is called `def` here.
+    pub(crate) fn names(&self, path: &str, def: &str) -> bool {
+        match self.declared(path) {
+            Ok(Some((full, _))) => full == def,
+            Ok(None) => def.starts_with("std::") && tail(path) == tail(def),
+            Err(()) => false,
+        }
+    }
+
+    /// Whether `==` on a type of this crate is code somebody wrote, and not a comparison
+    /// of its parts.
+    pub(crate) fn compares_itself(&self, def: &str) -> bool {
+        self.krate.impls.iter().filter(|i| !i.derived).any(|i| {
+            let of = i.of.as_ref().is_some_and(|t| tail(&t.path) == "PartialEq");
+            of && matches!(&i.ty, Ty::Other(name) if self.names(type_head(name), def))
+        })
+    }
+
     /// The shape of a type as the dump prints it.
     pub(crate) fn shape(&self, ty: &Ty) -> Shape {
         if let Some(int) = Int::of(ty) {
@@ -217,6 +235,41 @@ impl<'a> Layouts<'a> {
             }
             other => Shape::Opaque(ty_label(other)),
         }
+    }
+
+    /// Whether every type a value of `ty` is made of passes.
+    pub(crate) fn holds_only(
+        &self,
+        ty: &Ty,
+        seen: &mut BTreeSet<String>,
+        ok: &dyn Fn(&Shape) -> bool,
+    ) -> bool {
+        if !seen.insert(ty_label(ty)) {
+            return true;
+        }
+        let shape = self.shape(ty);
+        if !ok(&shape) {
+            return false;
+        }
+        match shape {
+            Shape::Record(def) => def.fields.iter().all(|f| self.holds_only(&f.ty, seen, ok)),
+            Shape::Enum(def) => def
+                .variants
+                .iter()
+                .flat_map(|v| &v.payload.fields)
+                .all(|f| self.holds_only(&f.ty, seen, ok)),
+            Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => {
+                self.holds_only(&t, seen, ok)
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether something can be written through a value of this type that is not part of it.
+    pub(crate) fn can_write_through(&self, ty: &Ty) -> bool {
+        let owned =
+            |s: &Shape| !matches!(s, Shape::Pointer { mutable: true, .. } | Shape::Opaque(_));
+        !self.holds_only(ty, &mut BTreeSet::new(), &owned)
     }
 
     fn named(&self, name: &str) -> Shape {

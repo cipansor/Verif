@@ -61,6 +61,8 @@ pub use engine::{
     Why, generation, is_ill_formed, node_count, reset, term_count, why_unknown, with_fresh,
 };
 pub use eval::{depends_on, evaluate, evaluate_pred, var_width};
+#[cfg(feature = "std")]
+pub(crate) use eval::{needs, variables};
 pub use limits::{CAP, MAX_CEX, MAX_VARS};
 pub use ops::{
     Shift, add, add_eq, all, all_ones, and, any, ashr, band, bit_set, bits, bor, bxor, divmod, eq,

@@ -173,7 +173,7 @@ impl<'a> Machine<'a> {
         // What a shared reference points at is not cloned with it.
         let copied = match self.cx.layouts.shape(ty) {
             Shape::Pointer { mutable, .. } => !mutable,
-            _ => self.holds_only(ty, &mut BTreeSet::new(), &library),
+            _ => self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &library),
         };
         let std_iter = type_name(ty).is_some_and(|n| {
             crate::mir::parse::path::std_path(n).is_some() || n.starts_with("std::slice::Iter")

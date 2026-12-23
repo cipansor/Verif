@@ -826,6 +826,7 @@ impl<'s> Items<'_, '_, 's> {
                     ty: Ty::parse(&ty),
                     label: plain(name).to_string(),
                     of: Some(of),
+                    derived: true,
                     types: Default::default(),
                 });
             }
@@ -873,6 +874,7 @@ impl<'s> Items<'_, '_, 's> {
                 .unwrap_or("")
                 .to_string(),
             of,
+            derived: false,
             types: Default::default(),
         });
         self.items(inner, open + 1, close, Owner::Impl(id));

@@ -1,0 +1,358 @@
+//! Methods a clause can call: those of the numbers, `Option`, `Result`, and of sequences.
+
+use crate::mir::contract::ast::Expr;
+use crate::mir::contract::eval::number::same_type;
+use crate::mir::contract::eval::range::iterates;
+use crate::mir::contract::eval::{Eval, Known, Term, Truth, show, single};
+use crate::mir::exec::{EnumDef, EnumValue, Index, Seq, Step, Value, compare, constant};
+use crate::mir::intrinsics::{self, BoolKind, Intrinsic, Outcome};
+use crate::mir::parse::{BinOp, Int, Ty};
+use crate::smt;
+
+/// The methods whose answer is a [`Truth`]: they ask something of what a value holds.
+pub(super) fn is_question(m: &str) -> bool {
+    is_of_a_payload(m)
+        || matches!(m, "all" | "any" | "contains" | "is_sorted" | "starts_with" | "ends_with")
+}
+
+fn is_of_a_payload(m: &str) -> bool {
+    matches!(m, "is_some_and" | "is_none_or" | "is_ok_and" | "is_err_and")
+}
+
+/// The variant that a method of `Option` or `Result` is about.
+fn variant_of(m: &str) -> Option<&'static str> {
+    Some(match m {
+        "is_some" | "is_some_and" => "Some",
+        "is_none" => "None",
+        "is_ok" | "is_ok_and" | "ok" => "Ok",
+        "is_err" | "is_err_and" | "err" | "unwrap_err" | "expect_err" | "map_err" => "Err",
+        _ => return None,
+    })
+}
+
+impl Eval<'_, '_> {
+    pub(super) fn question(&self, of: &Expr, m: &str, args: &[Expr]) -> Result<Truth, String> {
+        if !is_of_a_payload(m) {
+            return self.whole(of, m, args);
+        }
+        let [Expr::Closure(params, body)] = args else {
+            return Err(format!("a contract cannot call the method `{m}` like this"));
+        };
+        let k = self.known(of, None)?;
+        let x = self.choice_of(of, &k)?;
+        let i = variant_of(m).unwrap_or("Some");
+        let i = x.def.position(i).ok_or_else(|| self.no_method(of, m))?;
+        let is = x.is(i).ok_or_else(|| self.unclear(of))?;
+        let held = k.part(self.payload(&x, i).remove(0));
+        let names = self.parameter(single(params)?, &held)?;
+        let holds = self.bound(names, || self.under(is, || self.truth(body)))?;
+        let is = Truth::is(is);
+        let t = if m == "is_none_or" { is.not().or(holds) } else { is.and(holds) };
+        Ok(t.given(k.given))
+    }
+
+    pub(super) fn no_method(&self, _: &Expr, m: &str) -> String {
+        format!("a contract cannot call the method `{m}`")
+    }
+
+    fn unclear(&self, e: &Expr) -> String {
+        format!("which variant `{}` is is not known here", show(e))
+    }
+
+    /// The `Option` or the `Result` that an expression is.
+    fn choice_of(&self, e: &Expr, k: &Known) -> Result<EnumValue, String> {
+        match self.settled(k) {
+            Value::Enum(x) if x.def.is_std() => Ok(x),
+            v => Err(self.not_a(e, &v, "an `Option` or a `Result`")),
+        }
+    }
+
+    pub(super) fn method(&self, e: &Expr, m: &str, args: &[Expr]) -> Result<Known, String> {
+        let refuse = || self.no_method(e, m);
+        if iterates(e) {
+            return match m {
+                "sum" | "count" | "max" | "min" | "position" => self.folded(e, m, args),
+                "len" if args.is_empty() => self.folded(e, "count", args),
+                _ => Err(refuse()),
+            };
+        }
+        let outer = self.computed.replace(false);
+        let k = match self.term(e, None)? {
+            Term::Is(k) => k,
+            Term::Free => {
+                return Err(format!("`{m}` needs a receiver whose type is written out"));
+            }
+        };
+        let out = match self.settled(&k) {
+            Value::Unknown => Err(self.not_a(e, &Value::Unknown, "")),
+            // What a reference or a copy of a value stands for is the value.
+            v if args.is_empty()
+                && matches!(
+                    m,
+                    "clone" | "to_owned" | "borrow" | "as_ref" | "as_deref" | "copied" | "cloned"
+                ) =>
+            {
+                Ok(k.part(v))
+            }
+            Value::Word(x, int) => self.of_number(e, m, args, &k, (x, int)),
+            Value::Seq(s) => self.of_sequence(m, args, &k, s).unwrap_or_else(|| Err(refuse())),
+            Value::Enum(x) if x.def.is_std() => {
+                self.of_choice(e, m, args, &k, &x).unwrap_or_else(|| Err(refuse()))
+            }
+            _ => Err(refuse()),
+        };
+        self.computed.set(outer || self.computed.get());
+        out
+    }
+
+    fn of_number(
+        &self,
+        e: &Expr,
+        m: &str,
+        args: &[Expr],
+        k: &Known,
+        (x, int): (smt::Var, Int),
+    ) -> Result<Known, String> {
+        let refuse = || self.no_method(e, m);
+        let number = |e: &Expr, int: Int| {
+            let k = self.known(e, Some(int))?;
+            match self.settled(&k) {
+                Value::Word(v, other) => same_type(int, other).map(|_| (k, v)),
+                v => Err(self.not_a(e, &v, "a number")),
+            }
+        };
+        let signed = int.is_signed();
+        if let ("min" | "max" | "clamp", [first, rest @ ..]) = (m, args) {
+            let (a, lo) = number(first, int)?;
+            let given = smt::and(k.given, a.given);
+            let least = |a, b| smt::ite(compare(BinOp::Lt, b, a, signed), b, a);
+            let most = |a, b| smt::ite(compare(BinOp::Lt, a, b, signed), b, a);
+            let (v, given) = match (m, rest) {
+                ("min", []) => (least(x, lo), given),
+                ("max", []) => (most(x, lo), given),
+                ("clamp", [last]) => {
+                    let (b, hi) = number(last, int)?;
+                    let what = format!("`{} <= {}`", show(first), show(last));
+                    self.need(compare(BinOp::Le, lo, hi, signed), what, !self.computed.get());
+                    (least(most(x, lo), hi), smt::and(given, b.given))
+                }
+                _ => return Err(refuse()),
+            };
+            return Ok(Known { given, ..Known::plain(Value::Word(v, int)) });
+        }
+        let op = intrinsics::classify(m).ok_or_else(refuse)?;
+        let of_char = matches!(op, Intrinsic::Bool(BoolKind::Ascii(_)) | Intrinsic::AsciiCase(_));
+        if of_char != matches!(int, Int::Char) && !(of_char && int == Int::U8) {
+            return Err(refuse());
+        }
+        // One operation, and a name for each of the signs it can be asked of.
+        let named = [("_signed", false), ("_unsigned", true)];
+        if m.starts_with("from_") || named.iter().any(|(n, on)| m.ends_with(n) && signed != *on) {
+            return Err(refuse());
+        }
+        let (y, given) = match (op.argument(int), args) {
+            (None, []) => (x, k.given),
+            (Some(ty), [e]) => {
+                let (a, v) = number(e, ty)?;
+                (v, smt::and(k.given, a.given))
+            }
+            _ => return Err(refuse()),
+        };
+        let past = || {
+            let w = int.width();
+            format!(
+                "a contract cannot call `{m}` on this value: it is past what is modelled at \
+                     {w} bits"
+            )
+        };
+        if matches!(op, Intrinsic::Pow(_) | Intrinsic::PowPanic)
+            && !intrinsics::pow_exponent_fits(smt::bits(y))
+        {
+            return Err(past());
+        }
+        let result = op.result(int);
+        let word = |v| Value::Word(v, result);
+        let made = intrinsics::eval(op, x, y, int.width(), signed, result.width());
+        let value = match made.ok_or_else(past)? {
+            Outcome::Value(v) => word(v),
+            Outcome::Bool(p) => Value::Bool(p),
+            Outcome::Tuple { value, overflowed } => {
+                Value::tuple(vec![word(value), Value::Bool(overflowed)])
+            }
+            Outcome::Option { tag, payload } => {
+                let def = EnumDef::option(result.ty());
+                Value::some(&def, smt::eq_const(tag, 1), word(payload))
+            }
+            Outcome::ValueOrPanic { value, fails } => {
+                let what = format!("`{}` not to panic", show_call(e, m, args));
+                self.need(smt::not(fails), what, !self.computed.get());
+                word(value)
+            }
+        };
+        Ok(Known { given, ..Known::plain(value) })
+    }
+
+    fn of_sequence(
+        &self,
+        m: &str,
+        args: &[Expr],
+        k: &Known,
+        s: Seq,
+    ) -> Option<Result<Known, String>> {
+        let cx = self.s.cx;
+        let len = cx.settled(s.len);
+        let empty = smt::eq_const(len, 0);
+        let option = |some, v: Value| {
+            let def = EnumDef::option(s.elem.clone());
+            Ok(k.part(Value::some(&def, some, v)))
+        };
+        Some(match (m, args) {
+            ("len", []) => Ok(k.part(Value::usize(len))),
+            ("is_empty", []) => Ok(k.part(Value::Bool(empty))),
+            ("as_slice" | "as_bytes" | "as_str" | "to_vec" | "as_mut_slice", []) => {
+                Ok(k.part(Value::Seq(s)))
+            }
+            ("first", []) => option(smt::not(empty), cx.element(&s, Index::At(0))),
+            ("last", []) => {
+                let last = Index::of(smt::sub(len, smt::word(1, 64)));
+                option(smt::not(empty), cx.element(&s, last))
+            }
+            ("get", [Expr::Range(from, to, closed)]) => {
+                return Some(self.ends(from.as_deref(), to.as_deref(), *closed, len).map(
+                    |(from, to, given)| {
+                        let fits = smt::and(smt::ule(from, to), smt::ule(to, len));
+                        let step = Step::Window(from, smt::sub(to, from));
+                        let part = cx.part(&Value::Seq(s.clone()), step);
+                        let def = EnumDef::option(Ty::Slice(Box::new(s.elem.clone())));
+                        let value = Value::some(&def, fits, part);
+                        Known { given: smt::and(k.given, given), ..Known::plain(value) }
+                    },
+                ));
+            }
+            ("get", [i]) => {
+                let at = match self.known(i, Some(Int::Usize)) {
+                    Ok(at) => at,
+                    Err(e) => return Some(Err(e)),
+                };
+                match self.settled(&at) {
+                    Value::Word(i, Int::Usize) => option(smt::ult(i, len), {
+                        match (constant(i), constant(len)) {
+                            (Some(i), Some(n)) if i >= n => cx.any(&s.elem, ""),
+                            _ => cx.element(&s, Index::of(i)),
+                        }
+                    })
+                    .map(|out: Known| Known { given: smt::and(out.given, at.given), ..out }),
+                    v => Err(self.not_a(i, &v, "a `usize`")),
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    fn of_choice(
+        &self,
+        e: &Expr,
+        m: &str,
+        args: &[Expr],
+        k: &Known,
+        x: &EnumValue,
+    ) -> Option<Result<Known, String>> {
+        let ty = |v: &Value| match v {
+            Value::Word(_, int) => int.ty(),
+            Value::Bool(_) => Ty::Bool,
+            _ => Ty::Other("_".into()),
+        };
+        // `Some` or `Ok`, unless the method says which.
+        let i = match variant_of(m) {
+            Some(v) => x.def.position(v)?,
+            None => x.def.position("Some").or(x.def.position("Ok"))?,
+        };
+        let Some(is) = x.is(i) else { return Some(Err(self.unclear(e))) };
+        let held = || k.part(self.payload(x, i).remove(0));
+        let mapped = |params: &[_], body: &Expr| {
+            let names = self.parameter(single(params)?, &held())?;
+            let out = self.bound(names, || self.under(is, || self.known(body, None)))?;
+            Ok::<_, String>(Known { value: self.settled(&out), fields: false, ..out })
+        };
+        let either = |a: Known, b: Known| {
+            let (v, w) = (self.settled(&a), self.settled(&b));
+            if let (Value::Word(_, t), Value::Word(_, u)) = (&v, &w) {
+                same_type(*t, *u)?;
+            }
+            match self.s.cx.select(is, &v, &w) {
+                Value::Unknown => Err("the two values do not have one type".to_string()),
+                value => {
+                    let given = smt::or(
+                        smt::and(is, a.given),
+                        smt::and(smt::not(is), smt::and(k.given, b.given)),
+                    );
+                    Ok(Known { given, ..Known::plain(value) })
+                }
+            }
+        };
+        Some(match (m, args) {
+            ("is_some" | "is_none" | "is_ok" | "is_err", []) => Ok(k.part(Value::Bool(is))),
+            // Where there is nothing to unwrap the clause is not true, like one that names
+            // the payload.
+            ("unwrap" | "unwrap_err", []) | ("expect" | "expect_err", [Expr::Str(_)]) => {
+                Ok(Known { given: smt::and(k.given, is), ..held() })
+            }
+            ("ok" | "err", []) => {
+                let v = self.settled(&held());
+                Ok(k.part(Value::some(&EnumDef::option(ty(&v)), is, v)))
+            }
+            ("unwrap_or", [other]) => {
+                let held = held();
+                let other = self.under(smt::not(is), || self.like(other, &self.settled(&held)));
+                other.and_then(|b| either(held, b))
+            }
+            ("map_or", [other, Expr::Closure(params, body)]) => {
+                mapped(params, body).and_then(|a| {
+                    let b = self.under(smt::not(is), || self.like(other, &self.settled(&a)))?;
+                    either(a, b)
+                })
+            }
+            ("map", [Expr::Closure(params, body)]) => mapped(params, body).map(|out| {
+                let def = match x.def.position("Some") {
+                    Some(_) => EnumDef::option(ty(&out.value)),
+                    None => {
+                        let err = &x.def.variants[1].payload.fields[0].ty;
+                        EnumDef::result(ty(&out.value), err.clone())
+                    }
+                };
+                let mut to = EnumValue { def, tag: x.tag, payload: x.payload.clone() };
+                to.payload.insert(i, vec![out.value]);
+                let given = smt::and(k.given, smt::implies(is, out.given));
+                Known { given, ..Known::plain(Value::Enum(to)) }
+            }),
+            _ => return None,
+        })
+    }
+
+    /// The numbers of a range of indices: from where, and to where without it.
+    pub(super) fn ends(
+        &self,
+        from: Option<&Expr>,
+        to: Option<&Expr>,
+        closed: bool,
+        len: smt::Var,
+    ) -> Result<(smt::Var, smt::Var, smt::Pred), String> {
+        let end = |e: Option<&Expr>, none: smt::Var| {
+            let Some(e) = e else { return Ok((none, smt::truth(true))) };
+            let k = self.known(e, Some(Int::Usize))?;
+            match self.settled(&k) {
+                Value::Word(v, Int::Usize) => Ok((v, k.given)),
+                v => Err(self.not_a(e, &v, "a `usize`")),
+            }
+        };
+        let (from, a) = end(from, smt::word(0, 64))?;
+        let (to, b) = end(to, len)?;
+        let to = if closed { smt::add(to, smt::word(1, 64)) } else { to };
+        Ok((from, to, smt::and(a, b)))
+    }
+}
+
+fn show_call(e: &Expr, m: &str, args: &[Expr]) -> String {
+    let args: Vec<String> = args.iter().map(show).collect();
+    format!("{}.{m}({})", show(e), args.join(", "))
+}

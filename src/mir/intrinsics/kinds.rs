@@ -1,6 +1,6 @@
 //! The vocabulary: which operation a method name denotes, and what a model gives back.
 
-use crate::mir::parse::BinOp;
+use crate::mir::parse::{BinOp, Int};
 use crate::smt::{Pred, Var};
 
 /// The widest bit-vector the divider is asked about.
@@ -86,6 +86,39 @@ pub enum Intrinsic {
     ByteOrder(ByteOrderKind),
     /// `to_ascii_uppercase` and `to_ascii_lowercase`.
     AsciiCase(AsciiCaseKind),
+}
+
+impl Intrinsic {
+    /// The type of the argument beside a receiver that is an `int`, if there is one.
+    pub fn argument(self, int: Int) -> Option<Int> {
+        match self {
+            Intrinsic::Binary(..)
+            | Intrinsic::DivEuclid
+            | Intrinsic::RemEuclid
+            | Intrinsic::DivCeil
+            | Intrinsic::NextMultipleOf
+            | Intrinsic::CheckedNextMultipleOf
+            | Intrinsic::AbsDiff
+            | Intrinsic::Midpoint
+            | Intrinsic::Bool(BoolKind::MultipleOf) => Some(int),
+            Intrinsic::MixedAdd(_) => Some(int.with_sign(!int.is_signed())),
+            Intrinsic::Shift(..)
+            | Intrinsic::Rotate(_)
+            | Intrinsic::Pow(_)
+            | Intrinsic::PowPanic => Some(Int::U32),
+            _ => None,
+        }
+    }
+
+    /// The type of the number it returns, on its own or inside something.
+    pub fn result(self, int: Int) -> Int {
+        match self {
+            Intrinsic::UnsignedAbs | Intrinsic::AbsDiff => int.with_sign(false),
+            Intrinsic::SignednessCast => int.with_sign(!int.is_signed()),
+            Intrinsic::Bits(_) | Intrinsic::Ilog(_) | Intrinsic::CheckedIlog(_) => Int::U32,
+            _ => int,
+        }
+    }
 }
 
 /// How a family reports a result that does not fit.

@@ -5,10 +5,10 @@
 //! what a contract adds to Rust.
 
 use super::{Clause, Need, Scope, Truth};
-use crate::mir::exec::{Layouts, Memory, Symbols};
+use crate::mir::exec::{Index, Layouts, Memory, Symbols, Value};
 use crate::mir::parse::Ty;
 use crate::mir::spec::Specs;
-use crate::smt;
+use crate::smt::{self, Pred};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::process::Command;
@@ -45,6 +45,14 @@ enum Says {
     TooDeep,
 }
 
+/// The value behind a reference to an input.
+fn mem_value(cx: &Symbols<'_>, v: &Value) -> Value {
+    match cx.force(v) {
+        Value::Ref(at) => cx.force(&Memory::default().read_target(cx, &at)),
+        v => v,
+    }
+}
+
 /// Read a clause over [`NAMES`], and hand its meaning to `f`.
 fn meaning<R>(
     text: &str,
@@ -67,6 +75,11 @@ fn meaning<R>(
             entry: Some((&names, &mem)),
             ret: ret.as_ref(),
         };
+        // An input can give these numbers whether or not the clause names them.
+        for name in ["a", "s"] {
+            let Value::Seq(seq) = mem_value(&cx, &names[name]) else { panic!("a sequence") };
+            (0..4).for_each(|k| drop(cx.force(&cx.element(&seq, Index::At(k)))));
+        }
         let clause = Clause::read(text)?;
         let (truth, needs) = scope.truth(&clause.expr).map_err(|e| clause.blame(e))?;
         Ok(f(truth, needs, &cx))
@@ -79,23 +92,43 @@ fn meaning<R>(
 fn read(text: &str, inputs: &[&[(&str, u64)]]) -> Result<Vec<Says>, String> {
     meaning(text, |truth, needs, cx| {
         let labels: BTreeMap<u32, String> = cx.names().into_iter().collect();
+        let facts = smt::all(&cx.take_facts());
+        // An element at an index that depends on the input has no number of its own.
+        let is_fixed = |label: &str| {
+            let mut indices = label.split('[').skip(1);
+            indices.all(|i| i.starts_with(|c: char| c.is_ascii_digit()))
+        };
         let ask = |input: &&[(&str, u64)]| {
-            let env = |i: u32| {
-                let label = labels.get(&i)?;
-                Some(input.iter().find(|(n, _)| n == label).map_or(0, |(_, v)| *v))
+            let of = |label: &str| input.iter().find(|(n, _)| *n == label).map_or(0, |(_, v)| *v);
+            let env = |i: u32| labels.get(&i).filter(|l| is_fixed(l)).map(|l| of(l));
+            // A clause about a whole slice is a question to the engine, with the input as
+            // what is given.
+            let given = labels.iter().filter(|(_, l)| is_fixed(l)).fold(facts, |all, (i, l)| {
+                let v = smt::var_named(*i, smt::var_width(*i));
+                smt::and(all, smt::eq_const(v, of(l)))
+            });
+            let certain = |p: Pred| {
+                cx.assume(given);
+                let certain = cx.certain(p);
+                cx.take_facts();
+                certain
             };
-            let holds = |p| smt::evaluate_pred(p, env);
-            let Some(owed) = needs.iter().map(|n| holds(n.cond)).collect::<Option<Vec<_>>>() else {
-                return Says::TooDeep;
+            let first = |answers: &[(Pred, Says)]| {
+                let known = answers.iter().find(|(p, _)| smt::evaluate_pred(*p, env) == Some(true));
+                known.or_else(|| answers.iter().find(|(p, _)| certain(*p))).map(|(_, s)| *s)
             };
-            match (holds(truth.yes), holds(truth.no)) {
-                _ if owed.contains(&false) => Says::Nothing,
-                (Some(true), Some(false)) => Says::True,
-                (Some(false), Some(true)) => Says::False,
-                (Some(false), Some(false)) => Says::Neither,
-                (Some(true), Some(true)) => panic!("`{text}` is both true and false"),
-                _ => Says::TooDeep,
+            for need in &needs {
+                let met = [(need.cond, Says::True), (smt::not(need.cond), Says::Nothing)];
+                match first(&met) {
+                    Some(Says::True) => {}
+                    other => return other.unwrap_or(Says::TooDeep),
+                }
             }
+            let neither = smt::not(smt::or(truth.yes, truth.no));
+            let answers =
+                [(truth.yes, Says::True), (truth.no, Says::False), (neither, Says::Neither)];
+            assert!(!certain(smt::and(truth.yes, truth.no)), "`{text}` is both true and false");
+            first(&answers).unwrap_or(Says::TooDeep)
         };
         inputs.iter().map(ask).collect()
     })
@@ -104,11 +137,11 @@ fn read(text: &str, inputs: &[&[(&str, u64)]]) -> Result<Vec<Says>, String> {
 /// Clauses that are true of every input that gives them a meaning.
 fn always(clauses: &[&str]) {
     for text in clauses {
-        let verdict = meaning(text, |truth, needs, cx| {
-            let given = needs.iter().map(|n| n.cond).chain(cx.take_facts());
-            smt::prove_implies(given.fold(smt::truth(true), smt::and), truth.yes)
+        let certain = meaning(text, |truth, needs, cx| {
+            let given: Vec<_> = needs.iter().map(|n| n.cond).collect();
+            cx.certain(smt::implies(smt::all(&given), truth.yes))
         });
-        assert_eq!(verdict, Ok(smt::Verdict::Valid), "`{text}`");
+        assert_eq!(certain, Ok(true), "`{text}`");
     }
 }
 
@@ -391,8 +424,6 @@ fn parts_and_methods() {
         "x.is_some()",
         "f(x) == 0",
         "old() == 0",
-        "o.unwrap() == 0",
-        "s == s",
         "o == 0",
     ]);
 }
@@ -429,12 +460,16 @@ fn nesting_is_bounded_and_not_by_the_stack() {
 }
 
 /// A source of numbers that is the same on every run.
-struct Dice(u64);
+struct Dice {
+    seed: u64,
+    /// Whether to use more of the language than numbers.
+    wide: bool,
+}
 
 impl Dice {
     fn roll(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        ((self.0 >> 33) % n as u64) as usize
+        self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.seed >> 33) % n as u64) as usize
     }
 
     fn pick<'t>(&mut self, of: &[&'t str]) -> &'t str {
@@ -466,7 +501,50 @@ impl Dice {
             };
         }
         let a = self.int(ty, depth - 1);
-        match self.roll(14) {
+        match self.roll(if self.wide { 21 } else { 14 }) {
+            14 => {
+                let m = self.pick(&["min", "max", "saturating_add", "saturating_sub"]);
+                format!("{a}.{m}({})", self.int(ty, depth - 1))
+            }
+            15 => format!(
+                "(if {} {{ {a} }} else {{ {} }})",
+                self.truth(depth - 1),
+                self.int(ty, depth - 1)
+            ),
+            16 => format!(
+                "(match x {{ 0 => {a}, 1..=7 | 200 => {}, k if k == z => {}, _ => {a} }})",
+                self.int(ty, depth - 1),
+                self.int(ty, depth - 1)
+            ),
+            17 => format!(
+                "(match t {{ (0, _) => {a}, (_, true) => {}, _ => {a} }})",
+                self.int(ty, depth - 1)
+            ),
+            18 => {
+                let m = self.pick(&["count_ones", "leading_zeros", "trailing_zeros"]);
+                format!("({a}.{m}() as {ty})")
+            }
+            19 if ty == "u8" => self
+                .pick(&[
+                    "a.iter().sum::<u8>()",
+                    "a.iter().copied().max().unwrap()",
+                    "o.unwrap_or(9)",
+                    "o.map_or(3, |v| v / 2)",
+                    "(a.iter().filter(|e| **e > x).count() as u8)",
+                    "a[1..].first().copied().unwrap_or(x)",
+                    "(match o { Some(v) if v > 3 => v, Some(_) => x, None => z })",
+                    "y.unsigned_abs()",
+                    "x.abs_diff(z)",
+                    "(s.len() as u8)",
+                    "s.first().copied().unwrap_or(1)",
+                    "s.last().map_or(0, |v| *v)",
+                    "s.get(n).copied().unwrap_or(z)",
+                    "s.iter().copied().max().unwrap_or(5)",
+                    "s.iter().min().copied().unwrap_or(5)",
+                    "(s.iter().position(|v| *v == x).unwrap_or(9) as u8)",
+                ])
+                .into(),
+            19 | 20 => format!("({a} & 7).pow(2)"),
             0 => format!("(-{a})"),
             1 | 2 => format!("(!{a})"),
             3 | 4 => {
@@ -488,7 +566,51 @@ impl Dice {
         }
     }
 
+    /// Something about the whole of an array or a slice, or about an enum or a tuple.
+    fn whole(&mut self, depth: usize) -> String {
+        let s = self.pick(&["a", "s", "s", "s"]);
+        let op = self.pick(&["==", "!=", "<", "<=", ">", ">="]);
+        let v = self.int("u8", depth.min(1));
+        let all = self.pick(&["all", "any"]);
+        match self.roll(17) {
+            0 => format!("{s}.iter().{all}(|e| *e {op} {v})"),
+            1 => format!("(0..{s}.len()).{all}(|i| {s}[i] {op} {v} || i == n)"),
+            2 => format!("{s}.contains(&{v})"),
+            3 => format!("{s}.is_sorted()"),
+            4 => format!("{s}.windows(2).{all}(|w| w[0] {op} w[1])"),
+            5 => format!("{s}.iter().enumerate().{all}(|(i, e)| i < 2 || *e {op} {v})"),
+            6 => format!("{s}.iter().zip(a.iter()).{all}(|(l, r)| l {op} r)"),
+            7 => format!("(0..{s}.len()).{all}(|i| (0..i).all(|j| {s}[j] {op} {s}[i]))"),
+            8 => format!("{s}.iter().skip(1).{all}(|e| *e {op} {v})"),
+            9 => format!("{s}.iter().take(n).rev().{all}(|&e| e {op} {v})"),
+            10 => format!("{s}.iter().filter(|e| **e > {v}).{all}(|e| *e {op} x)"),
+            11 => self
+                .pick(&[
+                    "s == [1, 2]",
+                    "s[..1] == a[..1]",
+                    "a[..2] == a[2..]",
+                    "s.starts_with(&a[..1])",
+                    "s.ends_with(&[1])",
+                    "s.first() == a.first()",
+                    "s.iter().copied().max() == Some(3)",
+                    "s.iter().position(|v| *v == 1) == Some(1)",
+                    "s == a",
+                    "s[n..].iter().all(|v| *v > 0)",
+                    "s.iter().map(|v| v / 2).all(|v| v < 3)",
+                ])
+                .into(),
+            12 => format!("o == Some({v})"),
+            13 => format!("o.is_some_and(|v| v {op} {v})"),
+            14 => format!("t == ({v}, p)"),
+            15 => format!("x.checked_add(z) == Some({v})"),
+            _ => format!("matches!(o, Some(3..=9) | None) || matches!(t, (1, _)) == (x {op} {v})"),
+        }
+    }
+
     fn truth(&mut self, depth: usize) -> String {
+        if self.wide && self.roll(3) == 0 {
+            return self.whole(depth);
+        }
         match self.roll(if depth == 0 { 6 } else { 10 }) {
             0 => self.pick(&["p", "t.1", "true", "x == 3", "c == 'a'"]).into(),
             6 => format!("!({})", self.truth(depth - 1)),
@@ -506,74 +628,100 @@ impl Dice {
     }
 }
 
-/// Clauses nobody chose, against the compiler: what it rejects is refused here, and what
-/// both accept has one value on every input tried. Where Rust would panic, the clause owes
-/// something the input does not meet.
-#[test]
-fn random_clauses_mean_what_rustc_says() {
+/// One input to the clauses. Rust and the reader both get it.
+struct Input {
+    /// `x`, `z`, `y`, `w`, `v`, `u`, `c`, `p`, `t.0`, `t.1`, `n`
+    plain: [u64; 11],
+    a: [u64; 4],
+    s: Vec<u64>,
+    o: Option<u64>,
+}
+
+const LABELS: [&str; 11] = ["x", "z", "y", "w", "v", "u", "c", "p", "t.0", "t.1", "n"];
+
+impl Input {
+    fn new(dice: &mut Dice) -> Input {
+        const EDGES: [u64; 9] = [0, 1, 2, 3, 7, 0x7f, 0x80, 0xff, 0x8000];
+        let mut edge = || EDGES[dice.roll(9)];
+        let plain = LABELS.map(|l| match l {
+            "w" | "v" | "u" => edge(),
+            "p" | "t.1" | "n" => edge() % 2,
+            _ => edge() & 0xff,
+        });
+        let a = [0; 4].map(|_| edge() & 0xff);
+        let s = (0..edge() % 5).map(|_| edge() & 3).collect();
+        let o = (edge() != 1).then(|| edge() & 0xff);
+        Input { plain, a, s, o }
+    }
+
+    fn rust(&self) -> String {
+        let [x, z, y, w, v, u, c, p, t0, t1, n] = self.plain;
+        let (a, s, o) = (self.a, &self.s, self.o);
+        format!(
+            "({x}, {z}, {y}u8 as i8, {w}, {v}u16 as i16, {u}, {c}u8 as char, {}, ({t0}, {}), {n}, \
+             {a:?}, &{s:?}, {o:?})",
+            p == 1,
+            t1 == 1
+        )
+    }
+
+    fn named(&self) -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> =
+            LABELS.iter().zip(self.plain).map(|(l, v)| (l.to_string(), v)).collect();
+        out.extend(self.a.iter().enumerate().map(|(i, v)| (format!("a[{i}]"), *v)));
+        out.push(("s.len()".into(), self.s.len() as u64));
+        out.extend(self.s.iter().enumerate().map(|(i, v)| (format!("s[{i}]"), *v)));
+        out.push(("o".into(), u64::from(self.o.is_some())));
+        out.extend(self.o.map(|v| ("o.Some".to_string(), v)));
+        out
+    }
+}
+
+/// Clauses against the compiler: what it rejects is refused here, and what both accept has
+/// one value on every input tried. Where Rust would panic, the clause owes something the
+/// input does not meet.
+///
+/// Returns how many clauses were compared, and why each of the others was refused.
+fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usize, Vec<String>) {
     let rustc = std::env::var("VERIF_RUSTC").unwrap_or_else(|_| "rustc".into());
     if Command::new(&rustc).arg("-V").output().is_err() {
         eprintln!("skipped: no `{rustc}` to compare with");
-        return;
+        return (usize::MAX, Vec::new());
     }
-    let mut dice = Dice(2026);
-    let mut clauses: Vec<String> = (0..1500).map(|_| dice.truth(2)).collect();
-    clauses.sort();
-    clauses.dedup();
-    const EDGES: [u64; 9] = [0, 1, 2, 3, 7, 0x7f, 0x80, 0xff, 0x8000];
-    let samples: Vec<Vec<u64>> =
-        (0..24).map(|_| (0..12).map(|_| EDGES[dice.roll(9)]).collect()).collect();
-
-    const CLAUSE: &str = "fn(u8, u8, i8, u16, i16, u32, char, bool, [u8; 4], (u8, bool)) -> bool";
+    const PARAMS: &str = "x: u8, z: u8, y: i8, w: u16, v: i16, u: u32, c: char, p: bool, \
+                          t: (u8, bool), n: usize, a: [u8; 4], s: &'static [u8], o: Option<u8>";
+    let types: Vec<&str> = PARAMS.split(", ").collect();
+    let types = types.join(", ").replace("t: ", "");
+    let types: Vec<String> =
+        types.split(", ").map(|p| p.split(": ").last().unwrap().to_string()).collect();
+    let types = types.join(", ");
     // One function per line, so an error's line names its clause.
     let program = |keep: &BTreeSet<usize>| {
         let mut src = String::new();
         for (i, text) in clauses.iter().enumerate() {
             if keep.contains(&i) {
-                write!(
-                    src,
-                    "fn f{i}(x: u8, z: u8, y: i8, w: u16, v: i16, u: u32, c: char, p: bool, \
-                     a: [u8; 4], t: (u8, bool)) -> bool {{ {text} }}"
-                )
-                .unwrap();
+                write!(src, "fn f{i}({PARAMS}) -> bool {{ {text} }}").unwrap();
             }
             src.push('\n');
         }
         let table = |name: &str, ty: &str, rows: Vec<String>| {
             format!("static {name}: [{ty}; {}] = [{}];\n", rows.len(), rows.join(", "))
         };
-        let input = |s: &Vec<u64>| {
-            format!(
-                "({}, {}, {}u8 as i8, {}, {}u16 as i16, {}, {}u8 as char, {}, [{}, {}, 0, 0], ({}, {}))",
-                s[0] as u8,
-                s[1] as u8,
-                s[2] as u8,
-                s[3],
-                s[4],
-                s[5],
-                s[6] as u8,
-                s[7] % 2 == 1,
-                s[8] as u8,
-                s[9] as u8,
-                s[10] as u8,
-                s[11] % 2 == 1,
-            )
-        };
-        src += "type In = (u8, u8, i8, u16, i16, u32, char, bool, [u8; 4], (u8, bool));\n";
-        src += &table("CLAUSES", CLAUSE, keep.iter().map(|i| format!("f{i}")).collect());
-        src += &table("INPUTS", "In", samples.iter().map(input).collect());
+        let clauses = keep.iter().map(|i| format!("f{i}")).collect();
+        src += &table("CLAUSES", &format!("fn({types}) -> bool"), clauses);
+        src += &table("INPUTS", &format!("({types})"), inputs.iter().map(Input::rust).collect());
         src += "fn main() {
             std::panic::set_hook(Box::new(|_| ()));
             for f in CLAUSES {
-                for (x, z, y, w, v, u, c, p, a, t) in INPUTS {
-                    let r = std::panic::catch_unwind(|| f(x, z, y, w, v, u, c, p, a, t));
+                for (x, z, y, w, v, u, c, p, t, n, a, s, o) in INPUTS {
+                    let r = std::panic::catch_unwind(|| f(x, z, y, w, v, u, c, p, t, n, a, s, o));
                     print!(\"{}\", match r { Ok(true) => 't', Ok(false) => 'f', Err(_) => 'p' });
                 }
             }
         }";
         src
     };
-    let dir = std::env::temp_dir().join(format!("verif-clauses-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("verif-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (src, exe) = (dir.join("c.rs"), dir.join("c"));
     let mut keep: BTreeSet<usize> = (0..clauses.len()).collect();
@@ -603,42 +751,38 @@ fn random_clauses_mean_what_rustc_says() {
     std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8(run.stdout).unwrap();
     let mut rust = stdout.chars();
-    let inputs: Vec<Vec<(&str, u64)>> = samples
-        .iter()
-        .map(|s| {
-            let labels = ["x", "z", "y", "w", "v", "u", "c", "p", "a[0]", "a[1]", "t.0", "t.1"];
-            let mask = |l: &str, v: u64| match l {
-                "w" | "v" | "u" => v,
-                "p" | "t.1" => v % 2,
-                _ => v & 0xff,
-            };
-            labels.iter().zip(s).map(|(l, v)| (*l, mask(l, *v))).collect()
-        })
-        .collect();
-    let inputs: Vec<&[(&str, u64)]> = inputs.iter().map(Vec::as_slice).collect();
+    let named: Vec<Vec<(String, u64)>> = inputs.iter().map(Input::named).collect();
+    let named: Vec<Vec<(&str, u64)>> =
+        named.iter().map(|i| i.iter().map(|(n, v)| (&n[..], *v)).collect()).collect();
+    let named: Vec<&[(&str, u64)]> = named.iter().map(Vec::as_slice).collect();
     let (mut wrong, mut both, mut lost) = (Vec::new(), 0, Vec::new());
+    let (mut answers, mut unclear) = (0, 0);
     for (i, text) in clauses.iter().enumerate() {
-        match (read(text, &inputs), keep.contains(&i)) {
-            (Ok(_), false) => wrong.push(format!("rustc rejects `{text}`, which is read")),
-            (Err(_), false) => {}
-            (Err(e), true) => {
-                rust.by_ref().take(inputs.len()).for_each(drop);
-                lost.push(e);
+        let theirs: String = match keep.contains(&i) {
+            true => rust.by_ref().take(inputs.len()).collect(),
+            false => String::new(),
+        };
+        match read(text, &named) {
+            Ok(_) if theirs.is_empty() => {
+                wrong.push(format!("rustc rejects `{text}`, which is read"));
             }
-            (Ok(ours), true) => {
+            Err(e) if !theirs.is_empty() => lost.push(e),
+            Err(_) => {}
+            Ok(ours) => {
                 both += 1;
-                for (k, ours) in ours.iter().enumerate() {
-                    let theirs = match rust.next().unwrap() {
+                for (k, (ours, theirs)) in ours.iter().zip(theirs.chars()).enumerate() {
+                    let theirs = match theirs {
                         't' => Says::True,
                         'f' => Says::False,
                         _ => Says::Nothing,
                     };
+                    answers += 1;
+                    unclear += usize::from(*ours == Says::TooDeep);
                     if *ours != theirs && *ours != Says::TooDeep {
+                        let at = named[k];
                         wrong.push(format!(
-                            "`{text}` is {ours:?} and rustc says {theirs:?} at {:?}",
-                            inputs[k]
+                            "`{text}` is {ours:?} and rustc says {theirs:?} at {at:?}"
                         ));
-                        rust.by_ref().take(inputs.len() - k - 1).for_each(drop);
                         break;
                     }
                 }
@@ -646,7 +790,41 @@ fn random_clauses_mean_what_rustc_says() {
         }
     }
     assert!(wrong.is_empty(), "{} disagreements:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(unclear * 50 < answers, "{unclear} of {answers} answers are not known");
+    (both, lost)
+}
+
+fn random_clauses(
+    wide: bool,
+    seed: u64,
+    clauses: usize,
+    inputs: usize,
+) -> (Vec<String>, Vec<Input>) {
+    let mut dice = Dice { seed, wide };
+    let mut clauses: Vec<String> = (0..clauses).map(|_| dice.truth(2)).collect();
+    clauses.sort();
+    clauses.dedup();
+    let inputs = (0..inputs).map(|_| Input::new(&mut dice)).collect();
+    (clauses, inputs)
+}
+
+#[test]
+fn random_clauses_mean_what_rustc_says() {
+    let (clauses, inputs) = random_clauses(false, 2026, 1500, 24);
+    let (both, lost) = compare_with_rustc("numbers", &clauses, &inputs);
     // Refusing everything would pass too.
     assert!(both > 500, "only {both} of {} clauses were compared", clauses.len());
     assert!(lost.len() * 20 < both, "{} lost:\n{}", lost.len(), lost.join("\n"));
+}
+
+/// The same with `if`, `match`, methods, closures and quantifiers.
+#[test]
+fn random_clauses_about_more_than_numbers_mean_what_rustc_says() {
+    let run = |seed: u64| {
+        let (clauses, inputs) = random_clauses(true, seed, 350, 6);
+        let (both, lost) = compare_with_rustc(&format!("wide-{seed}"), &clauses, &inputs);
+        assert!(both > 100, "only {both} of {} clauses were compared", clauses.len());
+        assert!(lost.len() * 10 < both, "{} lost:\n{}", lost.len(), lost.join("\n"));
+    };
+    std::thread::scope(|s| (1..=3).for_each(|seed| drop(s.spawn(move || run(seed)))));
 }

@@ -295,3 +295,23 @@ pub(super) fn pick<'a>(outcomes: &'a [(String, FnOutcome)], name: &str) -> &'a F
         panic!("`{name}` missing from {seen:?}")
     })
 }
+
+/// What `verif::spec!` expands to, for a source that is compiled on its own.
+pub(crate) const SPEC: &str = "macro_rules! spec { ($($c:ident : $b:expr),* $(,)?) => {}; }\n";
+
+/// Check every function of a source. Those called `…_cannot_prove_this` have to fail, and
+/// the rest to hold.
+pub(crate) fn told_apart(source: &str) {
+    if rustc().is_none() {
+        return;
+    }
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    let report = files.verify("f.rs", &probe_opts());
+    assert!(report.outcomes.len() > 1 && report.missing.is_empty(), "{report}");
+    for (name, o) in &report.outcomes {
+        match name.ends_with("_cannot_prove_this") {
+            true => assert!(matches!(o, FnOutcome::Failed { .. }), "{name}: {o}"),
+            false => assert!(o.is_verified(), "{name}: {o}"),
+        }
+    }
+}

@@ -41,5 +41,6 @@ mod values;
 
 pub use classify::classify;
 pub use eval::eval;
+pub(crate) use kinds::BoolKind;
 pub use kinds::{Intrinsic, Outcome};
 pub use overflow::pow_exponent_fits;

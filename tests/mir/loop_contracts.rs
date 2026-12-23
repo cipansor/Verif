@@ -1,26 +1,7 @@
 //! Contracts over the loops inside a body, and the place that a report gives a failure.
 
-use crate::support::{Files, probe_opts, rustc, verify_src};
+use crate::support::{Files, SPEC, probe_opts, rustc, told_apart, verify_src};
 use verif::mir::verify::{FnOutcome, Site};
-
-const SPEC: &str = "macro_rules! spec { ($($c:ident : $b:expr),* $(,)?) => {}; }\n";
-
-/// Check every function of a source. Those called `…_cannot_prove_this` have to fail, and
-/// the rest to hold.
-fn told_apart(source: &str) {
-    if rustc().is_none() {
-        return;
-    }
-    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
-    let report = files.verify("f.rs", &probe_opts());
-    assert!(report.outcomes.len() > 1 && report.missing.is_empty(), "{report}");
-    for (name, o) in &report.outcomes {
-        match name.ends_with("_cannot_prove_this") {
-            true => assert!(matches!(o, FnOutcome::Failed { .. }), "{name}: {o}"),
-            false => assert!(o.is_verified(), "{name}: {o}"),
-        }
-    }
-}
 
 /// Each loop is proved by what is written over it: two in a row, one in another, with the
 /// failure in the first, the second, the outer or the inner.

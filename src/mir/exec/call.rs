@@ -3,7 +3,7 @@
 use crate::mir::contract::Clause;
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
 use crate::mir::exec::callee::Resolved;
-use crate::mir::exec::layout::{Shape, ty_label, type_name};
+use crate::mir::exec::layout::{Shape, type_name};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
 use crate::mir::exec::root::{Names, Promises};
@@ -243,37 +243,9 @@ impl<'a> Machine<'a> {
     }
 
     fn owns_no_pointer(&self, ty: &Ty) -> bool {
-        self.holds_only(ty, &mut BTreeSet::new(), &|s| {
+        self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &|s| {
             !matches!(s, Shape::Pointer { .. } | Shape::Opaque(_))
         })
-    }
-
-    /// Whether every type a value of `ty` is made of passes.
-    pub(crate) fn holds_only(
-        &self,
-        ty: &Ty,
-        seen: &mut BTreeSet<String>,
-        ok: &dyn Fn(&Shape) -> bool,
-    ) -> bool {
-        if !seen.insert(ty_label(ty)) {
-            return true;
-        }
-        let shape = self.cx.layouts.shape(ty);
-        if !ok(&shape) {
-            return false;
-        }
-        match shape {
-            Shape::Record(def) => def.fields.iter().all(|f| self.holds_only(&f.ty, seen, ok)),
-            Shape::Enum(def) => def
-                .variants
-                .iter()
-                .flat_map(|v| &v.payload.fields)
-                .all(|f| self.holds_only(&f.ty, seen, ok)),
-            Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => {
-                self.holds_only(&t, seen, ok)
-            }
-            _ => true,
-        }
     }
 
     /// Assume what a contract promises of a call, having shown what it asks for.

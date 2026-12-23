@@ -48,6 +48,7 @@ mod driver;
 mod drops;
 mod enums;
 mod intrinsics;
+mod language;
 mod loop_contracts;
 mod loops;
 mod places;

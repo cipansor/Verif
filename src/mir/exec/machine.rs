@@ -113,12 +113,16 @@ impl<'a> Machine<'a> {
 
     /// Whether `goal` is true wherever `path` is.
     pub(crate) fn prove(&self, path: Pred, goal: Pred) -> Verdict {
-        smt::until::prove_implies(path, goal, self.clock.map(|c| c.deadline()))
+        let deadline = self.clock.map(|c| c.deadline());
+        let ask = |known| smt::until::prove_implies(smt::and(path, known), goal, deadline);
+        self.cx.decide(smt::and(path, smt::not(goal)), &ask, &|v| v.is_proved())
     }
 
     /// An input that takes `path`.
     pub(crate) fn find(&self, path: Pred) -> Verdict {
-        smt::until::find_model(path, self.clock.map(|c| c.deadline()))
+        let deadline = self.clock.map(|c| c.deadline());
+        let ask = |known| smt::until::find_model(smt::and(path, known), deadline);
+        self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
     }
 
     /// Report a panic reachable under `when`, and go on assuming it did not happen.

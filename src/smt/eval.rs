@@ -52,6 +52,55 @@ pub fn depends_on(p: Pred, v: Var) -> bool {
     })
 }
 
+/// The index of every variable that some terms depend on.
+#[cfg(feature = "std")]
+pub(crate) fn variables(roots: &[Term]) -> std::vec::Vec<u32> {
+    with_engine(|e| {
+        let ids: std::vec::Vec<Id> = roots.iter().map(|t| e.terms.open(*t)).collect();
+        e.cone.collect(&e.terms, ids.into_iter());
+        let nodes = e.cone.ids().iter().map(|id| e.terms.node(*id));
+        nodes.filter(|n| n.op == Op::Var).map(|n| n.a).collect()
+    })
+}
+
+/// The index of every variable that a formula depends on, with whether the formula can need
+/// it to be true and whether it can need it to be false. Of a variable of one bit that only
+/// connectives lead to, often just one of the two.
+#[cfg(feature = "std")]
+pub(crate) fn needs(p: Pred) -> std::vec::Vec<(u32, bool, bool)> {
+    const TRUE: u8 = 1;
+    const FALSE: u8 = 2;
+    with_engine(|e| {
+        let root = e.terms.open(p.0);
+        e.cone.collect(&e.terms, [root].into_iter());
+        let ids = e.cone.ids();
+        let mut need = std::vec![0u8; ids.len()];
+        let mut out = std::vec::Vec::new();
+        // What uses a term comes after it.
+        for (i, &id) in ids.iter().enumerate().rev() {
+            if id == root {
+                need[i] = TRUE;
+            }
+            let node = e.terms.node(id);
+            let pass = match node.op {
+                Op::Var => {
+                    out.push((node.a, need[i] & TRUE != 0, need[i] & FALSE != 0));
+                    continue;
+                }
+                Op::And | Op::Or if node.width == 1 => need[i],
+                Op::Not if node.width == 1 => need[i] >> 1 | (need[i] & TRUE) << 1,
+                _ => TRUE | FALSE,
+            };
+            for x in node.operands() {
+                if let Ok(at) = ids.binary_search(&x) {
+                    need[at] |= pass;
+                }
+            }
+        }
+        out
+    })
+}
+
 /// The width a variable was declared with, or 0.
 pub fn var_width(index: u32) -> u8 {
     with_engine(|e| e.terms.term_of(index as usize).map_or(0, |id| e.terms.width(id)))

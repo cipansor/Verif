@@ -16,11 +16,13 @@
 mod ast;
 mod eval;
 mod lex;
+mod parse;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use ast::{Expr, parse};
+pub(crate) use ast::Expr;
 pub(crate) use eval::{Need, Scope, Truth};
+pub(crate) use parse::parse;
 
 /// A contract clause and what it was read as.
 #[derive(Clone, Debug)]

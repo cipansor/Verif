@@ -217,6 +217,8 @@ pub(crate) struct ImplDef {
     /// The type's name as the source has it, for a report.
     pub(crate) label: String,
     pub(crate) of: Option<TraitRef>,
+    /// True for one that a `#[derive(…)]` stands for.
+    pub(crate) derived: bool,
     /// `type Name = T;`
     pub(crate) types: BTreeMap<String, Ty>,
 }

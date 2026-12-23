@@ -7,6 +7,7 @@ pub(super) enum Tok {
     /// An integer literal and its type suffix.
     Num(u128, Option<String>),
     Char(char),
+    Str(String),
     Op(&'static str),
 }
 
@@ -16,15 +17,16 @@ impl std::fmt::Display for Tok {
             Tok::Name(n) => write!(f, "{n}"),
             Tok::Num(k, suffix) => write!(f, "{k}{}", suffix.as_deref().unwrap_or("")),
             Tok::Char(c) => write!(f, "{c:?}"),
+            Tok::Str(s) => write!(f, "{s:?}"),
             Tok::Op(o) => write!(f, "{o}"),
         }
     }
 }
 
 /// Longest first, so `<<` is not read as two `<`.
-const OPS: [&str; 26] = [
-    "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+", "-", "*", "/", "%", "&", "|", "^", "<",
-    ">", "!", "(", ")", "[", "]", ".", ",", "@",
+const OPS: [&str; 33] = [
+    "..=", "<<", ">>", "<=", ">=", "==", "!=", "=>", "&&", "||", "..", "+", "-", "*", "/", "%",
+    "&", "|", "^", "<", ">", "!", "(", ")", "[", "]", "{", "}", ".", ",", ";", ":", "@",
 ];
 
 fn is_name_start(c: char) -> bool {
@@ -63,6 +65,10 @@ pub(super) fn tokens(text: &str) -> Result<Vec<Tok>, String> {
         } else if c == '\'' {
             let (c, len) = char_literal(rest).ok_or("a character literal cannot be read")?;
             out.push(Tok::Char(c));
+            rest = &rest[len..];
+        } else if c == '"' {
+            let (s, len) = string_literal(rest).ok_or("a string literal cannot be read")?;
+            out.push(Tok::Str(s));
             rest = &rest[len..];
         } else {
             let op = OPS.iter().find(|o| rest.starts_with(**o));
@@ -121,33 +127,49 @@ fn number(s: &str) -> Result<Tok, String> {
 
 /// The character a literal at the start of `s` spells, and the literal's length.
 fn char_literal(s: &str) -> Option<(char, usize)> {
-    let mut chars = s.char_indices().skip(1);
+    let (c, len) = character(s.strip_prefix('\'').filter(|r| !r.starts_with('\''))?)?;
+    s[1 + len..].starts_with('\'').then_some((c, len + 2))
+}
+
+/// What a string literal at the start of `s` spells, and the literal's length.
+fn string_literal(s: &str) -> Option<(String, usize)> {
+    let mut out = String::new();
+    let mut at = 1;
+    while !s[at..].starts_with('"') {
+        let (c, len) = character(&s[at..])?;
+        out.push(c);
+        at += len;
+    }
+    Some((out, at + 1))
+}
+
+/// The character at the start of the inside of a literal, and how much of the text it is.
+fn character(s: &str) -> Option<(char, usize)> {
+    let mut chars = s.char_indices();
     let (_, first) = chars.next()?;
-    let c = if first == '\\' {
-        match chars.next()?.1 {
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
-            '0' => '\0',
-            '\\' => '\\',
-            '\'' => '\'',
-            '"' => '"',
-            'x' => {
-                let digits: String = chars.by_ref().take(2).map(|(_, c)| c).collect();
-                let code = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
-                (digits.len() == 2).then_some(char::from(code))?
-            }
-            'u' => {
-                (chars.next()?.1 == '{').then_some(())?;
-                let digits = chars.by_ref().map(|(_, c)| c).take_while(|c| *c != '}');
-                let digits: String = digits.filter(|c| *c != '_').collect();
-                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?
-            }
-            _ => return None,
+    if first != '\\' {
+        return Some((first, first.len_utf8()));
+    }
+    let c = match chars.next()?.1 {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        '0' => '\0',
+        '\\' => '\\',
+        '\'' => '\'',
+        '"' => '"',
+        'x' => {
+            let digits: String = chars.by_ref().take(2).map(|(_, c)| c).collect();
+            let code = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
+            (digits.len() == 2).then_some(char::from(code))?
         }
-    } else {
-        (first != '\'').then_some(first)?
+        'u' => {
+            (chars.next()?.1 == '{').then_some(())?;
+            let digits = chars.by_ref().map(|(_, c)| c).take_while(|c| *c != '}');
+            let digits: String = digits.filter(|c| *c != '_').collect();
+            char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?
+        }
+        _ => return None,
     };
-    let (end, close) = chars.next()?;
-    (close == '\'').then_some((c, end + 1))
+    Some((c, chars.next().map_or(s.len(), |(i, _)| i)))
 }

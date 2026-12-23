@@ -347,7 +347,8 @@ impl<'a> Machine<'a> {
         Ok((all, needs))
     }
 
-    /// [`Machine::holds`], for each clause and with its text.
+    /// [`Machine::holds`], for each clause and with its text. A clause is read where the
+    /// ones before it are true: they are owed on their own.
     pub(crate) fn each_clause(
         &self,
         clauses: &[Clause],
@@ -356,8 +357,11 @@ impl<'a> Machine<'a> {
         ret: Option<&Value>,
     ) -> Result<Vec<(String, Truth, Vec<Need>)>, String> {
         let scope = self.scope(names, now, ret);
+        let mut before = smt::truth(true);
         let one = |c: &Clause| {
-            let (t, needs) = scope.truth(&c.expr).map_err(|e| c.blame(e))?;
+            let (t, mut needs) = scope.truth(&c.expr).map_err(|e| c.blame(e))?;
+            needs.iter_mut().for_each(|n| n.cond = smt::implies(before, n.cond));
+            before = smt::and(before, t.yes);
             Ok((c.text.clone(), t, needs))
         };
         clauses.iter().map(one).collect()

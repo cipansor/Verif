@@ -106,7 +106,11 @@ fn every_element_reads_back_what_was_written_last() {
                 let got = got.word().unwrap_or_else(|| panic!("round {round}: {got:?}"));
                 let facts = run.given.iter().copied().chain(run.cx.take_facts());
                 let given = facts.fold(smt::truth(true), smt::and);
-                let verdict = smt::prove_implies(given, smt::eq_const(got, u64::from(real[k])));
+                let prove = |goal: Pred| {
+                    let ask = |more| smt::prove_implies(smt::and(given, more), goal);
+                    run.cx.decide(smt::and(given, smt::not(goal)), &ask, &|v| v.is_proved())
+                };
+                let verdict = prove(smt::eq_const(got, u64::from(real[k])));
                 // A long chain of choices can be deeper than the engine walks.
                 match verdict {
                     smt::Verdict::Valid => decided += 1,
@@ -115,7 +119,7 @@ fn every_element_reads_back_what_was_written_last() {
                 }
                 // The facts must not contradict the inputs, or anything would follow.
                 let other = smt::eq_const(got, u64::from(real[k] ^ 1));
-                assert_ne!(smt::prove_implies(given, other), smt::Verdict::Valid);
+                assert_ne!(prove(other), smt::Verdict::Valid);
             }
         });
     }

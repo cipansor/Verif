@@ -96,6 +96,40 @@ impl Int {
         })
     }
 
+    /// The type itself.
+    pub fn ty(self) -> Ty {
+        match self {
+            Int::U8 => Ty::U8,
+            Int::U16 => Ty::U16,
+            Int::U32 => Ty::U32,
+            Int::U64 => Ty::U64,
+            Int::Usize => Ty::Usize,
+            Int::I8 => Ty::I8,
+            Int::I16 => Ty::I16,
+            Int::I32 => Ty::I32,
+            Int::I64 => Ty::I64,
+            Int::Isize => Ty::Isize,
+            Int::Char => Ty::Char,
+        }
+    }
+
+    /// The integer type of the same width whose numbers have a sign, or have none.
+    pub(crate) fn with_sign(self, signed: bool) -> Int {
+        match (self, signed) {
+            (Int::U8 | Int::I8, true) => Int::I8,
+            (Int::U8 | Int::I8, false) => Int::U8,
+            (Int::U16 | Int::I16, true) => Int::I16,
+            (Int::U16 | Int::I16, false) => Int::U16,
+            (Int::U32 | Int::I32, true) => Int::I32,
+            (Int::U32 | Int::I32, false) => Int::U32,
+            (Int::U64 | Int::I64, true) => Int::I64,
+            (Int::U64 | Int::I64, false) => Int::U64,
+            (Int::Usize | Int::Isize, true) => Int::Isize,
+            (Int::Usize | Int::Isize, false) => Int::Usize,
+            (Int::Char, _) => Int::Char,
+        }
+    }
+
     pub fn width(self) -> u8 {
         match self {
             Int::U8 | Int::I8 => 8,

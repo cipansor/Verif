@@ -270,7 +270,24 @@ pub(crate) struct Lazy {
     pub(crate) ty: Ty,
     /// How a counterexample names it.
     pub(crate) label: Rc<str>,
+    /// Which element of an input it is in.
+    pub(crate) place: Option<Place>,
     pub(crate) cell: Rc<OnceCell<(Value, Vec<Pred>)>>,
+}
+
+/// A part of an element of an input: the same shape at the same indices is the same part.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Place {
+    /// The input and the steps from it, with a hole for each index.
+    pub(crate) shape: Rc<str>,
+    pub(crate) at: Vec<Index>,
+}
+
+impl Place {
+    /// The place one step further in.
+    pub(crate) fn then(&self, step: &str) -> Place {
+        Place { shape: format!("{}{step}", self.shape).into(), at: self.at.clone() }
+    }
 }
 
 impl PartialEq for Lazy {
@@ -315,6 +332,13 @@ impl Value {
         let len = smt::word(parts.len() as u64, 64);
         let writes = parts.into_iter().enumerate().map(|(i, v)| (Index::At(i as u64), v));
         let contents = Rc::new(Contents::Base { rest: Rest::Unknown, writes: writes.collect() });
+        Value::Seq(Seq { elem, len, growable: false, text: None, contents })
+    }
+
+    /// `[value; n]`
+    pub(crate) fn filled(elem: Ty, n: u64, value: Value) -> Value {
+        let contents = Contents::Base { rest: Rest::Fill(Box::new(value)), writes: Vec::new() };
+        let (len, contents) = (smt::word(n, 64), Rc::new(contents));
         Value::Seq(Seq { elem, len, growable: false, text: None, contents })
     }
 

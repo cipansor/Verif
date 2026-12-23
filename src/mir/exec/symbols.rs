@@ -1,13 +1,15 @@
 //! Making symbolic values, reading parts of them, and merging two of them.
 
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape};
+use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::value::{
-    Contents, EnumValue, Index, Iter, Lazy, Loc, Rest, Seq, Slot, Step, Target, Value, constant,
+    Contents, EnumValue, Index, Iter, Lazy, Loc, Place, Rest, Seq, Slot, Step, Target, Value,
+    constant,
 };
 use crate::mir::parse::{Int, Ty, USIZE_WIDTH};
-use crate::smt::{self, Pred, Var};
+use crate::smt::{self, Pred, Var, Verdict};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// The longest array whose elements a symbolic subscript is compared against one by
@@ -33,13 +35,28 @@ pub(crate) struct Symbols<'a> {
     pins: RefCell<BTreeMap<u32, u64>>,
     /// Set once inputs may no longer be named after a declared argument.
     next_named: Cell<u32>,
+    /// The variables that are part of an element of an input, with the part.
+    pub(super) placed: RefCell<BTreeMap<u32, Placed>>,
+    pub(super) quantifiers: RefCell<Quantifiers>,
+    /// The lengths that are inputs.
+    pub(super) lengths: RefCell<Vec<Var>>,
 }
 
 #[derive(Clone, Debug)]
 struct Origin {
     elem: Ty,
+    len: Var,
     label: Rc<str>,
+    /// Which part of an element of another input it is.
+    place: Option<Place>,
     read: Vec<(Index, Value)>,
+}
+
+/// A variable that stands for part of an element.
+#[derive(Clone, Debug)]
+pub(crate) struct Placed {
+    pub(crate) var: Var,
+    pub(crate) place: Place,
 }
 
 /// What the number in a variable stands for.
@@ -48,6 +65,14 @@ pub(crate) enum Show {
     Int(Int),
     Bool,
     Variant(Rc<EnumDef>),
+}
+
+/// In front of the name of an index, in the label of an element. A counterexample puts the
+/// number there.
+const NAMED: char = '\u{1}';
+
+fn plain(label: &str) -> String {
+    label.replace(NAMED, "")
 }
 
 /// How many inputs a counterexample shows.
@@ -63,11 +88,24 @@ impl<'a> Symbols<'a> {
             facts: RefCell::default(),
             pins: RefCell::default(),
             next_named: Cell::new(first_free),
+            placed: RefCell::default(),
+            quantifiers: RefCell::default(),
+            lengths: RefCell::default(),
         }
     }
 
     pub(crate) fn assume(&self, fact: Pred) {
         self.facts.borrow_mut().push(fact);
+    }
+
+    /// Whether something is true of every input, by the facts about the parts read so far.
+    pub(crate) fn certain(&self, p: Pred) -> bool {
+        if let Some(b) = smt::truth_of(p) {
+            return b;
+        }
+        let known = smt::all(&self.facts.borrow());
+        let ask = |more| smt::prove_implies(smt::and(known, more), p);
+        self.decide(smt::and(known, smt::not(p)), &ask, &|v| *v == Verdict::Valid) == Verdict::Valid
     }
 
     pub(crate) fn take_facts(&self) -> Vec<Pred> {
@@ -83,10 +121,24 @@ impl<'a> Symbols<'a> {
     /// The addresses, positions and counts the executor made up are left out: nothing in
     /// the source has their value.
     pub(crate) fn input(&self) -> String {
-        let names = self.names.borrow();
-        let mut shown = Vec::new();
-        for (&var, (label, show)) in names.iter() {
-            let Some(value) = smt::found(var) else { continue };
+        // Anything else the engine is asked takes the input away.
+        let input: BTreeMap<u32, u64> =
+            (0..self.next_named.get()).filter_map(|i| Some((i, smt::found(i)?))).collect();
+        let mut names = self.names.borrow().clone();
+        let mut shown: Vec<String> = Vec::new();
+        for (var, (label, _)) in &mut names {
+            match self.found_label(*var, label, &input) {
+                Some(new) => *label = new,
+                None => label.clear(),
+            }
+        }
+        let mut before = BTreeSet::new();
+        for (var, (label, show)) in &names {
+            let Some(&value) = input.get(var) else { continue };
+            // One element can have been read under several names for its index.
+            if label.is_empty() || !before.insert(label) {
+                continue;
+            }
             shown.push(match show {
                 Show::Int(Int::Char) => match char::from_u32(value as u32) {
                     Some(c) => format!("{label} = {c:?}"),
@@ -115,10 +167,35 @@ impl<'a> Symbols<'a> {
         }
     }
 
+    /// How the input the last query found calls a variable: with the number of each index
+    /// in it. `None` for an element that this input does not have.
+    fn found_label(&self, var: u32, label: &str, input: &BTreeMap<u32, u64>) -> Option<String> {
+        let placed = self.placed.borrow().get(&var).cloned();
+        let Some(Placed { place, .. }) = placed else { return Some(plain(label)) };
+        let number = |v: Var| smt::evaluate(v, |i| Some(input.get(&i).copied().unwrap_or(0)));
+        let origin = place.shape.split('[').next().and_then(|o| o.parse::<usize>().ok());
+        if let (Some(origin), Some(at)) = (origin, place.at.first()) {
+            if number(at.word())? >= number(self.elements.borrow()[origin].len)? {
+                return None;
+            }
+        }
+        let mut symbolic = place.at.iter().filter_map(|at| match at {
+            Index::At(_) => None,
+            Index::Sym(v) => number(*v),
+        });
+        let mut parts = label.split(NAMED);
+        let mut out = parts.next().unwrap_or("").to_string();
+        for part in parts {
+            out += &symbolic.next()?.to_string();
+            out += part.find(']').map_or("", |i| &part[i..]);
+        }
+        Some(out)
+    }
+
     /// The variables made so far, by the name a counterexample would give them.
     #[cfg(test)]
     pub(crate) fn names(&self) -> Vec<(u32, String)> {
-        self.names.borrow().iter().map(|(v, (name, _))| (*v, name.clone())).collect()
+        self.names.borrow().iter().map(|(v, (name, _))| (*v, plain(name))).collect()
     }
 
     /// A new variable that no counterexample shows.
@@ -189,18 +266,39 @@ impl<'a> Symbols<'a> {
 
     /// An arbitrary value of a type, not made until something reads it.
     pub(crate) fn any(&self, ty: &Ty, label: &str) -> Value {
-        Value::Lazy(Lazy { ty: ty.clone(), label: label.into(), cell: Rc::new(OnceCell::new()) })
+        self.any_at(ty, label, None)
+    }
+
+    /// [`Symbols::any`], as part of an element.
+    fn any_at(&self, ty: &Ty, label: &str, place: Option<Place>) -> Value {
+        let (ty, label) = (ty.clone(), label.into());
+        Value::Lazy(Lazy { ty, label, place, cell: Rc::new(OnceCell::new()) })
+    }
+
+    /// Note that a variable is part of an element, so that it is the same as that part of
+    /// the element at any index that turns out to be the same. [`Symbols::decide`] says
+    /// so when a query is about both.
+    fn place(&self, var: Var, place: Option<Place>) -> Var {
+        if let Some(place) = place.filter(|_| smt::is_var(var)) {
+            self.placed.borrow_mut().insert(smt::index(var), Placed { var, place });
+        }
+        var
     }
 
     /// An arbitrary value of a type, made now one level deep.
-    fn make(&self, ty: &Ty, label: &str) -> Value {
+    fn make(&self, ty: &Ty, label: &str, place: Option<&Place>) -> Value {
+        let at = |step: &str| place.map(|p| p.then(step));
         match self.layouts.shape(ty) {
-            Shape::Int(int) => self.word(self.var(int.width(), label, Show::Int(int)), int),
-            Shape::Bool => Value::Bool(self.var(1, label, Show::Bool).eq_val(1)),
+            Shape::Int(int) => {
+                self.word(self.place(self.var(int.width(), label, Show::Int(int)), at("")), int)
+            }
+            Shape::Bool => {
+                Value::Bool(self.place(self.var(1, label, Show::Bool), at("")).eq_val(1))
+            }
             Shape::Record(def) => {
                 let fields = def.fields.iter().enumerate().map(|(i, f)| {
                     let name = f.name.clone().unwrap_or_else(|| i.to_string());
-                    self.any(&f.ty, &format!("{label}.{name}"))
+                    self.any_at(&f.ty, &format!("{label}.{name}"), at(&format!(".{i}")))
                 });
                 Value::Record(def.clone(), fields.collect())
             }
@@ -208,27 +306,30 @@ impl<'a> Symbols<'a> {
                 let payload = def.variants.iter().enumerate().map(|(i, v)| {
                     let fields = v.payload.fields.iter().enumerate().map(|(k, f)| {
                         let step = if k == 0 { String::new() } else { format!(".{k}") };
-                        self.any(&f.ty, &format!("{label}.{}{step}", v.name))
+                        let place = at(&format!(".{i}.{k}"));
+                        self.any_at(&f.ty, &format!("{label}.{}{step}", v.name), place)
                     });
                     (i as u32, fields.collect())
                 });
                 let payload = payload.collect();
-                let tag = self.tag(&def, label);
+                let tag = self.place(self.tag(&def, label), at("#"));
                 Value::Enum(EnumValue { def, tag: Some(tag), payload })
             }
             Shape::Array(elem, n) => {
                 let len = smt::word(n, USIZE_WIDTH);
-                self.sequence(elem, len, false, label)
+                self.sequence(elem, len, false, label, place.cloned())
             }
-            Shape::Slice(elem) => self.sized(elem, false, label),
-            Shape::Str => self.sized(Ty::U8, false, label),
-            Shape::Vec(elem) => self.sized(elem, true, label),
-            Shape::String => self.sized(Ty::U8, true, label),
-            Shape::Pointer { to, .. } => {
-                let slot = self.outside(self.any(&to, label));
+            Shape::Slice(elem) => self.sized(elem, false, label, place),
+            Shape::Str => self.sized(Ty::U8, false, label, place),
+            Shape::Vec(elem) => self.sized(elem, true, label, place),
+            Shape::String => self.sized(Ty::U8, true, label, place),
+            Shape::Pointer { to, mutable } => {
+                // What is behind a `&mut` can be written, and it is written in one place.
+                // An element that another index names is then no longer the same.
+                let slot = self.outside(self.any_at(&to, label, at("*").filter(|_| !mutable)));
                 Value::Ref(Target::At(Loc::slot(slot)))
             }
-            Shape::Box(to) => Value::Boxed(Box::new(self.any(&to, label))),
+            Shape::Box(to) => Value::Boxed(Box::new(self.any_at(&to, label, at("*")))),
             Shape::Opaque(_) => Value::Unknown,
         }
     }
@@ -246,8 +347,10 @@ impl<'a> Symbols<'a> {
 
     /// A sequence of any length Rust allows: no allocation is larger than
     /// `isize::MAX` bytes.
-    fn sized(&self, elem: Ty, growable: bool, label: &str) -> Value {
+    fn sized(&self, elem: Ty, growable: bool, label: &str, place: Option<&Place>) -> Value {
         let len = self.var(USIZE_WIDTH, &format!("{label}.len()"), Show::Int(Int::Usize));
+        let len = self.place(len, place.map(|p| p.then("#len")));
+        self.lengths.borrow_mut().push(len);
         let bytes = match self.layouts.shape(&elem) {
             Shape::Int(int) => Some(u64::from(int.width() / 8)),
             Shape::Bool => Some(1),
@@ -257,18 +360,25 @@ impl<'a> Symbols<'a> {
         if let Some(n) = bytes {
             self.assume(smt::ule_const(len, i64::MAX as u64 / n));
         }
-        self.sequence(elem, len, growable, label)
+        self.sequence(elem, len, growable, label, place.cloned())
     }
 
-    fn sequence(&self, elem: Ty, len: Var, growable: bool, label: &str) -> Value {
-        let rest = Rest::Origin(self.origin(elem.clone(), label));
+    fn sequence(
+        &self,
+        elem: Ty,
+        len: Var,
+        growable: bool,
+        label: &str,
+        place: Option<Place>,
+    ) -> Value {
+        let rest = Rest::Origin(self.origin(elem.clone(), len, label, place));
         let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
         Value::Seq(Seq { elem, len, growable, text: None, contents })
     }
 
-    fn origin(&self, elem: Ty, label: &str) -> u32 {
+    fn origin(&self, elem: Ty, len: Var, label: &str, place: Option<Place>) -> u32 {
         let mut elements = self.elements.borrow_mut();
-        elements.push(Origin { elem, label: label.into(), read: Vec::new() });
+        elements.push(Origin { elem, len, label: label.into(), place, read: Vec::new() });
         elements.len() as u32 - 1
     }
 
@@ -279,7 +389,7 @@ impl<'a> Symbols<'a> {
             // The facts belong to the value, so whoever reads it later needs them
             // too; they are kept beside it and offered again on every read.
             let outer = self.take_facts();
-            let made = self.make(&lazy.ty, &lazy.label);
+            let made = self.make(&lazy.ty, &lazy.label, lazy.place.as_ref());
             let facts = std::mem::replace(&mut *self.facts.borrow_mut(), outer);
             let _ = lazy.cell.set((made, facts));
         }
@@ -288,38 +398,26 @@ impl<'a> Symbols<'a> {
         made.clone()
     }
 
-    /// One element of an origin. The same index is the same element on every path,
-    /// and two symbolic indices that turn out equal name one element.
+    /// One element of an origin. The same index is the same element on every path, and what
+    /// is known of two that turn out to be the same is left to [`Symbols::decide`].
     fn origin_element(&self, origin: u32, at: Index) -> Value {
-        let known = self.elements.borrow()[origin as usize]
-            .read
-            .iter()
-            .find(|(i, _)| *i == at)
-            .map(|(_, v)| v.clone());
-        let value = known.unwrap_or_else(|| {
-            let (elem, label) = {
-                let o = &self.elements.borrow()[origin as usize];
-                let sub = match at {
-                    Index::At(k) => format!("{}[{k}]", o.label),
-                    Index::Sym(v) => format!("{}[{}]", o.label, self.index_name(v)),
-                };
-                (o.elem.clone(), sub)
-            };
-            let value = self.any(&elem, &label);
-            self.elements.borrow_mut()[origin as usize].read.push((at, value.clone()));
-            value
-        });
-        let others: Vec<(Index, Value)> = self.elements.borrow()[origin as usize].read.clone();
-        for (other, seen) in others {
-            if other == at || matches!((other, at), (Index::At(_), Index::At(_))) {
-                continue;
-            }
-            // Only an element something has looked into constrains anything.
-            let (a, b) = (self.force(&value), self.force(&seen));
-            if let Some(same) = self.same(&a, &b) {
-                self.assume(smt::implies(smt::eq(at.word(), other.word()), same));
-            }
+        self.quantifiers.borrow_mut().note_read(origin, at);
+        let mut elements = self.elements.borrow_mut();
+        let o = &mut elements[origin as usize];
+        if let Some((_, v)) = o.read.iter().find(|(i, _)| *i == at) {
+            return v.clone();
         }
+        let label = match at {
+            Index::At(k) => format!("{}[{k}]", o.label),
+            Index::Sym(v) => format!("{}[{NAMED}{}]", o.label, self.index_name(v)),
+        };
+        let mut place = match &o.place {
+            Some(p) => p.then("[]"),
+            None => Place { shape: format!("{origin}[]").into(), at: Vec::new() },
+        };
+        place.at.push(at);
+        let value = self.any_at(&o.elem, &label, Some(place));
+        o.read.push((at, value.clone()));
         value
     }
 
@@ -327,35 +425,10 @@ impl<'a> Symbols<'a> {
         if smt::is_var(v) {
             let idx = smt::index(v);
             if let Some((n, _)) = self.names.borrow().get(&idx) {
-                return n.clone();
+                return plain(n);
             }
         }
         "_".into()
-    }
-
-    /// Two values of one type being equal, or `None` when that cannot be said.
-    fn same(&self, a: &Value, b: &Value) -> Option<Pred> {
-        Some(match (a, b) {
-            (Value::Word(x, _), Value::Word(y, _)) => smt::eq(*x, *y),
-            (Value::Bool(x), Value::Bool(y)) => smt::iff(*x, *y),
-            (Value::Record(_, xs), Value::Record(_, ys)) => self.all_same(xs, ys)?,
-            (Value::Enum(x), Value::Enum(y)) => {
-                let mut all = smt::eq(x.tag?, y.tag?);
-                for (k, xs) in &x.payload {
-                    all = smt::and(all, self.all_same(xs, y.payload.get(k)?)?);
-                }
-                all
-            }
-            _ => return None,
-        })
-    }
-
-    fn all_same(&self, xs: &[Value], ys: &[Value]) -> Option<Pred> {
-        let mut all = smt::truth(true);
-        for (x, y) in xs.iter().zip(ys) {
-            all = smt::and(all, self.same(&self.force(x), &self.force(y))?);
-        }
-        Some(all)
     }
 
     /// The element of a sequence at an index inside it.
@@ -370,7 +443,7 @@ impl<'a> Symbols<'a> {
                 self.select(*cond, &a, &b)
             }
             Contents::From(by, inner) => {
-                let len = len.zip(constant(*by)).map(|(n, b)| n + b);
+                let len = len.zip(constant(*by)).and_then(|(n, b)| n.checked_add(b));
                 self.content(inner, at.plus(*by), len)
             }
             Contents::Base { rest, writes } => {
@@ -405,11 +478,12 @@ impl<'a> Symbols<'a> {
     /// An element of an input at an index that may not be a constant.
     fn symbolic_element(&self, origin: u32, at: Index, len: Option<u64>) -> Value {
         let elem = self.elements.borrow()[origin as usize].elem.clone();
-        let scalar = matches!(self.layouts.shape(&elem), Shape::Int(_) | Shape::Bool);
         match (at, len) {
-            // An element that is a sequence of its own cannot be tied to the others
-            // by an equation, so a short array is asked about one element at a time.
-            (Index::Sym(i), Some(n)) if !scalar && (1..=MAX_CHAIN).contains(&n) => {
+            // What an element points at is written in one place, whichever index led there,
+            // so a short array is asked about one element at a time.
+            (Index::Sym(i), Some(n))
+                if (1..=MAX_CHAIN).contains(&n) && self.layouts.can_write_through(&elem) =>
+            {
                 let last = self.origin_element(origin, Index::At(n - 1));
                 (0..n - 1).rev().fold(last, |rest, k| {
                     let v = self.origin_element(origin, Index::At(k));
@@ -580,8 +654,8 @@ impl<'a> Symbols<'a> {
                 let tag = Some(self.tag(&e.def, label));
                 Value::Enum(EnumValue { def: e.def.clone(), tag, payload })
             }
-            Value::Seq(s) if s.growable => self.sized(s.elem.clone(), true, label),
-            Value::Seq(s) => self.sequence(s.elem.clone(), s.len, false, label),
+            Value::Seq(s) if s.growable => self.sized(s.elem.clone(), true, label, None),
+            Value::Seq(s) => self.sequence(s.elem.clone(), s.len, false, label, None),
             Value::Boxed(v) => Value::Boxed(Box::new(self.havoc(v, label))),
             Value::Lazy(l) => self.any(&l.ty, label),
             Value::Iter(it) => match self.havoc_iter(it, label) {
