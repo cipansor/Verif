@@ -70,6 +70,132 @@ fn a_clause_can_branch_and_write_values_out() {
     );
 }
 
+/// A clause can call what the crate has: functions, methods, and those of a trait. They are
+/// run, so nothing has to be said about them twice.
+#[test]
+fn a_clause_can_call_the_functions_of_the_crate() {
+    told_apart(
+        "#[derive(Clone, Copy, PartialEq, Debug)]
+         pub struct Rect { pub x0: u16, pub y0: u16, pub x1: u16, pub y1: u16 }
+         impl Rect {
+             pub fn is_valid(&self) -> bool { self.x0 < self.x1 && self.y0 < self.y1 }
+             pub fn contains(&self, x: u16, y: u16) -> bool { self.x0 <= x && x < self.x1 && self.y0 <= y && y < self.y1 }
+
+             spec! {
+                 requires: self.is_valid() && other.is_valid(),
+                 ensures: ret.is_none_or(|r| r.is_valid()),
+                 ensures: ret.is_some_and(|r| r.contains(x, y)) == (self.contains(x, y) && other.contains(x, y)),
+             }
+             pub fn intersect(&self, other: &Rect, x: u16, y: u16) -> Option<Rect> {
+                 let r = Rect { x0: self.x0.max(other.x0), y0: self.y0.max(other.y0), x1: self.x1.min(other.x1), y1: self.y1.min(other.y1) };
+                 if r.is_valid() { Some(r) } else { None }
+             }
+             spec! {
+                 requires: self.is_valid() && other.is_valid(),
+                 ensures: ret.is_some_and(|r| r.contains(x, y)) == (self.contains(x, y) && other.contains(x, y)),
+             }
+             pub fn intersect_cannot_prove_this(&self, other: &Rect, x: u16, y: u16) -> Option<Rect> {
+                 let r = Rect { x0: self.x0.max(other.x0), y0: self.y0.max(other.y0), x1: self.x1.min(other.x1), y1: self.y1.max(other.y1) };
+                 if r.is_valid() { Some(r) } else { None }
+             }
+         }
+
+         pub struct Ring { buf: [u8; 8], head: usize, len: usize }
+         impl Ring {
+             pub fn ok(&self) -> bool { self.head < 8 && self.len <= 8 }
+             pub fn at(&self, i: usize) -> u8 { self.buf[(self.head + i) % 8] }
+             spec! {
+                 requires: self.ok(),
+                 ensures: self.ok() && ret == (old(self.len) < 8),
+                 ensures: !ret || self.len == old(self.len) + 1 && self.at(old(self.len)) == v,
+                 ensures: (0..8).all(|i| i >= old(self.len) || self.at(i) == old(self.at(i))),
+             }
+             pub fn push(&mut self, v: u8) -> bool {
+                 if self.len == 8 { return false; }
+                 self.buf[(self.head + self.len) % 8] = v;
+                 self.len += 1;
+                 true
+             }
+             spec! {
+                 requires: self.ok(),
+                 ensures: self.ok() && ret == if old(self.len) > 0 { Some(old(self.at(0))) } else { None },
+                 ensures: (0..8).all(|i| i >= self.len || self.at(i) == old(self.at(i + 1))),
+             }
+             pub fn pop(&mut self) -> Option<u8> {
+                 if self.len == 0 { return None; }
+                 let v = self.buf[self.head];
+                 self.head = (self.head + 1) % 8;
+                 self.len -= 1;
+                 Some(v)
+             }
+             spec! { requires: self.ok(), ensures: self.ok() }
+             pub fn pop_cannot_prove_this(&mut self) -> Option<u8> {
+                 if self.len == 0 { return None; }
+                 let v = self.buf[self.head];
+                 self.head = self.head + 1;
+                 self.len -= 1;
+                 Some(v)
+             }
+         }
+         fn leap(y: u16) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
+         spec! { requires: 1 <= m && m <= 12, ensures: 28 <= ret && ret <= 31, ensures: (ret == 29) == (m == 2 && leap(y)) }
+         pub fn days(y: u16, m: u8) -> u8 {
+             match m { 2 => if leap(y) { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
+         }
+         fn half(x: u8) -> u8 { 100 / x }
+         spec! { ensures: x == 0 || half(x) == ret }
+         pub fn panics(x: u8) -> u8 { if x == 0 { 0 } else { 100 / x } }
+         trait Shape { fn area(&self) -> u32; fn big(&self) -> bool { self.area() > 100 } }
+         struct Sq(u8);
+         impl Shape for Sq { fn area(&self) -> u32 { self.0 as u32 * self.0 as u32 } }
+         spec! { ensures: ret == (s.0 > 10), ensures: ret == s.big() && s.area() == s.0 as u32 * s.0 as u32 }
+         pub fn is_big(s: &Sq) -> bool { s.big() }
+         spec! { ensures: ret == s.big() }
+         pub fn is_big_cannot_prove_this(s: &Sq) -> bool { s.0 > 9 }",
+    );
+}
+
+/// A function that panics has no value, so a clause that calls it owes that it does not. One
+/// that writes, or whose value depends on how long it runs, is no use to a clause.
+#[test]
+fn a_function_without_a_value_is_refused_in_a_clause() {
+    if rustc().is_none() {
+        return;
+    }
+    let source = "
+        fn half(x: u8) -> u8 { 100 / x }
+        spec! { ensures: half(x) == ret || x == 0 }
+        pub fn panics(x: u8) -> u8 { if x == 0 { 0 } else { 100 / x } }
+
+        fn clear(x: &mut u8) -> u8 { *x = 0; 0 }
+        spec! { ensures: clear(x) == 0 }
+        pub fn writes(x: &mut u8) -> u8 { *x }
+
+        fn sum(xs: &[u8]) -> u32 { let mut s = 0; for x in xs { s += *x as u32; } s }
+        spec! { ensures: ret == sum(xs) }
+        pub fn long(xs: &[u8]) -> u32 { sum(xs) }
+
+        fn never() -> u8 { panic!() }
+        spec! { ensures: ret == never() }
+        pub fn nothing() -> u8 { 3 }
+
+        spec! { ensures: ret == missing(x) }
+        pub fn unknown(x: u8) -> u8 { x }";
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    let report = files.verify("f.rs", &probe_opts());
+    for (name, why) in [
+        ("panics", "not to panic"),
+        ("writes", "takes a `&mut`"),
+        ("long", "cannot be used in a contract"),
+        ("nothing", "never returns"),
+        ("unknown", "cannot call `missing`"),
+    ] {
+        let o = &report.outcomes.iter().find(|(n, _)| n == name).expect(name).1;
+        assert!(matches!(o, FnOutcome::Skipped { .. }), "{name}: {o}");
+        assert!(o.to_string().contains(why), "{name}: {o}");
+    }
+}
+
 /// The algorithms over a slice of any length, and what has to change to break each.
 ///
 /// Every change is wrong for some input, so none of them may be accepted.

@@ -20,11 +20,24 @@ impl Eval<'_, '_> {
             | Expr::Array(_)
             | Expr::Repeat(..)
             | Expr::Struct(..)
-            | Expr::Call(..)
             | Expr::Str(_) => true,
+            Expr::Call(name, _) => self.constructs(name),
             Expr::Name(n) => n == "None" || n.ends_with("::None"),
+            Expr::If(_, a, b) => self.builds(a) || self.builds(b),
+            Expr::Match(_, arms) => arms.iter().any(|a| self.builds(&a.body)),
             _ => false,
         }
+    }
+
+    /// Whether what a path calls makes a value of its arguments, and is no function.
+    fn constructs(&self, path: &str) -> bool {
+        let shape = |path: &str| self.s.cx.layouts.shape(&Ty::Other(path.to_string()));
+        matches!(path, "Some" | "Ok" | "Err")
+            || matches!(shape(path), Shape::Record(_))
+            || path.rsplit_once("::").is_some_and(|(owner, variant)| match shape(owner) {
+                Shape::Enum(def) => def.position(variant).is_some(),
+                _ => false,
+            })
     }
 
     /// `a == b` where either of them writes a value out.
@@ -131,12 +144,17 @@ impl Eval<'_, '_> {
                 Expr::Name(n) | Expr::Call(n, _) | Expr::Struct(n, _) => format!("`{n}`"),
                 Expr::Str(_) => "a string".into(),
                 Expr::Tuple(_) => "a tuple".into(),
+                Expr::If(..) | Expr::Match(..) => "a branch".into(),
                 _ => "an array".into(),
             };
             format!("{what} does not have the type of the value beside it")
         };
         let cx = self.s.cx;
         match (e, &v) {
+            (Expr::If(..) | Expr::Match(..), _) if self.builds(e) => {
+                let all = self.branches(e, |e| self.like(e, &v))?.expect("it has branches").0;
+                self.merged(all)
+            }
             (Expr::Tuple(es), Value::Record(def, _)) => {
                 if !def.name.is_empty() || es.len() != def.fields.len() {
                     return Err(other());

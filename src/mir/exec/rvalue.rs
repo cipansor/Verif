@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// The longest `[value; n]` or byte literal kept element by element.
 const MAX_LITERAL: u64 = 4096;
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     /// The type of a place, or `None` when a step goes into a type whose parts the
     /// source reader could not read.
     pub(crate) fn place_ty(&self, frame: &Frame<'a>, p: &Place) -> Option<Ty> {
@@ -60,11 +60,11 @@ impl<'a> Machine<'a> {
                 Proj::Field(_) if boxed => return None,
                 Proj::Field(i) => at.step(Step::Field(*i)),
                 Proj::Downcast(name) => {
-                    let Value::Enum(e) = st.mem.read_target(&self.cx, &at) else { return None };
+                    let Value::Enum(e) = st.mem.read_target(self.cx, &at) else { return None };
                     at.step(Step::Payload(e.def.position(name)?))
                 }
                 Proj::Index(l) => {
-                    let i = st.mem.read(&self.cx, &frame.local(*l)).word()?;
+                    let i = st.mem.read(self.cx, &frame.local(*l)).word()?;
                     at.step(Step::Elem(Index::of(i)))
                 }
                 Proj::ConstIndex { offset, from_end: false } => {
@@ -81,7 +81,7 @@ impl<'a> Machine<'a> {
                     };
                     at.step(Step::Window(usize_word(*from), len))
                 }
-                Proj::Deref => match st.mem.read_target(&self.cx, &at) {
+                Proj::Deref => match st.mem.read_target(self.cx, &at) {
                     Value::Ref(to) => to,
                     Value::Boxed(_) => at.step(Step::Unbox),
                     _ => return None,
@@ -99,7 +99,7 @@ impl<'a> Machine<'a> {
                 if let Some(Step::Window(_, len)) = loc.path.last() {
                     return Some(*len);
                 }
-                match st.mem.read(&self.cx, loc) {
+                match st.mem.read(self.cx, loc) {
                     Value::Seq(s) => Some(s.len),
                     _ => None,
                 }
@@ -110,7 +110,7 @@ impl<'a> Machine<'a> {
 
     pub(crate) fn read_place(&self, frame: &Frame<'a>, st: &State, p: &Place) -> Value {
         if let Some(at) = self.locate(frame, st, p) {
-            return st.mem.read_target(&self.cx, &at);
+            return st.mem.read_target(self.cx, &at);
         }
         self.box_pointer(frame, st, p).map_or(Value::Unknown, Value::Ref)
     }
@@ -128,7 +128,7 @@ impl<'a> Machine<'a> {
             let ty = self.place_ty(frame, &head);
             if ty.is_some_and(|t| matches!(self.cx.layouts.shape(&t), Shape::Box(_))) {
                 let at = self.locate(frame, st, &head)?;
-                return Some(match st.mem.read_target(&self.cx, &at) {
+                return Some(match st.mem.read_target(self.cx, &at) {
                     Value::Ref(owned) => owned,
                     _ => at.step(Step::Unbox),
                 });
@@ -149,10 +149,10 @@ impl<'a> Machine<'a> {
         let at = self.locate(frame, st, dest).ok_or_else(lost)?;
         let ty = frame.f.ty_of(dest.local);
         let written = match &at {
-            Target::At(loc) => st.mem.write(&self.cx, loc, value, || {
-                ty.map_or(Value::Unknown, |t| self.cx.unwritten(t))
-            }),
-            _ => st.mem.write_target(&self.cx, &at, value),
+            Target::At(loc) => st
+                .mem
+                .write(self.cx, loc, value, || ty.map_or(Value::Unknown, |t| self.cx.unwritten(t))),
+            _ => st.mem.write_target(self.cx, &at, value),
         };
         written.map_err(|_| lost())
     }
@@ -391,7 +391,7 @@ impl<'a> Machine<'a> {
                 // reads the same elements.
                 let at = at.uncast();
                 let sound = through_box || kind.contains("Unsize") || {
-                    match (st.mem.read_target(&self.cx, &at), self.cx.layouts.shape(to)) {
+                    match (st.mem.read_target(self.cx, &at), self.cx.layouts.shape(to)) {
                         (Value::Word(_, have), Shape::Int(want)) => have == want,
                         (Value::Bool(_), Shape::Bool) => true,
                         (Value::Record(have, _), Shape::Record(want)) => have.name == want.name,
@@ -410,7 +410,7 @@ impl<'a> Machine<'a> {
     /// pointee's alignment. That is what the checks rustc puts before a raw
     /// dereference ask of it.
     fn address(&self, st: &mut State, at: &Target) -> Var {
-        let align = match st.mem.read_target(&self.cx, &at.uncast()) {
+        let align = match st.mem.read_target(self.cx, &at.uncast()) {
             Value::Word(_, int) => u64::from(int.width() / 8),
             _ => 1,
         };

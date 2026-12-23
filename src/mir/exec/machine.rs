@@ -2,7 +2,6 @@
 
 use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
-use crate::mir::exec::layout::Layouts;
 use crate::mir::exec::loops::{LoopContracts, Loops};
 use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
 use crate::mir::exec::root::Root;
@@ -16,9 +15,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// One verification run.
-pub(crate) struct Machine<'a> {
+pub(crate) struct Machine<'m, 'a> {
     pub(crate) env: &'a Linked<'a>,
-    pub(crate) cx: Symbols<'a>,
+    pub(crate) cx: &'m Symbols<'a>,
     pub(crate) report: MirReport,
     /// The function being verified and its contract.
     pub(crate) root: Root<'a>,
@@ -40,7 +39,9 @@ pub(crate) struct Machine<'a> {
     pub(crate) block_budget: usize,
     /// Set once a budget ran out. What was not explored is reported, not assumed.
     halted: bool,
-    next_call: u32,
+    /// Set for a run that a contract asked for: when it panics, and how. Nothing is to be
+    /// shown there, only told.
+    pub(crate) owed: Option<Vec<(Pred, String)>>,
     /// Where the run is in each of the bodies it is in, outermost first.
     pub(crate) trace: Vec<At>,
 }
@@ -49,18 +50,18 @@ pub(crate) struct Machine<'a> {
 /// that names one is not a proof.
 pub(crate) type Stuck = String;
 
-impl<'a> Machine<'a> {
+impl<'m, 'a> Machine<'m, 'a> {
     pub(crate) fn new(
         env: &'a Linked<'a>,
+        cx: &'m Symbols<'a>,
         root: Root<'a>,
         clock: Option<TimeBudget>,
         overflow_checks: bool,
-    ) -> Machine<'a> {
-        let first_free = root.f.arg_locals.iter().max().map_or(1, |l| l + 1);
+    ) -> Machine<'m, 'a> {
         let report = MirReport { function: root.f.name.clone(), ..Default::default() };
         Machine {
             env,
-            cx: Symbols::new(Layouts::new(&env.specs.krate), first_free),
+            cx,
             report,
             overflow_checks,
             constants: BTreeMap::new(),
@@ -73,7 +74,7 @@ impl<'a> Machine<'a> {
             block_budget: path_budget(root.promises.unwind),
             root,
             halted: false,
-            next_call: 1,
+            owed: None,
             trace: Vec::new(),
         }
     }
@@ -127,10 +128,14 @@ impl<'a> Machine<'a> {
 
     /// Report a panic reachable under `when`, and go on assuming it did not happen.
     pub(crate) fn panic_if(&mut self, st: &mut State, when: Pred, message: impl Into<String>) {
-        st.absorb(&self.cx);
-        let verdict = self.find(smt::and(st.path, when));
-        self.oblige(ObligationKind::Panic { message: message.into() }, verdict);
+        st.absorb(self.cx);
+        let reached = smt::and(st.path, when);
         st.assume(smt::not(when));
+        if let Some(owed) = &mut self.owed {
+            return owed.push((reached, message.into()));
+        }
+        let verdict = self.find(reached);
+        self.oblige(ObligationKind::Panic { message: message.into() }, verdict);
     }
 
     /// A panic `core` guards with an overflow check, which a release build leaves out.
@@ -141,8 +146,7 @@ impl<'a> Machine<'a> {
     }
 
     pub(crate) fn frame(&mut self, f: &'a MirFn, depth: u32) -> Frame<'a> {
-        let call = self.next_call;
-        self.next_call += 1;
+        let call = self.cx.next_call();
         Frame { f, call, depth, cfg: self.cfg(f), loops: Rc::default() }
     }
 
@@ -193,7 +197,7 @@ impl<'a> Machine<'a> {
             // A path whose condition cannot hold is not a path. Pruning it here keeps
             // everything after it from being checked under a contradiction, where it
             // would all hold.
-            if flow.unchecked && self.find(flow.state.path) == Verdict::Unsat {
+            if flow.unchecked && self.is_impossible(&flow) {
                 continue;
             }
             let Some(block) = frame.f.block(flow.block) else {
@@ -203,6 +207,17 @@ impl<'a> Machine<'a> {
             if let Err(why) = self.block(frame, block, Flow { unchecked: false, ..flow }, region) {
                 self.unknown(why);
             }
+        }
+    }
+
+    fn is_impossible(&self, flow: &Flow) -> bool {
+        let path = flow.state.path;
+        match smt::truth_of(path) {
+            Some(b) => !b,
+            // A value is the same whichever branches that cannot be taken it is made of, so
+            // a run for its value asks only where it could go on for ever.
+            None if self.owed.is_some() && flow.trips.is_empty() => false,
+            None => self.find(path) == Verdict::Unsat,
         }
     }
 
@@ -231,7 +246,7 @@ impl<'a> Machine<'a> {
                 Stmt::Assign(dest, rv) => {
                     let value = self.rvalue(frame, &mut flow.state, dest, rv)?;
                     self.store(frame, &mut flow.state, dest, value)?;
-                    flow.state.absorb(&self.cx);
+                    flow.state.absorb(self.cx);
                 }
             }
         }
@@ -240,6 +255,8 @@ impl<'a> Machine<'a> {
         match &block.term {
             Term::Goto(b) => self.enter(frame, block.id, *b, flow, region),
             Term::Return => region.returned.push(flow.state),
+            // rustc put it there, after an arm for every variant.
+            Term::Unreachable if self.owed.is_some() => {}
             Term::Unreachable => {
                 let verdict = self.find(flow.state.path);
                 self.oblige(ObligationKind::Unreachable, verdict);
@@ -259,7 +276,7 @@ impl<'a> Machine<'a> {
             }
             Term::SwitchInt { discr, cases, otherwise } => {
                 let d = self.operand(frame, &flow.state, discr);
-                flow.state.absorb(&self.cx);
+                flow.state.absorb(self.cx);
                 let mut rest = flow.state.path;
                 for (k, target) in cases {
                     let Some(is) = self.equals_case(&d, *k) else {
@@ -292,7 +309,7 @@ impl<'a> Machine<'a> {
                 // The path found first runs first.
                 for (mut state, value) in done.into_iter().rev() {
                     self.store(frame, &mut state, dest, value)?;
-                    state.absorb(&self.cx);
+                    state.absorb(self.cx);
                     let next =
                         Flow { block: *target, state, trips: trips.clone(), at, unchecked: true };
                     self.enter(frame, block.id, *target, next, region);
@@ -444,7 +461,7 @@ impl<'a> Machine<'a> {
             false => f.arg_locals.iter().map(|l| f.name_of(*l)).zip(args.clone()).collect(),
         };
         for (&l, value) in f.arg_locals.iter().zip(args) {
-            let _ = state.mem.write(&self.cx, &frame.local(l), value, || Value::Unknown);
+            let _ = state.mem.write(self.cx, &frame.local(l), value, || Value::Unknown);
         }
         if !contracts.is_empty() {
             frame.loops = Rc::new(Loops { contracts, args: names, entry: state.mem.clone() });
@@ -453,8 +470,8 @@ impl<'a> Machine<'a> {
         self.run(&frame, &mut region);
         self.trace.truncate(depth as usize);
         let done = region.returned.into_iter().map(|mut st| {
-            let value = st.mem.read(&self.cx, &frame.local(0));
-            st.absorb(&self.cx);
+            let value = st.mem.read(self.cx, &frame.local(0));
+            st.absorb(self.cx);
             st.mem.release(frame.call);
             (st, value)
         });

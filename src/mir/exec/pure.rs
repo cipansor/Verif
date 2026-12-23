@@ -1,0 +1,172 @@
+//! Running a function of the crate for a contract that calls it.
+//!
+//! `ensures: ret.is_valid()` asks what `is_valid` returns. Its body is run like any other,
+//! from the memory the clause is read in and on every path, and the value is the one of
+//! whichever path is taken. What the function writes is forgotten: a clause changes
+//! nothing. Where it would panic, the clause means nothing, so the contract owes that it
+//! does not.
+
+use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::layout::Shape;
+use crate::mir::exec::machine::Machine;
+use crate::mir::exec::memory::Memory;
+use crate::mir::exec::root::{Promises, Root};
+use crate::mir::exec::state::State;
+use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::value::{Loc, Target, Value};
+use crate::mir::parse::{MirFn, Ty};
+use crate::smt::{self, Pred};
+use std::collections::BTreeMap;
+
+/// What a function gives for some arguments.
+#[derive(Clone, Debug)]
+pub(crate) struct Answer {
+    pub(crate) value: Value,
+    /// When it panics instead, and with what message.
+    pub(crate) panics: Vec<(Pred, String)>,
+    /// True of the arguments whatever they are.
+    fact: Pred,
+}
+
+/// An answer, and what was asked.
+pub(super) struct Asked {
+    f: *const MirFn,
+    args: Vec<Value>,
+    mem: Memory,
+    answer: Answer,
+}
+
+/// How many blocks a call in a contract may run.
+const MAX_BLOCKS: usize = 2000;
+/// How many answers are remembered. A clause is read several times.
+const REMEMBERED: usize = 64;
+
+impl<'a> Symbols<'a> {
+    /// The body behind a function that a contract names, or behind a method of a type.
+    pub(crate) fn function(&self, name: &str, of: Option<&Ty>) -> Result<&'a MirFn, String> {
+        let other = || format!("a contract cannot call `{name}`");
+        let (env, _) = self.code.ok_or_else(other)?;
+        let found = match of {
+            Some(ty) => env.method(&self.layouts, ty, name),
+            None => env.resolve(&self.layouts, name),
+        };
+        match found {
+            Resolved::Body(i, bound) => Ok(env.instance(i, bound)),
+            Resolved::Unsure(why) => Err(format!("`{name}` {why}")),
+            Resolved::Elsewhere => Err(other()),
+        }
+    }
+
+    /// The types of a function's parameters.
+    pub(crate) fn parameters(&self, f: &MirFn) -> Vec<Ty> {
+        let ty = |l| f.ty_of(l).cloned().unwrap_or(Ty::Other("?".into()));
+        f.arg_locals.iter().map(|l| ty(*l)).collect()
+    }
+
+    /// A value as an argument of a type, behind a reference where the type is one.
+    fn passed(&self, v: Value, ty: &Ty, mem: &Memory) -> Value {
+        let v = self.force(&v);
+        match (self.layouts.shape(ty), v) {
+            (Shape::Pointer { to, .. }, Value::Ref(at)) => match self.layouts.shape(&to) {
+                // One reference stands for any number of them in a clause.
+                Shape::Pointer { .. } => self.passed(mem.read_target(self, &at), ty, mem),
+                _ => Value::Ref(at),
+            },
+            (Shape::Pointer { to, .. }, v) => {
+                let v = self.passed(v, &to, mem);
+                Value::Ref(Target::At(Loc::slot(self.outside(v))))
+            }
+            (_, Value::Ref(at)) => self.passed(mem.read_target(self, &at), ty, mem),
+            (_, v) => v,
+        }
+    }
+
+    /// What a function gives for some arguments.
+    pub(crate) fn run(
+        &self,
+        f: &'a MirFn,
+        args: Vec<Value>,
+        mem: &Memory,
+    ) -> Result<Answer, String> {
+        let known = self.answers.borrow().iter().find_map(|a| {
+            let same = std::ptr::eq(a.f, f) && a.args == args && a.mem.is(mem);
+            same.then(|| a.answer.clone())
+        });
+        let answer = match known {
+            Some(a) => a,
+            None => {
+                let outer = self.take_facts();
+                let answer = self.run_anew(f, args.clone(), mem);
+                self.take_facts();
+                outer.into_iter().for_each(|p| self.assume(p));
+                let answer = answer.map_err(|why| {
+                    format!("`{}` cannot be used in a contract: {why}", short(&f.name))
+                })?;
+                let mut all = self.answers.borrow_mut();
+                if all.len() == REMEMBERED {
+                    all.remove(0);
+                }
+                all.push(Asked { f, args, mem: mem.clone(), answer: answer.clone() });
+                answer
+            }
+        };
+        self.assume(answer.fact);
+        Ok(answer)
+    }
+
+    fn run_anew(&self, f: &'a MirFn, args: Vec<Value>, mem: &Memory) -> Result<Answer, String> {
+        let (env, overflow_checks) = self.code.expect("it has the function");
+        let tys = self.parameters(f);
+        if tys.len() != args.len() {
+            return Err(format!("it takes {} values", tys.len()));
+        }
+        if tys.iter().any(|t| matches!(t, Ty::Ref { mutable: true, .. })) {
+            return Err("it takes a `&mut`".into());
+        }
+        let args = args.into_iter().zip(&tys).map(|(v, ty)| self.passed(v, ty, mem)).collect();
+        let root = Root {
+            f,
+            promises: Promises::default(),
+            args: BTreeMap::new(),
+            param_names: Vec::new(),
+            params: BTreeMap::new(),
+            consts: BTreeMap::new(),
+            entry: mem.clone(),
+            measure: None,
+        };
+        let mut m = Machine::new(env, self, root, None, overflow_checks);
+        m.block_budget = MAX_BLOCKS;
+        m.exact = true;
+        m.owed = Some(Vec::new());
+        let st = State::new(smt::truth(true), mem.clone());
+        let returned = m.run_function(f, args, st, 0)?;
+        if let Some(why) = m.report.unknown_paths.first() {
+            return Err(why.why.clone());
+        }
+        let panics = m.owed.take().unwrap_or_default();
+        // One of these happens for every input, so together they say what the steps relied
+        // on and nothing about which happened.
+        let ends = returned.iter().map(|(st, _)| st.path).chain(panics.iter().map(|(p, _)| *p));
+        let fact = smt::any(&ends.collect::<Vec<_>>());
+        let mut value: Option<Value> = None;
+        for (st, v) in returned.iter().rev() {
+            let mut v = self.force(v);
+            while let Value::Ref(at) = &v {
+                v = self.force(&st.mem.read_target(self, at));
+            }
+            value = Some(match value {
+                None => v,
+                Some(rest) => self.select(st.path, &v, &rest),
+            });
+        }
+        let value = value.ok_or("it never returns")?;
+        if value == Value::Unknown {
+            return Err("its value is not known".into());
+        }
+        Ok(Answer { value, panics, fact })
+    }
+}
+
+fn short(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
+}

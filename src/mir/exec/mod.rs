@@ -24,6 +24,7 @@ mod machine;
 mod memory;
 mod models;
 mod obligation;
+mod pure;
 mod quantifier;
 mod root;
 mod rvalue;

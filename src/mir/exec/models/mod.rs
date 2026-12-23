@@ -51,7 +51,7 @@ impl StdCall<'_> {
     }
 }
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     /// Answer a call to the standard library.
     pub(crate) fn model(&mut self, st: State, call: &Call) -> Model {
         let c = StdCall { call, path: CalleeName::parse(&call.name) };
@@ -94,8 +94,8 @@ impl<'a> Machine<'a> {
                 let Value::Ref(at) = c.arg(0) else {
                     return Some(Err(c.refuse("of an unknown place")));
                 };
-                let old = st.mem.read_target(&self.cx, &at);
-                if st.mem.write_target(&self.cx, &at, c.arg(1)).is_err() {
+                let old = st.mem.read_target(self.cx, &at);
+                if st.mem.write_target(self.cx, &at, c.arg(1)).is_err() {
                     return Some(Err(c.refuse("of a place that could not be followed")));
                 }
                 one(st, old)
@@ -104,10 +104,10 @@ impl<'a> Machine<'a> {
                 let (Value::Ref(a), Value::Ref(b)) = (c.arg(0), c.arg(1)) else {
                     return Some(Err(c.refuse("of an unknown place")));
                 };
-                let x = st.mem.read_target(&self.cx, &a);
-                let y = st.mem.read_target(&self.cx, &b);
-                if st.mem.write_target(&self.cx, &a, y).is_err()
-                    || st.mem.write_target(&self.cx, &b, x).is_err()
+                let x = st.mem.read_target(self.cx, &a);
+                let y = st.mem.read_target(self.cx, &b);
+                if st.mem.write_target(self.cx, &a, y).is_err()
+                    || st.mem.write_target(self.cx, &b, x).is_err()
                 {
                     return Some(Err(c.refuse("of a place that could not be followed")));
                 }
@@ -129,7 +129,7 @@ impl<'a> Machine<'a> {
     pub(crate) fn follow(&self, st: &State, v: &Value) -> Value {
         let mut v = self.cx.force(v);
         while let Value::Ref(at) = &v {
-            v = st.mem.read_target(&self.cx, at);
+            v = st.mem.read_target(self.cx, at);
         }
         v
     }
@@ -162,19 +162,19 @@ impl<'a> Machine<'a> {
         };
         for (other, v) in done {
             value = self.cx.select(other.path, &v, &value);
-            let mem = Memory::select(&self.cx, other.path, &other.mem, &one.mem);
+            let mem = Memory::select(self.cx, other.path, &other.mem, &one.mem);
             one = State::either(other, one, mem);
         }
         if always == Some(true) {
             *st = one;
             return Ok(value);
         }
-        if one.path == before && one.mem.changes_since(&self.cx, &st.mem).is_empty() {
+        if one.path == before && one.mem.changes_since(self.cx, &st.mem).is_empty() {
             return Ok(value);
         }
         let mut outside = st.clone();
         outside.assume(smt::not(cond));
-        let mem = Memory::select(&self.cx, cond, &one.mem, &outside.mem);
+        let mem = Memory::select(self.cx, cond, &one.mem, &outside.mem);
         *st = State::either(one, outside, mem);
         Ok(value)
     }

@@ -14,7 +14,7 @@ use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     /// The integer behind any references.
     fn number(&self, st: &State, v: &Value) -> Option<(Var, Int)> {
         match self.follow(st, v) {
@@ -293,7 +293,7 @@ impl<'a> Machine<'a> {
             return Some(Ok(vec![(st, v)]));
         }
         let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-        st.mem.write_target(&self.cx, &at, v).ok()?;
+        st.mem.write_target(self.cx, &at, v).ok()?;
         Some(Ok(vec![(st, Value::unit())]))
     }
 
@@ -336,7 +336,7 @@ pub(crate) fn one(st: State, v: Value) -> Result<Returns, Stuck> {
 }
 
 /// The definition behind an enum type, for a model that builds one.
-pub(crate) fn enum_def(m: &Machine<'_>, ty: &Ty) -> Option<Rc<EnumDef>> {
+pub(crate) fn enum_def(m: &Machine<'_, '_>, ty: &Ty) -> Option<Rc<EnumDef>> {
     match m.cx.layouts.shape(ty) {
         Shape::Enum(def) => Some(def),
         _ => None,

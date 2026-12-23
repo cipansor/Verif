@@ -128,6 +128,17 @@ impl Expr {
         }
     }
 
+    /// The paths the expression calls.
+    pub(crate) fn calls(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        self.visit(&mut |e| {
+            if let Expr::Call(n, _) = e {
+                out.push(n.as_str());
+            }
+        });
+        out
+    }
+
     /// Every name the expression mentions, and every name a pattern in it does.
     pub(crate) fn names(&self) -> Vec<&str> {
         let mut out = Vec::new();

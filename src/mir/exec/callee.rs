@@ -367,6 +367,45 @@ impl<'a> Linked<'a> {
         }
     }
 
+    /// The function a contract written in `scope` means by a path, as a call prints it.
+    pub(crate) fn contract_fn(&self, scope: usize, path: &str) -> Option<String> {
+        let krate = &self.specs.krate;
+        if let Res::Item(Item::Fn(i)) = krate.resolve(scope, path, Space::Values) {
+            return Some(self.prog.fns[self.body(i)?].name.clone());
+        }
+        let (ty, method) = path.rsplit_once("::")?;
+        let ty = krate.ty(&Ty::parse(ty), scope, &[]);
+        let known = !matches!(&ty, Ty::Other(n) if n.starts_with('?'));
+        known.then(|| format!("{}::{method}", ty.label()))
+    }
+
+    /// The body that a method call in a contract runs.
+    pub(crate) fn method(&self, layouts: &Layouts<'_>, ty: &Ty, method: &str) -> Resolved {
+        let mut call = CalleeName::parse(method);
+        call.self_ty = Some(ty.clone());
+        if let Some(found) = Resolved::only(self.methods(layouts, &call)) {
+            return found;
+        }
+        let krate = &self.specs.krate;
+        let has =
+            |t: usize| krate.fns.iter().any(|f| f.owner == Owner::Trait(t) && f.name == method);
+        let mut found = Vec::new();
+        for (t, def) in krate.traits.iter().enumerate().filter(|(t, _)| has(*t)) {
+            // Which of several `impl`s a parameter picks is not for a contract to say.
+            if !def.params.is_empty() || def.path.is_empty() {
+                continue;
+            }
+            call.trait_path = Some(krate.traits[t].path.clone());
+            let own = Resolved::only(self.methods(layouts, &call));
+            found.extend(own.or_else(|| self.default_body(layouts, &call)));
+        }
+        match (found.len(), found.pop()) {
+            (0, _) => Resolved::Elsewhere,
+            (1, Some(one)) => one,
+            _ => Resolved::Unsure("names more than one function of this crate"),
+        }
+    }
+
     /// The constant a contract written in `scope` means by a path.
     pub(crate) fn contract_const(
         &self,

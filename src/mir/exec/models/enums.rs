@@ -43,7 +43,7 @@ fn either(def: Rc<EnumDef>, s: &Sides, is_good: Pred, good: Vec<Value>, bad: Vec
     Value::Enum(EnumValue { def, tag, payload: BTreeMap::from([(s.good, good), (s.bad, bad)]) })
 }
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     pub(crate) fn enum_method(&mut self, st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
         let sides = Sides::of(&*enum_def(self, ty)?)?;
@@ -68,7 +68,7 @@ impl<'a> Machine<'a> {
         };
         let is_good =
             e.is(s.good).ok_or_else(|| c.refuse("on a receiver whose variant is not known"))?;
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         let is_bad = smt::not(is_good);
         let (good, bad) = (e.first(s.good), e.first(s.bad));
         let depth = c.call.depth;
@@ -244,7 +244,7 @@ impl<'a> Machine<'a> {
                     "take" => Value::Enum(EnumValue::new(def, 0, Vec::new())),
                     _ => Value::Enum(EnumValue::new(def, 1, vec![c.arg(1)])),
                 };
-                if st.mem.write_target(&self.cx, &at, new).is_err() {
+                if st.mem.write_target(self.cx, &at, new).is_err() {
                     return Err(c.refuse("of a place that could not be followed"));
                 }
                 Value::Enum(e)

@@ -13,6 +13,10 @@ const LATER_BY: u64 = 500;
 /// The search starts over no more often than this.
 const SHORTEST_RUN: u64 = 50;
 
+/// How much worse than all learnt clauses the last ones have to be for it to start over.
+/// Of the values tried on 140 queries of the frontend, this one needs the fewest conflicts.
+const WORSE: f32 = 1.1;
+
 impl Solver {
     /// Look for values that satisfy every clause.
     pub(crate) fn solve(&mut self, budget: &Budget) -> Answer {
@@ -62,7 +66,7 @@ impl Solver {
                     return Answer::OutOfTime;
                 }
             }
-            if since >= SHORTEST_RUN && lately > 1.2 * overall {
+            if since >= SHORTEST_RUN && lately > WORSE * overall {
                 since = 0;
                 lately = overall;
                 self.backtrack(0);

@@ -30,7 +30,7 @@ pub(crate) struct Call {
     pub(crate) depth: u32,
 }
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     pub(crate) fn call(
         &mut self,
         frame: &Frame<'a>,
@@ -41,7 +41,7 @@ impl<'a> Machine<'a> {
     ) -> Result<Returns, Stuck> {
         let ret = self.place_ty(frame, dest).unwrap_or(Ty::Other("?".into()));
         let args: Vec<Value> = args.iter().map(|a| self.operand(frame, &st, a)).collect();
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         match callee {
             Callee::Indirect(p) => {
                 let f = self.read_place(frame, &st, p);
@@ -73,6 +73,9 @@ impl<'a> Machine<'a> {
         }
         if let Some(done) = self.model(st.clone(), c) {
             return done;
+        }
+        if self.owed.is_some() {
+            return Err(format!("it calls `{}`, whose body is not here", c.name));
         }
         let declared = self.env.declared(&self.cx.layouts, &c.name);
         match declared.and_then(|f| Some((f, f.contract.as_ref()?))) {
@@ -108,7 +111,7 @@ impl<'a> Machine<'a> {
         // lives there between calls.
         let (at, held) = match self.cx.force(&f) {
             Value::Ref(at) => {
-                let held = st.mem.read_target(&self.cx, &at);
+                let held = st.mem.read_target(self.cx, &at);
                 (Some(at), held)
             }
             v => (None, v),
@@ -157,6 +160,10 @@ impl<'a> Machine<'a> {
         };
         let kind = Divergence::of(&name);
         let message = self.panic_message(frame, &st, &name, args);
+        if let Some(owed) = &mut self.owed {
+            owed.push((st.path, message));
+            return Ok(());
+        }
         let verdict = self.find(st.path);
         self.oblige(ObligationKind::DivergingCall { kind, message }, verdict);
         Ok(())
@@ -287,7 +294,7 @@ impl<'a> Machine<'a> {
             let (pre, needs) = self
                 .holds(&promises.requires, names(None), &st.mem, None)
                 .map_err(|e| format!("unreadable `requires` on the callee `{name}`: {e}"))?;
-            st.absorb(&self.cx);
+            st.absorb(self.cx);
             self.meaningful(st.path, &needs)?;
             let verdict = self.prove(st.path, pre.yes);
             let kind = match measure {
@@ -302,7 +309,7 @@ impl<'a> Machine<'a> {
                 .scope(names(None), &st.mem, None)
                 .measure(&clause.expr)
                 .map_err(|e| format!("unreadable `decreases`: {}", clause.blame(e)))?;
-            st.absorb(&self.cx);
+            st.absorb(self.cx);
             self.meaningful(st.path, &needs)?;
             if now_int != int {
                 return Err("the measure at a recursive call has a different type than at \
@@ -321,17 +328,17 @@ impl<'a> Machine<'a> {
 
         let entry = st.mem.clone();
         for (param, at) in &written {
-            let old = st.mem.read_target(&self.cx, at);
+            let old = st.mem.read_target(self.cx, at);
             let any = self.cx.havoc(&old, param);
             st.mem
-                .write_target(&self.cx, at, any)
+                .write_target(self.cx, at, any)
                 .map_err(|_| format!("call to `{name}`: `{param}` could not be followed"))?;
         }
         let ret = self.cx.any(&c.ret, &format!("{}(..)", Self::short_name(name)));
         let (post, needs) = self
             .holds(&promises.ensures, names(Some((&values, &entry))), &st.mem, Some(&ret))
             .map_err(|e| format!("unreadable `ensures` on the callee `{name}`: {e}"))?;
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         self.meaningful(st.path, &needs)?;
         if measure.is_none() {
             // A postcondition nothing satisfies says the callee does not return, and

@@ -1,5 +1,6 @@
 //! The meaning of a contract clause in one state.
 
+mod call;
 mod method;
 mod number;
 mod place;
@@ -529,6 +530,7 @@ impl<'s, 'a> Eval<'s, 'a> {
                 self.arithmetic(*op, (a, x), (b, y))?
             }
             Expr::If(..) | Expr::Match(..) => return self.choice(e, want),
+            Expr::Call(f, args) if !self.builds(e) => self.call(f, args)?,
             Expr::Str(_)
             | Expr::Tuple(_)
             | Expr::Array(_)
@@ -553,9 +555,17 @@ impl<'s, 'a> Eval<'s, 'a> {
             };
             all = read(Some(int))?;
         }
+        let known = |(when, t)| match t {
+            Term::Is(k) => Ok((when, k)),
+            Term::Free => Err("the clause is not a value".to_string()),
+        };
+        self.merged(all.into_iter().map(known).collect::<Result<_, _>>()?).map(Term::Is)
+    }
+
+    /// Whichever of some values has its condition hold.
+    fn merged(&self, all: Vec<(Pred, Known)>) -> Result<Known, String> {
         let mut out: Option<Known> = None;
-        for (when, t) in all.into_iter().rev() {
-            let Term::Is(k) = t else { return Err("the clause is not a value".into()) };
+        for (when, k) in all.into_iter().rev() {
             let k = Known { given: smt::and(when, k.given), exact: None, ..k };
             let k = Known { value: self.settled(&k), fields: false, ..k };
             out = Some(match out {
@@ -572,7 +582,7 @@ impl<'s, 'a> Eval<'s, 'a> {
                 }
             });
         }
-        out.map(Term::Is).ok_or_else(|| "a `match` without arms has no value".into())
+        out.ok_or_else(|| "a `match` without arms has no value".into())
     }
 
     /// Whether an expression can be a reference in Rust where the value it refers to stands

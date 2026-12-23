@@ -45,7 +45,7 @@ const TRANSPARENT: [&str; 20] = [
 /// How the type of a closure prints.
 const CLOSURE: &str = "{closure@";
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     /// Whether dropping a value of this type runs any code.
     pub(crate) fn needs_drop(&self, ty: &Ty) -> Result<bool, Stuck> {
         self.has_glue(ty, &mut BTreeSet::new())
@@ -150,7 +150,7 @@ impl<'a> Machine<'a> {
         if ty_label(ty).starts_with(CLOSURE) {
             // The dump prints no types for what a closure captured, but the captured
             // values say enough when they are plain ones.
-            return match st.mem.read_target(&self.cx, at) {
+            return match st.mem.read_target(self.cx, at) {
                 Value::Closure(_, held) if held.iter().all(|v| self.inert(v)) => Ok(vec![st]),
                 _ => Err(format!("drop of `{}` is not modelled", ty_label(ty))),
             };
@@ -181,7 +181,7 @@ impl<'a> Machine<'a> {
             Shape::Enum(def) => {
                 let mut out = Vec::new();
                 for st in states {
-                    let Value::Enum(e) = st.mem.read_target(&self.cx, at) else {
+                    let Value::Enum(e) = st.mem.read_target(self.cx, at) else {
                         return Err(format!("drop of `{}` is not modelled", ty_label(ty)));
                     };
                     for (k, v) in def.variants.iter().enumerate() {

@@ -2,13 +2,13 @@
 
 use crate::mir::contract::{Clause, Need, Scope, Truth};
 use crate::mir::exec::budget::TimeBudget;
-use crate::mir::exec::layout::Shape;
+use crate::mir::exec::layout::{Layouts, Shape};
 use crate::mir::exec::loops::Loops;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, ObligationKind};
 use crate::mir::exec::state::{Frame, Region, State};
-use crate::mir::exec::symbols::Show;
+use crate::mir::exec::symbols::{Show, Symbols};
 use crate::mir::exec::value::Value;
 use crate::mir::link::{Claim, Linked};
 use crate::mir::parse::{Int, MirFn, Ty};
@@ -122,12 +122,15 @@ pub(crate) fn verify_fn(
         measure: None,
         promises,
     };
-    let mut m = Machine::new(env, root, options.clock, options.overflow_checks);
+    let first_free = f.arg_locals.iter().max().map_or(1, |l| l + 1);
+    let mut cx = Symbols::new(Layouts::new(&env.specs.krate), first_free);
+    cx.code = Some((env, options.overflow_checks));
+    let mut m = Machine::new(env, &cx, root, options.clock, options.overflow_checks);
     m.verify(claim)?;
     Ok(m.report)
 }
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     fn verify(&mut self, claim: Option<&Claim<'_>>) -> Result<(), String> {
         let f = self.root.f;
         if self.out_of_budget() {
@@ -202,7 +205,7 @@ impl<'a> Machine<'a> {
         let pre = self.at_entry(&promises.requires, None);
         let (pre, mut needs) = pre.map_err(|e| format!("unreadable `requires`: {e}"))?;
         st.assume(pre.yes);
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
 
         // Read the other clauses once against arbitrary values of the right types,
         // so one that cannot be read is refused even if no path gets to it.
@@ -210,7 +213,12 @@ impl<'a> Machine<'a> {
             let ret = self.cx.any(&f.ret_ty, "ret");
             let post = self.at_entry(&promises.ensures, Some(&ret));
             let (_, more) = post.map_err(|e| format!("unreadable `ensures`: {e}"))?;
+            let before = needs.len();
             needs.extend(more.into_iter().filter(|n| n.of_entry));
+            if needs.len() == before {
+                // What is true of a value that no path returned is of no use.
+                self.cx.take_facts();
+            }
         }
         if let Some(c) = &promises.decreases {
             let none = BTreeMap::new();
@@ -220,7 +228,7 @@ impl<'a> Machine<'a> {
             needs.extend(more);
             self.root.measure = Some((v, int));
         }
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
 
         self.cx.pin(&smt::pinned_vars(st.path));
 
@@ -249,7 +257,7 @@ impl<'a> Machine<'a> {
         };
         let mut frame = Frame { f, call: 0, depth: 0, cfg: self.cfg(f), loops: Rc::default() };
         for (l, value) in locals {
-            let _ = st.mem.write(&self.cx, &frame.local(l), value, || Value::Unknown);
+            let _ = st.mem.write(self.cx, &frame.local(l), value, || Value::Unknown);
         }
         self.root.entry = st.mem.clone();
         let own = claim.map(|c| (&promises, c.source));
@@ -274,8 +282,8 @@ impl<'a> Machine<'a> {
             call: 0,
             local: 0,
         });
-        let ret = st.mem.read(&self.cx, &ret);
-        st.absorb(&self.cx);
+        let ret = st.mem.read(self.cx, &ret);
+        st.absorb(self.cx);
         let entry = self.root.entry.clone();
         let none = BTreeMap::new();
         let names = self.root_names(&none, Some(&entry));
@@ -286,7 +294,7 @@ impl<'a> Machine<'a> {
             Err(e) => return self.unknown(format!("unreadable `ensures`: {e}")),
             Ok(clauses) => clauses,
         };
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         for (clause, post, needs) in clauses {
             match self.meaningful(st.path, &needs) {
                 Err(why) => self.unknown(why),
@@ -327,7 +335,7 @@ impl<'a> Machine<'a> {
         ret: Option<&'s Value>,
     ) -> Scope<'s, 'a> {
         let Names { values: names, unclear, consts, entry } = names;
-        Scope { cx: &self.cx, names, unclear, consts, now, entry, ret }
+        Scope { cx: self.cx, names, unclear, consts, now, entry, ret }
     }
 
     /// When every one of these clauses is true, and what they need to mean anything.
@@ -392,6 +400,11 @@ impl<'a> Machine<'a> {
         mine: bool,
     ) -> Result<BTreeMap<String, Value>, String> {
         let mut out = BTreeMap::new();
+        for name in clauses.iter().flat_map(|c| c.expr.calls()) {
+            if let Some(f) = self.env.contract_fn(scope, name) {
+                out.insert(format!("{name}()"), Value::Fn(f.into()));
+            }
+        }
         for name in clauses.iter().flat_map(|c| c.expr.names()) {
             if known.contains(name) || out.contains_key(name) {
                 continue;

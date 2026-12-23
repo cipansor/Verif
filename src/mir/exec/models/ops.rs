@@ -13,7 +13,7 @@ use crate::smt;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     pub(crate) fn trait_call(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let name = c.path.trait_path.as_deref()?.rsplit("::").next()?.to_string();
         if !c.path.is_std_trait(self.env, &name) {
@@ -39,7 +39,7 @@ impl<'a> Machine<'a> {
             ("Index" | "IndexMut", "index" | "index_mut") => self.index(st, c),
             ("Deref" | "DerefMut", "deref" | "deref_mut") => match self.cx.force(&c.arg(0)) {
                 Value::Ref(at) => {
-                    let v = match st.mem.read_target(&self.cx, &at) {
+                    let v = match st.mem.read_target(self.cx, &at) {
                         // A `Vec` is its own elements, and a `String` its own bytes.
                         Value::Seq(_) => Value::Ref(at),
                         Value::Boxed(_) => Value::Ref(at.step(Step::Unbox)),
@@ -105,7 +105,7 @@ impl<'a> Machine<'a> {
         // `String::from("..")` copies the text.
         if let (Shape::String, "from" | "into") = (self.cx.layouts.shape(&c.call.ret), c.method()) {
             let Value::Ref(at) = arg else { return None };
-            let Value::Seq(s) = st.mem.read_target(&self.cx, &at) else { return None };
+            let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
             return Some(one(st, Value::Seq(Seq { growable: true, ..s })));
         }
         // `Box::from(x)`, `Some(x)` from `x`.
@@ -119,7 +119,7 @@ impl<'a> Machine<'a> {
             }
             return None;
         }
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         self.number_conversion(st, c)
     }
 
@@ -179,7 +179,7 @@ impl<'a> Machine<'a> {
             crate::mir::parse::path::std_path(n).is_some() || n.starts_with("std::slice::Iter")
         });
         let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-        let v = st.mem.read_target(&self.cx, &at);
+        let v = st.mem.read_target(self.cx, &at);
         match v {
             Value::Unknown => None,
             Value::Iter(_) if std_iter => Some(one(st, v)),

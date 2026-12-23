@@ -8,7 +8,7 @@ use crate::mir::exec::value::{Index, Value, constant};
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{Operand, Ty, decode_format_template, join_format_pieces};
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     /// `core::fmt::rt::Argument::new_display(..)` and `fmt::Arguments::new(..)`.
     ///
     /// The builders are printed without their module, so the type they return is what

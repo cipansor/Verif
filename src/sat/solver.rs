@@ -86,6 +86,14 @@ pub(crate) struct Budget {
     pub(crate) deadline: Option<std::time::Instant>,
 }
 
+impl Budget {
+    /// The same with another limit on the clauses.
+    pub(crate) fn with(mut self, visits: u64) -> Budget {
+        self.visits = visits;
+        self
+    }
+}
+
 impl Default for Budget {
     fn default() -> Budget {
         Budget {

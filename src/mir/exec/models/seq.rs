@@ -17,7 +17,7 @@ use std::rc::Rc;
 /// The longest appended text that is copied byte by byte.
 const MAX_COPIED: u64 = 64;
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     pub(crate) fn seq_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
         let shape = self.cx.layouts.shape(ty);
@@ -32,7 +32,7 @@ impl<'a> Machine<'a> {
         }
         let known = |m: &Self, st: &State| -> Option<(Target, Seq)> {
             let Value::Ref(at) = m.cx.force(&c.arg(0)) else { return None };
-            match st.mem.read_target(&m.cx, &at) {
+            match st.mem.read_target(m.cx, &at) {
                 Value::Seq(s) => Some((at, s)),
                 _ => None,
             }
@@ -40,7 +40,7 @@ impl<'a> Machine<'a> {
         let Some((at, s)) = known(self, &st) else {
             return Some(Err(c.refuse("on a receiver that is not known")));
         };
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         let len = self.cx.settled(s.len);
         let fail = |why: &str| Some(Err(c.refuse(why)));
         let done = |st: State, v: Value| Some(one(st, v));
@@ -84,10 +84,10 @@ impl<'a> Machine<'a> {
                     self.panic_if(&mut st, out, "index out of bounds");
                 }
                 let (a, b) = (at.step(Step::Elem(Index::of(i))), at.step(Step::Elem(Index::of(j))));
-                let x = st.mem.read_target(&self.cx, &a);
-                let y = st.mem.read_target(&self.cx, &b);
-                if st.mem.write_target(&self.cx, &a, y).is_err()
-                    || st.mem.write_target(&self.cx, &b, x).is_err()
+                let x = st.mem.read_target(self.cx, &a);
+                let y = st.mem.read_target(self.cx, &b);
+                if st.mem.write_target(self.cx, &a, y).is_err()
+                    || st.mem.write_target(self.cx, &b, x).is_err()
                 {
                     return fail("of a place that could not be followed");
                 }
@@ -113,7 +113,7 @@ impl<'a> Machine<'a> {
     fn grow(&mut self, mut st: State, c: &StdCall<'_>, at: Target, s: Seq, len: Var) -> Model {
         let write = |m: &Self, st: &mut State, s: Seq| {
             st.mem
-                .write_target(&m.cx, &at, Value::Seq(s))
+                .write_target(m.cx, &at, Value::Seq(s))
                 .map_err(|_| c.refuse("on a receiver that could not be followed"))
         };
         let v = match c.method() {
@@ -143,7 +143,7 @@ impl<'a> Machine<'a> {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
                 let empty = Self::empty(s.elem.clone());
-                if st.mem.write_target(&self.cx, &at, empty).is_err() {
+                if st.mem.write_target(self.cx, &at, empty).is_err() {
                     return Some(Err(c.refuse("on a receiver that could not be followed")));
                 }
                 Value::unit()
@@ -203,7 +203,7 @@ impl<'a> Machine<'a> {
     /// `v[i]` and `v[a..b]` on a type whose `Index` is the library's.
     pub(crate) fn index(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-        let Value::Seq(s) = st.mem.read_target(&self.cx, &at) else { return None };
+        let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
         let len = self.cx.settled(s.len);
         let text =
             matches!(self.cx.layouts.shape(c.path.self_ty.as_ref()?), Shape::Str | Shape::String);

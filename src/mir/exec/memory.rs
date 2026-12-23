@@ -18,6 +18,17 @@ pub(crate) struct Memory {
 pub(crate) struct Lost;
 
 impl Memory {
+    /// Whether nothing was written since one of the two was the other.
+    pub(crate) fn is(&self, other: &Memory) -> bool {
+        // The slots are in order.
+        self.slots.len() == other.slots.len()
+            && self
+                .slots
+                .iter()
+                .zip(&other.slots)
+                .all(|((a, v), (b, w))| a == b && Rc::ptr_eq(v, w))
+    }
+
     /// The value at a place. [`Value::Unknown`] when nothing wrote it, or when a part
     /// was asked of a value that has no such part.
     pub(crate) fn read(&self, cx: &Symbols<'_>, loc: &Loc) -> Value {

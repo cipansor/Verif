@@ -29,6 +29,7 @@ fn read(d: &Diagram, e: Bit, input: u64) -> bool {
 fn diagram() -> Box<Diagram> {
     let mut d = Box::new(Diagram::new());
     d.reset();
+    d.begin(1 << 17);
     d
 }
 

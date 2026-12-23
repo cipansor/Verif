@@ -73,7 +73,7 @@ fn add(places: &mut Vec<Loc>, new: Loc) {
     }
 }
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     /// The contracts of the loops in a body: what is written over each loop, and the
     /// `invariant:` of the function, which is about its first one.
     ///
@@ -231,7 +231,7 @@ impl<'a> Machine<'a> {
         let here = self.trace.clone();
         let before = flow.state.clone();
         let iter = contract.counter.as_ref().map(|(_, iter)| frame.local(*iter));
-        let start = iter.map(|iter| before.mem.read(&self.cx, &iter));
+        let start = iter.map(|iter| before.mem.read(self.cx, &iter));
         let start = start.as_ref();
         let kind = ObligationKind::LoopInvariantInit;
         self.invariant_holds(kind, frame, contract, start, before.clone())?;
@@ -243,18 +243,18 @@ impl<'a> Machine<'a> {
             self.report.unknown_paths.truncate(marks.1);
             let mut head = flow.state.clone();
             for loc in &changed {
-                let now = head.mem.read(&self.cx, loc);
+                let now = head.mem.read(self.cx, loc);
                 let of_iter = |(_, iter): &&(String, _)| loc.slot == frame.local(*iter).slot;
                 let label = match contract.counter.as_ref().filter(of_iter) {
                     Some((name, _)) if frame.call == 0 => name.clone(),
                     _ => self.place_name(frame, loc),
                 };
                 let any = self.cx.havoc(&now, &label);
-                if head.mem.write(&self.cx, loc, any, || Value::Unknown).is_err() {
+                if head.mem.write(self.cx, loc, any, || Value::Unknown).is_err() {
                     return Err(format!("`{label}` changes in the loop and cannot be followed"));
                 }
             }
-            head.absorb(&self.cx);
+            head.absorb(self.cx);
             for (_, holds) in self.invariant(frame, contract, start, &mut head)? {
                 head.assume(holds);
             }
@@ -274,7 +274,7 @@ impl<'a> Machine<'a> {
             }
             let mut settled = true;
             for st in &inner.came_back {
-                for loc in st.mem.changes_since(&self.cx, &head.mem) {
+                for loc in st.mem.changes_since(self.cx, &head.mem) {
                     if !changed.iter().any(|p| covers(p, &loc)) {
                         add(&mut changed, whole_elements(loc));
                         settled = false;
@@ -357,7 +357,7 @@ impl<'a> Machine<'a> {
         let clauses = self
             .each_clause(&contract.invariants, names, &st.mem, None)
             .map_err(|e| format!("unreadable `invariant`: {e}"))?;
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         let known = smt::and(st.path, progress);
         let mut out = Vec::new();
         if smt::truth_of(progress) != Some(true) {
@@ -384,7 +384,7 @@ impl<'a> Machine<'a> {
             .scope(names, &st.mem, None)
             .measure(&clause.expr)
             .map_err(|e| format!("unreadable `variant`: {}", clause.blame(e)))?;
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         self.meaningful(st.path, &needs)?;
         Ok(Some((v, int)))
     }
@@ -448,8 +448,8 @@ impl<'a> Machine<'a> {
     /// The number the next iteration of a `for` gets, which after the last one is the
     /// number that would follow. `Err` says why it has none.
     fn next_count(&self, st: &mut State, also: Pred, iter: &Loc) -> Result<Value, String> {
-        let iter = st.mem.read(&self.cx, iter);
-        st.absorb(&self.cx);
+        let iter = st.mem.read(self.cx, iter);
+        st.absorb(self.cx);
         let no = || "is the variable of the loop, and this iterator does not count".to_string();
         let word = |v: &Value| match self.cx.force(v) {
             Value::Word(v, int) => Ok((v, int)),
@@ -495,9 +495,9 @@ impl<'a> Machine<'a> {
         st: &mut State,
     ) -> Pred {
         let known = contract.counter.as_ref().zip(start).and_then(|((_, iter), start)| {
-            self.moved_on(start, &st.mem.read(&self.cx, &frame.local(*iter)))
+            self.moved_on(start, &st.mem.read(self.cx, &frame.local(*iter)))
         });
-        st.absorb(&self.cx);
+        st.absorb(self.cx);
         known.unwrap_or(smt::truth(true))
     }
 

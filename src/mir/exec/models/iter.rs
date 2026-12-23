@@ -47,7 +47,7 @@ fn untyped() -> Ty {
     Ty::Other("_".into())
 }
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     /// A `Range` or `RangeInclusive`, as an iterator over a type with a known step.
     fn as_iter(&self, v: Value) -> Option<Iter> {
         match v {
@@ -135,7 +135,7 @@ impl<'a> Machine<'a> {
         // leave the rest of it behind.
         let (at, it) = match this {
             Value::Ref(at) => {
-                let v = st.mem.read_target(&self.cx, &at);
+                let v = st.mem.read_target(self.cx, &at);
                 (Some(at), self.as_iter(v))
             }
             v => (None, self.as_iter(v)),
@@ -150,7 +150,7 @@ impl<'a> Machine<'a> {
         match this {
             Value::Iter(_) => Some(this),
             Value::Record(..) => self.as_iter(this).map(Self::from_iter),
-            Value::Ref(at) => match st.mem.read_target(&self.cx, &at) {
+            Value::Ref(at) => match st.mem.read_target(self.cx, &at) {
                 Value::Seq(s) => {
                     let len = self.cx.settled(s.len);
                     Some(Value::Iter(Box::new(Self::elements(at, len))))
@@ -381,7 +381,7 @@ impl<'a> Machine<'a> {
         };
         if let Some(at) = at {
             let rest = Self::from_iter(it);
-            if st.mem.write_target(&self.cx, &at, rest).is_err() {
+            if st.mem.write_target(self.cx, &at, rest).is_err() {
                 return Err(c.refuse("on an iterator that could not be followed"));
             }
         }
@@ -434,9 +434,9 @@ impl<'a> Machine<'a> {
                     }
                 }
             }
-            st.absorb(&self.cx);
+            st.absorb(self.cx);
             stopped = step(self, st, p)?;
-            st.absorb(&self.cx);
+            st.absorb(self.cx);
             match smt::truth_of(stopped) {
                 Some(true) => {
                     *it = if left_open { Iter::Lost } else { rest };
@@ -597,7 +597,7 @@ impl<'a> Machine<'a> {
             })?,
         }
         let quiet = self.report.obligations[marks..].iter().all(|o| o.is_discharged());
-        if !quiet || !st.mem.changes_since(&self.cx, &before).is_empty() {
+        if !quiet || !st.mem.changes_since(self.cx, &before).is_empty() {
             return Err(format!("`{name}` over a closure that can panic or write"));
         }
         *it = Iter::Queue(kept);
@@ -668,7 +668,7 @@ impl<'a> Machine<'a> {
             return Value::Unknown;
         }
         match self.cx.force(&p.item) {
-            Value::Ref(at) => st.mem.read_target(&self.cx, &at),
+            Value::Ref(at) => st.mem.read_target(self.cx, &at),
             _ => Value::Unknown,
         }
     }

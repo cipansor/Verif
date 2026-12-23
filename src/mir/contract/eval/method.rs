@@ -32,6 +32,14 @@ fn variant_of(m: &str) -> Option<&'static str> {
 
 impl Eval<'_, '_> {
     pub(super) fn question(&self, of: &Expr, m: &str, args: &[Expr]) -> Result<Truth, String> {
+        if !iterates(of) && !matches!(of, Expr::Range(..)) {
+            if let Some(k) = self.own_method(of, m, args)? {
+                return match self.settled(&k) {
+                    Value::Bool(p) => Ok(Truth::is(p).given(k.given)),
+                    _ => Err(format!("`{m}` does not return a `bool`")),
+                };
+            }
+        }
         if !is_of_a_payload(m) {
             return self.whole(of, m, args);
         }
@@ -75,6 +83,9 @@ impl Eval<'_, '_> {
                 "len" if args.is_empty() => self.folded(e, "count", args),
                 _ => Err(refuse()),
             };
+        }
+        if let Some(k) = self.own_method(e, m, args)? {
+            return Ok(k);
         }
         let outer = self.computed.replace(false);
         let k = match self.term(e, None)? {

@@ -1,11 +1,13 @@
 //! Making symbolic values, reading parts of them, and merging two of them.
 
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape};
+use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::value::{
     Contents, EnumValue, Index, Iter, Lazy, Loc, Place, Rest, Seq, Slot, Step, Target, Value,
     constant,
 };
+use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var, Verdict};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -38,6 +40,12 @@ pub(crate) struct Symbols<'a> {
     /// The variables that are part of an element of an input, with the part.
     pub(super) placed: RefCell<BTreeMap<u32, Placed>>,
     pub(super) quantifiers: RefCell<Quantifiers>,
+    /// How many calls were numbered. The function being verified is 0.
+    calls: Cell<u32>,
+    /// What a contract that calls a function of the crate runs, and whether the build has
+    /// its overflow checks on.
+    pub(crate) code: Option<(&'a Linked<'a>, bool)>,
+    pub(super) answers: RefCell<Vec<Asked>>,
     /// The lengths that are inputs.
     pub(super) lengths: RefCell<Vec<Var>>,
 }
@@ -90,8 +98,16 @@ impl<'a> Symbols<'a> {
             next_named: Cell::new(first_free),
             placed: RefCell::default(),
             quantifiers: RefCell::default(),
+            calls: Cell::new(1),
+            code: None,
+            answers: RefCell::default(),
             lengths: RefCell::default(),
         }
+    }
+
+    /// A number for a call that no other call has.
+    pub(crate) fn next_call(&self) -> u32 {
+        self.calls.replace(self.calls.get() + 1)
     }
 
     pub(crate) fn assume(&self, fact: Pred) {

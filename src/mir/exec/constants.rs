@@ -13,7 +13,7 @@ use crate::smt;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-impl<'a> Machine<'a> {
+impl<'a> Machine<'_, 'a> {
     /// The value of a constant that is not a literal: an item, a promoted temporary,
     /// a function, a unit struct or variant.
     pub(crate) fn named_constant(&mut self, name: &str) -> Value {
@@ -130,7 +130,7 @@ impl<'a> Machine<'a> {
             return None;
         }
         let mem = region.returned.pop()?.mem;
-        let value = mem.read(&self.cx, &frame.local(0));
+        let value = mem.read(self.cx, &frame.local(0));
         Some(self.outlive(&value, &mem, &mut BTreeMap::new()))
     }
 
@@ -145,7 +145,7 @@ impl<'a> Machine<'a> {
                 let slot = match moved.get(&loc.slot) {
                     Some(s) => *s,
                     None => {
-                        let held = mem.read(&self.cx, &Loc::slot(loc.slot));
+                        let held = mem.read(self.cx, &Loc::slot(loc.slot));
                         let held = self.outlive(&held, mem, moved);
                         let slot = self.cx.outside(held);
                         moved.insert(loc.slot, slot);

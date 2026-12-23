@@ -3,6 +3,7 @@
 use crate::sat::{Answer, Budget};
 use crate::smt::engine::{Engine, Why};
 use crate::smt::gates::{FALSE, TRUE};
+use crate::smt::limits::EFFORT;
 use crate::smt::term::{FIRST, FULL, ILL_FORMED, Id, Op, Term};
 use crate::smt::verdict::{Cex, Verdict};
 
@@ -59,10 +60,19 @@ impl Engine {
             return if (v == 1) == want { Found::All } else { Found::None };
         }
         self.cone.collect(&self.terms, [p].into_iter());
-        let found = match self.by_diagram(p, want) {
-            Some(found) => found,
-            None => self.by_search(p, want, budget),
-        };
+        let mut found = Found::Unknown(Why::GaveUp);
+        for (steps, part) in EFFORT {
+            found = match self.by_diagram(p, want, steps) {
+                Some(found) => found,
+                None => {
+                    let visits = budget.visits / part;
+                    self.by_search(p, want, &budget.with(visits))
+                }
+            };
+            if !matches!(found, Found::Unknown(Why::GaveUp)) {
+                break;
+            }
+        }
         if let Found::Some = found {
             // The input is checked by running the formula on it. A mistake in a circuit or
             // in either engine cannot become a counterexample that is none.
@@ -86,8 +96,8 @@ impl Engine {
     }
 
     /// Decide by building the diagram. `None` when it grew too large.
-    fn by_diagram(&mut self, p: Id, want: bool) -> Option<Found> {
-        self.diagram.begin();
+    fn by_diagram(&mut self, p: Id, want: bool, steps: u32) -> Option<Found> {
+        self.diagram.begin(steps);
         let built = self.bits.build(
             &self.terms,
             &self.cone,

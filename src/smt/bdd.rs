@@ -5,7 +5,7 @@
 //! small ones. Products do not, and are left to the SAT solver.
 
 use crate::smt::gates::{Bit, FALSE, Gates, TRUE};
-use crate::smt::limits::{MAX_DEPTH, MAX_DIAGRAM_STEPS, MAX_NODES, MAX_VARS};
+use crate::smt::limits::{MAX_DEPTH, MAX_NODES, MAX_VARS};
 use crate::table::{Table, constructor};
 
 const BUCKETS: usize = 2 * MAX_NODES;
@@ -30,6 +30,8 @@ pub(crate) struct Diagram {
     stamp: u32,
     stack: Table<u32, { 6 * MAX_DEPTH }>,
     steps: u32,
+    /// How many steps it may take.
+    most: u32,
     /// True once something did not fit. Every result from then on is meaningless.
     pub(crate) full: bool,
 }
@@ -63,6 +65,7 @@ impl Diagram {
                 stamp: 0,
                 stack: Table::new(0),
                 steps: 0,
+                most: 0,
                 full: false,
             }
         }
@@ -81,7 +84,8 @@ impl Diagram {
     }
 
     /// Get ready for a query. What earlier ones built stays, unless it is too much.
-    pub(crate) fn begin(&mut self) {
+    pub(crate) fn begin(&mut self, most: u32) {
+        self.most = most;
         self.steps = 0;
         if self.full || self.len > MAX_NODES / 2 {
             self.reset();
@@ -173,7 +177,7 @@ impl Diagram {
                     break kept as u32 ^ negated;
                 }
                 self.steps += 1;
-                if depth == MAX_DEPTH || self.steps > MAX_DIAGRAM_STEPS {
+                if depth == MAX_DEPTH || self.steps > self.most {
                     self.full = true;
                     return TRUE;
                 }

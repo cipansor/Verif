@@ -29,6 +29,8 @@ pub(crate) struct Field {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RecordDef {
     pub(crate) name: String,
+    /// What a generic type's parameters are.
+    pub(crate) args: Vec<Ty>,
     pub(crate) fields: Vec<Field>,
 }
 
@@ -43,8 +45,22 @@ impl RecordDef {
 
     pub(crate) fn tuple(tys: Vec<Ty>) -> RecordDef {
         let fields = tys.into_iter().map(|ty| Field { name: None, ty }).collect();
-        RecordDef { name: String::new(), fields }
+        RecordDef { name: String::new(), args: Vec::new(), fields }
     }
+
+    /// The type itself, for a struct.
+    pub(crate) fn ty(&self) -> Ty {
+        applied(&self.name, &self.args)
+    }
+}
+
+/// `name<args>`
+fn applied(name: &str, args: &[Ty]) -> Ty {
+    let args: Vec<String> = args.iter().map(Ty::label).collect();
+    Ty::Other(match args.is_empty() {
+        true => name.to_string(),
+        false => format!("{name}<{}>", args.join(", ")),
+    })
 }
 
 /// One variant of an enum.
@@ -62,6 +78,7 @@ pub(crate) struct VariantDef {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EnumDef {
     pub(crate) name: String,
+    pub(crate) args: Vec<Ty>,
     pub(crate) variants: Vec<VariantDef>,
 }
 
@@ -96,7 +113,11 @@ impl EnumDef {
                 payload: Rc::new(RecordDef::tuple(tys.clone())),
             })
             .collect();
-        Rc::new(EnumDef { name: name.to_string(), variants })
+        Rc::new(EnumDef { name: name.to_string(), args: Vec::new(), variants })
+    }
+
+    pub(crate) fn ty(&self) -> Ty {
+        applied(&self.name, &self.args)
     }
 
     pub(crate) fn option(some: Ty) -> Rc<EnumDef> {
@@ -298,7 +319,8 @@ impl<'a> Layouts<'a> {
                     return opaque();
                 };
                 let fields = record(fields, &def.params);
-                Shape::Record(Rc::new(RecordDef { name: path.to_string(), fields }))
+                let name = path.to_string();
+                Shape::Record(Rc::new(RecordDef { name, args: args.clone(), fields }))
             }
             Ok(Some((path, Item::Enum(i)))) => {
                 let def = &self.krate.enums[i];
@@ -311,11 +333,13 @@ impl<'a> Layouts<'a> {
                     discriminant: discriminant as u64,
                     payload: Rc::new(RecordDef {
                         name: String::new(),
+                        args: Vec::new(),
                         fields: record(&v.fields, &def.params),
                     }),
                 });
                 let variants = variants.collect();
-                Shape::Enum(Rc::new(EnumDef { name: path.to_string(), variants }))
+                let name = path.to_string();
+                Shape::Enum(Rc::new(EnumDef { name, args: args.clone(), variants }))
             }
             Ok(Some(_)) => opaque(),
             Ok(None) => Self::standard(head, &args).unwrap_or_else(opaque),
@@ -558,7 +582,7 @@ impl RecordDef {
         if name == "RangeInclusive" {
             fields.push(Field { name: Some("exhausted".into()), ty: Ty::Bool });
         }
-        RecordDef { name: format!("std::ops::{name}"), fields }
+        RecordDef { name: format!("std::ops::{name}"), args: vec![t.clone()], fields }
     }
 
     /// True for a type of the standard library.
