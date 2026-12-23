@@ -4,14 +4,18 @@
 //! of them, and its results become its contract. Then the verifier reads the same source:
 //!
 //! * with the true table it must not be refuted, and should be verified;
-//! * with one entry changed it must never be verified;
+//! * that it returns something else than it does, on one input, must never be verified. A
+//!   verifier that gets any value wrong on the way there would prove just that;
 //! * a program that panics on some input must never be verified at all;
-//! * and with an invariant that says nothing on its loop, neither may be.
+//! * and with an invariant that says nothing on its loops, neither may be.
+//!
+//! Some programs call functions that the verifier has only a contract of, which says less
+//! than they do. There the true table need not be proved, but what is wrong still must not be.
 //!
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does, and
 //! `VERIF_RANDOM_SHOW` prints the programs left undecided for a reason that contains it.
 
-use crate::support::rustc;
+use crate::support::{SPEC, rustc};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
@@ -55,6 +59,46 @@ pub fn same<T>(t: T) -> T { t }
 pub fn vec_of(k: u8) -> Vec<u8> { let mut v = Vec::new(); v.push(k); v }
 "#;
 
+/// Functions the verifier sees the contracts of, and not the bodies: a signature, then what
+/// is said of it and what it does.
+const OUTSIDE: [(&str, &str, &str); 9] = [
+    ("zero(x: &mut u8) -> &mut u8", "ensures: *x == 0", "*x = 0; x"),
+    ("low(x: u8) -> u8", "ensures: ret < 200", "x % 100"),
+    ("peek(x: &u8) -> u8", "ensures: ret == *x", "*x"),
+    (
+        "bump(x: &mut u8, k: u8)",
+        "ensures: *x == old(*x).wrapping_add(k)",
+        "*x = x.wrapping_add(k);",
+    ),
+    ("first(x: &mut [u8; 3], k: u8)", "ensures: x[0] == k", "x[0] = k; x[2] ^= 1;"),
+    ("under(x: u8, k: u8) -> u8", "requires: k > 0\n/// ensures: ret < k", "x % k"),
+    (
+        "maybe(x: u8) -> Option<u8>",
+        "ensures: ret.is_none_or(|v| v == x)",
+        "(x % 2 == 0).then_some(x)",
+    ),
+    ("some(x: &mut u8) -> Option<&mut u8>", "ensures: ret.is_some()", "Some(x)"),
+    ("which<'t>(p: &'t mut u8, q: &'t mut u8) -> &'t mut u8", "ensures: true", "*p ^= 1; q"),
+];
+
+/// The module of those functions, with their bodies or with their contracts.
+fn outside(bodies: bool) -> String {
+    let mut out = "pub mod outside {\n".to_string();
+    if !bodies {
+        out += "extern \"C\" {\n";
+    }
+    for (sig, says, does) in OUTSIDE {
+        let _ = match bodies {
+            true => writeln!(out, "pub unsafe fn {sig} {{ {does} }}"),
+            false => writeln!(out, "/// {says}\npub fn {sig};"),
+        };
+    }
+    out + if bodies { "}\n" } else { "}\n}\n" }
+}
+
+/// Over each loop, where a contract can be.
+const LOOP: &str = "// loop";
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum T {
     U8,
@@ -80,6 +124,15 @@ struct Writer {
     out: String,
     depth: usize,
     loops: usize,
+    /// Whether a function is called that the verifier has only a contract of.
+    outside: bool,
+}
+
+/// One program: its body, how many loops it has, and whether it calls [`outside`].
+struct Program {
+    text: String,
+    loops: usize,
+    outside: bool,
 }
 
 impl Writer {
@@ -333,8 +386,90 @@ impl Writer {
         self.vars.truncate(vars);
     }
 
+    /// Something done through references and pointers that are chosen, kept or changed.
+    fn through(&mut self) {
+        let (Some(x), Some(y)) = (self.var(T::Arr), self.var(T::U8)) else { return };
+        let (c, k, n) = (self.cond(1), self.byte(1), self.roll(3));
+        let turn =
+            |what: &str| format!("let mut j = 0u8;\n{LOOP}\nwhile j < {n} {{ {what} j += 1; }}");
+        let how = match self.roll(14) {
+            0 => format!(
+                "let mut o = Some(&mut {y}); if c {{ o = None; }} if let Some(q) = o {{ *q = k; }}"
+            ),
+            1 => format!(
+                "let mut rs = [&mut {x}[0], &mut {y}]; if c {{ rs.swap(0, 1); }} *rs[0] = k; *rs[1] ^= 3;"
+            ),
+            2 => format!(
+                "let (mut r, mut s) = (&mut {x}[1], &mut {y}); {} *r = k; *s ^= 1;",
+                turn("std::mem::swap(&mut r, &mut s);")
+            ),
+            3 => format!(
+                "let mut o = Some(&mut {y}); {} if let Some(q) = o {{ *q = k; }}",
+                turn("o = o.take();")
+            ),
+            4 => format!(
+                "let (mut o, mut s) = (Some(&mut {x}[2]), Some(&mut {y})); {} *o.unwrap() = k;",
+                turn("std::mem::swap(&mut o, &mut s); if let Some(q) = &mut s { **q ^= 1; }")
+            ),
+            5 => format!(
+                "let mut rs = [&mut {x}[0], &mut {y}]; {} *rs[1] = k;",
+                turn("rs.swap(0, 1); *rs[0] = rs[0].wrapping_add(1);")
+            ),
+            6 => format!(
+                "let p = &mut {y} as *mut u8; unsafe {{ *p = k; *p = (*p).wrapping_add(1); }}"
+            ),
+            7 => format!(
+                "let p = &mut {y} as *mut u8; let q = p; unsafe {{ *p = k; *q ^= 1; acc = *p; }}"
+            ),
+            8 => format!(
+                "let p = if c {{ &mut {x}[1] as *mut u8 }} else {{ &mut {y} as *mut u8 }}; unsafe {{ *p = k; }}"
+            ),
+            9 => format!("let (l, r) = {x}.split_at_mut(1); l[0] = k; r[1] = l[0] ^ r[0];"),
+            10 => format!(
+                "for (i, q) in {x}.iter_mut().enumerate().rev() {{ *q = q.wrapping_add(i as u8 ^ k); }}"
+            ),
+            11 => format!("let r = &mut {x}; let [f, m, _] = r; std::mem::swap(f, m); *m = k;"),
+            12 => format!(
+                "let mut rs = [&mut {y}; 1]; let i = (k % 2) as usize; if i < rs.len() {{ *rs[i] = 7; *rs[0] ^= 2; }}"
+            ),
+            _ => format!(
+                "let mut v = vec![&mut {x}[0], &mut {y}]; let q = v.pop().unwrap(); *q = k; *v[0] ^= 1;"
+            ),
+        };
+        self.loops += how.matches(LOOP).count();
+        self.line(&format!("{{ let (c, k) = ({c}, {k}); {how} }}"));
+    }
+
+    /// A call that is answered by a contract.
+    fn call_outside(&mut self) {
+        let (Some(x), Some(y)) = (self.var(T::Arr), self.var(T::U8)) else { return };
+        let (k, m) = (self.byte(1), 1 + self.roll(4));
+        let how = match self.roll(12) {
+            0 => format!("let r = outside::zero(&mut {y}); *r = k;"),
+            1 => format!("let r = outside::zero(&mut {x}[1]); *r ^= k;"),
+            2 => format!("{y} = outside::low(k) / 2;"),
+            3 => format!("acc = outside::peek(&{y}) ^ outside::peek(&{x}[0]);"),
+            4 => format!("outside::bump(&mut {x}[2], k); outside::bump(&mut {y}, 1);"),
+            5 => format!("outside::first(&mut {x}, k);"),
+            6 => format!("{y} = outside::under(k, {m});"),
+            7 => format!("if let Some(q) = outside::maybe(k) {{ {y} = q; }}"),
+            8 => format!("if let Some(q) = outside::some(&mut {y}) {{ *q = k; }}"),
+            9 => format!("*outside::which(&mut {x}[0], &mut {y}) = k;"),
+            10 => format!("outside::zero(&mut {y}); {x}[1] ^= {y};"),
+            _ => format!("let r = &mut {x}; outside::first(r, k); r[0] ^= 1;"),
+        };
+        self.outside = true;
+        self.line(&format!("unsafe {{ let k = {k}; {how} }}"));
+    }
+
     fn statement(&mut self) {
         let deep = self.depth >= 2;
+        // The rest are as likely as they were, so that a seed is about as hard.
+        match self.roll(8) {
+            0 => return self.through(),
+            1 if self.outside => return self.call_outside(),
+            _ => {}
+        }
         match self.roll(if deep { 21 } else { 30 }) {
             0..=3 => {
                 let t = TYPES[self.roll(TYPES.len())];
@@ -492,20 +627,27 @@ impl Writer {
             _ => {
                 self.loops += 1;
                 let n = 1 + self.roll(3);
+                let marker = |w: &mut Writer| w.line(LOOP);
                 match self.roll(4) {
                     0 => {
                         let i = self.fresh();
                         self.line(&format!("let mut {i} = 0u8;"));
+                        marker(self);
                         self.line(&format!("while {i} < {n} {{"));
                         self.line(&format!("    {i} += 1;"));
                     }
-                    1 => self.line(&format!("for i in 0..{n}u8 {{")),
+                    1 => {
+                        marker(self);
+                        self.line(&format!("for i in 0..{n}u8 {{"));
+                    }
                     2 => {
                         let end = self.pick(&["a", "b"]);
+                        marker(self);
                         self.line(&format!("for i in 0..={end} {{"));
                     }
                     _ => {
                         let v = self.var(T::Arr).unwrap_or("[1u8, 2]".into());
+                        marker(self);
                         self.line(&format!("for i in {v} {{"));
                     }
                 }
@@ -519,8 +661,7 @@ impl Writer {
         }
     }
 
-    /// One function's body, and how many loops it has.
-    fn program(seed: u64) -> (String, usize) {
+    fn program(seed: u64) -> Program {
         let mut w = Writer {
             seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15),
             vars: vec![("acc".into(), T::U8)],
@@ -528,10 +669,13 @@ impl Writer {
             out: "    let mut acc = 0u8;\n".into(),
             depth: 0,
             loops: 0,
+            outside: false,
         };
         for _ in 0..5 {
             w.roll(2);
         }
+        // One in four, and it is only then that there is such a call at all.
+        w.outside = w.roll(4) == 0;
         for t in [T::Arr, TYPES[w.roll(TYPES.len())], TYPES[w.roll(TYPES.len())]] {
             let v = w.fresh();
             let e = if t == T::Vec { "Vec::<u8>::new()".into() } else { w.value(t) };
@@ -543,7 +687,8 @@ impl Writer {
         }
         let e = w.byte(2);
         w.line(&format!("acc ^ {e}"));
-        (w.out, w.loops)
+        let outside = w.out.contains("outside::");
+        Program { text: w.out, loops: w.loops, outside }
     }
 }
 
@@ -551,15 +696,15 @@ impl Writer {
 type Table = Vec<Option<u8>>;
 
 /// Compile and run the programs. One that does not compile is left out.
-fn run(rustc: &str, dir: &Path, programs: &[(String, usize)]) -> BTreeMap<usize, Table> {
+fn run(rustc: &str, dir: &Path, programs: &[Program]) -> BTreeMap<usize, Table> {
     let mut keep: BTreeSet<usize> = (0..programs.len()).collect();
     let (src, exe) = (dir.join("run.rs"), dir.join("run"));
     loop {
-        let mut text = PRELUDE.to_string();
+        let mut text = PRELUDE.to_string() + &outside(true);
         let mut starts = Vec::new();
         for &i in &keep {
             starts.push((text.lines().count() + 1, i));
-            let _ = write!(text, "pub fn f{i}(a: u8, b: u8) -> u8 {{\n{}}}\n", programs[i].0);
+            let _ = write!(text, "pub fn f{i}(a: u8, b: u8) -> u8 {{\n{}}}\n", programs[i].text);
         }
         let end = text.lines().count();
         let list: Vec<String> = keep.iter().map(|i| format!("f{i}")).collect();
@@ -613,37 +758,39 @@ fn random_programs_do_what_the_verifier_says() {
     };
     let var = |n: &str, or: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
     let (seed, cases) = (var("VERIF_RANDOM_SEED", 1), var("VERIF_RANDOM_CASES", 120));
-    let programs: Vec<(String, usize)> =
+    let programs: Vec<Program> =
         (0..cases).map(|k| Writer::program(seed * 1_000_003 + k)).collect();
     let dir = std::env::temp_dir().join(format!("verif-random-{}-{seed}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let tables = run(&rustc, &dir, &programs);
 
-    let mut text = PRELUDE.to_string();
+    let mut text = PRELUDE.to_string() + SPEC + &outside(false);
     // What each function is and whether it may be verified.
     let mut wanted: Vec<(String, usize, bool)> = Vec::new();
-    let mut add = |name: String, i: usize, may: bool, clauses: &[String]| {
+    let mut add = |name: String, i: usize, may: bool, clauses: &[String], over_loops: &str| {
         for c in clauses {
             let _ = writeln!(text, "/// {c}");
         }
-        let _ = write!(text, "pub fn {name}(a: u8, b: u8) -> u8 {{\n{}}}\n", programs[i].0);
+        let body = programs[i].text.replace(LOOP, over_loops);
+        let _ = write!(text, "pub fn {name}(a: u8, b: u8) -> u8 {{\n{body}}}\n");
         wanted.push((name, i, may));
     };
     for (&i, table) in &tables {
         let small = "requires: a < 4 && b < 4".to_string();
         let good = format!("ensures: {}", ensures(table));
         if table.contains(&None) {
-            add(format!("panics{i}"), i, false, &[small, "ensures: true".into()]);
+            add(format!("panics{i}"), i, false, &[small, "ensures: true".into()], "");
             continue;
         }
         let k = (i * 7 + seed as usize) % 16;
-        let mut wrong = table.clone();
-        wrong[k] = wrong[k].map(|v| v ^ 1);
-        let bad = format!("ensures: {}", ensures(&wrong));
-        add(format!("good{i}"), i, true, &[small.clone(), good]);
-        add(format!("bad{i}"), i, false, &[small.clone(), bad.clone()]);
-        if programs[i].1 == 1 {
-            add(format!("vague{i}"), i, false, &[small, "invariant: true".into(), bad]);
+        let at = format!("requires: a == {} && b == {}", k / 4, k % 4);
+        let bad = format!("ensures: ret != {}", table[k].unwrap());
+        if !programs[i].outside {
+            add(format!("good{i}"), i, true, &[small, good], "");
+        }
+        add(format!("bad{i}"), i, false, &[at.clone(), bad.clone()], "");
+        if programs[i].loops > 0 {
+            add(format!("vague{i}"), i, false, &[at, bad], "spec! { invariant: true }");
         }
     }
     let src = dir.join("check.rs");
@@ -677,12 +824,12 @@ fn random_programs_do_what_the_verifier_says() {
             (FnOutcome::Verified { .. }, true) => proved += 1,
             (FnOutcome::Verified { .. }, false) | (FnOutcome::Failed { .. }, true) => {
                 let table = &tables[i];
-                wrong.push(format!("{name}: {o}\nrust: {table:?}\n{}", programs[*i].0));
+                wrong.push(format!("{name}: {o}\nrust: {table:?}\n{}", programs[*i].text));
             }
             (_, true) => {
                 let why = o.to_string();
                 if std::env::var("VERIF_RANDOM_SHOW").is_ok_and(|s| why.contains(&s)) {
-                    println!("{name}: {why}\n{}", programs[*i].0);
+                    println!("{name}: {why}\n{}", programs[*i].text);
                 }
                 *open.entry(why).or_insert(0) += 1;
             }
