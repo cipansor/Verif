@@ -139,7 +139,7 @@ fn is_date(s: &str) -> bool {
 }
 
 /// How many rows there are. A row is added with this number, and none is taken away.
-const ROWS: u32 = 117;
+const ROWS: u32 = 122;
 
 #[test]
 fn the_ledger_keeps_every_row() {
