@@ -33,7 +33,6 @@ mod tests;
 mod value;
 
 pub use budget::{DEFAULT_TIME_BUDGET, TimeBudget, time_budget_from_env};
-pub use obligation::{MirReport, Obligation, ObligationKind};
 pub(crate) use root::{RunOptions, verify_fn};
 
 pub(crate) use arith::{binary, compare};

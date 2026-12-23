@@ -3,7 +3,7 @@
 use crate::mir::parse::Ty;
 use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
-use crate::mir::spec::token::Pos;
+pub(crate) use crate::mir::spec::token::Pos;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -128,11 +128,31 @@ pub(crate) struct SourceFn {
     pub(crate) presence: Presence,
     pub(crate) contract: Option<FnContract>,
     pub(crate) has_body: bool,
+    /// The brace that closes its body.
+    pub(crate) end: Pos,
+    /// The loops in its body that have a contract of their own.
+    pub(crate) loops: Vec<LoopDef>,
     /// Its own type and const parameters, in order.
     pub(crate) generics: Vec<Generic>,
     /// `None` when the parameter list has something in it this reader does not know.
     pub(crate) params: Option<Vec<Param>>,
     pub(crate) ret: Ty,
+}
+
+/// A loop with a `spec!` block above it.
+#[derive(Clone, Debug)]
+pub(crate) struct LoopDef {
+    /// The first word of the loop, or its label.
+    pub(crate) at: Place,
+    /// The brace that closes it.
+    pub(crate) end: Pos,
+    /// The variable of a `for i in …` or a `for (i, _) in …`.
+    pub(crate) counter: Option<String>,
+    /// The loops written inside it, first word and last brace.
+    pub(crate) inner: Vec<(Pos, Pos)>,
+    /// Where the names in the contract are looked up.
+    pub(crate) scope: ScopeId,
+    pub(crate) contract: FnContract,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

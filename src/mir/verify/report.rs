@@ -1,10 +1,30 @@
 //! The result vocabulary: one outcome per function, one report per crate.
 
-use crate::mir::exec::MirReport;
 use crate::mir::verify::edition::Edition;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+
+/// A place in the source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Site {
+    /// The file, unless only a text was given.
+    pub file: Option<PathBuf>,
+    /// From 1. 0 when it is not known.
+    pub line: usize,
+    /// In characters, from 1.
+    pub col: usize,
+}
+
+/// Why something was not decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason {
+    /// What stood in the way.
+    pub why: String,
+    /// Where, and then the calls that led there, innermost first. Empty when it is about
+    /// the function as a whole.
+    pub at: Vec<Site>,
+}
 
 /// What happened to one function.
 #[derive(Clone, Debug)]
@@ -22,14 +42,17 @@ pub enum FnOutcome {
         kind: String,
         /// The counterexample, as variable assignments.
         detail: String,
+        /// The clause of the contract that failed, for a failure that is about one.
+        clause: Option<String>,
+        /// Where it happens, and then the calls that led there, innermost first. Empty
+        /// for a promise of the function as a whole.
+        at: Vec<Site>,
     },
     /// Not decided: a budget, an unmodelled construct, or an open obligation. This is
     /// *not* a pass.
     Incomplete {
-        /// What was found out before the run was cut short.
-        report: Box<MirReport>,
         /// Why there is no verdict.
-        reasons: Vec<String>,
+        reasons: Vec<Reason>,
     },
     /// Not checked at all.
     Skipped {
@@ -52,10 +75,21 @@ impl fmt::Display for FnOutcome {
                 f,
                 "verified ({obligations} obligation(s), {panics_ruled_out} panic(s) ruled out)"
             ),
-            FnOutcome::Failed { kind, detail } => write!(f, "FAILED: {kind} — {detail}"),
+            FnOutcome::Failed { kind, detail, clause, .. } => {
+                write!(f, "FAILED: {kind}")?;
+                if let Some(clause) = clause {
+                    write!(f, " `{clause}`")?;
+                }
+                write!(f, " — {detail}")
+            }
             FnOutcome::Incomplete { reasons, .. } => {
                 write!(f, "incomplete ({} reason(s))", reasons.len())?;
-                reasons.iter().take(3).try_for_each(|r| write!(f, "\n      - {r}"))
+                reasons.iter().take(3).try_for_each(|r| {
+                    write!(f, "\n      - {}", r.why)?;
+                    r.at.iter().enumerate().try_for_each(|(i, at)| {
+                        write!(f, "\n        {} {at}", if i == 0 { "at" } else { "called from" })
+                    })
+                })
             }
             FnOutcome::Skipped { reason } => write!(f, "skipped: {reason}"),
         }
@@ -71,8 +105,8 @@ pub struct FileReport {
     pub edition: Option<Edition>,
     /// One outcome per function checked, in the order of the source.
     pub outcomes: Vec<(String, FnOutcome)>,
-    /// Where each of them is: the file, unless only a text was given, and the line.
-    pub lines: BTreeMap<String, (Option<PathBuf>, usize)>,
+    /// Where each of them is.
+    pub places: BTreeMap<String, Site>,
     /// Contracts that were checked on nothing. A non-empty list means the run covered
     /// less than the source asked for.
     pub missing: Vec<Unchecked>,
@@ -90,10 +124,17 @@ pub struct Unchecked {
     pub name: String,
     /// Why it was not checked. Empty when the name says it all.
     pub why: String,
-    /// The file it is in, unless only a text was given.
-    pub file: Option<PathBuf>,
-    /// The line it is on.
-    pub line: usize,
+    /// Where it is.
+    pub at: Site,
+}
+
+impl fmt::Display for Site {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(file) = &self.file {
+            write!(f, "{}:", file.display())?;
+        }
+        write!(f, "{}:{}", self.line, self.col)
+    }
 }
 
 impl fmt::Display for Unchecked {
@@ -140,20 +181,30 @@ impl FileReport {
 /// One entry per function, and where to look for each that is not verified.
 impl fmt::Display for FileReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let at = |f: &mut fmt::Formatter<'_>, file: Option<&PathBuf>, line: usize| {
-            let file = file.unwrap_or(&self.source).display();
-            if line > 0 { writeln!(f, "      at {file}:{line}") } else { Ok(()) }
+        let at = |f: &mut fmt::Formatter<'_>, word: &str, site: &Site| {
+            let file = site.file.clone().unwrap_or_else(|| self.source.clone());
+            match site.line {
+                0 => Ok(()),
+                _ => writeln!(f, "      {word} {}", Site { file: Some(file), ..*site }),
+            }
         };
         for (name, outcome) in &self.outcomes {
             writeln!(f, "  {name:<28} {outcome}")?;
-            if let Some((file, line)) = self.lines.get(name).filter(|_| !outcome.is_verified()) {
-                at(f, file.as_ref(), *line)?;
+            let own = self.places.get(name);
+            match outcome {
+                FnOutcome::Failed { at: sites, .. } if !sites.is_empty() => {
+                    at(f, "at", &sites[0])?;
+                    sites[1..].iter().try_for_each(|s| at(f, "called from", s))?;
+                }
+                FnOutcome::Verified { .. } => {}
+                FnOutcome::Incomplete { reasons } if reasons.iter().any(|r| !r.at.is_empty()) => {}
+                _ => own.into_iter().try_for_each(|s| at(f, "at", s))?,
             }
         }
         for m in &self.missing {
             let why = if m.why.is_empty() { "" } else { ": " };
             writeln!(f, "  {:<28} NOT CHECKED{why}{}", m.name, m.why)?;
-            at(f, m.file.as_ref(), m.line)?;
+            at(f, "at", &m.at)?;
         }
         for m in &self.left_out {
             writeln!(f, "  {:<28} not in this build", m.name)?;

@@ -40,7 +40,7 @@ fn a_verdict_is_used_again_until_something_it_depends_on_changes() {
 
     // What a store says is believed, which is how a hit is told from a second run.
     let [(entry, _)] = &stored(&cache)[..] else { panic!("one store") };
-    std::fs::write(entry, "F\tid\tFROM THE STORE\tx\n").unwrap();
+    std::fs::write(entry, "F\tid\tFROM THE STORE\tx\t\n").unwrap();
     assert_eq!(verdicts(&files.verify("f.rs", &opts)), ["id: failed", "wrong: failed"]);
 
     files.write("f.rs", &source.replace("7", "8"));
@@ -132,7 +132,8 @@ fn a_time_limit_ends_in_no_verdict_and_says_so() {
         let limited = MirOptions { time_budget: Some(Duration::ZERO), ..probe_opts() };
         let Some(o) = verify_src_with("f", source, &limited) else { return };
         let FnOutcome::Incomplete { reasons, .. } = &o else { panic!("a verdict in no time: {o}") };
-        let named = |r: &String| {
+        let named = |r: &verify::Reason| {
+            let r = &r.why;
             r.contains("time budget")
                 && r.contains("VERIF_TIME_BUDGET_MS")
                 && r.contains("stopped after 0 paths")
@@ -286,7 +287,8 @@ fn a_multifile_method_contract_is_verified_or_refuted_by_original_location() {
     assert_eq!(verdicts(&report), ["bad: failed", "ok: verified", "rbad: failed", "rok: verified"]);
     assert!(report.missing.is_empty(), "{:?}", report.missing);
     for (name, file, line) in [("ok", "m.rs", 4), ("rok", "lib.rs", 5)] {
-        assert_eq!(report.lines[name], (Some(files.path(file)), line), "{name}");
+        let at = &report.places[name];
+        assert_eq!((&at.file, at.line), (&Some(files.path(file)), line), "{name}");
     }
 }
 

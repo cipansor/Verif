@@ -1,10 +1,11 @@
 //! One path's state, and the call it is in.
 
 use crate::mir::exec::cfg::Cfg;
+use crate::mir::exec::loops::Loops;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{Loc, Slot};
-use crate::mir::parse::{LocalIdx, MirFn};
+use crate::mir::parse::{At, LocalIdx, MirFn};
 use crate::smt::{self, Pred};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -54,6 +55,7 @@ pub(crate) struct Frame<'a> {
     /// How many calls it is inside of.
     pub(crate) depth: u32,
     pub(crate) cfg: Rc<Cfg>,
+    pub(crate) loops: Rc<Loops>,
 }
 
 impl Frame<'_> {
@@ -67,6 +69,8 @@ impl Frame<'_> {
 pub(crate) struct Flow {
     pub(crate) block: usize,
     pub(crate) state: State,
+    /// Where in the source it came from.
+    pub(crate) at: At,
     /// How many times it went round each loop it is in, by header.
     pub(crate) trips: BTreeMap<usize, u32>,
     /// True when a condition was added since the path was last known to be possible.
@@ -90,7 +94,8 @@ pub(crate) struct Region {
 
 impl Region {
     pub(crate) fn body(entry: usize, state: State) -> Region {
-        let flow = Flow { block: entry, state, trips: BTreeMap::new(), unchecked: true };
+        let (at, trips) = (At::default(), BTreeMap::new());
+        let flow = Flow { block: entry, state, at, trips, unchecked: true };
         Region { work: vec![flow], ..Region::default() }
     }
 }

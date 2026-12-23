@@ -98,9 +98,9 @@ fn count_evens(_1: u8) -> u8 {
 fn a_branching_loop_stops_and_says_where() {
     match verify(COUNT_EVENS_MIR, "count_evens", &["ensures: true"]) {
         FnOutcome::Incomplete { reasons, .. } => assert!(
-            reasons
-                .iter()
-                .any(|r| r.contains("path budget exhausted") || r.contains("unwound past")),
+            reasons.iter().any(|r| {
+                r.why.contains("path budget exhausted") || r.why.contains("unwound past")
+            }),
             "{reasons:?}"
         ),
         out => panic!("expected a cutoff: {out}"),

@@ -3,13 +3,14 @@
 use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::layout::Layouts;
-use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind};
+use crate::mir::exec::loops::{LoopContracts, Loops};
+use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::Value;
 use crate::mir::link::Linked;
-use crate::mir::parse::{Block, MirFn, Stmt, Term, Ty};
+use crate::mir::parse::{At, Block, MirFn, Stmt, Term, Ty};
 use crate::smt::{self, Pred, Verdict};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -29,12 +30,19 @@ pub(crate) struct Machine<'a> {
     /// The bodies whose fields are what the source says.
     confirmed: std::collections::BTreeSet<*const MirFn>,
     cfgs: BTreeMap<*const MirFn, Rc<Cfg>>,
+    /// The contracts of the loops in the bodies called so far.
+    pub(crate) called_loops: BTreeMap<*const MirFn, LoopContracts>,
+    /// True while a constant is worked out. A loop on the way is run to its end then,
+    /// whatever contract it has: an invariant says less than the value.
+    pub(crate) exact: bool,
     clock: Option<TimeBudget>,
     blocks_run: usize,
-    block_budget: usize,
+    pub(crate) block_budget: usize,
     /// Set once a budget ran out. What was not explored is reported, not assumed.
     halted: bool,
     next_call: u32,
+    /// Where the run is in each of the bodies it is in, outermost first.
+    pub(crate) trace: Vec<At>,
 }
 
 /// A path that cannot go on, with what stopped it. The report names it, and a report
@@ -58,20 +66,39 @@ impl<'a> Machine<'a> {
             constants: BTreeMap::new(),
             confirmed: Default::default(),
             cfgs: BTreeMap::new(),
+            called_loops: BTreeMap::new(),
+            exact: false,
             clock,
             blocks_run: 0,
-            block_budget: path_budget(root.unwind),
+            block_budget: path_budget(root.promises.unwind),
             root,
             halted: false,
             next_call: 1,
+            trace: Vec::new(),
         }
     }
 
     pub(crate) fn unknown(&mut self, why: impl Into<String>) {
-        self.report.unknown_paths.push(why.into());
+        let at = self.here();
+        self.report.unknown_paths.push(Unexplored { why: why.into(), at });
+    }
+
+    /// Where the run is: the statement, then the calls it is in, innermost first.
+    fn here(&self) -> Vec<At> {
+        self.trace.iter().rev().filter(|at| at.line > 0).copied().collect()
     }
 
     pub(crate) fn oblige(&mut self, kind: ObligationKind, verdict: Verdict) {
+        self.oblige_clause(kind, None, verdict);
+    }
+
+    /// [`Machine::oblige`], for one clause of a contract.
+    pub(crate) fn oblige_clause(
+        &mut self,
+        kind: ObligationKind,
+        clause: Option<String>,
+        verdict: Verdict,
+    ) {
         let input = match &verdict {
             // Only the last query's input is there to be read, and this is it.
             Verdict::Counterexample(c) => {
@@ -80,7 +107,8 @@ impl<'a> Machine<'a> {
             }
             _ => None,
         };
-        self.report.obligations.push(Obligation { kind, verdict, input });
+        let at = self.here();
+        self.report.obligations.push(Obligation { kind, verdict, input, clause, at });
     }
 
     /// Whether `goal` is true wherever `path` is.
@@ -111,7 +139,7 @@ impl<'a> Machine<'a> {
     pub(crate) fn frame(&mut self, f: &'a MirFn, depth: u32) -> Frame<'a> {
         let call = self.next_call;
         self.next_call += 1;
-        Frame { f, call, depth, cfg: self.cfg(f) }
+        Frame { f, call, depth, cfg: self.cfg(f), loops: Rc::default() }
     }
 
     pub(crate) fn cfg(&mut self, f: &'a MirFn) -> Rc<Cfg> {
@@ -123,7 +151,9 @@ impl<'a> Machine<'a> {
     pub(crate) fn aside<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> (R, MirReport) {
         let outer = std::mem::take(&mut self.report);
         let run = std::mem::take(&mut self.blocks_run);
+        let trace = self.trace.clone();
         let out = work(self);
+        self.trace = trace;
         self.blocks_run = run;
         // A budget that ran out in there was reported in there. Left set, the function's
         // own paths would stop too, with nothing in their report to say so.
@@ -172,6 +202,16 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Note where the run is. What a macro of another crate expands to has no place of its
+    /// own, and counts as where the path was last.
+    fn step(&mut self, frame: &Frame<'a>, flow: &mut Flow, block: &Block, i: usize) {
+        if let Some(at) = block.at.get(i).filter(|at| self.env.place(**at).is_some()) {
+            flow.at = *at;
+        }
+        self.trace.resize(frame.depth as usize, At::default());
+        self.trace.push(flow.at);
+    }
+
     fn block(
         &mut self,
         frame: &Frame<'a>,
@@ -179,7 +219,8 @@ impl<'a> Machine<'a> {
         mut flow: Flow,
         region: &mut Region,
     ) -> Result<(), Stuck> {
-        for s in &block.stmts {
+        for (i, s) in block.stmts.iter().enumerate() {
+            self.step(frame, &mut flow, block, i);
             match s {
                 Stmt::Nop => {}
                 Stmt::Unknown(text) => return Err(format!("unmodelled statement: {text}")),
@@ -190,6 +231,8 @@ impl<'a> Machine<'a> {
                 }
             }
         }
+        self.step(frame, &mut flow, block, block.stmts.len());
+        let at = flow.at;
         match &block.term {
             Term::Goto(b) => self.enter(frame, block.id, *b, flow, region),
             Term::Return => region.returned.push(flow.state),
@@ -247,7 +290,7 @@ impl<'a> Machine<'a> {
                     self.store(frame, &mut state, dest, value)?;
                     state.absorb(&self.cx);
                     let next =
-                        Flow { block: *target, state, trips: trips.clone(), unchecked: true };
+                        Flow { block: *target, state, trips: trips.clone(), at, unchecked: true };
                     self.enter(frame, block.id, *target, next, region);
                 }
             }
@@ -276,16 +319,18 @@ impl<'a> Machine<'a> {
                 return;
             }
         }
-        if frame.call == 0 && self.root.cut == Some(to) && region.within.is_none() {
-            self.cut_loop(frame, to, flow, region);
+        let contract = frame.loops.contracts.get(&to);
+        if let Some(c) = contract.filter(|c| !c.invariants.is_empty()) {
+            self.cut_loop(frame, to, c, flow, region);
             return;
         }
         if frame.cfg.is_header(to) {
             if frame.cfg.contains(to, from) {
                 let n = flow.trips.entry(to).or_insert(0);
                 *n += 1;
-                if *n > self.root.unwind.unwrap_or(DEFAULT_UNWIND) {
-                    self.unwound_past(frame, from, &flow.state);
+                let bound = contract.and_then(|c| c.unwind).or(self.root.promises.unwind);
+                if *n > bound.unwrap_or(DEFAULT_UNWIND) {
+                    self.unwound_past(frame, from, &flow.state, bound);
                     return;
                 }
             } else {
@@ -307,11 +352,11 @@ impl<'a> Machine<'a> {
         what
     }
 
-    fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State) {
+    fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State, bound: Option<u32>) {
         if self.find(st.path) == Verdict::Unsat {
             return;
         }
-        if let Some(bound) = self.root.unwind {
+        if let Some(bound) = bound {
             let verdict = self.find(st.path);
             self.oblige(ObligationKind::UnwindBound { bound }, verdict);
             return;
@@ -388,12 +433,21 @@ impl<'a> Machine<'a> {
             return Err(format!("`{}` is called with a different number of arguments", f.name));
         }
         self.confirm(f)?;
-        let frame = self.frame(f, depth);
+        let mut frame = self.frame(f, depth);
+        let contracts = self.callee_loops(&frame)?;
+        let names: BTreeMap<String, Value> = match contracts.is_empty() {
+            true => BTreeMap::new(),
+            false => f.arg_locals.iter().map(|l| f.name_of(*l)).zip(args.clone()).collect(),
+        };
         for (&l, value) in f.arg_locals.iter().zip(args) {
             let _ = state.mem.write(&self.cx, &frame.local(l), value, || Value::Unknown);
         }
+        if !contracts.is_empty() {
+            frame.loops = Rc::new(Loops { contracts, args: names, entry: state.mem.clone() });
+        }
         let mut region = Region::body(entry, state);
         self.run(&frame, &mut region);
+        self.trace.truncate(depth as usize);
         let done = region.returned.into_iter().map(|mut st| {
             let value = st.mem.read(&self.cx, &frame.local(0));
             st.absorb(&self.cx);

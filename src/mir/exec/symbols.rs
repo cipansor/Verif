@@ -549,7 +549,10 @@ impl<'a> Symbols<'a> {
             Iter::Range(v) => Iter::Range(self.havoc(v, label)),
             Iter::Copied(x) => Iter::Copied(inner(x)?),
             Iter::Rev(x) => Iter::Rev(inner(x)?),
-            Iter::Enumerate(x, _) => Iter::Enumerate(inner(x)?, self.hidden(USIZE_WIDTH)),
+            Iter::Enumerate(x, _) => {
+                let count = self.var(USIZE_WIDTH, label, Show::Int(Int::Usize));
+                Iter::Enumerate(inner(x)?, count)
+            }
             Iter::Map(x, f) => Iter::Map(inner(x)?, f.clone()),
             _ => return None,
         })

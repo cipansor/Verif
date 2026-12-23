@@ -112,7 +112,7 @@ fn an_unwind_clause_raises_the_unwinding_bound() {
     );
     match &o {
         FnOutcome::Incomplete { reasons, .. } => assert!(
-            reasons.iter().any(|r| r.contains("unwound past")),
+            reasons.iter().any(|r| r.why.contains("unwound past")),
             "the cutoff must name the unwinding bound; got: {reasons:?}"
         ),
         other => panic!("expected an unwinding cutoff, got: {other}"),

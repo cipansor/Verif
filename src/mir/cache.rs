@@ -8,7 +8,7 @@
 //! Only `Verified` and `Failed` are kept. What was not decided might be next time, with more
 //! time for it.
 
-use crate::mir::verify::FnOutcome;
+use crate::mir::verify::{FnOutcome, Site};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Cached {
     Verified { obligations: usize, panics_ruled_out: usize },
-    Failed { kind: String, detail: String },
+    Failed { kind: String, detail: String, clause: Option<String>, at: Vec<Site> },
 }
 
 impl Cached {
@@ -26,7 +26,9 @@ impl Cached {
             Cached::Verified { obligations, panics_ruled_out } => {
                 FnOutcome::Verified { obligations, panics_ruled_out }
             }
-            Cached::Failed { kind, detail } => FnOutcome::Failed { kind, detail },
+            Cached::Failed { kind, detail, clause, at } => {
+                FnOutcome::Failed { kind, detail, clause, at }
+            }
         }
     }
 
@@ -36,7 +38,9 @@ impl Cached {
             FnOutcome::Verified { obligations, panics_ruled_out } => {
                 Some(Cached::Verified { obligations, panics_ruled_out })
             }
-            FnOutcome::Failed { kind, detail } => Some(Cached::Failed { kind, detail }),
+            FnOutcome::Failed { kind, detail, clause, at } => {
+                Some(Cached::Failed { kind, detail, clause, at })
+            }
             FnOutcome::Incomplete { .. } | FnOutcome::Skipped { .. } => None,
         }
     }
@@ -75,12 +79,23 @@ impl Store {
     pub(crate) fn save(&self, entries: &Entries) -> std::io::Result<()> {
         let mut text = String::new();
         for (name, c) in entries {
-            let fields = match c {
+            let mut fields = vec![name.clone()];
+            match c {
                 Cached::Verified { obligations, panics_ruled_out } => {
-                    ["V", name, &obligations.to_string(), &panics_ruled_out.to_string()].map(escape)
+                    fields.insert(0, "V".into());
+                    fields.extend([obligations.to_string(), panics_ruled_out.to_string()]);
                 }
-                Cached::Failed { kind, detail } => ["F", name, kind, detail].map(escape),
+                Cached::Failed { kind, detail, clause, at } => {
+                    fields.insert(0, "F".into());
+                    let clause = clause.as_ref().map_or(String::new(), |c| format!("`{c}"));
+                    fields.extend([kind.clone(), detail.clone(), clause]);
+                    fields.extend(at.iter().map(|s| {
+                        let file = s.file.as_deref().map_or("".into(), Path::to_string_lossy);
+                        format!("{}:{}:{file}", s.line, s.col)
+                    }));
+                }
             };
+            let fields: Vec<String> = fields.iter().map(|f| escape(f)).collect();
             text.push_str(&fields.join("\t"));
             text.push('\n');
         }
@@ -95,13 +110,25 @@ impl Store {
 
 fn entry(line: &str) -> Option<(String, Cached)> {
     let fields: Vec<String> = line.split('\t').map(unescape).collect();
-    let [tag, name, a, b] = <[String; 4]>::try_from(fields).ok()?;
-    let c = match tag.as_str() {
-        "V" => Cached::Verified { obligations: a.parse().ok()?, panics_ruled_out: b.parse().ok()? },
-        "F" => Cached::Failed { kind: a, detail: b },
+    let site = |text: &String| {
+        let (line, rest) = text.split_once(':')?;
+        let (col, file) = rest.split_once(':')?;
+        let file = (!file.is_empty()).then(|| PathBuf::from(file));
+        Some(Site { file, line: line.parse().ok()?, col: col.parse().ok()? })
+    };
+    let (name, c) = match fields.as_slice() {
+        [tag, name, a, b] if tag == "V" => {
+            let (obligations, panics_ruled_out) = (a.parse().ok()?, b.parse().ok()?);
+            (name, Cached::Verified { obligations, panics_ruled_out })
+        }
+        [tag, name, kind, detail, clause, at @ ..] if tag == "F" => {
+            let clause = clause.strip_prefix('`').map(str::to_string);
+            let at = at.iter().map(site).collect::<Option<_>>()?;
+            (name, Cached::Failed { kind: kind.clone(), detail: detail.clone(), clause, at })
+        }
         _ => return None,
     };
-    Some((name, c))
+    Some((name.clone(), c))
 }
 
 fn escape(s: &str) -> String {
@@ -216,16 +243,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("verif-store-{}", std::process::id()));
         let store = Store::new(&dir, &["x"]);
         assert!(store.load().is_empty());
-        let failed = |detail: &str| Cached::Failed { kind: "k\tk".into(), detail: detail.into() };
+        let failed = |detail: &str, clause: Option<&str>| {
+            let file = Some(PathBuf::from("a:b\t.rs"));
+            let at = vec![Site { file, line: 3, col: 4 }, Site { file: None, line: 1, col: 2 }];
+            let clause = clause.map(str::to_string);
+            Cached::Failed { kind: "k\tk".into(), detail: detail.into(), clause, at }
+        };
         let entries: Entries = [
             ("a", Cached::Verified { obligations: 3, panics_ruled_out: 1 }),
-            ("b\n", failed("line\nline\r\\t\\")),
+            ("b\n", failed("line\nline\r\\t\\", Some(""))),
+            ("c", failed("", None)),
         ]
         .map(|(n, c)| (n.to_string(), c))
         .into();
         store.save(&entries).unwrap();
         assert_eq!(store.load(), entries);
-        std::fs::write(&store.file, "V\ta\tx\t1\nF\tshort\nnothing\n").unwrap();
+        std::fs::write(&store.file, "V\ta\tx\t1\nF\tshort\nF\ta\tk\td\t\t1:x:f\nnothing\n")
+            .unwrap();
         assert!(store.load().is_empty(), "a line that is not whole is no verdict");
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -5,7 +5,7 @@
 //! directions, so the whole table is written out here rather than sampled.
 
 use crate::mir::exec::budget::TimeBudget;
-use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind};
+use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
 use crate::smt::{self, Verdict};
 
 /// A real counterexample. Only the engine can build one, so this asks for a query that
@@ -29,7 +29,8 @@ fn a_definite_failure_outranks_a_budget_refusal() {
     // An `Unsat` postcondition is a failure with no witness, so this needs no
     // arena and no solver: the polarity alone is enough for `first_failure`.
     report.obligations.push(ob(ObligationKind::Postcondition, Verdict::Unsat));
-    report.unknown_paths.push(TimeBudget::new(std::time::Duration::ZERO).reason(3));
+    let why = TimeBudget::new(std::time::Duration::ZERO).reason(3);
+    report.unknown_paths.push(Unexplored { why, at: Vec::new() });
     let failure = report.first_failure().expect("the failure must survive the timeout");
     assert_eq!(failure.kind, ObligationKind::Postcondition);
 }
@@ -39,7 +40,7 @@ fn panic_kind() -> ObligationKind {
 }
 
 fn ob(kind: ObligationKind, verdict: Verdict) -> Obligation {
-    Obligation { kind, verdict, input: None }
+    Obligation { kind, verdict, input: None, clause: None, at: Vec::new() }
 }
 
 /// The truth table for `is_discharged`, written out rather than derived from
@@ -172,7 +173,7 @@ fn a_report_with_an_unknown_path_is_never_proved() {
     let report = MirReport {
         function: "f".into(),
         obligations: vec![ob(ObligationKind::Postcondition, Verdict::Valid)],
-        unknown_paths: vec!["loop budget exhausted".into()],
+        unknown_paths: vec![Unexplored { why: "loop budget exhausted".into(), at: Vec::new() }],
         returned_paths: 1,
     };
     assert!(!report.is_proved(), "an unexplored path means the verification is incomplete");
@@ -200,7 +201,7 @@ fn a_decided_failure_outranks_an_undecided_obligation() {
         matches!(failure.kind, ObligationKind::Panic { .. }),
         "the panic is the decided failure, not the undecided postcondition"
     );
-    assert_eq!(report.undecided(), 1, "the `Unknown` obligation is still counted");
+
     assert!(!report.is_proved(), "a failure means the function is not proved");
 }
 

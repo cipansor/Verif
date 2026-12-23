@@ -73,11 +73,6 @@ impl Cfg {
         Cfg { loops, order }
     }
 
-    /// The header of the first loop, which is the one an `invariant:` describes.
-    pub(crate) fn first_loop(&self) -> Option<usize> {
-        self.order.first().copied()
-    }
-
     pub(crate) fn is_header(&self, block: usize) -> bool {
         self.loops.contains_key(&block)
     }
@@ -85,6 +80,11 @@ impl Cfg {
     /// True when `block` is inside the loop `header` heads.
     pub(crate) fn contains(&self, header: usize, block: usize) -> bool {
         self.loops.get(&header).is_some_and(|b| b.contains(&block))
+    }
+
+    /// The headers, outermost and earliest first.
+    pub(crate) fn headers(&self) -> &[usize] {
+        &self.order
     }
 
     /// The blocks of a loop.
@@ -174,7 +174,7 @@ mod tests {
             (2, "goto -> bb4"),
             (3, "goto -> bb4"),
         ]);
-        assert_eq!(c.first_loop(), None);
+        assert_eq!(c.headers().first(), None);
     }
 
     #[test]
@@ -187,7 +187,7 @@ mod tests {
             (4, "goto -> bb1"),
             (5, "return"),
         ]);
-        assert_eq!(c.first_loop(), Some(1));
+        assert_eq!(c.headers().first(), Some(&1));
         assert_eq!(c.body(1).collect::<Vec<_>>(), [1, 2, 3, 4], "both latches close one loop");
         assert!(!c.contains(1, 5));
     }
@@ -202,7 +202,7 @@ mod tests {
             (4, "goto -> bb1"),
             (5, "return"),
         ]);
-        assert_eq!(c.first_loop(), Some(1), "the outer loop comes first");
+        assert_eq!(c.headers().first(), Some(&1), "the outer loop comes first");
         assert!(c.is_header(2) && c.contains(1, 3));
         assert_eq!(c.body(2).collect::<Vec<_>>(), [2, 3]);
     }

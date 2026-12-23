@@ -7,7 +7,7 @@ use crate::mir::exec::{
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The state a clause is read in.
 pub(crate) struct Scope<'s, 'a> {
@@ -16,11 +16,11 @@ pub(crate) struct Scope<'s, 'a> {
     /// variables as they are now.
     pub(crate) names: &'s BTreeMap<String, Value>,
     /// Names that stand for two variables here.
-    pub(crate) ambiguous: &'s BTreeSet<String>,
+    pub(crate) unclear: &'s BTreeMap<String, String>,
     pub(crate) consts: &'s BTreeMap<String, Value>,
     pub(crate) now: &'s Memory,
-    /// What `old(..)` reads.
-    pub(crate) entry: Option<&'s Memory>,
+    /// What `old(..)` reads: what the names stood for at entry, and the memory then.
+    pub(crate) entry: Option<(&'s BTreeMap<String, Value>, &'s Memory)>,
     pub(crate) ret: Option<&'s Value>,
 }
 
@@ -393,7 +393,7 @@ impl<'e, 's, 'a> Eval<'e, 's, 'a> {
         loop {
             v = match v {
                 Value::Ref(at) => {
-                    let entry = self.s.entry.filter(|_| self.past.get());
+                    let entry = self.s.entry.filter(|_| self.past.get()).map(|(_, mem)| mem);
                     self.computed.set(self.computed.get() || entry.is_none());
                     entry.unwrap_or(self.s.now).read_target(self.s.cx, &at)
                 }
@@ -426,7 +426,9 @@ impl<'e, 's, 'a> Eval<'e, 's, 'a> {
             }
             Expr::Old(inner) => {
                 if self.s.entry.is_none() {
-                    return Err("`old(..)` has a meaning only in an `ensures`".into());
+                    return Err(
+                        "`old(..)` has a meaning only in an `ensures` or an `invariant`".into()
+                    );
                 }
                 let outer = self.past.replace(true);
                 let k = self.known(inner, want);
@@ -498,11 +500,19 @@ impl<'e, 's, 'a> Eval<'e, 's, 'a> {
         if n == "ret" && self.s.ret.is_some() && self.s.names.contains_key(n) {
             return Err("`ret` is both the return value and a parameter here".into());
         }
+        if let Some((then, _)) = self.s.entry.filter(|_| self.past.get()) {
+            if let Some(v) = then.get(n) {
+                return Ok(Known::plain(v.clone()));
+            }
+            if self.s.names.contains_key(n) {
+                return Err(format!("`old({n})` has no meaning: `{n}` is no parameter"));
+            }
+        }
         if let Some(v) = self.s.names.get(n) {
             return Ok(Known::plain(v.clone()));
         }
-        if self.s.ambiguous.contains(n) {
-            return Err(format!("`{n}` stands for more than one variable here"));
+        if let Some(why) = self.s.unclear.get(n) {
+            return Err(format!("`{n}` {why}"));
         }
         if n == "ret" || n == "result" {
             if self.past.get() {

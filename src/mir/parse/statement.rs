@@ -275,6 +275,7 @@ pub(super) fn parse_stmt_or_term(line: &str) -> Result<Stmt, Term> {
     let or_unknown = |term: Option<Term>| Err(term.unwrap_or_else(|| Term::Unknown(t.to_string())));
     if t.is_empty()
         || t == "nop"
+        || t == "ConstEvalCounter"
         || t.starts_with("StorageLive(")
         || t.starts_with("StorageDead(")
         || t.starts_with("PlaceMention(")

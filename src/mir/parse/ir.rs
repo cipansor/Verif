@@ -73,6 +73,16 @@ pub enum Operand {
     Const(Const),
 }
 
+impl Operand {
+    /// The local this is, when it is all of one.
+    pub fn as_local(&self) -> Option<LocalIdx> {
+        match self {
+            Operand::Copy(p) | Operand::Move(p) if p.proj.is_empty() => Some(p.local),
+            _ => None,
+        }
+    }
+}
+
 /// Binary operators, both the checked (overloading) and plain forms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
@@ -265,12 +275,37 @@ pub enum Term {
     Unknown(String),
 }
 
+/// A place in the source, as the dump gives it for each statement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct At {
+    /// The position of the file's name in [`MirProgram::files`].
+    pub file: u32,
+    /// From 1, and 0 where the dump does not say.
+    pub line: u32,
+    /// In characters, from 1.
+    pub col: u32,
+    /// The scope it is in, which says what its names mean. See [`MirFn::scopes`].
+    pub scope: u32,
+}
+
+/// `debug k => _2;`, or `debug k => const 3_u8;` for a variable that is always 3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub name: String,
+    /// The local or the constant the name stands for, and `None` for anything else.
+    pub value: Option<Operand>,
+    /// Where the name is declared, and the scope it is declared in.
+    pub at: At,
+}
+
 /// A basic block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub id: usize,
     pub stmts: Vec<Stmt>,
     pub term: Term,
+    /// Where each statement is in the source, and then the terminator.
+    pub at: Vec<At>,
     /// True for a `bbN (cleanup)` block: one that only runs drops and ends in
     /// `resume`. It is not reachable by ordinary control flow; a call reaches it
     /// only through its `unwind`/cleanup edge.
@@ -315,7 +350,9 @@ pub struct MirFn {
     /// dropping it (as keeping only local targets would) leaves the stale `_2`
     /// binding looking like the only one, and a contract's `k` would then be
     /// checked against `i` while the body used the constant.
-    pub debug_bindings: Vec<(String, Option<LocalIdx>)>,
+    pub debug_bindings: Vec<Binding>,
+    /// The scope around each scope but the outermost, which is 0.
+    pub scopes: BTreeMap<u32, u32>,
     pub blocks: Vec<Block>,
     /// Every local the body *writes* — the destination of an assignment, or of a
     /// call.
@@ -347,6 +384,7 @@ impl MirFn {
             ret_ty,
             local_names: BTreeMap::new(),
             debug_bindings: Vec::new(),
+            scopes: BTreeMap::new(),
             blocks: Vec::new(),
             written: std::collections::BTreeSet::new(),
             field_types: Vec::new(),
@@ -422,18 +460,18 @@ impl MirFn {
         // to a non-local. A name bound more than once is shadowed; a name bound
         // once to a non-local has no argument to resolve to at all.
         let mut bindings: BTreeMap<&str, usize> = BTreeMap::new();
-        for (name, _) in &self.debug_bindings {
-            *bindings.entry(name.as_str()).or_insert(0) += 1;
+        for b in &self.debug_bindings {
+            *bindings.entry(b.name.as_str()).or_insert(0) += 1;
         }
         let mut out: BTreeMap<String, LocalIdx> = BTreeMap::new();
-        for (name, local) in &self.debug_bindings {
-            let Some(local) = local else { continue };
+        for Binding { name, value, .. } in &self.debug_bindings {
+            let Some(local) = value.as_ref().and_then(Operand::as_local) else { continue };
             // A shadowed name is refused: the earlier binding is not the live one,
             // and the later binding is not a local, so neither can be resolved.
             if bindings.get(name.as_str()).copied().unwrap_or(0) != 1 {
                 continue;
             }
-            if !args.contains(local) || self.written.contains(local) {
+            if !args.contains(&local) || self.written.contains(&local) {
                 continue;
             }
             // An argument's own name is already in `arg_vars`; letting an alias
@@ -444,14 +482,26 @@ impl MirFn {
             match out.get(name) {
                 // Two different arguments under one name: no single value to
                 // resolve to, so the name is dropped rather than picked.
-                Some(prev) if prev != local => {
+                Some(prev) if *prev != local => {
                     out.remove(name);
                     continue;
                 }
                 Some(_) => continue,
                 None => {}
             }
-            out.insert(name.clone(), *local);
+            out.insert(name.clone(), local);
+        }
+        out
+    }
+
+    /// A scope and those around it, innermost first.
+    pub fn scopes_around(&self, scope: u32) -> Vec<u32> {
+        let mut out = vec![scope];
+        while let Some(&around) = self.scopes.get(&out[out.len() - 1]) {
+            if out.contains(&around) {
+                break;
+            }
+            out.push(around);
         }
         out
     }
@@ -491,6 +541,8 @@ pub struct ConstDef {
 pub struct MirProgram {
     pub fns: Vec<MirFn>,
     pub consts: Vec<ConstDef>,
+    /// The files that the statements are from.
+    pub files: Vec<String>,
 }
 
 impl MirProgram {

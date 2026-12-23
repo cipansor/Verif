@@ -17,8 +17,8 @@ mod tests;
 use crate::mir::link::instances::{Instances, fill};
 use crate::mir::link::pairing::{Places, Printed, invert, pair};
 use crate::mir::parse::path::split_last;
-use crate::mir::parse::{ConstItem, MirFn, MirProgram, Ty};
-use crate::mir::spec::krate::{Owner, SourceFn, TraitId};
+use crate::mir::parse::{At, ConstItem, MirFn, MirProgram, Ty};
+use crate::mir::spec::krate::{LoopDef, Owner, Place, Pos, SourceFn, TraitId};
 use crate::mir::spec::{FnContract, Specs};
 use std::collections::BTreeMap;
 
@@ -61,6 +61,8 @@ pub(crate) struct Linked<'a> {
     loose_consts: Vec<usize>,
     /// Functions of the dump by the name it prints.
     by_name: BTreeMap<&'a str, Vec<usize>>,
+    /// For each file the dump names, the files of the source it can be.
+    files: Vec<Vec<usize>>,
     /// Copies of generic bodies with their parameters filled in.
     instances: Instances,
 }
@@ -95,9 +97,58 @@ impl<'a> Linked<'a> {
             impl_of: printed.iter().map(|p| p.block).collect(),
             const_of: invert(&pairs, krate.consts.len()),
             loose_consts: (0..pairs.len()).filter(|i| pairs[*i].is_none()).collect(),
+            files: prog.files.iter().map(|f| places.files(f)).collect(),
             by_name,
             instances: Instances::default(),
         }
+    }
+
+    /// Where a place that the dump gives is in the source, in the first file it can be in.
+    pub(crate) fn place(&self, at: At) -> Option<Place> {
+        let file = *self.files.get(at.file as usize)?.first()?;
+        let pos = Pos { line: at.line as usize, col: at.col as usize };
+        (at.line > 0).then_some(Place { file, pos })
+    }
+
+    /// Whether these places of a function's body are what is in one of its loops: none is
+    /// outside it, and one is in no loop that it contains.
+    ///
+    /// What a macro expands to is where the macro is defined, and says nothing.
+    pub(crate) fn make_up(
+        &self,
+        places: impl Iterator<Item = At>,
+        f: &SourceFn,
+        l: &LoopDef,
+    ) -> bool {
+        let mut own = false;
+        for at in places {
+            let known = self.files.get(at.file as usize).is_some_and(|fs| fs.contains(&f.at.file));
+            let pos = Pos { line: at.line as usize, col: at.col as usize };
+            if !known || !(f.at.pos..=f.end).contains(&pos) {
+                continue;
+            }
+            if !(l.at.pos..=l.end).contains(&pos) {
+                return false;
+            }
+            own |= !l.inner.iter().any(|(from, to)| (*from..=*to).contains(&pos));
+        }
+        own
+    }
+
+    /// Whether a place of the dump is in a loop of the source.
+    pub(crate) fn within(&self, at: At, l: &LoopDef) -> bool {
+        let known = self.files.get(at.file as usize).is_some_and(|fs| fs.contains(&l.at.file));
+        let pos = Pos { line: at.line as usize, col: at.col as usize };
+        known && (l.at.pos..=l.end).contains(&pos)
+    }
+
+    /// The function of the dump that a body is, or is a copy of with its parameters filled
+    /// in.
+    pub(crate) fn origin(&self, f: &MirFn) -> Option<usize> {
+        self.number(f).or(match self.printed(&f.name) {
+            [only] => Some(*only),
+            _ => None,
+        })
     }
 
     /// The source of a function of the dump.

@@ -23,7 +23,7 @@ mod ty;
 pub(crate) use constant::parse_const;
 pub use constant::{decode_format_template, join_format_pieces};
 pub use ir::{
-    BinOp, Block, Callee, Const, ConstItem, LocalIdx, MirFn, MirProgram, Operand, Place, Proj,
+    At, BinOp, Block, Callee, Const, ConstItem, LocalIdx, MirFn, MirProgram, Operand, Place, Proj,
     Rvalue, Stmt, Term, UnOp,
 };
 pub use program::parse_program;

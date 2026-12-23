@@ -26,7 +26,7 @@ pub struct Dump {
 }
 
 /// The first line of a saved dump. A file that starts otherwise is another version's.
-const FORMAT: &str = "verif dump 1";
+const FORMAT: &str = "verif dump 2";
 
 impl Dump {
     /// Compile a file, as a library unless the arguments say otherwise.
@@ -41,7 +41,9 @@ impl Dump {
         let mut cmd = Command::new(rustc);
         // The text `--emit=mir` writes, without generating code first. That takes longer, and
         // it needs the dependencies compiled in full where `cargo check` leaves metadata.
-        cmd.args(["--edition", edition.as_str(), "-Zunpretty=mir", "-o"]).arg(&out_file);
+        cmd.args(["--edition", edition.as_str(), "-Zunpretty=mir"]);
+        // Each statement with its place in the source.
+        cmd.args(["-Zmir-include-spans=on", "-o"]).arg(&out_file);
         // A stable compiler takes the option with this.
         cmd.env("RUSTC_BOOTSTRAP", "1");
         if !opts.rustc_args.iter().any(|a| a.starts_with("--crate-type")) {

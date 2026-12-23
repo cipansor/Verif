@@ -134,6 +134,7 @@ pub(super) fn fill(
         id: b.id,
         stmts: b.stmts.iter().map(stmt).collect(),
         term: term(&b.term),
+        at: b.at.clone(),
         cleanup: b.cleanup,
     };
     MirFn {

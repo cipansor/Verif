@@ -31,7 +31,7 @@ pub use externs::extern_options;
 pub(crate) use function::verify_function;
 pub use options::{MirOptions, tool_time_budget};
 pub use replay::emit_test_source;
-pub use report::{FileReport, FnOutcome, Unchecked};
+pub use report::{FileReport, FnOutcome, Reason, Site, Unchecked};
 pub use targets::function_names;
 
-pub use crate::mir::exec::{DEFAULT_TIME_BUDGET, MirReport, Obligation, ObligationKind};
+pub use crate::mir::exec::DEFAULT_TIME_BUDGET;

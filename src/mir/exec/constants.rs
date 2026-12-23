@@ -121,7 +121,9 @@ impl<'a> Machine<'a> {
         let frame = self.frame(f, 0);
         let (mut region, report) = self.aside(|m| {
             let mut region = Region::body(entry, State::new(smt::truth(true), Memory::default()));
+            let outer = std::mem::replace(&mut m.exact, true);
             m.run(&frame, &mut region);
+            m.exact = outer;
             region
         });
         if !report.is_proved() || region.returned.len() != 1 {

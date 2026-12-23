@@ -623,7 +623,7 @@ fn wrapping_abs_is_modelled_unary_and_signed() {
 
     let Some(report) = verify_realistic(&["abs_never_below_operand_tripwire"]) else { return };
     let o = outcome(&report, "abs_never_below_operand_tripwire");
-    let FnOutcome::Failed { kind, detail } = o else {
+    let FnOutcome::Failed { kind, detail, .. } = o else {
         panic!("`abs_never_below_operand_tripwire` must FAIL, got: {o}");
     };
     assert_eq!(kind, "postcondition", "got: {o}");
@@ -1287,7 +1287,7 @@ pub fn divmod100_weak_precondition(value: u32) -> (u32, u32) {
     ] {
         let Some(out) = verify_src(name, src) else { return };
         match out {
-            FnOutcome::Failed { kind, detail } => {
+            FnOutcome::Failed { kind, detail, .. } => {
                 assert!(kind == want, "{why}: expected kind `{want}`, got `{kind}` ({detail})")
             }
             other => panic!("{why}, got {other:?}"),

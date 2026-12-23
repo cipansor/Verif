@@ -229,7 +229,7 @@ impl<'a> Machine<'a> {
             .map(|(n, _)| n.clone())
             .chain(["ret".to_string(), "result".to_string()])
             .collect();
-        let consts = self.contract_consts(&clauses, &known, f)?;
+        let consts = self.contract_consts(&clauses, &known, (f.scope, &f.generics), false)?;
         self.assume_contract(st, c, &promises, &consts, &params, None)
     }
 
@@ -308,12 +308,12 @@ impl<'a> Machine<'a> {
             }
             values.insert(param.clone(), arg);
         }
-        let none = BTreeSet::new();
-        let names = || Names { values: &values, ambiguous: &none, consts };
+        let none = BTreeMap::new();
+        let names = |entry| Names { values: &values, unclear: &none, consts, entry };
 
         if !promises.requires.is_empty() {
             let (pre, needs) = self
-                .holds(&promises.requires, names(), &st.mem, None, None)
+                .holds(&promises.requires, names(None), &st.mem, None)
                 .map_err(|e| format!("unreadable `requires` on the callee `{name}`: {e}"))?;
             st.absorb(&self.cx);
             self.meaningful(st.path, &needs)?;
@@ -326,8 +326,8 @@ impl<'a> Machine<'a> {
             st.assume(pre.yes);
         }
         if let (Some((before, int)), Some(clause)) = (measure, &promises.decreases) {
-            let scope = self.scope(&values, &none, consts, &st.mem, None, None);
-            let (now, now_int, needs) = scope
+            let (now, now_int, needs) = self
+                .scope(names(None), &st.mem, None)
                 .measure(&clause.expr)
                 .map_err(|e| format!("unreadable `decreases`: {}", clause.blame(e)))?;
             st.absorb(&self.cx);
@@ -357,7 +357,7 @@ impl<'a> Machine<'a> {
         }
         let ret = self.cx.any(&c.ret, &format!("{}(..)", Self::short_name(name)));
         let (post, needs) = self
-            .holds(&promises.ensures, names(), &st.mem, Some(&entry), Some(&ret))
+            .holds(&promises.ensures, names(Some((&values, &entry))), &st.mem, Some(&ret))
             .map_err(|e| format!("unreadable `ensures` on the callee `{name}`: {e}"))?;
         st.absorb(&self.cx);
         self.meaningful(st.path, &needs)?;

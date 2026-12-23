@@ -3,25 +3,28 @@
 use crate::mir::contract::{Clause, Need, Scope, Truth};
 use crate::mir::exec::budget::TimeBudget;
 use crate::mir::exec::layout::Shape;
+use crate::mir::exec::loops::Loops;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, ObligationKind};
-use crate::mir::exec::state::{Region, State};
+use crate::mir::exec::state::{Frame, Region, State};
 use crate::mir::exec::symbols::Show;
 use crate::mir::exec::value::Value;
 use crate::mir::link::{Claim, Linked};
 use crate::mir::parse::{Int, MirFn, Ty};
 use crate::mir::spec::FnContract;
-use crate::mir::spec::krate::SourceFn;
+use crate::mir::spec::krate::{Generic, ScopeId};
 use crate::smt::{self, Pred, Var, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// What a function promises, read.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Promises {
     pub(crate) requires: Vec<Clause>,
     pub(crate) ensures: Vec<Clause>,
-    pub(crate) invariant: Option<Clause>,
+    /// What holds at the head of the function's loop.
+    pub(crate) invariants: Vec<Clause>,
     pub(crate) variant: Option<Clause>,
     pub(crate) decreases: Option<Clause>,
     pub(crate) unwind: Option<u32>,
@@ -34,14 +37,9 @@ impl Promises {
             match texts {
                 [] => Ok(None),
                 [t] => Clause::read(t).map(Some).map_err(|e| format!("unreadable `{what}`: {e}")),
-                _ => Err(match what {
-                    "invariant" => "several `invariant:` clauses, and there is no way to say \
-                                    which loop each belongs to"
-                        .into(),
-                    _ => "several `decreases:` clauses, and there is no way to say which measure \
+                _ => Err("several `decreases:` clauses, and there is no way to say which measure \
                           the recursion counts down"
-                        .into(),
-                }),
+                    .into()),
             }
         };
         let all = |texts: &[String], what: &str| {
@@ -51,12 +49,12 @@ impl Promises {
         let p = Promises {
             requires: all(&c.requires, "requires")?,
             ensures: all(&c.ensures, "ensures")?,
-            invariant: one(&c.invariants, "invariant")?,
+            invariants: all(&c.invariants, "invariant")?,
             variant: one(&variant, "variant")?,
             decreases: one(&c.decreases, "decreases")?,
             unwind: c.unwind,
         };
-        if p.variant.is_some() && p.invariant.is_none() {
+        if p.variant.is_some() && p.invariants.is_empty() {
             return Err("a `variant:` was declared with no `invariant:`; the measure needs the \
                         loop the invariant locates"
                 .into());
@@ -65,12 +63,7 @@ impl Promises {
     }
 
     fn clauses(&self) -> impl Iterator<Item = &Clause> {
-        self.requires
-            .iter()
-            .chain(&self.ensures)
-            .chain(&self.invariant)
-            .chain(&self.variant)
-            .chain(&self.decreases)
+        self.requires.iter().chain(&self.ensures).chain(&self.decreases)
     }
 }
 
@@ -78,9 +71,6 @@ impl Promises {
 pub(crate) struct Root<'a> {
     pub(crate) f: &'a MirFn,
     pub(crate) promises: Promises,
-    pub(crate) unwind: Option<u32>,
-    /// The header of the loop its `invariant:` describes.
-    pub(crate) cut: Option<usize>,
     /// The arguments as they were passed, under the contract's names for them.
     pub(crate) args: BTreeMap<String, Value>,
     /// Those names, in the order of the parameters.
@@ -95,10 +85,14 @@ pub(crate) struct Root<'a> {
 }
 
 /// What a clause is read against.
+#[derive(Clone, Copy)]
 pub(crate) struct Names<'n> {
     pub(crate) values: &'n BTreeMap<String, Value>,
-    pub(crate) ambiguous: &'n BTreeSet<String>,
+    /// Names that stand for nothing here, and why.
+    pub(crate) unclear: &'n BTreeMap<String, String>,
     pub(crate) consts: &'n BTreeMap<String, Value>,
+    /// The names and the memory that `old(..)` reads.
+    pub(crate) entry: Option<(&'n BTreeMap<String, Value>, &'n Memory)>,
 }
 
 /// The time a run may take, and the build it is about.
@@ -120,8 +114,6 @@ pub(crate) fn verify_fn(
     let promises = claim.map(|c| Promises::read(c.contract)).transpose()?.unwrap_or_default();
     let root = Root {
         f,
-        unwind: promises.unwind,
-        cut: None,
         args: BTreeMap::new(),
         param_names: Vec::new(),
         params: BTreeMap::new(),
@@ -197,7 +189,10 @@ impl<'a> Machine<'a> {
             .chain(["ret".to_string(), "result".to_string()])
             .collect();
         if let Some(c) = claim {
-            self.root.consts = self.contract_consts(&clauses, &known, c.source)?;
+            let mine = self.env.number(f).and_then(|i| self.env.source(i));
+            let mine = mine.is_some_and(|s| std::ptr::eq(s, c.source));
+            let place = (c.source.scope, c.source.generics.as_slice());
+            self.root.consts = self.contract_consts(&clauses, &known, place, mine)?;
         }
 
         // The precondition. A subscript or a division in it has to be meaningful
@@ -218,9 +213,8 @@ impl<'a> Machine<'a> {
             needs.extend(more.into_iter().filter(|n| n.of_entry));
         }
         if let Some(c) = &promises.decreases {
-            let names = BTreeSet::new();
-            let scope = self.scope(&self.root.args, &names, &self.root.consts, &mem, None, None);
-            let m = scope.measure(&c.expr);
+            let none = BTreeMap::new();
+            let m = self.scope(self.root_names(&none, None), &mem, None).measure(&c.expr);
             let (v, int, more) =
                 m.map_err(|e| format!("unreadable `decreases`: {}", c.blame(e)))?;
             needs.extend(more);
@@ -253,18 +247,15 @@ impl<'a> Machine<'a> {
             self.unknown("function has no basic blocks");
             return Ok(());
         };
-        if promises.invariant.is_some() {
-            self.root.cut = self.cfg(f).first_loop();
-            if self.root.cut.is_none() {
-                self.unknown("an `invariant:` was declared but no loop was found to attach it to");
-                return Ok(());
-            }
-        }
-        let frame = crate::mir::exec::state::Frame { f, call: 0, depth: 0, cfg: self.cfg(f) };
+        let mut frame = Frame { f, call: 0, depth: 0, cfg: self.cfg(f), loops: Rc::default() };
         for (l, value) in locals {
             let _ = st.mem.write(&self.cx, &frame.local(l), value, || Value::Unknown);
         }
         self.root.entry = st.mem.clone();
+        let own = claim.map(|c| (&promises, c.source));
+        let contracts = self.loop_contracts(&frame, own)?;
+        let args = self.root.args.clone();
+        frame.loops = Rc::new(Loops { contracts, args, entry: st.mem.clone() });
         let mut region = Region::body(entry, st);
         self.run(&frame, &mut region);
         for st in region.returned {
@@ -286,20 +277,23 @@ impl<'a> Machine<'a> {
         let ret = st.mem.read(&self.cx, &ret);
         st.absorb(&self.cx);
         let entry = self.root.entry.clone();
-        let none = BTreeSet::new();
-        let names = Names { values: &self.root.args, ambiguous: &none, consts: &self.root.consts };
-        let post =
-            self.holds(&self.root.promises.ensures, names, &st.mem, Some(&entry), Some(&ret));
-        match post {
-            Err(e) => self.unknown(format!("unreadable `ensures`: {e}")),
-            Ok((post, needs)) => {
-                st.absorb(&self.cx);
-                if let Err(why) = self.meaningful(st.path, &needs) {
-                    self.unknown(why);
-                    return;
+        let none = BTreeMap::new();
+        let names = self.root_names(&none, Some(&entry));
+        let clauses = self.each_clause(&self.root.promises.ensures, names, &st.mem, Some(&ret));
+        // It is the function that promises them, not the statement that ran last.
+        self.trace.clear();
+        let clauses = match clauses {
+            Err(e) => return self.unknown(format!("unreadable `ensures`: {e}")),
+            Ok(clauses) => clauses,
+        };
+        st.absorb(&self.cx);
+        for (clause, post, needs) in clauses {
+            match self.meaningful(st.path, &needs) {
+                Err(why) => self.unknown(why),
+                Ok(()) => {
+                    let verdict = self.prove(st.path, post.yes);
+                    self.oblige_clause(ObligationKind::Postcondition, Some(clause), verdict);
                 }
-                let verdict = self.prove(st.path, post.yes);
-                self.oblige(ObligationKind::Postcondition, verdict);
             }
         }
     }
@@ -311,22 +305,29 @@ impl<'a> Machine<'a> {
         ret: Option<&Value>,
     ) -> Result<(Truth, Vec<Need>), String> {
         let mem = Memory::default();
-        let none = BTreeSet::new();
-        let names = Names { values: &self.root.args, ambiguous: &none, consts: &self.root.consts };
-        let entry = ret.map(|_| &mem);
-        self.holds(clauses, names, &mem, entry, ret)
+        let none = BTreeMap::new();
+        self.holds(clauses, self.root_names(&none, ret.map(|_| &mem)), &mem, ret)
+    }
+
+    /// The names in the contract of the function being verified.
+    fn root_names<'n>(
+        &'n self,
+        none: &'n BTreeMap<String, String>,
+        entry: Option<&'n Memory>,
+    ) -> Names<'n> {
+        let values = &self.root.args;
+        let entry = entry.map(|mem| (values, mem));
+        Names { values, unclear: none, consts: &self.root.consts, entry }
     }
 
     pub(crate) fn scope<'s>(
         &'s self,
-        values: &'s BTreeMap<String, Value>,
-        ambiguous: &'s BTreeSet<String>,
-        consts: &'s BTreeMap<String, Value>,
+        names: Names<'s>,
         now: &'s Memory,
-        entry: Option<&'s Memory>,
         ret: Option<&'s Value>,
     ) -> Scope<'s, 'a> {
-        Scope { cx: &self.cx, names: values, ambiguous, consts, now, entry, ret }
+        let Names { values: names, unclear, consts, entry } = names;
+        Scope { cx: &self.cx, names, unclear, consts, now, entry, ret }
     }
 
     /// When every one of these clauses is true, and what they need to mean anything.
@@ -335,18 +336,31 @@ impl<'a> Machine<'a> {
         clauses: &[Clause],
         names: Names<'_>,
         now: &Memory,
-        entry: Option<&Memory>,
         ret: Option<&Value>,
     ) -> Result<(Truth, Vec<Need>), String> {
-        let scope = self.scope(names.values, names.ambiguous, names.consts, now, entry, ret);
         let mut all = Truth::of(true);
         let mut needs = Vec::new();
-        for c in clauses {
-            let (t, more) = scope.truth(&c.expr).map_err(|e| c.blame(e))?;
+        for (_, t, more) in self.each_clause(clauses, names, now, ret)? {
             all = all.and(t);
             needs.extend(more);
         }
         Ok((all, needs))
+    }
+
+    /// [`Machine::holds`], for each clause and with its text.
+    pub(crate) fn each_clause(
+        &self,
+        clauses: &[Clause],
+        names: Names<'_>,
+        now: &Memory,
+        ret: Option<&Value>,
+    ) -> Result<Vec<(String, Truth, Vec<Need>)>, String> {
+        let scope = self.scope(names, now, ret);
+        let one = |c: &Clause| {
+            let (t, needs) = scope.truth(&c.expr).map_err(|e| c.blame(e))?;
+            Ok((c.text.clone(), t, needs))
+        };
+        clauses.iter().map(one).collect()
     }
 
     /// Whether what a clause needs holds on a path.
@@ -363,29 +377,30 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    /// The constants these clauses name, looked up from where they are written.
+    /// The constants these clauses name, looked up from the scope that they are written in,
+    /// under the parameters declared with them. `mine` when they are about the function that
+    /// is verified, whose own parameters have a value.
     pub(crate) fn contract_consts(
         &mut self,
         clauses: &[&Clause],
         known: &BTreeSet<String>,
-        f: &SourceFn,
+        (scope, generics): (ScopeId, &[Generic]),
+        mine: bool,
     ) -> Result<BTreeMap<String, Value>, String> {
         let mut out = BTreeMap::new();
-        let root = self.env.number(self.root.f).and_then(|i| self.env.source(i));
-        let source = root.map_or(std::ptr::null(), |s| s as *const SourceFn);
         for name in clauses.iter().flat_map(|c| c.expr.names()) {
             if known.contains(name) || out.contains_key(name) {
                 continue;
             }
             // A parameter hides a constant of its name.
-            let params = &self.env.specs.krate.const_params(f.scope);
-            let own = f.generics.iter().any(|g| g.name == name);
+            let params = &self.env.specs.krate.const_params(scope);
+            let own = generics.iter().any(|g| g.name == name);
             if own || params.iter().any(|(n, _)| *n == name) {
-                let value = self.root.params.get(name).filter(|_| std::ptr::eq(f, source));
+                let value = self.root.params.get(name).filter(|_| mine);
                 out.insert(name.to_string(), value.cloned().unwrap_or(Value::Unknown));
                 continue;
             }
-            match self.env.contract_const(&self.cx.layouts, f.scope, name) {
+            match self.env.contract_const(&self.cx.layouts, scope, name) {
                 Ok(Some(c)) => {
                     out.insert(name.to_string(), self.defined(c));
                 }

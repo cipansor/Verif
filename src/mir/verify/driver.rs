@@ -112,7 +112,7 @@ fn run(
             known.insert(name(&t).to_string(), c);
         }
         if let Some(f) = env.source(t.body) {
-            report.lines.insert(t.label.clone(), env.specs.locate(f.at));
+            report.places.insert(t.label.clone(), env.specs.locate(f.at));
         }
         report.outcomes.push((t.label, outcome));
     }

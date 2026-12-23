@@ -135,7 +135,7 @@ fn a_wrong_postcondition_is_caught() {
     let Some(report) = verify_all() else { return };
     let o = outcome(&report, "off_by_one_guard");
     match o {
-        FnOutcome::Failed { kind, detail } => {
+        FnOutcome::Failed { kind, detail, .. } => {
             // `kind` says which obligation failed; `detail` is only the witness.
             assert!(
                 kind.contains("postcondition"),
@@ -385,8 +385,7 @@ fn a_report_with_an_unknown_path_is_never_clean() {
     report.outcomes.push((
         "f".to_string(),
         FnOutcome::Incomplete {
-            report: Box::new(verify::MirReport::default()),
-            reasons: vec!["budget".to_string()],
+            reasons: vec![verify::Reason { why: "budget".into(), at: Vec::new() }],
         },
     ));
     assert!(!report.is_clean());
@@ -400,8 +399,7 @@ fn a_missing_contract_is_not_clean() {
     report.missing.push(verify::Unchecked {
         name: "ghost".into(),
         why: String::new(),
-        file: None,
-        line: 1,
+        at: verify::Site::default(),
     });
     assert!(!report.is_clean());
 }
@@ -540,7 +538,7 @@ fn a_panic_on_every_input_is_a_failure() {
 fn an_impossible_postcondition_says_so_rather_than_the_opposite() {
     let Some(report) = verify_all() else { return };
     let o = outcome(&report, "bool_ret_false");
-    let FnOutcome::Failed { kind, detail } = o else {
+    let FnOutcome::Failed { kind, detail, .. } = o else {
         panic!("`bool_ret_false` must fail, got: {o}");
     };
     assert_eq!(kind, "postcondition");
@@ -560,7 +558,7 @@ fn an_impossible_postcondition_says_so_rather_than_the_opposite() {
 fn an_always_firing_panic_says_it_fires_on_every_input() {
     let Some(report) = verify_all() else { return };
     let o = outcome(&report, "div_by_always_zero");
-    let FnOutcome::Failed { kind, detail } = o else {
+    let FnOutcome::Failed { kind, detail, .. } = o else {
         panic!("`div_by_always_zero` must fail, got: {o}");
     };
     assert!(kind.contains("panic"), "the kind must name the panic, got: {kind}");

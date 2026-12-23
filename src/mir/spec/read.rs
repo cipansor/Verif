@@ -21,11 +21,14 @@ use std::path::{Path, PathBuf};
 /// module is a stray.
 pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
     let krate = Crate { edition_2015: build.edition_2015, ..Crate::default() };
-    let mut r = Reader { krate, cfg: &build.cfg, open: Vec::new() };
+    let mut r = Reader { krate, cfg: &build.cfg, open: Vec::new(), loops: Vec::new() };
     r.krate.scopes.push(Scope::default());
     let dir = path.map(|p| p.parent().unwrap_or(Path::new("")).to_path_buf());
     let file = Source { file: 0, dir: dir.clone(), children: dir };
     r.file(path.map(Path::to_path_buf), text, file, 0);
+    for l in std::mem::take(&mut r.loops) {
+        r.stray(l.at.file, l.at.pos, "a contract over a loop that is in no function");
+    }
     r.krate
 }
 
@@ -34,6 +37,8 @@ struct Reader<'c> {
     cfg: &'c CfgSet,
     /// The files being read, outermost first, so that one that includes itself ends.
     open: Vec<PathBuf>,
+    /// The loops with a contract in the function being read.
+    loops: Vec<LoopDef>,
 }
 
 /// The file an item is in, and where the modules it declares are.
@@ -159,7 +164,13 @@ impl<'s> Items<'_, '_, 's> {
                     i = self.item(scope, i, end, Owner::Free, std::mem::take(&mut front));
                     continue;
                 }
-                self.abandon(std::mem::take(&mut front), "over a statement, not a function", i);
+                match self.loop_end(i, end) {
+                    Some(close) => self.loop_contract(scope, i, close, std::mem::take(&mut front)),
+                    None => {
+                        let front = std::mem::take(&mut front);
+                        self.abandon(front, "over a statement, not a function or a loop", i);
+                    }
+                }
             }
             (i, statement) = match self.t.text(i) {
                 "{" | "}" | ";" => (i + 1, true),
@@ -171,6 +182,56 @@ impl<'s> Items<'_, '_, 's> {
             };
         }
         self.abandon(front, "at the end of its block, with no function after it", end);
+    }
+
+    /// The brace that closes the loop at `i`, when there is one.
+    fn loop_end(&self, i: usize, end: usize) -> Option<usize> {
+        let t = self.t;
+        let labelled = t.kind(i) == Some(Kind::Lifetime) && t.text(i + 1) == ":";
+        let word = if labelled { i + 2 } else { i };
+        // `for<'a> Fn(&'a u8)` is a type.
+        if !matches!(t.text(word), "while" | "for" | "loop") || t.text(word + 1) == "<" {
+            return None;
+        }
+        let mut open = word + 1;
+        while open < end && t.text(open) != "{" {
+            open = t.after(open);
+        }
+        (open < end).then(|| t.close(open))
+    }
+
+    /// Keep the contract over the loop from `i` to `close`.
+    fn loop_contract(&mut self, scope: ScopeId, i: usize, close: usize, mut front: Front) {
+        if front.presence(self.r.cfg, self.t) == Presence::No {
+            return;
+        }
+        let Some(mut contract) = self.contract(&mut front) else { return };
+        for (clauses, keyword) in [
+            (contract.requires.len(), "requires"),
+            (contract.ensures.len(), "ensures"),
+            (contract.decreases.len(), "decreases"),
+        ] {
+            if clauses > 0 {
+                let why = format!("`{keyword}:` is about a function, and this is over a loop");
+                contract.refuse(contract.line, why);
+            }
+        }
+        let at = Place { file: self.src.file, pos: self.t.at(i) };
+        // Past the loop's own label and first word.
+        let mut inside = i + 1;
+        while !matches!(self.t.text(inside - 1), "while" | "for" | "loop") {
+            inside += 1;
+        }
+        let span = |j: usize| Some((self.t.at(j), self.t.at(self.loop_end(j, close)?)));
+        let inner = (inside..close).filter_map(span).collect();
+        // `for i in …`, `for (i, x) in …`
+        let first = inside + usize::from(self.t.text(inside) == "(");
+        let is_for = self.t.text(inside - 1) == "for";
+        let counter = self.t.ident(first).filter(|_| {
+            is_for && self.t.text(first + 1) == if first > inside { "," } else { "in" }
+        });
+        let counter = counter.map(str::to_string);
+        self.r.loops.push(LoopDef { at, end: self.t.at(close), counter, inner, scope, contract });
     }
 
     /// Whether the `!` at `i` calls a macro on the group after it.
@@ -559,13 +620,17 @@ impl<'s> Items<'_, '_, 's> {
             presence,
             contract,
             has_body,
+            end: t.at(t.close(stop)),
+            loops: Vec::new(),
             generics: generics.clone(),
             params,
             ret,
         });
         if has_body {
             let inner = self.r.scope(scope, path, generics, self.r.krate.scopes[scope].owner);
+            let outer = std::mem::take(&mut self.r.loops);
             self.body(inner, stop + 1, t.close(stop));
+            self.r.krate.fns[id].loops = std::mem::replace(&mut self.r.loops, outer);
         }
         (t.after(stop)).min(end)
     }

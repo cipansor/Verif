@@ -1,5 +1,6 @@
 //! Proof obligations, how each kind is discharged, and the report that collects them.
 
+use crate::mir::parse::At;
 use crate::mir::parse::path::{tail, type_head};
 use crate::smt::Verdict;
 
@@ -182,6 +183,18 @@ pub struct Obligation {
     pub verdict: Verdict,
     /// That input, by the names of the source: `x = -8, o is Some, o.Some = 9`.
     pub input: Option<String>,
+    /// The clause of the contract it is about, as written.
+    pub clause: Option<String>,
+    /// Where it comes from: the statement, then the call that led there, and so on out.
+    pub at: Vec<At>,
+}
+
+/// A path that was not followed to its end, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unexplored {
+    pub why: String,
+    /// Where it stopped, like [`Obligation::at`].
+    pub at: Vec<At>,
 }
 
 impl Obligation {
@@ -234,7 +247,7 @@ pub struct MirReport {
     pub obligations: Vec<Obligation>,
     /// Paths that ended in a budget cutoff or an unmodelled operation. Non-empty
     /// means the verification is *incomplete*, whatever the obligations say.
-    pub unknown_paths: Vec<String>,
+    pub unknown_paths: Vec<Unexplored>,
     /// Paths explored to a `return`.
     pub returned_paths: usize,
 }
@@ -258,11 +271,6 @@ impl MirReport {
             .filter(|o| matches!(o.kind, ObligationKind::Panic { .. }) && o.is_discharged())
             .count()
     }
-
-    /// Obligations the engine could not decide.
-    pub fn undecided(&self) -> usize {
-        self.obligations.iter().filter(|o| o.verdict == Verdict::Unknown).count()
-    }
 }
 
 impl std::fmt::Display for MirReport {
@@ -278,7 +286,7 @@ impl std::fmt::Display for MirReport {
             writeln!(f, "  [{}] {}", o.verdict, o.kind)?;
         }
         for u in &self.unknown_paths {
-            writeln!(f, "  [unknown] {u}")?;
+            writeln!(f, "  [unknown] {}", u.why)?;
         }
         Ok(())
     }

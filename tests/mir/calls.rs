@@ -473,7 +473,7 @@ fn a_callee_with_no_postcondition_is_not_assumed_to_promise_everything() {
     assert!(!o.is_verified(), "a callee with no `ensures` gives nothing to assume, got: {o}");
     match o {
         FnOutcome::Incomplete { reasons, .. } => assert!(
-            reasons.iter().any(|r| r.contains("no `ensures`")),
+            reasons.iter().any(|r| r.why.contains("no `ensures`")),
             "the reason must say the callee has no postcondition, got: {reasons:?}"
         ),
         _ => panic!("expected Incomplete, got: {o}"),
@@ -491,7 +491,7 @@ fn a_parameter_without_a_name_is_not_what_a_clause_means() {
     assert!(!o.is_verified(), "`n` is no parameter of `ext_bump`, got: {o}");
     match o {
         FnOutcome::Incomplete { reasons, .. } => assert!(
-            reasons.iter().any(|r| r.contains("unknown name `n`")),
+            reasons.iter().any(|r| r.why.contains("unknown name `n`")),
             "the reason must name what is not a parameter, got: {reasons:?}"
         ),
         _ => panic!("expected Incomplete, got: {o}"),

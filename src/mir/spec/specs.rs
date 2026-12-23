@@ -7,6 +7,7 @@ use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::krate::*;
 use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::read::{names, read_crate};
+use crate::mir::verify::Site;
 use std::path::{Path, PathBuf};
 
 /// What the reader has to know about a build besides its source.
@@ -70,8 +71,9 @@ impl Specs {
     }
 
     /// A place, as a report names it: the file, when there is more than one, and the line.
-    pub(crate) fn locate(&self, at: Place) -> (Option<PathBuf>, usize) {
-        (self.krate.files.get(at.file).cloned().flatten(), at.pos.line)
+    pub(crate) fn locate(&self, at: Place) -> Site {
+        let file = self.krate.files.get(at.file).cloned().flatten();
+        Site { file, line: at.pos.line, col: at.pos.col }
     }
 
     /// Why nothing can be said of this crate: a type of its own that a dump prints like a

@@ -32,7 +32,7 @@ fn a_contract_can_name_a_struct_field() {
 fn struct_fields_are_independent_inputs_not_one_aliased_variable() {
     let Some(report) = verify_realistic(&["field_alias_tripwire"]) else { return };
     let o = outcome(&report, "field_alias_tripwire");
-    let FnOutcome::Failed { kind, detail } = o else {
+    let FnOutcome::Failed { kind, detail, .. } = o else {
         panic!(
             "`field_alias_tripwire` must fail: a pass means `c.lo` and `c.hi` \
              collapsed to one variable and the contract was vacuous. got: {o}"
@@ -56,7 +56,7 @@ fn struct_fields_are_independent_inputs_not_one_aliased_variable() {
 fn slice_elements_are_independent_inputs_not_one_aliased_variable() {
     let Some(report) = verify_realistic(&["slice_alias_tripwire"]) else { return };
     let o = outcome(&report, "slice_alias_tripwire");
-    let FnOutcome::Failed { kind, detail } = o else {
+    let FnOutcome::Failed { kind, detail, .. } = o else {
         panic!(
             "`slice_alias_tripwire` must fail: a pass means `xs[0]` and `xs[1]` \
              collapsed to one variable and the slice contract was vacuous. got: {o}"
@@ -125,7 +125,7 @@ fn an_array_literal_element_is_concrete() {
 fn array_elements_are_independent_inputs_not_one_aliased_variable() {
     let Some(report) = verify_realistic(&["array_alias_tripwire"]) else { return };
     let o = outcome(&report, "array_alias_tripwire");
-    let FnOutcome::Failed { kind, detail } = o else {
+    let FnOutcome::Failed { kind, detail, .. } = o else {
         panic!(
             "`array_alias_tripwire` must fail: a pass means `a[0]` and `a[1]` \
              collapsed to one variable and the array contract was vacuous. got: {o}"

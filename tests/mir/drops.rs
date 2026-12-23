@@ -76,7 +76,7 @@ fn an_unproved_assert_is_refuted_with_a_counterexample() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    ensures: ret == 1,\n}\npub fn f(x: u8) -> u8 { assert!(x <= 200); 1 }\n";
     let o = verify_src("f", src).expect("f must be in the report");
     match o {
-        FnOutcome::Failed { kind, detail } => {
+        FnOutcome::Failed { kind, detail, .. } => {
             assert!(
                 kind.contains("assertion failed: x <= 200"),
                 "the report should name the failed assertion, got `{kind}`"
@@ -243,7 +243,7 @@ fn a_diverging_call_in_a_function_with_a_drop_local_is_checked() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\npub struct Guard(pub u8);\nimpl Drop for Guard {\n    fn drop(&mut self) {}\n}\nspec! {\n    ensures: ret == 1,\n}\npub fn f(x: u8) -> u8 { let _g = Guard(0); assert!(x < 200); 1 }\n";
     let o = verify_src("f", src).expect("f must be in the report");
     match o {
-        FnOutcome::Failed { kind, detail } => {
+        FnOutcome::Failed { kind, detail, .. } => {
             assert!(
                 kind.contains("assertion failed: x < 200"),
                 "the cleanup-form assert must be named, got `{kind}`"
@@ -347,7 +347,7 @@ pub fn guarded(x: u8) -> u8 {
 "#;
     let Some(u) = verify_src("unguarded", src) else { return };
     match u {
-        FnOutcome::Failed { kind, detail } => {
+        FnOutcome::Failed { kind, detail, .. } => {
             assert!(
                 kind.starts_with("panic"),
                 "the destructor's assert must be a refuted panic, got `{kind}`"

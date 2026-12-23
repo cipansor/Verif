@@ -2,8 +2,7 @@
 
 use crate::json::{Json, object};
 use crate::project::Unit;
-use std::path::Path;
-use verif::mir::verify::{FileReport, FnOutcome, Unchecked};
+use verif::mir::verify::{FileReport, FnOutcome, Reason, Site, Unchecked};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Format {
@@ -78,7 +77,6 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
     let one = |result: &(Unit, FileReport)| {
         let (unit, report) = result;
         let outcomes = report.outcomes.iter().map(|(name, outcome)| {
-            let (file, line) = place(report, name);
             let (label, mut detail) = match outcome {
                 FnOutcome::Verified { obligations, panics_ruled_out } => (
                     "verified",
@@ -87,41 +85,46 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
                         ("panics_ruled_out", (*panics_ruled_out).into()),
                     ],
                 ),
-                FnOutcome::Failed { kind, detail } => (
-                    "failed",
-                    vec![("obligation", kind.as_str().into()), ("detail", detail.as_str().into())],
-                ),
-                FnOutcome::Incomplete { reasons, .. } => {
-                    let reasons: Vec<Json> = reasons.iter().map(|r| r.as_str().into()).collect();
-                    ("incomplete", vec![("reasons", reasons.into())])
+                FnOutcome::Failed { kind, detail, clause, at } => {
+                    let mut fields = vec![
+                        ("obligation", kind.as_str().into()),
+                        ("detail", detail.as_str().into()),
+                        ("at", sites(report, at)),
+                    ];
+                    if let Some(clause) = clause {
+                        fields.push(("clause", clause.as_str().into()));
+                    }
+                    ("failed", fields)
                 }
-                FnOutcome::Skipped { reason } => {
-                    ("skipped", vec![("reasons", vec![reason.as_str().into()].into())])
-                }
+                FnOutcome::Incomplete { reasons } => ("incomplete", {
+                    let one = |r: &Reason| {
+                        object([("why", r.why.as_str().into()), ("at", sites(report, &r.at))])
+                    };
+                    vec![("reasons", reasons.iter().map(one).collect::<Vec<_>>().into())]
+                }),
+                FnOutcome::Skipped { reason } => ("skipped", {
+                    let none = Vec::<Json>::new().into();
+                    let reason = object([("why", reason.as_str().into()), ("at", none)]);
+                    vec![("reasons", vec![reason].into())]
+                }),
             };
-            let mut fields = vec![
-                ("name", name.as_str().into()),
-                ("outcome", label.into()),
-                ("file", file.into()),
-                ("line", line.into()),
-            ];
+            let mut fields = vec![("name", name.as_str().into()), ("outcome", label.into())];
+            fields.extend(place(report, report.places.get(name)));
             fields.append(&mut detail);
             Json::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
         });
         let unchecked = |all: &[Unchecked]| -> Json {
             let one = |m: &Unchecked| {
-                object([
-                    ("name", m.name.as_str().into()),
-                    ("why", m.why.as_str().into()),
-                    ("file", shown(m.file.as_deref().unwrap_or(&report.source)).into()),
-                    ("line", m.line.into()),
-                ])
+                let mut fields =
+                    vec![("name", m.name.as_str().into()), ("why", m.why.as_str().into())];
+                fields.extend(place(report, Some(&m.at)));
+                Json::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
             };
             all.iter().map(one).collect::<Vec<_>>().into()
         };
         object([
             ("crate", unit.label.as_str().into()),
-            ("file", shown(&report.source).into()),
+            ("file", shown(report, None).into()),
             ("edition", unit.dump.edition.as_str().into()),
             ("outcomes", outcomes.collect::<Vec<_>>().into()),
             ("not_checked", unchecked(&report.missing)),
@@ -131,43 +134,83 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
     object([("crates", results.iter().map(one).collect::<Vec<_>>().into()), ("summary", summary)])
 }
 
+/// The file, line and column of a place, or of a report's root file without them.
+fn place(report: &FileReport, at: Option<&Site>) -> Vec<(&'static str, Json)> {
+    let mut fields = vec![("file", shown(report, at).into())];
+    if let Some(at) = at.filter(|at| at.line > 0) {
+        fields.extend([("line", at.line.into()), ("column", at.col.into())]);
+    }
+    fields
+}
+
+/// Some places, innermost first.
+fn sites(report: &FileReport, at: &[Site]) -> Json {
+    let one = |at: &Site| {
+        let fields = place(report, Some(at)).into_iter();
+        Json::Object(fields.map(|(k, v)| (k.to_string(), v)).collect())
+    };
+    at.iter().map(one).collect::<Vec<_>>().into()
+}
+
 /// SARIF 2.1.0, which code scanning puts on the lines of a pull request: a result for each
 /// function that is not verified. Only a counterexample is an error.
 fn sarif(results: &[(Unit, FileReport)]) -> Json {
     let mut found = Vec::new();
-    let mut add = |rule: &str, level: &str, text: String, file: String, line: usize| {
-        let mut place = vec![(
-            "artifactLocation".to_string(),
-            object([("uri", uri(&file).into()), ("uriBaseId", "%SRCROOT%".into())]),
-        )];
-        if line > 0 {
-            place.push(("region".into(), object([("startLine", line.into())])));
-        }
-        found.push(object([
-            ("ruleId", rule.into()),
-            ("level", level.into()),
-            ("message", object([("text", text.into())])),
-            ("locations", vec![object([("physicalLocation", Json::Object(place))])].into()),
-        ]));
-    };
     for (_, report) in results {
+        let location = |at: Option<&Site>, text: Option<&str>| {
+            let file = object([
+                ("uri", uri(&shown(report, at)).into()),
+                ("uriBaseId", "%SRCROOT%".into()),
+            ]);
+            let mut place = vec![("artifactLocation".to_string(), file)];
+            if let Some(at) = at.filter(|at| at.line > 0) {
+                let region = [("startLine", at.line.into()), ("startColumn", at.col.into())];
+                place.push(("region".into(), object(region)));
+            }
+            let mut fields = vec![("physicalLocation".to_string(), Json::Object(place))];
+            if let Some(text) = text {
+                fields.push(("message".into(), object([("text", text.into())])));
+            }
+            Json::Object(fields)
+        };
+        // At the innermost place, with the calls that led there beside it.
+        let mut add = |rule: &str, level: &str, text: String, at: &[&Site]| {
+            let calls = at.iter().skip(1).map(|at| location(Some(at), Some("called from here")));
+            let calls: Vec<Json> = calls.collect();
+            let mut fields = vec![
+                ("ruleId".to_string(), rule.into()),
+                ("level".to_string(), level.into()),
+                ("message".to_string(), object([("text", text.into())])),
+                ("locations".to_string(), vec![location(at.first().copied(), None)].into()),
+            ];
+            if !calls.is_empty() {
+                fields.push(("relatedLocations".to_string(), calls.into()));
+            }
+            found.push(Json::Object(fields));
+        };
         for (name, outcome) in &report.outcomes {
-            let (rule, level, why) = match outcome {
+            let nowhere: &[Site] = &[];
+            let (rule, level, why, at) = match outcome {
                 FnOutcome::Verified { .. } => continue,
-                FnOutcome::Failed { kind, detail } => {
-                    ("verif.failed", "error", format!("{kind} — {detail}"))
+                FnOutcome::Failed { kind, detail, clause, at } => {
+                    let clause = clause.as_ref().map_or(String::new(), |c| format!(" `{c}`"));
+                    ("verif.failed", "error", format!("{kind}{clause} — {detail}"), &at[..])
                 }
-                FnOutcome::Incomplete { reasons, .. } => {
-                    ("verif.incomplete", "warning", reasons.join("; "))
+                FnOutcome::Incomplete { reasons } => {
+                    let why: Vec<&str> = reasons.iter().map(|r| r.why.as_str()).collect();
+                    let at = reasons.first().map_or(nowhere, |r| &r.at);
+                    ("verif.incomplete", "warning", why.join("; "), at)
                 }
-                FnOutcome::Skipped { reason } => ("verif.skipped", "warning", reason.clone()),
+                FnOutcome::Skipped { reason } => {
+                    ("verif.skipped", "warning", reason.clone(), nowhere)
+                }
             };
-            let (file, line) = place(report, name);
-            add(rule, level, format!("{name}: {why}"), file, line);
+            let own = report.places.get(name).filter(|_| at.is_empty());
+            let at: Vec<&Site> = at.iter().chain(own).collect();
+            add(rule, level, format!("{name}: {why}"), &at);
         }
         for m in &report.missing {
-            let file = shown(m.file.as_deref().unwrap_or(&report.source));
-            add("verif.not_checked", "warning", format!("not checked: {m}"), file, m.line);
+            add("verif.not_checked", "warning", format!("not checked: {m}"), &[&m.at]);
         }
     }
     let rules = [
@@ -193,15 +236,9 @@ fn sarif(results: &[(Unit, FileReport)]) -> Json {
     ])
 }
 
-/// Where a function of a report is. The line is 0 when that is not known.
-fn place(report: &FileReport, name: &str) -> (String, usize) {
-    let known = report.lines.get(name);
-    let file = known.and_then(|(f, _)| f.as_deref()).unwrap_or(&report.source);
-    (shown(file), known.map_or(0, |(_, line)| *line))
-}
-
-/// A path, from the current directory when it is below it.
-fn shown(path: &Path) -> String {
+/// The file of a place, from the current directory when it is below it.
+fn shown(report: &FileReport, at: Option<&Site>) -> String {
+    let path = at.and_then(|at| at.file.as_deref()).unwrap_or(&report.source);
     let here = std::env::current_dir().ok();
     let below = here.as_deref().and_then(|d| path.strip_prefix(d).ok());
     below.unwrap_or(path).display().to_string().replace('\\', "/")

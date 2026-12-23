@@ -56,15 +56,15 @@ fn meaning<R>(
         let mut names: BTreeMap<_, _> =
             NAMES.iter().map(|(n, ty)| (n.to_string(), cx.any(&Ty::parse(ty), n))).collect();
         let ret = names.remove("ret");
-        let (consts, ambiguous) = (BTreeMap::new(), BTreeSet::new());
+        let (consts, unclear) = (BTreeMap::new(), BTreeMap::new());
         let mem = Memory::default();
         let scope = Scope {
             cx: &cx,
             names: &names,
-            ambiguous: &ambiguous,
+            unclear: &unclear,
             consts: &consts,
             now: &mem,
-            entry: Some(&mem),
+            entry: Some((&names, &mem)),
             ret: ret.as_ref(),
         };
         let clause = Clause::read(text)?;

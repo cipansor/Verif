@@ -33,9 +33,10 @@ impl Targets {
     /// would read as one that holds.
     pub(super) fn find(env: &Linked<'_>, all: bool) -> Targets {
         let krate = &env.specs.krate;
-        let unchecked = |name: &str, why: String, at| {
-            let (file, line) = env.specs.locate(at);
-            Unchecked { name: name.to_string(), why, file, line }
+        let unchecked = |name: &str, why: String, at| Unchecked {
+            name: name.to_string(),
+            why,
+            at: env.specs.locate(at),
         };
         let mut out = Targets::default();
         let mut kept: BTreeSet<usize> = BTreeSet::new();
@@ -46,7 +47,8 @@ impl Targets {
                     kept.insert(*t);
                 }
             }
-            if !f.has_body || !(all || f.contract.is_some() || promise.is_some()) {
+            let own = f.contract.is_some() || !f.loops.is_empty();
+            if !f.has_body || !(all || own || promise.is_some()) {
                 continue;
             }
             match env.body(s) {
@@ -99,11 +101,11 @@ impl Targets {
             files.is_empty() || file.is_some_and(|f| files.contains(&real(f)))
         };
         self.found.retain(|t| {
-            let at = env.source(t.body).and_then(|f| env.specs.locate(f.at).0);
+            let at = env.source(t.body).and_then(|f| env.specs.locate(f.at).file);
             inside(at.as_deref())
         });
-        self.missing.retain(|m| inside(m.file.as_deref()));
-        self.left_out.retain(|m| inside(m.file.as_deref()));
+        self.missing.retain(|m| inside(m.at.file.as_deref()));
+        self.left_out.retain(|m| inside(m.at.file.as_deref()));
         self
     }
 

@@ -575,7 +575,8 @@ pub fn tri(n: u32) -> u32 {
     let Some(o) = verify_src("tri", src) else { return };
     match o {
         FnOutcome::Incomplete { reasons, .. } => {
-            let joined = reasons.join(" | ");
+            let joined: Vec<&str> = reasons.iter().map(|r| r.why.as_str()).collect();
+            let joined = joined.join(" | ");
             assert!(
                 joined.contains("missing loop contract")
                     && joined.contains("invariant:")

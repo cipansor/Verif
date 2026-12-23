@@ -43,7 +43,7 @@ impl<'a> Places<'a> {
 
     /// The files a name in the dump can be. A crate read from text alone is one file, and
     /// one file can be two modules.
-    fn files(&mut self, name: &str) -> Vec<usize> {
+    pub(super) fn files(&mut self, name: &str) -> Vec<usize> {
         if let Some(known) = self.files.get(name) {
             return known.clone();
         }

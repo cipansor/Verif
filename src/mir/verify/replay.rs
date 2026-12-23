@@ -21,7 +21,7 @@ pub fn emit_test_source(
     profile: &str,
 ) -> Result<String, String> {
     let outcome = report.outcomes.iter().find(|(n, _)| n == name).map(|(_, o)| o);
-    let Some(FnOutcome::Failed { kind, detail }) = outcome else {
+    let Some(FnOutcome::Failed { kind, detail, .. }) = outcome else {
         return Err(match outcome {
             Some(o) => format!("`{name}` has no counterexample to reproduce: {o}"),
             None => format!("`{name}` was not checked"),

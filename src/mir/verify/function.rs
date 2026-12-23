@@ -2,9 +2,11 @@
 
 use crate::mir::exec;
 use crate::mir::link::Linked;
-use crate::mir::verify::report::FnOutcome;
+use crate::mir::parse::At;
+use crate::mir::verify::report::{FnOutcome, Reason, Site};
 #[cfg(test)]
 use crate::mir::{parse, spec::Specs};
+use crate::smt::Verdict;
 
 /// Verify one function of a parsed dump.
 #[cfg(test)]
@@ -31,6 +33,9 @@ pub(super) fn check(
     // the engine questions too.
     let clock = time_budget.map(exec::TimeBudget::new);
     let skip = |reason: String| FnOutcome::Skipped { reason };
+    let sites = |at: &[At]| -> Vec<Site> {
+        at.iter().filter_map(|at| Some(env.specs.locate(env.place(*at)?))).collect()
+    };
     let f = &env.prog.fns[body];
     if let Some(reason) = env.specs.unreadable() {
         return skip(reason);
@@ -58,14 +63,29 @@ pub(super) fn check(
     // A definite failure outranks what was left undecided: a counterexample is a
     // result.
     if let Some(ob) = report.first_failure() {
-        return FnOutcome::Failed { kind: ob.kind.to_string(), detail: ob.failure_detail() };
+        return FnOutcome::Failed {
+            kind: ob.kind.to_string(),
+            detail: ob.failure_detail(),
+            clause: ob.clause.clone(),
+            at: sites(&ob.at),
+        };
     }
-    let mut reasons = report.unknown_paths.clone();
-    if report.undecided() > 0 {
-        reasons.push(format!("{} obligation(s) the engine could not decide", report.undecided()));
+    let mut reasons: Vec<Reason> = Vec::new();
+    let undecided = report.obligations.iter().filter(|o| o.verdict == Verdict::Unknown);
+    let undecided = undecided.map(|o| {
+        let clause = o.clause.as_ref().map_or(String::new(), |c| format!(" `{c}`"));
+        (format!("the engine could not decide this: {}{clause}", o.kind), &o.at)
+    });
+    let unexplored = report.unknown_paths.iter().map(|u| (u.why.clone(), &u.at));
+    for (why, at) in unexplored.chain(undecided) {
+        let reason = Reason { why, at: sites(at) };
+        // Paths that part and stop at one place have one reason.
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
     }
     if !reasons.is_empty() {
-        return FnOutcome::Incomplete { report: Box::new(report), reasons };
+        return FnOutcome::Incomplete { reasons };
     }
     FnOutcome::Verified {
         obligations: report.obligations.len(),

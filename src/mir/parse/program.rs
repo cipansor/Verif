@@ -1,9 +1,11 @@
 //! From a whole dump to its functions and constants.
 
 use crate::mir::parse::constant::parse_const;
-use crate::mir::parse::ir::{Block, ConstDef, ConstItem, LocalIdx, MirFn, MirProgram, Stmt, Term};
+use crate::mir::parse::ir::{
+    At, Binding, Block, ConstDef, ConstItem, LocalIdx, MirFn, MirProgram, Operand, Stmt, Term,
+};
 use crate::mir::parse::place::field_types;
-use crate::mir::parse::place::parse_local;
+use crate::mir::parse::place::{parse_local, parse_place};
 use crate::mir::parse::statement::parse_stmt_or_term;
 use crate::mir::parse::text::{find_top_level_colon, matching_paren, split_top_level};
 use crate::mir::parse::ty::Ty;
@@ -49,16 +51,42 @@ fn parse_const_header(line: &str) -> Option<(&str, Ty, &str)> {
     kept.then(|| (name, Ty::parse(&head[colon + 2..]), body.trim()))
 }
 
+/// Split a line into its text and the place that the comment at its end gives:
+/// `_3 = const 0_u8;  // scope 0 at src/lib.rs:3:17: 3:18`
+fn split_place<'t>(line: &'t str, files: &mut Vec<String>) -> (&'t str, At) {
+    let comment = line.rfind("// ").filter(|&i| !line[..i].trim().is_empty());
+    let place = comment.and_then(|i| {
+        let words = &line[i + 3..];
+        let known = ["scope ", "in scope ", "return place in scope "];
+        let rest = known.iter().find_map(|k| words.strip_prefix(k))?;
+        let (scope, place) = rest.split_once(" at ")?;
+        Some((&line[..i], scope.parse().ok()?, place))
+    });
+    let Some((text, scope, place)) = place else { return (line, At::default()) };
+    let mut at = || {
+        let (start, _end) = place.rsplit_once(": ")?;
+        let (start, col) = start.rsplit_once(':')?;
+        let (file, line) = start.rsplit_once(':')?;
+        let known = files.iter().rposition(|f| f == file);
+        let file = known.unwrap_or_else(|| {
+            files.push(file.to_string());
+            files.len() - 1
+        });
+        Some(At { file: file as u32, line: line.parse().ok()?, col: col.parse().ok()?, scope })
+    };
+    (text.trim_end(), at().unwrap_or_default())
+}
+
 /// Parse every function and constant in a dump.
 pub fn parse_program(text: &str) -> MirProgram {
-    let lines: Vec<&str> = text.lines().collect();
     let mut prog = MirProgram::default();
+    let lines: Vec<(&str, At)> = text.lines().map(|l| split_place(l, &mut prog.files)).collect();
     let mut i = 0;
     // rustc prints a second body for a function it also evaluates at compile time,
     // under this marker. It is a copy of one printed already.
     let mut ctfe_copy = false;
     while i < lines.len() {
-        let line = lines[i];
+        let line = lines[i].0;
         i += 1;
         if line.trim() == "// MIR FOR CTFE" {
             ctfe_copy = true;
@@ -87,11 +115,13 @@ pub fn parse_program(text: &str) -> MirProgram {
 }
 
 /// Read a body, starting after its header line, and return the line after it.
-fn parse_fn_body(lines: &[&str], start: usize, f: &mut MirFn) -> usize {
+fn parse_fn_body(lines: &[(&str, At)], start: usize, f: &mut MirFn) -> usize {
     let mut j = start;
     let mut cur: Option<Block> = None;
+    // The scopes whose brace is open.
+    let mut scopes = vec![0];
     while j < lines.len() {
-        let line = lines[j];
+        let (line, at) = lines[j];
         j += 1;
         // Only the brace that closes the item stands in the first column.
         if line.starts_with('}') {
@@ -111,20 +141,34 @@ fn parse_fn_body(lines: &[&str], start: usize, f: &mut MirFn) -> usize {
             let name = name.trim().to_string();
             // A name can be bound to a constant (`debug k => const 0_usize;`), which
             // is recorded as shadowing whatever `k` meant before.
-            let local = parse_local(target.trim().trim_end_matches(';'));
-            if let Some(idx) = local {
-                f.local_names.entry(idx).or_insert_with(|| name.clone());
+            let target = target.trim().trim_end_matches(';');
+            let value = match target.strip_prefix("const ") {
+                Some(value) => Some(Operand::Const(parse_const(value))),
+                None => parse_place(target).map(Operand::Copy),
+            };
+            if let Some(local) = value.as_ref().and_then(Operand::as_local) {
+                f.local_names.entry(local).or_insert_with(|| name.clone());
             }
-            f.debug_bindings.push((name, local));
+            f.debug_bindings.push(Binding { name, value, at });
             continue;
+        }
+        if let Some(id) = t.strip_prefix("scope ").and_then(|t| t.split([' ', ':']).next()) {
+            if let (Ok(id), true) = (id.parse(), t.ends_with('{')) {
+                f.scopes.insert(id, *scopes.last().unwrap_or(&0));
+                scopes.push(id);
+                continue;
+            }
         }
         if let Some((id, cleanup)) = parse_block_header(t) {
             f.blocks.extend(cur.take());
             let term = Term::Unknown("missing".into());
-            cur = Some(Block { id, stmts: Vec::new(), term, cleanup });
+            cur = Some(Block { id, stmts: Vec::new(), term, at: Vec::new(), cleanup });
             continue;
         }
         if t == "}" {
+            if cur.is_none() {
+                scopes.pop();
+            }
             f.blocks.extend(cur.take());
             continue;
         }
@@ -137,6 +181,7 @@ fn parse_fn_body(lines: &[&str], start: usize, f: &mut MirFn) -> usize {
                     f.field_types.push(field);
                 }
             }
+            b.at.push(at);
             match parse_stmt_or_term(t) {
                 Ok(s) => b.stmts.push(s),
                 Err(term) => {
