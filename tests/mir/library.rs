@@ -352,3 +352,41 @@ impl Part {
 "#,
     );
 }
+
+/// `vec![..]` of anything: rustc writes the elements to a box by a pointer whose alignment
+/// it checks, and a wide element is as aligned there as a byte.
+#[test]
+fn a_vec_is_made_of_elements_of_any_type() {
+    told_apart(
+        r#"
+spec! { ensures: ret == 2 }
+pub fn wide(x: u32) -> u32 { let v = vec![x, 2]; v[1] }
+spec! { ensures: ret == 2 }
+pub fn wide_cannot_prove_this(x: u32) -> u32 { let v = vec![x, 2]; v[0] }
+spec! { ensures: ret == x }
+pub fn boxes(x: u8) -> u8 { let v = vec![Box::new(x), Box::new(1)]; *v[0] }
+spec! { ensures: ret == x }
+pub fn boxes_cannot_prove_this(x: u8) -> u8 { let v = vec![Box::new(x), Box::new(1)]; *v[1] }
+spec! { ensures: ret == x }
+pub fn shared(x: u8) -> u8 { let v = vec![&x]; *v[0] }
+spec! { ensures: ret == 4 && x[0] == old(x[0]) ^ 1 }
+pub fn exclusive(x: &mut [u8; 3], mut y: u8) -> u8 {
+    let mut v = vec![&mut x[0], &mut y];
+    let q = v.pop().unwrap();
+    *q = 4;
+    *v[0] ^= 1;
+    y
+}
+spec! { ensures: ret == y }
+pub fn exclusive_cannot_prove_this(x: &mut [u8; 3], mut y: u8) -> u8 {
+    let mut v = vec![&mut x[0], &mut y];
+    let q = v.pop().unwrap();
+    *q = 4;
+    *v[0] ^= 1;
+    y
+}
+spec! { ensures: ret == s.len() }
+pub fn texts(s: &str) -> usize { let v = vec![s, "ab"]; v[0].len() }
+"#,
+    );
+}

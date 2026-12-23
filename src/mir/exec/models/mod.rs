@@ -108,10 +108,14 @@ impl<'a> Machine<'_, 'a> {
                 let (size, align) = self.cx.layouts.size(c.path.generics.first()?)?;
                 Some(Value::usize(smt::word(if m == "size_of" { size } else { align }, 64)))
             }
-            ("boxed", "box_assume_init_into_vec_unsafe") => match self.follow(st, &c.arg(0)) {
-                Value::Seq(s) => Some(Value::Seq(Seq { growable: true, ..s })),
-                _ => None,
-            },
+            ("boxed", "box_assume_init_into_vec_unsafe") => {
+                let boxed = match self.follow(st, &c.arg(0)) {
+                    Value::Boxed(array) => self.cx.force(&array),
+                    array => array,
+                };
+                let Value::Seq(s) = boxed else { return None };
+                Some(Value::Seq(Seq { growable: true, ..s }))
+            }
             // The address of memory that nothing is written to but through the box.
             ("alloc", "exchange_malloc") => Some(Value::Unknown),
             _ => None,
