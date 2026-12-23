@@ -1,11 +1,10 @@
 //! From terms to bits.
 
+use crate::smt::apart::Products;
 use crate::smt::arena::Terms;
 use crate::smt::cone::Cone;
-use crate::smt::facts::{Apart, MOST_APART, MOST_LESSONS, MOST_STEPS, NARROW};
 use crate::smt::gates::{Bit, FALSE, Gates, WIDEST, circuit, constant, divide};
 use crate::smt::limits::{CAP, MAX_BITS};
-use crate::smt::semantics::apply;
 use crate::smt::term::{Id, Node, Op};
 use crate::table::{Table, constructor};
 
@@ -31,20 +30,17 @@ impl Bits {
     /// Give every term in the cone its bits. False when there is no room for them.
     ///
     /// `input` makes the bit of a variable, `stop` says when to leave it. With `apart`, wide
-    /// products and quotients are any numbers with a few of the properties of one. What that
-    /// makes impossible is impossible.
+    /// products and quotients are any numbers, and are put there.
     pub(crate) fn build<G: Gates>(
         &mut self,
         terms: &Terms,
         cone: &Cone,
-        apart: Option<&Lessons>,
+        mut apart: Option<&mut Products>,
         g: &mut G,
         mut input: impl FnMut(&mut G, u32, u32) -> Bit,
         stop: impl Fn(&G) -> bool,
     ) -> bool {
         let mut used = 0;
-        let mut set_apart = [0; MOST_APART];
-        let mut many = 0;
         let mut divided = Divided::default();
         for &id in cone.ids() {
             let n = terms.node(id);
@@ -59,9 +55,9 @@ impl Bits {
                     let v = terms.value(id).unwrap_or(0);
                     (0..w).for_each(|i| out[i] = constant(v >> i & 1 == 1));
                 }
-                _ if apart.is_some() && many < MOST_APART && is_hard(terms, n) => {
-                    set_apart[many] = id;
-                    many += 1;
+                _ if is_hard(terms, n)
+                    && apart.as_deref_mut().is_some_and(|products| products.add(id)) =>
+                {
                     (0..w).for_each(|i| out[i] = g.guess().unwrap_or(FALSE));
                 }
                 Op::UDiv | Op::URem => {
@@ -93,32 +89,6 @@ impl Bits {
             self.bit[used..used + w].copy_from_slice(&out[..w]);
             used += w;
         }
-        let of = |id: Id| {
-            let n = terms.node(id);
-            let [a, b, out] = [n.a, n.b, id].map(|t| self.of(terms, t));
-            Apart { op: n.op, a, b, out }
-        };
-        for &(id, x, y) in apart.iter().flat_map(|l| &l.of[..l.len]) {
-            of(id).near((x, y), g);
-        }
-        for (i, &x) in set_apart[..many].iter().enumerate() {
-            let x = of(x);
-            x.alone(g);
-            for &y in &set_apart[..i] {
-                let y = of(y);
-                match (x.op, y.op) {
-                    (Op::Mul, Op::UDiv) => x.of_quotient(&y, g),
-                    (Op::UDiv, Op::Mul) => y.of_quotient(&x, g),
-                    _ => {}
-                }
-                if y.op == x.op && y.a.len() == x.a.len() && !stop(g) {
-                    x.with(&y, g);
-                    if x.op == Op::Mul && many <= MOST_STEPS {
-                        x.a_step_from(&y, g);
-                    }
-                }
-            }
-        }
         !stop(g)
     }
 
@@ -129,49 +99,8 @@ impl Bits {
     }
 }
 
-/// Products and quotients, with operands for which a number that they are not was found.
-pub(crate) struct Lessons {
-    of: [(Id, u64, u64); MOST_LESSONS],
-    len: usize,
-}
-
-impl Lessons {
-    pub(crate) const NONE: Lessons = Lessons { of: [(0, 0, 0); MOST_LESSONS], len: 0 };
-
-    /// Learn what a product is where its operands are these.
-    pub(crate) fn push(&mut self, of: Id, x: u64, y: u64) {
-        if let Some(slot) = self.of.get_mut(self.len) {
-            *slot = (of, x, y);
-            self.len += 1;
-        }
-    }
-
-    /// Take the lessons of the values that `is_set` gives. False when there are none, or no
-    /// room for them.
-    pub(crate) fn learn(
-        &mut self,
-        bits: &Bits,
-        terms: &Terms,
-        cone: &Cone,
-        is_set: impl Fn(Bit) -> bool,
-    ) -> bool {
-        let number = |id: Id| {
-            let set = bits.of(terms, id).iter().rev();
-            set.fold(0, |v, b| v << 1 | u64::from(is_set(*b)))
-        };
-        let before = self.len;
-        for &id in cone.ids() {
-            let n = terms.node(id);
-            if self.len < MOST_LESSONS && self.len < before + 3 && is_hard(terms, n) {
-                let (x, y) = (number(n.a), number(n.b));
-                if apply(n.op, x, y, 0, n.width, n.width) != Some(number(id)) {
-                    self.push(id, x, y);
-                }
-            }
-        }
-        self.len > before
-    }
-}
+/// Narrower products are computed.
+const NARROW: usize = 6;
 
 /// Whether an operator is a product or a quotient that is a lot to compute.
 fn is_hard(terms: &Terms, n: Node) -> bool {

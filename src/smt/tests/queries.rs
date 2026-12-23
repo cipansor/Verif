@@ -82,3 +82,23 @@ fn a_query_ends_when_its_time_does() {
         assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
     });
 }
+
+/// The next multiple of a number is one, and is within the divisor of it. That is proved of
+/// 64-bit numbers without a circuit for the remainder.
+#[cfg(feature = "std")]
+#[test]
+fn the_next_multiple_is_near() {
+    with_fresh(|| {
+        let (a, b) = (var(64), var(64));
+        let small = and(not(eq_const(b, 0)), and(ult_const(a, 100_000), ult_const(b, 1000)));
+        let r = urem(a, b);
+        let up = ite(eq_const(r, 0), a, add(a, sub(b, r)));
+        let multiple = eq_const(urem(up, b), 0);
+        let all = and(multiple, and(ule(a, up), ult(up, add(a, b))));
+        assert_eq!(prove_implies(small, all), Verdict::Valid);
+        let v = prove_implies(small, and(multiple, ult(a, up)));
+        let Verdict::Counterexample(c) = v else { panic!("{v}") };
+        let (x, y) = (c.value_of(0).unwrap(), c.value_of(1).unwrap());
+        assert!(x % y == 0 && x < 100_000 && (1..1000).contains(&y), "{c}");
+    });
+}

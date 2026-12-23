@@ -1,12 +1,16 @@
 //! Deciding a formula.
 
 use crate::sat::{Answer, Budget};
-use crate::smt::blast::{Bits, Lessons};
+use crate::smt::apart::Products;
+use crate::smt::blast::Bits;
 use crate::smt::engine::{Engine, Why};
 use crate::smt::gates::{FALSE, TRUE};
 use crate::smt::limits::EFFORT;
 use crate::smt::term::{FIRST, FULL, ILL_FORMED, Id, Op, Term};
 use crate::smt::verdict::{Cex, Verdict};
+
+/// How often a query is searched again with what the last input taught.
+const MOST_ROUNDS: usize = 200;
 
 /// For which inputs a one-bit term has the value that was looked for.
 enum Found {
@@ -105,20 +109,22 @@ impl Engine {
     /// Put both engines on a question that is not a constant, for longer and longer.
     fn effort(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
         let mut found = Found::Unknown(Why::GaveUp);
-        let mut apart = Bits::sets_apart(&self.terms, &self.cone);
+        let apart = Bits::sets_apart(&self.terms, &self.cone);
         for (steps, part) in EFFORT {
             if let Some(by_diagram) = self.by_diagram(p, want, steps) {
                 return by_diagram;
             }
-            let budget = budget.with(budget.visits / part);
+            let budget = budget.with(budget.visits / part / 2);
             if apart {
                 found = self.set_apart(p, want, &budget);
                 if !matches!(found, Found::Unknown(Why::GaveUp)) {
                     break;
                 }
-                apart = false;
             }
-            found = self.by_search(p, want, None, &budget);
+            found = match self.circuits(p, want, None) {
+                true => self.by_search(&budget),
+                false => Found::Unknown(Why::GaveUp),
+            };
             if !matches!(found, Found::Unknown(Why::GaveUp)) {
                 break;
             }
@@ -139,24 +145,32 @@ impl Engine {
 
     /// Decide without the circuits of the products, learning from each input that is none.
     fn set_apart(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
-        let mut lessons = Lessons::NONE;
-        loop {
-            let found = self.by_search(p, want, Some(&lessons), budget);
+        let mut products = Products::new();
+        if !self.circuits(p, want, Some(&mut products)) {
+            return Found::Unknown(Why::GaveUp);
+        }
+        products.begin(&self.terms, &self.bits, &mut self.solver);
+        for _ in 0..MOST_ROUNDS {
+            let found = self.by_search(budget);
             if !matches!(found, Found::Some) || self.is_input(p, want) {
                 return found;
             }
-            let is_set = |b| self.solver.is_set(b);
-            if !lessons.learn(&self.bits, &self.terms, &self.cone, is_set) {
-                return Found::Unknown(Why::GaveUp);
+            if !products.learn(&self.terms, &self.bits, &mut self.solver) {
+                break;
             }
         }
+        Found::Unknown(Why::GaveUp)
     }
 
-    /// Whether the facts about products, with some lessons, leave an input for `p`.
+    /// Whether everything that is said of products leaves an input for `p`.
     #[cfg(test)]
-    pub(super) fn allows(&mut self, p: Id, lessons: &Lessons) -> bool {
+    pub(super) fn allows(&mut self, p: Id, points: &[(u64, u64)]) -> bool {
         self.cone.collect(&self.terms, [p].into_iter());
-        !matches!(self.by_search(p, true, Some(lessons), &Budget::default()), Found::None)
+        let mut products = Products::new();
+        assert!(self.circuits(p, true, Some(&mut products)));
+        products.begin(&self.terms, &self.bits, &mut self.solver);
+        products.say_all(&self.terms, &self.bits, points, &mut self.solver);
+        !matches!(self.by_search(&Budget::default()), Found::None)
     }
 
     /// Whether there is an input for `p`, and which, by way of a smaller question.
@@ -220,8 +234,9 @@ impl Engine {
         })
     }
 
-    /// Decide by search. With `apart`, products are not computed, so an input may be none.
-    fn by_search(&mut self, p: Id, want: bool, apart: Option<&Lessons>, budget: &Budget) -> Found {
+    /// Give the solver the clauses of a formula. With `apart`, products are not computed, so
+    /// an input that it finds may be none. False when there is no room.
+    fn circuits(&mut self, p: Id, want: bool, apart: Option<&mut Products>) -> bool {
         self.solver.reset();
         let built = self.bits.build(
             &self.terms,
@@ -231,11 +246,15 @@ impl Engine {
             |s, _, _| s.fresh(),
             |s| s.is_full(),
         );
-        if !built {
-            return Found::Unknown(Why::GaveUp);
+        if built {
+            let root = self.bits.of(&self.terms, p)[0] ^ u32::from(!want);
+            self.solver.add(&[root]);
         }
-        let root = self.bits.of(&self.terms, p)[0] ^ u32::from(!want);
-        self.solver.add(&[root]);
+        built
+    }
+
+    /// Decide what the solver was given.
+    fn by_search(&mut self, budget: &Budget) -> Found {
         match self.solver.solve(budget) {
             Answer::Unsatisfiable => Found::None,
             Answer::GaveUp => Found::Unknown(Why::GaveUp),

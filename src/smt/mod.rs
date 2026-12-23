@@ -34,6 +34,7 @@
 //! bound. When a bound is reached the answer is [`Verdict::Unknown`], and
 //! [`why_unknown`] says which it was.
 
+mod apart;
 mod arena;
 mod bdd;
 mod blast;

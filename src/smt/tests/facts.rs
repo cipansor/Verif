@@ -1,6 +1,5 @@
 //! What is said of a product that is not computed has to be true of every product.
 
-use crate::smt::blast::Lessons;
 use crate::smt::engine::with_engine;
 use crate::smt::semantics::apply;
 use crate::smt::term::Op;
@@ -52,7 +51,7 @@ fn every_fact_is_true_of_what_the_operator_gives() {
             (c, d) = (d, c);
         }
         with_fresh(|| {
-            let mut lessons = Lessons::NONE;
+            let mut points = std::vec::Vec::new();
             let mut p = truth(true);
             for (i, (x, y)) in [(a, b), (c, d)].into_iter().enumerate() {
                 let of = |k: u32| var_named(3 * i as u32 + k, w);
@@ -69,15 +68,136 @@ fn every_fact_is_true_of_what_the_operator_gives() {
                 p = and(p, eq(out, of(2)));
                 let about = |r: &mut Random, x| if r.next() % 2 == 0 { x } else { r.number(w) };
                 let (x, y) = (about(&mut r, x), about(&mut r, y));
-                lessons.push(with_engine(|e| e.terms.open(out.0)), x, y);
+                points.push((x, y));
             }
             let allowed = with_engine(|e| {
                 let p = e.terms.open(p.0);
-                e.allows(p, &lessons)
+                e.allows(p, &points)
             });
             assert!(allowed, "round {round}: {op:?} of {a}, {b} and {c}, {d} at {w} bits");
         });
     }
+}
+
+/// The same of products and quotients of different widths, with factors that were widened
+/// and with factors next to a quotient of the other.
+#[test]
+fn every_fact_is_true_across_widths() {
+    let mut r = Random(0x1234_5678_9abc_def1);
+    let mut kinds = [0; 6];
+    for round in 0..if cfg!(feature = "std") { 12_000 } else { 200 } {
+        let (v, w) = [(8, 16), (7, 14), (8, 8), (10, 16), (8, 20)][round % 5];
+        let all = |w: u8| u64::MAX >> (64 - w);
+        let (a, b) = (r.number(v), r.number(v));
+        let quotient = apply(Op::UDiv, a, b, 0, v, v).unwrap();
+        // A factor near a quotient by the other, or the operand itself.
+        let x = match r.next() % 6 {
+            0 | 1 => a,
+            2 => quotient,
+            3 => (quotient + 1) & all(v),
+            4 => quotient.wrapping_sub(1) & all(v),
+            _ => r.number(v),
+        };
+        let signed = r.next() % 2 == 0;
+        let first = [Op::Mul, Op::UDiv, Op::UDiv][r.next() as usize % 3];
+        let swap = r.next() % 2 == 0;
+        kinds[usize::from(first == Op::Mul) * 2 + usize::from(signed)] += 1;
+        with_fresh(|| {
+            let mut p = truth(true);
+            let mut known = |i: u32, w: u8, k: u64| {
+                let v = var_named(i, w);
+                p = and(p, eq_const(v, k));
+                v
+            };
+            let (va, vb, vx) = (known(0, v, a), known(1, v, b), known(2, v, x));
+            let magnitude = |v: Var, k: u64, w: u8| {
+                let k = crate::smt::semantics::signed(k, w).unsigned_abs();
+                (ite(negative(v), sub(word(0, w), v), v), k)
+            };
+            let one = match (first, signed) {
+                (Op::Mul, _) => (mul(va, vb), Op::Mul, a, b),
+                (_, true) => {
+                    let ((sa, ka), (sb, kb)) = (magnitude(va, a, v), magnitude(vb, b, v));
+                    (udiv(sa, sb), Op::UDiv, ka, kb)
+                }
+                _ => (udiv(va, vb), Op::UDiv, a, b),
+            };
+            let wide = |t: Var, k: u64| match signed {
+                true => (sign_extend(t, w), apply(Op::Extend, k, 0, 0, v, w).unwrap()),
+                false => (truncate(t, w), k),
+            };
+            let ((wx, kx), (wy, ky)) = (wide(vx, x), wide(vb, b));
+            let other = match swap {
+                true => (mul(wy, wx), Op::Mul, ky, kx),
+                false => (mul(wx, wy), Op::Mul, kx, ky),
+            };
+            let mut points = std::vec::Vec::new();
+            for (i, (term, op, x, y)) in [one, other].into_iter().enumerate() {
+                let width = bits(term);
+                let is = apply(op, x, y, 0, width, width).unwrap();
+                p = and(p, eq_const(term, is));
+                let about = |r: &mut Random, x| if i == 0 { x } else { r.number(width) };
+                let (x, y) = (about(&mut r, x), about(&mut r, y));
+                points.push((x, y));
+            }
+            let allowed = with_engine(|e| {
+                let p = e.terms.open(p.0);
+                e.allows(p, &points)
+            });
+            assert!(
+                allowed,
+                "round {round}: {first:?} of {a}, {b} at {v} bits and {x} * {b} at {w} bits, \
+                 signed: {signed}"
+            );
+        });
+    }
+    if cfg!(feature = "std") {
+        assert!(kinds[..4].iter().all(|k| *k > 500), "{kinds:?}");
+    }
+}
+
+/// A product can be asked about at its own width, at a wider one, and as a division. The
+/// three are one question, for signed numbers as well.
+#[cfg(feature = "std")]
+#[test]
+fn a_product_is_one_number_at_every_width() {
+    with_fresh(|| {
+        let (x, y) = (var(32), var(32));
+        let (z, s) = ((truncate(x, 64), truncate(y, 64)), (sign_extend(x, 64), sign_extend(y, 64)));
+        let (u, i) = (mul(z.0, z.1), mul(s.0, s.1));
+        let some = not(eq_const(y, 0));
+        let over = and(some, ult(udiv(word(u64::from(u32::MAX), 32), y), x));
+        assert_eq!(prove(iff(over, ugt_const(u, u64::from(u32::MAX)))), Verdict::Valid);
+        for wide in [u, i] {
+            assert_eq!(prove(eq(truncate(wide, 32), mul(x, y))), Verdict::Valid);
+        }
+        let fits = eq(sign_extend(mul(x, y), 64), i);
+        let small = |v| {
+            and(slt(v, word(1000, 32)), sgt(v, word(0u64.wrapping_sub(1000) as u32 as u64, 32)))
+        };
+        assert_eq!(prove_implies(and(small(x), small(y)), fits), Verdict::Valid);
+        assert!(matches!(prove(fits), Verdict::Counterexample(_)));
+    });
+}
+
+/// What is left of a number, whether it is rounded down or up to a multiple.
+#[cfg(feature = "std")]
+#[test]
+fn rounding_to_a_multiple_leaves_less_than_the_divisor() {
+    with_fresh(|| {
+        let (a, b) = (var(64), var(64));
+        let small = and(ult_const(a, 100_000), and(ult_const(b, 1000), not(eq_const(b, 0))));
+        let one = word(1, 64);
+        let up = ite(eq_const(urem(a, b), 0), udiv(a, b), add(udiv(a, b), one));
+        let whole = mul(up, b);
+        let near = and(ule(a, whole), ult(whole, add(a, b)));
+        assert_eq!(prove_implies(small, near), Verdict::Valid);
+        let nearer = and(ule(a, whole), ult(add(whole, one), add(a, b)));
+        assert!(matches!(prove_implies(small, nearer), Verdict::Counterexample(_)));
+        let down = sub(a, urem(a, b));
+        assert_eq!(prove(eq_const(urem(down, b), 0)), Verdict::Valid);
+        assert_eq!(prove(eq(udiv(down, b), udiv(a, b))), Verdict::Valid);
+    });
 }
 
 /// A quotient times what was divided by, and the rest, with every number for each.
@@ -94,7 +214,7 @@ fn a_quotient_and_its_rest_are_the_whole() {
             let p = and(p, eq(mul(udiv(x, y), y), z));
             let allowed = with_engine(|e| {
                 let p = e.terms.open(p.0);
-                e.allows(p, &Lessons::NONE)
+                e.allows(p, &[])
             });
             assert!(allowed, "round {round}: {a} / {b}");
         });

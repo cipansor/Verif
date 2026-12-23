@@ -96,9 +96,7 @@ impl Engine {
         let nodes = facts.iter().map(|&f| self.terms.node(f));
         let fails: BTreeSet<Id> = nodes.filter(|n| n.op == Op::Not).map(|n| n.a).collect();
         let known: BTreeMap<Id, Id> = known.iter().copied().collect();
-        let nodes = self.cone.ids().iter().map(|&id| self.terms.node(id));
-        let quotients: BTreeSet<(Id, Id)> =
-            nodes.filter(|n| n.op == Op::UDiv).map(|n| (n.a, n.b)).collect();
+        let shared = self.shared_divisors();
         let mut own = BTreeMap::new();
         for i in 0..self.cone.len() {
             let id = self.cone.get(i);
@@ -107,8 +105,8 @@ impl Engine {
             let made = match n.op {
                 Op::Var => known.get(&id).copied().unwrap_or(id),
                 Op::Const => id,
-                // The remainder is what the quotient leaves, where that is there as well.
-                Op::URem if quotients.contains(&(n.a, n.b)) => {
+                // The remainder is what the quotient leaves.
+                Op::URem if shared.contains(&n.b) => {
                     let (a, b) = (to(n.a), to(n.b));
                     let quotient = self.terms.binary(Op::UDiv, a, b);
                     let whole = self.terms.binary(Op::Mul, quotient, b);
@@ -147,6 +145,24 @@ impl Engine {
             all = self.terms.binary(Op::And, all, made);
         }
         all
+    }
+}
+
+impl Engine {
+    /// What is divided by more than once, or divided by and multiplied with. A remainder has
+    /// then to do with something else, by way of its quotient.
+    fn shared_divisors(&self) -> BTreeSet<Id> {
+        let (mut once, mut out, mut factors) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for &id in self.cone.ids() {
+            let n = self.terms.node(id);
+            match n.op {
+                Op::UDiv | Op::URem if !once.insert(n.b) => _ = out.insert(n.b),
+                Op::Mul => factors.extend([n.a, n.b]),
+                _ => {}
+            }
+        }
+        out.extend(once.intersection(&factors));
+        out
     }
 }
 

@@ -188,7 +188,12 @@ impl Solver {
         self.value[l as usize] == YES
     }
 
-    /// Require one of some literals. Before the search only.
+    /// Forget the values that were found, so that more can be required of them.
+    pub(crate) fn go_back(&mut self) {
+        self.backtrack(0);
+    }
+
+    /// Require one of some literals. Not while there are values that were decided.
     pub(crate) fn add(&mut self, lits: &[Lit]) {
         debug_assert_eq!(self.levels, 0);
         let mut n = 0;

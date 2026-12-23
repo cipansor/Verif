@@ -81,7 +81,9 @@ impl Terms {
         let simpler = match op {
             Op::And | Op::Or | Op::Xor => self.bitwise(op, a, b, y, w),
             Op::Add | Op::Sub | Op::Mul => self.arithmetic(op, a, b, y, w),
-            Op::UDiv | Op::URem => self.division(op, a, y, w),
+            Op::UDiv | Op::URem => {
+                self.division(op, a, y, w).or_else(|| self.multiple(op, a, b, w))
+            }
             Op::Shl | Op::LShr | Op::AShr => self.shift(op, a, y, w),
             Op::Eq => self.equality(a, b, y, w),
             Op::Ult => self.below(a, b, y, w),
@@ -221,7 +223,9 @@ impl Terms {
             // `(x - y) + y`
             Op::Add if na.op == Op::Sub && na.b == b => Some(na.a),
             Op::Add if nb.op == Op::Sub && nb.b == a => Some(nb.a),
-            Op::Mul => self.product(a, b, w).or_else(|| self.product(b, a, w)),
+            Op::Mul => (self.product(a, b, w).or_else(|| self.product(b, a, w)))
+                .or_else(|| self.product_of_choice(a, b, w))
+                .or_else(|| self.product_of_choice(b, a, w)),
             _ => None,
         }
     }
@@ -265,6 +269,41 @@ impl Terms {
         Some(self.binary(back, out, lost))
     }
 
+    /// `if p { x } else { x + 1 }` times `y` is `x * y`, and `y` more where `p` is not. That
+    /// is how a number is rounded up. And `if p { -x } else { x }` times `y` is `x * y`, or
+    /// that negated.
+    fn product_of_choice(&mut self, a: Id, b: Id, w: u8) -> Option<Id> {
+        let n = self.node(a);
+        if n.op != Op::Ite {
+            return None;
+        }
+        let zero = self.number(0, w);
+        for (x, other, then) in [(n.b, n.c, true), (n.c, n.b, false)] {
+            let o = self.node(other);
+            let more = match o.op {
+                Op::Add if o.a == x => self.value(o.b).filter(|k| k.count_ones() <= MAX_STEP_BITS),
+                Op::Sub if self.value(o.a) == Some(0) && o.b == x => None,
+                _ => continue,
+            };
+            let whole = self.binary(Op::Mul, x, b);
+            let differs = if then { self.not(n.a) } else { n.a };
+            return Some(match more {
+                Some(k) => {
+                    let k = self.number(k, w);
+                    let more = self.binary(Op::Mul, b, k);
+                    let more = self.ite(differs, more, zero);
+                    self.binary(Op::Add, whole, more)
+                }
+                None if o.op == Op::Sub => {
+                    let less = self.binary(Op::Sub, zero, whole);
+                    self.ite(differs, less, whole)
+                }
+                None => return None,
+            });
+        }
+        None
+    }
+
     fn division(&mut self, op: Op, a: Id, y: Option<u64>, w: u8) -> Option<Id> {
         let y = y?;
         let quotient = op == Op::UDiv;
@@ -281,6 +320,19 @@ impl Terms {
                 self.binary(Op::And, a, low)
             }
         })
+    }
+
+    /// `a / b * b` divided by `b`, which leaves nothing. By zero too, where it is `0 / 0`.
+    fn multiple(&mut self, op: Op, a: Id, b: Id, w: u8) -> Option<Id> {
+        let n = self.node(a);
+        let quotient = match n.op {
+            Op::Mul if n.b == b => n.a,
+            Op::Mul if n.a == b => n.b,
+            _ => return None,
+        };
+        let q = self.node(quotient);
+        (q.op == Op::UDiv && q.b == b)
+            .then(|| if op == Op::UDiv { quotient } else { self.low(0, w) })
     }
 
     fn shift(&mut self, op: Op, a: Id, y: Option<u64>, w: u8) -> Option<Id> {

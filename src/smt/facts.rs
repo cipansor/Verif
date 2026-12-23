@@ -2,23 +2,19 @@
 //!
 //! The circuit of a product is what makes a query hard, and most proofs about code do not
 //! need it: they need that the product of two numbers is one number, whichever way it was
-//! come by. So a query is first asked with nothing but these facts in place of the
-//! circuits. They are true of every product, so what follows from them is proved. An input
-//! that is found may be none, and is tried on the formula itself.
+//! come by, and how large it is. So a query is first asked with nothing but these facts in
+//! place of the circuits. They are true of every product, so what follows from them is
+//! proved. An input that is found may be none, and is tried on the formula itself.
+//!
+//! Each fact is a list of bits that are not all true at once without another. Every one of
+//! them is checked with numbers in `tests/facts.rs`, since a wrong one would prove what is
+//! false.
 
 use crate::smt::gates::{
     Bit, FALSE, Gates, TRUE, WIDEST, add, below, constant, divide, equal, multiply,
 };
 use crate::smt::term::Op;
 
-/// How many products and quotients of one query are set apart.
-pub(crate) const MOST_APART: usize = 32;
-/// For how many of them it is said what a step of a loop makes of them.
-pub(crate) const MOST_STEPS: usize = 6;
-/// How often an input that was none is learnt from.
-pub(crate) const MOST_LESSONS: usize = 24;
-/// Narrower ones are computed.
-pub(crate) const NARROW: usize = 6;
 /// How many of the low bits of a product are computed all the same.
 const LOW: usize = 4;
 
@@ -29,6 +25,50 @@ pub(crate) struct Apart<'a> {
     pub(crate) a: &'a [Bit],
     pub(crate) b: &'a [Bit],
     pub(crate) out: &'a [Bit],
+    /// Whether the product is the whole one, and did not wrap. It is a bit of its own, that
+    /// has to be set where something shows it and that other facts ask for.
+    pub(crate) whole: Bit,
+}
+
+pub(crate) type Wide = [Bit; WIDEST];
+
+/// What is said of two of them, where an input that is none goes against it. The first are
+/// the ones that help most often.
+#[derive(Clone, Copy)]
+pub(crate) enum Fact {
+    Same,
+    LowPart,
+    Fits,
+    Smaller,
+    Next,
+    Rounded,
+}
+
+impl Fact {
+    pub(crate) const ALL: [Fact; 6] =
+        [Fact::Same, Fact::LowPart, Fact::Fits, Fact::Smaller, Fact::Next, Fact::Rounded];
+
+    /// Say this of two, in one of four ways: with either one first, and with the factors of
+    /// the first either way round.
+    pub(crate) fn say<G: Gates>(self, way: usize, x: &Apart<'_>, y: &Apart<'_>, g: &mut G) {
+        let (x, y) = if way & 1 == 0 { (x, y) } else { (y, x) };
+        let turned = way & 2 != 0;
+        if turned && x.op != Op::Mul {
+            return;
+        }
+        let x = &if turned { x.turned() } else { *x };
+        let (v, w) = (x.a.len(), y.a.len());
+        match (self, x.op, y.op) {
+            (Fact::Same, a, b) if a == b && v == w => x.is_same(y, g),
+            (Fact::LowPart, Op::Mul, Op::Mul) if v < w => x.is_low_part(y, g),
+            (Fact::Fits, Op::Mul, Op::UDiv) if v >= w => x.fits(y, g),
+            (Fact::Rounded, Op::Mul, Op::UDiv) if v >= w => x.is_rounded(y, g),
+            (Fact::Smaller, Op::Mul, Op::Mul) if v == w => x.is_smaller_product(y, g),
+            (Fact::Smaller, Op::UDiv, Op::UDiv) if v == w => x.is_smaller_quotient(y, g),
+            (Fact::Next, Op::Mul, Op::Mul) if v == w => x.is_next_product(y, g),
+            _ => {}
+        }
+    }
 }
 
 /// Requires a bit where some others hold.
@@ -57,22 +97,48 @@ fn is_one<G: Gates>(g: &mut G, x: &[Bit]) -> Bit {
     g.and(x[0], more ^ 1)
 }
 
+/// `x + y`, and one more with `one`.
+fn plus<G: Gates>(g: &mut G, x: &[Bit], y: &[Bit], one: bool) -> Wide {
+    let mut out = [FALSE; WIDEST];
+    // `x + y + 1` is `x - !y`.
+    let y: Wide = core::array::from_fn(|i| y.get(i).unwrap_or(&FALSE) ^ u32::from(one));
+    add(g, x, &y[..x.len()], one, &mut out[..x.len()]);
+    out
+}
+
+/// `x - y`, and whether that is not below zero.
+fn less<G: Gates>(g: &mut G, x: &[Bit], y: &[Bit]) -> (Wide, Bit) {
+    let mut out = [FALSE; WIDEST];
+    let enough = add(g, x, y, true, &mut out[..x.len()]);
+    (out, enough)
+}
+
 /// `x <= y`
 fn at_most<G: Gates>(g: &mut G, x: &[Bit], y: &[Bit]) -> Bit {
     below(g, y, x) ^ 1
 }
 
-impl Apart<'_> {
-    /// How many of the highest bits of the product are zero because the operands are short.
-    /// `None` when it can wrap.
-    fn spare(&self) -> Option<usize> {
-        let zeros = |x: &[Bit]| x.iter().rev().take_while(|b| **b == FALSE).count();
-        (zeros(self.a) + zeros(self.b)).checked_sub(self.a.len())
+/// For each place, whether a number has a bit there or above it.
+fn reaches<G: Gates>(g: &mut G, x: &[Bit]) -> [Bit; WIDEST + 1] {
+    let mut out = [FALSE; WIDEST + 1];
+    (0..x.len()).rev().for_each(|i| out[i] = g.or(out[i + 1], x[i]));
+    out
+}
+
+/// How many of the highest bits are the same.
+fn copies_of_the_sign(x: &[Bit]) -> usize {
+    x.iter().rev().take_while(|b| **b == x[x.len() - 1]).count()
+}
+
+impl<'a> Apart<'a> {
+    /// The same product, with its factors the other way round.
+    fn turned(self) -> Apart<'a> {
+        Apart { a: self.b, b: self.a, ..self }
     }
 
-    /// What is true of this one.
+    /// What is always said of one.
     pub(crate) fn alone<G: Gates>(&self, g: &mut G) {
-        let Apart { op, a, b, out } = *self;
+        let Apart { op, a, b, out, whole } = *self;
         let zero = [FALSE; WIDEST];
         let zero = &zero[..a.len()];
         let (some_a, some_b) = (any(g, a), any(g, b));
@@ -86,11 +152,13 @@ impl Apart<'_> {
                 let mut low = [FALSE; LOW];
                 multiply(g, &a[..LOW], &b[..LOW], &mut low);
                 equal_where(g, [TRUE], &out[..LOW], &low);
-                if let Some(spare) = self.spare() {
-                    out[a.len() - spare..].iter().for_each(|&o| follows(g, [TRUE], o ^ 1));
-                    let (least_a, least_b) = (at_most(g, a, out), at_most(g, b, out));
-                    follows(g, [some_b], least_a);
-                    follows(g, [some_a], least_b);
+                let (least_a, least_b) = (at_most(g, a, out), at_most(g, b, out));
+                follows(g, [whole, some_b], least_a);
+                follows(g, [whole, some_a], least_b);
+                let (a, b) = (reaches(g, a), reaches(g, b));
+                for i in 0..=out.len() {
+                    // `x < 2^i` and `y < 2^(w - i)`
+                    follows(g, [a[i] ^ 1, b[out.len() - i] ^ 1], whole);
                 }
             }
             Op::UDiv => {
@@ -115,50 +183,168 @@ impl Apart<'_> {
         }
     }
 
-    /// What is true of this one and another of the same operator and width.
-    pub(crate) fn with<G: Gates>(&self, other: &Apart<'_>, g: &mut G) {
-        self.beside((other.a, other.b), other, g);
-        if self.op == Op::Mul && self.a != self.b && other.a != other.b {
-            self.beside((other.b, other.a), other, g);
-        }
-    }
-
-    /// What is true of this product where it is a quotient times what was divided by.
-    pub(crate) fn of_quotient<G: Gates>(&self, quotient: &Apart<'_>, g: &mut G) {
-        let Apart { a, b, out, .. } = *quotient;
-        if (self.a, self.b) != (out, b) && (self.a, self.b) != (b, out) {
-            return;
-        }
-        let mut rest = [FALSE; WIDEST];
-        let not_negative = add(g, a, self.out, true, &mut rest[..a.len()]);
-        let less = below(g, &rest[..a.len()], b);
-        let some = any(g, b);
-        // By zero it is all ones times zero.
-        follows(g, [TRUE], not_negative);
-        follows(g, [some], less);
-    }
-
-    /// What is true of this product and one whose factors are one less or one more, which is
-    /// what a loop makes of one.
-    pub(crate) fn a_step_from<G: Gates>(&self, other: &Apart<'_>, g: &mut G) {
-        for (x, y) in [(self, other), (other, self)] {
-            step(g, (x.a, x.b, x.out), (y.a, y.b, y.out));
-            if x.a != x.b && y.a != y.b {
-                step(g, (x.a, x.b, x.out), (y.b, y.a, y.out));
+    /// The length of a product is that of its factors together, or one less.
+    ///
+    /// Short factors have a short product, which bounds the product of two bounded numbers
+    /// without a number for each. And a quotient is as much shorter as its divisor is long.
+    pub(crate) fn lengths<G: Gates>(&self, g: &mut G) {
+        let w = self.a.len();
+        let (a, b, out) = (reaches(g, self.a), reaches(g, self.b), reaches(g, self.out));
+        for (i, j) in (0..w).flat_map(|i| (0..w - i).map(move |j| (i, j))) {
+            match self.op {
+                Op::Mul => {
+                    // `x < 2^i` and `y < 2^j`, or neither is.
+                    follows(g, [a[i] ^ 1, b[j] ^ 1], out[i + j] ^ 1);
+                    follows(g, [self.whole, a[i], b[j]], out[i + j]);
+                }
+                Op::UDiv => {
+                    // `x < 2^(i + j)` and `y >= 2^i`, or neither is.
+                    follows(g, [a[i + j] ^ 1, b[i]], out[j] ^ 1);
+                    follows(g, [a[i + j], b[i] ^ 1], out[j]);
+                }
+                _ => {}
             }
         }
+    }
+
+    fn is_same<G: Gates>(&self, other: &Apart<'_>, g: &mut G) {
+        let (same_a, same_b) = (equal(g, self.a, other.a), equal(g, self.b, other.b));
+        equal_where(g, [same_a, same_b], self.out, other.out);
+    }
+
+    /// A smaller number divided by a larger one has a smaller quotient.
+    fn is_smaller_quotient<G: Gates>(&self, of: &Apart<'_>, g: &mut G) {
+        let some = any(g, of.b);
+        let (less, more) = (at_most(g, self.a, of.a), at_most(g, of.b, self.b));
+        let smaller = at_most(g, self.out, of.out);
+        follows(g, [less, more, some], smaller);
+    }
+
+    /// Smaller factors have a smaller product, and one that is whole where the other is. With
+    /// `x < u` it is smaller by `y` at least, which is how `x * y + z` is within an array of
+    /// `u` rows of `y`.
+    fn is_smaller_product<G: Gates>(&self, of: &Apart<'_>, g: &mut G) {
+        let whole = of.whole;
+        let (less_a, less_b) = (at_most(g, self.a, of.a), at_most(g, self.b, of.b));
+        let smaller = at_most(g, self.out, of.out);
+        follows(g, [whole, less_a, less_b], smaller);
+        follows(g, [whole, less_a, less_b], self.whole);
+        let (short_a, some) = (below(g, self.a, of.a), any(g, of.b));
+        let short = below(g, self.out, of.out);
+        follows(g, [whole, short_a, less_b, some], short);
+        let (short_b, some) = (below(g, self.b, of.b), any(g, of.a));
+        follows(g, [whole, less_a, short_b, some], short);
+        let (room, _) = less(g, of.out, self.out);
+        let room = &room[..self.a.len()];
+        let (by_a, by_b) = (at_most(g, self.a, room), at_most(g, self.b, room));
+        follows(g, [whole, short_a, less_b], by_b);
+        follows(g, [whole, less_a, short_b], by_a);
+    }
+
+    /// `(x + 1) * y` is `x * y + y`, and so on, which is what a loop makes of a product.
+    fn is_next_product<G: Gates>(&self, of: &Apart<'_>, g: &mut G) {
+        let w = self.a.len();
+        let (next_a, next_b) = (plus(g, of.a, &[], true), plus(g, of.b, &[], true));
+        let (next_a, next_b) = (equal(g, self.a, &next_a[..w]), equal(g, self.b, &next_b[..w]));
+        let (same_a, same_b) = (equal(g, self.a, of.a), equal(g, self.b, of.b));
+        let (by_b, by_a) = (plus(g, of.out, of.b, false), plus(g, of.out, of.a, false));
+        equal_where(g, [next_a, same_b], self.out, &by_b[..w]);
+        equal_where(g, [same_a, next_b], self.out, &by_a[..w]);
+        let both = plus(g, &by_b[..w], of.a, true);
+        equal_where(g, [next_a, next_b], self.out, &both[..w]);
+    }
+
+    /// The low bits of a product are the product of the low bits.
+    fn is_low_part<G: Gates>(&self, of: &Apart<'_>, g: &mut G) {
+        let w = self.a.len();
+        let (same_a, same_b) = (equal(g, self.a, &of.a[..w]), equal(g, self.b, &of.b[..w]));
+        equal_where(g, [same_a, same_b], self.out, &of.out[..w]);
+    }
+
+    /// A product `x * b` is at most `a` just where `x` is at most the quotient `a / b`.
+    ///
+    /// This says whether it is too large for a type in whichever of the two ways that was
+    /// asked. What is left of `a` is less than `b` just where `x` is the quotient.
+    fn fits<G: Gates>(&self, quotient: &Apart<'_>, g: &mut G) {
+        let w = self.a.len();
+        let [a, b, q] = quotient.widened();
+        let [a, b, q] = [&a[..w], &b[..w], &q[..w]];
+        let (same, some) = (equal(g, self.b, b), any(g, b));
+        let on = g.and(same, some);
+        let (rest, within) = less(g, a, self.out);
+        let short = below(g, &rest[..w], b);
+        let (fits, is) = (at_most(g, self.a, q), equal(g, self.a, q));
+        follows(g, [on, fits], within);
+        follows(g, [on, fits], self.whole);
+        follows(g, [on, within, self.whole], fits);
+        follows(g, [on, is], short);
+        follows(g, [on, fits, short], is);
+    }
+
+    /// Where `x` is one less than the quotient `a / b`, `a` less `x * b` is once more than
+    /// `b`, and by less than that. So it is where a number was rounded up.
+    fn is_rounded<G: Gates>(&self, quotient: &Apart<'_>, g: &mut G) {
+        let w = self.a.len();
+        let [a, b, q] = quotient.widened();
+        let [a, b, q] = [&a[..w], &b[..w], &q[..w]];
+        let (same, some) = (equal(g, self.b, b), any(g, b));
+        let on = g.and(same, some);
+        let less_than = below(g, self.a, q);
+        let next = plus(g, self.a, &[], true);
+        let is_next = equal(g, &next[..w], q);
+        let (rest, _) = less(g, a, self.out);
+        let (rest, _) = less(g, &rest[..w], b);
+        let short = below(g, &rest[..w], b);
+        follows(g, [on, less_than, is_next], short);
+        follows(g, [on, less_than, short], is_next);
+    }
+
+    /// The operands and the result, with zeros above them.
+    fn widened(&self) -> [Wide; 3] {
+        [self.a, self.b, self.out]
+            .map(|x| core::array::from_fn(|i| x.get(i).copied().unwrap_or(FALSE)))
+    }
+
+    /// Whether this is a product of signed numbers, as far as that shows: a factor was
+    /// widened by its sign, or something else is divided by, which can be a magnitude.
+    pub(crate) fn is_signed<'q>(&self, mut others: impl Iterator<Item = Apart<'q>>) -> bool {
+        let last = |x: &[Bit]| x[x.len() - 1] > FALSE;
+        let widened = |x: &[Bit]| last(x) && copies_of_the_sign(x) > 1;
+        let by_another = |o: Apart<'_>| {
+            o.op == Op::UDiv && o.a.len() == self.a.len() && o.b != self.a && o.b != self.b
+        };
+        self.op == Op::Mul
+            && (widened(self.a)
+                || widened(self.b)
+                || last(self.a) && last(self.b) && others.any(by_another))
+    }
+
+    /// The product of the magnitudes of the factors, with its bits in `room`.
+    ///
+    /// Signed products are not in the order of their bits. This one is, so what is true of
+    /// products that do not wrap can be said of it.
+    pub(crate) fn magnitudes<G: Gates>(&self, room: &mut [Wide; 3], g: &mut G) {
+        let w = self.a.len();
+        for (size, x) in room.iter_mut().zip([self.a, self.b]) {
+            // The highest bit that is not a copy is needed: the least number has it.
+            let v = w + 1 - copies_of_the_sign(x);
+            let (negated, _) = less(g, &[FALSE; WIDEST][..v], &x[..v]);
+            size.fill(FALSE);
+            (0..v).for_each(|i| size[i] = g.ite(x[w - 1], negated[i], x[i]));
+        }
+        (0..w).for_each(|i| room[2][i] = g.guess().unwrap_or(FALSE));
+        let differ = g.xor(self.a[w - 1], self.b[w - 1]);
+        let (negated, _) = less(g, &[FALSE; WIDEST][..w], &room[2][..w]);
+        equal_where(g, [differ], self.out, &negated[..w]);
+        equal_where(g, [differ ^ 1], self.out, &room[2][..w]);
     }
 
     /// What is true of this one where its operands are, or are near, the numbers of an input
     /// that was none.
     pub(crate) fn near<G: Gates>(&self, (x, y): (u64, u64), g: &mut G) {
-        let Apart { op, a, b, out } = *self;
+        let Apart { op, a, b, out, whole } = *self;
         let w = a.len();
-        let number = |v: u64| {
-            let mut bits = [FALSE; WIDEST];
-            bits.iter_mut().enumerate().for_each(|(i, b)| *b = constant(v >> i & 1 == 1));
-            bits
-        };
+        let number = |v: u64| -> Wide { core::array::from_fn(|i| constant(v >> i & 1 == 1)) };
         let (kx, ky) = (number(x), number(y));
         let (kx, ky) = (&kx[..w], &ky[..w]);
         let (at_x, at_y) = (equal(g, a, kx), equal(g, b, ky));
@@ -169,83 +355,30 @@ impl Apart<'_> {
                 divide(g, a, ky, &mut row[..w], &mut rest[..w]);
                 equal_where(g, [at_y], out, if op == Op::UDiv { &row[..w] } else { &rest[..w] });
             }
+            if op == Op::UDiv && y != 0 {
+                let k = number(x / y);
+                let (a_less, b_more) = (at_most(g, a, kx), at_most(g, ky, b));
+                let less = at_most(g, out, &k[..w]);
+                follows(g, [a_less, b_more], less);
+                let (a_more, b_less) = (at_most(g, kx, a), at_most(g, b, ky));
+                let more = at_most(g, &k[..w], out);
+                follows(g, [a_more, b_less], more);
+            }
             return;
         }
         multiply(g, a, ky, &mut row[..w]);
         equal_where(g, [at_y], out, &row[..w]);
         multiply(g, b, kx, &mut row[..w]);
         equal_where(g, [at_x], out, &row[..w]);
-        let whole = u128::from(x) * u128::from(y);
-        if whole >> w == 0 {
-            let k = number(whole as u64);
+        let product = u128::from(x) * u128::from(y);
+        if product >> w == 0 {
+            let k = number(product as u64);
             let (a_less, b_less) = (at_most(g, a, kx), at_most(g, b, ky));
             let less = at_most(g, out, &k[..w]);
             follows(g, [a_less, b_less], less);
-            // Short enough not to wrap: their lengths together are at most the width.
-            let i = 64 - x.leading_zeros() as usize;
-            let j = (64 - y.leading_zeros() as usize).max(w / 2);
-            if i <= w - j {
-                let (long_a, long_b) = (any(g, &a[w - j..]), any(g, &b[j..]));
-                let (a_more, b_more) = (at_most(g, kx, a), at_most(g, ky, b));
-                let more = at_most(g, &k[..w], out);
-                follows(g, [long_a ^ 1, long_b ^ 1, a_more, b_more], more);
-            }
+            let (a_more, b_more) = (at_most(g, kx, a), at_most(g, ky, b));
+            let more = at_most(g, &k[..w], out);
+            follows(g, [whole, a_more, b_more], more);
         }
     }
-
-    fn beside<G: Gates>(&self, (a, b): (&[Bit], &[Bit]), other: &Apart<'_>, g: &mut G) {
-        let (same_a, same_b) = (equal(g, self.a, a), equal(g, self.b, b));
-        equal_where(g, [same_a, same_b], self.out, other.out);
-        match self.op {
-            Op::Mul if self.spare().is_some() && other.spare().is_some() => {
-                larger(g, (self.a, self.b, self.out), (a, b, other.out));
-                larger(g, (a, b, other.out), (self.a, self.b, self.out));
-            }
-            Op::UDiv => {
-                shorter(g, (self.a, self.b, self.out), (a, b, other.out));
-                shorter(g, (a, b, other.out), (self.a, self.b, self.out));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// `(c + 1) * d` is `c * d + d`, and so on.
-fn step<G: Gates>(g: &mut G, (a, b, x): Of<'_>, (c, d, y): Of<'_>) {
-    let w = a.len();
-    let zero = [FALSE; WIDEST];
-    let plus = |g: &mut G, x: &[Bit], y: &[Bit], one: bool| {
-        let mut out = [FALSE; WIDEST];
-        // `x + y + 1` is `x - !y`.
-        let y: [Bit; WIDEST] = core::array::from_fn(|i| y[i.min(w - 1)] ^ u32::from(one));
-        add(g, x, &y[..w], one, &mut out[..w]);
-        out
-    };
-    let (c_more, d_more) = (plus(g, c, &zero[..w], true), plus(g, d, &zero[..w], true));
-    let (a_steps, b_steps) = (equal(g, a, &c_more[..w]), equal(g, b, &d_more[..w]));
-    let (a_stays, b_stays) = (equal(g, a, c), equal(g, b, d));
-    let (y_d, y_c) = (plus(g, y, d, false), plus(g, y, c, false));
-    equal_where(g, [a_steps, b_stays], x, &y_d[..w]);
-    equal_where(g, [a_stays, b_steps], x, &y_c[..w]);
-    let both = plus(g, &y_d[..w], c, true);
-    equal_where(g, [a_steps, b_steps], x, &both[..w]);
-}
-
-type Of<'a> = (&'a [Bit], &'a [Bit], &'a [Bit]);
-
-/// Larger factors have a larger product, where neither wraps.
-fn larger<G: Gates>(g: &mut G, (a, b, x): Of<'_>, (c, d, y): Of<'_>) {
-    let (ac, bd, xy) = (at_most(g, a, c), at_most(g, b, d), at_most(g, x, y));
-    follows(g, [ac, bd], xy);
-    let less = below(g, x, y);
-    let (a_less, some_d) = (below(g, a, c), any(g, d));
-    follows(g, [a_less, bd, some_d], less);
-    let (b_less, some_c) = (below(g, b, d), any(g, c));
-    follows(g, [b_less, ac, some_c], less);
-}
-
-/// A larger number divided by a smaller one, not zero, has a larger quotient.
-fn shorter<G: Gates>(g: &mut G, (a, b, x): Of<'_>, (c, d, y): Of<'_>) {
-    let (ac, db, some, xy) = (at_most(g, a, c), at_most(g, d, b), any(g, d), at_most(g, x, y));
-    follows(g, [ac, db, some], xy);
 }
