@@ -109,6 +109,7 @@ impl Crate {
     /// Resolve every type in the crate to the path of what it names, and compute the
     /// discriminants.
     fn settle(&mut self) {
+        self.follow_globs();
         let itself = |path: &str, params: &[Generic]| {
             let args = names(params).join(", ");
             Ty::Other(if args.is_empty() { path.to_string() } else { format!("{path}<{args}>") })

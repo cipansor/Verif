@@ -105,6 +105,23 @@ pub(crate) struct Use {
     pub(crate) name: Option<String>,
     pub(crate) presence: Presence,
     pub(crate) private: bool,
+    /// What a glob is over, once [`Crate::follow_globs`] has found it.
+    pub(crate) glob: Glob,
+}
+
+/// The place whose names a glob import brings in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Glob {
+    /// Not found yet. It counts as nothing.
+    #[default]
+    Pending,
+    Module(ScopeId),
+    /// Another crate's module, by its path.
+    External(String),
+    /// An enum's variants, which are looked up by the enum.
+    Variants,
+    /// It could bring in any name.
+    Unknown,
 }
 
 /// What a function or constant belongs to.

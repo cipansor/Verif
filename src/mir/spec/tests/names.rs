@@ -31,6 +31,25 @@ fn a_types_name_means_what_rust_takes_it_for() {
         ("mod a { pub struct T; } mod m { use crate::a::*; struct T; struct At { x: T } }", "m::T"),
         ("mod a { pub use crate::b::T; } mod b { pub struct T; } struct At { x: a::T }", "b::T"),
         ("mod a { pub use self::b::*; mod b { pub struct T; } } struct At { x: a::T }", "a::b::T"),
+        // Through globs of globs, around a circle of them, and through a module that a glob
+        // brings in.
+        (
+            "mod a { pub use crate::b::*; } mod b { pub use crate::c::*; } mod c { pub struct T; } mod m { use crate::a::*; struct At { x: T } }",
+            "c::T",
+        ),
+        (
+            "mod a { pub use crate::b::*; pub struct T; } mod b { pub use crate::a::*; } mod m { use crate::b::*; struct At { x: T } }",
+            "a::T",
+        ),
+        (
+            "mod a { pub mod inner { pub struct T; } } mod b { pub use crate::a::*; } mod m { use crate::b::inner::*; struct At { x: T } }",
+            "a::inner::T",
+        ),
+        (
+            "mod d { use crate::*; pub struct T; pub fn d() {} } pub use crate::d::d; mod m { use crate::*; struct At { x: d::T } }",
+            "d::T",
+        ),
+        ("mod m { use somewhere::*; struct At { x: T } }", "?T"),
         // An import a build does not have is not one.
         (
             "struct A; mod m { use crate::A as T; #[cfg(feature = \"x\")] use crate::B as T; struct At { x: T } }",
@@ -137,4 +156,18 @@ fn an_impl_is_where_rustc_says_it_is() {
 fn a_type_named_like_a_primitive_one_makes_a_crate_unreadable() {
     assert!(extract("mod m { pub struct u8 { x: bool } }").unreadable().is_some());
     assert!(extract("mod u8 { pub struct S; }").unreadable().is_none());
+}
+
+/// Modules that each bring in all of the others, as a crate's prelude module often does. A
+/// name is looked for in each of them once, not once for every way to get there.
+#[test]
+fn many_globs_into_each_other_are_followed_once() {
+    let mut src = std::string::String::new();
+    for i in 0..16 {
+        src +=
+            &format!("pub use m{i}::*; pub mod m{i} {{ pub use crate::*; pub fn f{i}() {{}} }}\n");
+    }
+    for (field, ty) in [("Nope", "?Nope"), ("m3::Nope", "?m3::Nope"), ("u8", "u8")] {
+        assert_eq!(seen(&format!("{src} struct At {{ x: {field} }}")), ty);
+    }
 }

@@ -40,6 +40,16 @@ impl Item {
 /// How deep imports and aliases may lead to one another.
 const MAX_DEPTH: usize = 24;
 
+/// The imports that are being followed, innermost first.
+#[derive(Clone, Copy)]
+struct Trail<'t> {
+    import: (ScopeId, usize),
+    up: Option<&'t Trail<'t>>,
+    len: usize,
+}
+
+type Via<'t> = Option<&'t Trail<'t>>;
+
 /// Names every Rust module has without importing them, with where they come from.
 const PRELUDE: [(&str, &str); 38] = [
     ("AsMut", "convert"),
@@ -99,11 +109,11 @@ impl Crate {
     pub(crate) fn resolve(&self, scope: ScopeId, path: &str, space: Space) -> Res {
         let path = path.strip_prefix("$crate").map_or(path.to_string(), |p| format!("crate{p}"));
         let segments: Vec<&str> = path.split("::").map(str::trim).collect();
-        self.path(scope, &segments, space, false, 0)
+        self.path(scope, &segments, space, false, None)
     }
 
-    fn path(&self, scope: ScopeId, path: &[&str], space: Space, import: bool, depth: usize) -> Res {
-        if depth > MAX_DEPTH {
+    fn path(&self, scope: ScopeId, path: &[&str], space: Space, import: bool, via: Via<'_>) -> Res {
+        if via.is_some_and(|t| t.len > MAX_DEPTH) {
             return Res::Unknown;
         }
         let Some((&first, mut rest)) = path.split_first() else { return Res::Unknown };
@@ -136,7 +146,7 @@ impl Crate {
                 let space = if rest.is_empty() { space } else { Space::Types };
                 // Before 2018 an import's path starts at the crate's root.
                 let from = if import && self.edition_2015 { 0 } else { scope };
-                match self.lookup(from, name, space, import, depth) {
+                match self.lookup(from, name, space, import, via) {
                     Some(r) => r,
                     None if !rest.is_empty() || import => Res::External(name.to_string()),
                     None => return Res::Unknown,
@@ -147,7 +157,7 @@ impl Crate {
             let space = if i + 1 == rest.len() { space } else { Space::Types };
             at = match at {
                 Res::Item(Item::Module(m)) => {
-                    self.member(m, scope, name, space, false, depth).unwrap_or(Res::Unknown)
+                    self.member(m, scope, name, space, false, via).unwrap_or(Res::Unknown)
                 }
                 Res::External(p) => Res::External(format!("{p}::{name}")),
                 _ => Res::Unknown,
@@ -168,7 +178,7 @@ impl Crate {
         name: &str,
         space: Space,
         import: bool,
-        depth: usize,
+        via: Via<'_>,
     ) -> Option<Res> {
         let mut at = scope;
         loop {
@@ -177,7 +187,7 @@ impl Crate {
                 return Some(Res::Param);
             }
             // An import does not find itself.
-            if let Some(r) = self.member(at, scope, name, space, import, depth) {
+            if let Some(r) = self.member(at, scope, name, space, import, via) {
                 return Some(r);
             }
             if s.module == at {
@@ -191,6 +201,61 @@ impl Crate {
         (space == Space::Types).then(|| prelude(name).map(Res::External))?
     }
 
+    /// Find what each glob import of the crate is over.
+    ///
+    /// The path of a glob can itself lead through another one, so this goes on for as long
+    /// as another module is found. What is left is another crate's, or not known.
+    pub(crate) fn follow_globs(&mut self) {
+        let mut pending: Vec<(ScopeId, usize)> = Vec::new();
+        for (s, scope) in self.scopes.iter().enumerate() {
+            let globs = scope.uses.iter().enumerate().filter(|(_, u)| u.name.is_none());
+            pending.extend(globs.map(|(i, _)| (s, i)));
+        }
+        let mut before = pending.len() + 1;
+        while pending.len() < before {
+            before = pending.len();
+            pending.retain(|&(s, i)| {
+                let to = self.glob(s, i);
+                let found = matches!(to, Glob::Module(_));
+                if found {
+                    self.scopes[s].uses[i].glob = to;
+                }
+                !found
+            });
+        }
+        // Where two start with a name that nobody declares, each could declare the other's.
+        let (certain, open): (Vec<_>, Vec<_>) = pending.into_iter().partition(|&(s, i)| {
+            let first = self.scopes[s].uses[i].path.first();
+            first.is_some_and(|p| p.is_empty() || is_std(p))
+        });
+        for (s, i) in certain {
+            self.scopes[s].uses[i].glob = self.glob(s, i);
+        }
+        for &(s, i) in &open {
+            self.scopes[s].uses[i].glob = Glob::Unknown;
+        }
+        let mut found = Vec::new();
+        for &(s, i) in &open {
+            self.scopes[s].uses[i].glob = Glob::Pending;
+            found.push(self.glob(s, i));
+            self.scopes[s].uses[i].glob = Glob::Unknown;
+        }
+        for ((s, i), to) in open.into_iter().zip(found) {
+            self.scopes[s].uses[i].glob = to;
+        }
+    }
+
+    /// What one glob import is over, by what is known of the others.
+    fn glob(&self, scope: ScopeId, i: usize) -> Glob {
+        let path: Vec<&str> = self.scopes[scope].uses[i].path.iter().map(String::as_str).collect();
+        match self.path(scope, &path, Space::Types, true, None) {
+            Res::Item(Item::Module(m)) => Glob::Module(m),
+            Res::Item(Item::Enum(_)) => Glob::Variants,
+            Res::External(p) => Glob::External(p),
+            _ => Glob::Unknown,
+        }
+    }
+
     /// What `name` is inside one scope: declared, imported, or seen through a glob.
     fn member(
         &self,
@@ -199,60 +264,77 @@ impl Crate {
         name: &str,
         space: Space,
         import: bool,
-        depth: usize,
+        via: Via<'_>,
     ) -> Option<Res> {
-        if depth > MAX_DEPTH {
-            return Some(Res::Unknown);
-        }
-        let s = &self.scopes[at];
-        let one = |found: Vec<(Res, Presence)>| -> Option<Res> {
-            let (first, _) = found.first()?.clone();
-            let sure = found.iter().all(|(r, p)| *r == first && *p == Presence::Yes);
-            Some(if sure { first } else { Res::Unknown })
-        };
-        let mut found: Vec<(Res, Presence)> = Vec::new();
-        for n in s.names.get(name).into_iter().flatten().filter(|n| n.item.is_in(space)) {
-            found.push((Res::Item(n.item), n.presence));
-        }
-        for u in s.uses.iter().filter(|u| u.name.as_deref() == Some(name)) {
-            let path: Vec<&str> = u.path.iter().map(String::as_str).collect();
-            // `use name;` alone, or an import looking for its own first word.
-            if import && path[0] == name {
-                continue;
-            }
-            match self.path(at, &path, space, true, depth + 1) {
-                // An import brings in whichever spaces its path has. Where it has none
-                // here, the name may still be another item's.
-                Res::Unknown
-                    if self.path(at, &path, other(space), true, depth + 1) != Res::Unknown => {}
-                r => found.push((r, u.presence)),
-            }
-        }
-        if !found.is_empty() {
-            return one(found);
-        }
+        let mut found = self.named(at, name, space, import, via);
         let mut open = false;
-        for u in s.uses.iter().filter(|u| u.name.is_none()) {
-            let path: Vec<&str> = u.path.iter().map(String::as_str).collect();
-            match self.path(at, &path, Space::Types, true, depth + 1) {
-                Res::Item(Item::Module(m)) if m == at => {}
-                Res::Item(Item::Module(m)) => {
-                    let hidden = self.hides(m, from, name, space);
-                    if let Some(r) = self.member(m, from, name, space, false, depth + 1) {
-                        if !hidden {
-                            found.push((r, u.presence));
+        if found.is_empty() {
+            let mut seen = vec![at];
+            for sure in [true, false] {
+                let mut left = seen.clone();
+                while let Some(s) = left.pop() {
+                    for u in self.scopes[s].uses.iter().filter(|u| u.name.is_none()) {
+                        if sure && u.presence != Presence::Yes {
+                            continue;
+                        }
+                        match &u.glob {
+                            Glob::Module(m) if !seen.contains(m) => {
+                                seen.push(*m);
+                                if self.hides(*m, from, name, space) {
+                                    continue;
+                                }
+                                let here = self.named(*m, name, space, false, via);
+                                if here.is_empty() {
+                                    left.push(*m);
+                                }
+                                let sure = |p| if sure { p } else { Presence::Unknown };
+                                found.extend(here.into_iter().map(|(r, p)| (r, sure(p))));
+                            }
+                            Glob::Pending | Glob::Module(_) | Glob::Variants => {}
+                            Glob::External(p) => open |= !harmless(p, name),
+                            Glob::Unknown => open = true,
                         }
                     }
                 }
-                Res::Item(Item::Enum(_)) => {}
-                Res::External(p) => open |= !harmless(&p, name),
-                _ => open = true,
             }
         }
-        match found.is_empty() {
-            false => one(found),
-            true => open.then_some(Res::Unknown),
+        let Some((first, _)) = found.first().cloned() else {
+            return open.then_some(Res::Unknown);
+        };
+        let sure = found.iter().all(|(r, p)| *r == first && *p == Presence::Yes);
+        Some(if sure { first } else { Res::Unknown })
+    }
+
+    /// What a scope itself says that `name` is, by a declaration or an import of it.
+    fn named(
+        &self,
+        at: ScopeId,
+        name: &str,
+        space: Space,
+        import: bool,
+        via: Via<'_>,
+    ) -> Vec<(Res, Presence)> {
+        let s = &self.scopes[at];
+        let declared = s.names.get(name).into_iter().flatten().filter(|n| n.item.is_in(space));
+        let mut found: Vec<_> = declared.map(|n| (Res::Item(n.item), n.presence)).collect();
+        for (i, u) in s.uses.iter().enumerate().filter(|(_, u)| u.name.as_deref() == Some(name)) {
+            // `use a::a` brings in no module that its own path could go through.
+            let on_the_way = std::iter::successors(via, |t| t.up).any(|t| t.import == (at, i));
+            let path: Vec<&str> = u.path.iter().map(String::as_str).collect();
+            // `use name;` alone, or an import looking for its own first word.
+            if on_the_way || import && path[0] == name {
+                continue;
+            }
+            let trail = Trail { import: (at, i), up: via, len: via.map_or(0, |t| t.len) + 1 };
+            let to = |space| self.path(at, &path, space, true, Some(&trail));
+            match to(space) {
+                // An import brings in whichever spaces its path has. Where it has none
+                // here, the name may still be another item's.
+                Res::Unknown if to(other(space)) != Res::Unknown => {}
+                r => found.push((r, u.presence)),
+            }
         }
+        found
     }
 
     /// Whether everything called `name` in a module is private to it, and `from` is

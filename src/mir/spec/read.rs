@@ -480,8 +480,7 @@ impl<'s> Items<'_, '_, 's> {
                 let krate = t.ident(k + 2).unwrap_or("").to_string();
                 let alias = if t.text(k + 3) == "as" { t.text(k + 4) } else { &krate };
                 let path = vec![String::new(), krate.clone()];
-                let u = Use { path, name: Some(alias.to_string()), presence, private };
-                self.r.krate.scopes[scope].uses.push(u);
+                self.import(scope, path, Some(alias.to_string()), presence, private);
             }
             "extern" if t.text(body) == "}" && t.text(self.open_of(body)) == brace => {
                 self.items(scope, self.open_of(body) + 1, body, owner);
@@ -941,6 +940,18 @@ impl<'s> Items<'_, '_, 's> {
         }
     }
 
+    fn import(
+        &mut self,
+        scope: ScopeId,
+        path: Vec<String>,
+        name: Option<String>,
+        presence: Presence,
+        private: bool,
+    ) {
+        let u = Use { path, name, presence, private, glob: Glob::Pending };
+        self.r.krate.scopes[scope].uses.push(u);
+    }
+
     /// Read what a `use` names: a path, a list or a glob.
     fn imports(
         &mut self,
@@ -963,12 +974,7 @@ impl<'s> Items<'_, '_, 's> {
                     return;
                 }
                 "*" => {
-                    self.r.krate.scopes[scope].uses.push(Use {
-                        path,
-                        name: None,
-                        presence,
-                        private,
-                    });
+                    self.import(scope, path, None, presence, private);
                     return;
                 }
                 "as" => break,
@@ -985,7 +991,7 @@ impl<'s> Items<'_, '_, 's> {
             false => path.last().cloned().unwrap_or_default(),
         };
         let name = Some(plain(&name).to_string());
-        self.r.krate.scopes[scope].uses.push(Use { path, name, presence, private });
+        self.import(scope, path, name, presence, private);
     }
 
     fn module(
