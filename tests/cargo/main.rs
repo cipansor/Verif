@@ -42,6 +42,24 @@ impl Project {
         self.0.join(name)
     }
 
+    /// The library that a build made. Not every Cargo puts it beside the programs.
+    fn built_library(&self) -> Option<PathBuf> {
+        let mut dirs = vec![self.path("target/debug")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).ok()? {
+                let path = entry.ok()?.path();
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                if name.starts_with("libdemo") && name.ends_with(".rlib") {
+                    return Some(path);
+                }
+                if path.is_dir() {
+                    dirs.push(path);
+                }
+            }
+        }
+        None
+    }
+
     fn write(&self, name: &str, text: &str) {
         let path = self.path(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

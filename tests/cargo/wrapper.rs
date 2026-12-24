@@ -14,7 +14,7 @@ fn a_contract_that_fails_fails_the_build() {
         p.wrapped(variable, "build").exits(101);
         p.write("src/lib.rs", HOLDS);
         p.wrapped(variable, "build").exits(0);
-        assert!(p.path("target/debug/libdemo.rlib").exists());
+        assert!(p.built_library().is_some());
     }
     let p = Project::library("pub fn f() -> u8 { \"\" }\n");
     let run = p.wrapped("RUSTC_WORKSPACE_WRAPPER", "build").exits(101);

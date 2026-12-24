@@ -44,7 +44,7 @@ fn a_build_script_can_check_the_crate_it_builds() {
         p.run(".", cargo)
     };
     build().exits(0);
-    let library = std::fs::read(p.path("target/debug/libdemo.rlib")).unwrap();
+    let library = std::fs::read(p.built_library().expect("a library")).unwrap();
     let has = |name: &[u8]| library.windows(name.len()).any(|w| w == name);
     // How a path in the crate is written in a symbol, whichever way they are mangled.
     assert!(has(b"4demo") && !has(b"5verif"), "the prover is in the library");
