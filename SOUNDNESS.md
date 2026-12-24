@@ -167,6 +167,7 @@ programs that were wrong for one reason.
 | 125 | A box that an optimized function moved into a call or a struct was taken for the variable it had been in, so after the next round of a loop it had what the next box had | false proof | `what_a_box_owns_stays_where_it_is` (`tests/mir/pointers.rs`) | `ccd0f2e` | 2026-12-24 |
 | 126 | A raw pointer into a box or a `Vec` went on leading to the variable after what was in it had been moved or swapped out | false proof | `what_a_box_owns_stays_where_it_is` (`tests/mir/pointers.rs`) | `ccd0f2e` | 2026-12-24 |
 | 127 | A raw pointer to an element still read it after a `push` or a `drop` that can have freed it | false proof | `nothing_is_read_where_something_was_freed` (`tests/mir/pointers.rs`) | `ccd0f2e` | 2026-12-24 |
+| 128 | `Vec::with_capacity(n)`, `reserve(n)`, `vec![x; n]` and a `collect` of `n` items were taken not to panic, which they do for an `n` that is too large for any memory | false proof | `a_buffer_can_be_too_large_for_any_memory` (`tests/mir/library.rs`) | `aaf8f68` | 2026-12-24 |
 
 ## What this says about a proof
 
