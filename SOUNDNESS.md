@@ -164,6 +164,9 @@ programs that were wrong for one reason.
 | 122 | A `zip` was taken to ask its first iterator once more when the second had ended, which `std` does in some versions and for some consumers | false proof | `how_often_a_zip_asks_its_first_iterator_is_not_known` (`tests/mir/iterators.rs`) | `aa8f5b4` | 2026-12-23 |
 | 123 | A loop with an invariant that put another iterator in the place of the first was taken to have moved the first one on, and what comes after it was proved of the wrong items | false proof | `a_loop_can_put_another_iterator_there` (`tests/mir/iterators.rs`) | `5e1a06e` | 2026-12-24 |
 | 124 | So was a callee that only a contract is known of | false proof | `a_callee_can_put_another_iterator_there` (`tests/mir/iterators.rs`) | `5e1a06e` | 2026-12-24 |
+| 125 | A box that an optimized function moved into a call or a struct was taken for the variable it had been in, so after the next round of a loop it had what the next box had | false proof | `what_a_box_owns_stays_where_it_is` (`tests/mir/pointers.rs`) | `ccd0f2e` | 2026-12-24 |
+| 126 | A raw pointer into a box or a `Vec` went on leading to the variable after what was in it had been moved or swapped out | false proof | `what_a_box_owns_stays_where_it_is` (`tests/mir/pointers.rs`) | `ccd0f2e` | 2026-12-24 |
+| 127 | A raw pointer to an element still read it after a `push` or a `drop` that can have freed it | false proof | `nothing_is_read_where_something_was_freed` (`tests/mir/pointers.rs`) | `ccd0f2e` | 2026-12-24 |
 
 ## What this says about a proof
 
@@ -178,6 +181,9 @@ than the length of this list suggests:
 - `tests/mir/chains.rs` does the same with chains of iterators, which it uses twice, and it
   counts how often a closure in them ran. It finds 53 wrong answers in 300 chains with the code
   from before rows 119 to 122 were fixed, and none in 1200 with the code from after.
+- `tests/mir/heaps.rs` does it with programs that move, swap, free and point into boxes and
+  vectors. It finds 3 wrong answers in 40 programs with the code from before rows 125 to 127
+  were fixed, and none in 685 with the code from after.
 - Every counterexample can be written as a test, which has to panic.
 - The engine is compared with Rust's own arithmetic on every input of small widths, and with
   z3 on larger ones.
