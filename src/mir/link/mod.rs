@@ -65,6 +65,9 @@ pub(crate) struct Linked<'a> {
     files: Vec<Vec<usize>>,
     /// Copies of generic bodies with their parameters filled in.
     instances: Instances,
+    /// Whether some function has a raw pointer or asks for a capacity. Where none does, it is
+    /// of no matter to which buffer the elements of a `Vec` are in.
+    pub(crate) minds_buffers: bool,
 }
 
 impl<'a> Linked<'a> {
@@ -100,6 +103,12 @@ impl<'a> Linked<'a> {
             files: prog.files.iter().map(|f| places.files(f)).collect(),
             by_name,
             instances: Instances::default(),
+            minds_buffers: prog.fns.iter().any(MirFn::minds_buffers)
+                || krate.fns.iter().any(|f| {
+                    let of_loops = f.loops.iter().map(|l| &l.contract);
+                    let mut all = f.contract.iter().chain(of_loops).flat_map(|c| c.clauses());
+                    all.any(|text| text.contains("capacity"))
+                }),
         }
     }
 
@@ -195,6 +204,14 @@ impl<'a> Linked<'a> {
         let Some(f) = self.source(body) else { return Vec::new() };
         let own = f.generics.iter().filter_map(|g| Some((g.name.as_str(), g.constant.as_ref()?)));
         own.chain(self.specs.krate.const_params(f.scope)).collect()
+    }
+
+    /// The names of the parameters in effect in a body. `Self` is one in what a trait provides.
+    pub(crate) fn params(&self, body: usize) -> Vec<&'a str> {
+        let Some(f) = self.source(body) else { return Vec::new() };
+        let own = f.generics.iter().map(|g| g.name.as_str());
+        let of_trait = matches!(f.owner, Owner::Trait(_)).then_some("Self");
+        own.chain(self.specs.krate.params(f.scope)).chain(of_trait).collect()
     }
 
     /// Whether a const parameter prints like a constant of the crate: `const K` is either

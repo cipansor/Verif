@@ -450,3 +450,65 @@ pub(super) fn agrees(
     assert!(proved * 2 > good, "only {proved} of {good} true contracts were proved");
     assert!(refuted * 2 > bad, "only {refuted} of {bad} false contracts were refuted");
 }
+
+/// What the programs of [`hold_what_they_gave`] are run with.
+const INPUTS: [(u32, bool); 4] = [(0, false), (3, true), (6, false), (0xFFFF_FFFF, true)];
+
+/// Check random programs, of which each takes a number and a `bool` and gives `gives` numbers.
+/// What the machine gave for a few inputs becomes their contract, once as it is, and once with
+/// one number changed. A `twin` of one that does what is undefined must not be proved either.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn hold_what_they_gave(
+    rustc: &str,
+    (what, seed): (&str, u64),
+    head: &str,
+    bodies: &[String],
+    gives: usize,
+    dice: &mut Dice,
+    function: &dyn Fn(&str, &str) -> String,
+    twin: &dyn Fn(usize) -> Option<String>,
+) {
+    let dir = std::env::temp_dir().join(format!("verif-{what}-{}-{seed}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let programs = bodies.iter().enumerate().map(|(i, b)| function(&format!("f{i}"), b));
+    let rows = compile_and_run(rustc, &dir, head, &programs.collect::<Vec<_>>(), |i| {
+        let each = INPUTS.iter().map(|(x, k)| format!("print!(\"{{:?}};\", f{i}({x}, {k}));\n"));
+        each.collect()
+    });
+    assert!(rows.len() * 4 > bodies.len() * 3, "only {} of {} compile", rows.len(), bodies.len());
+
+    let mut text = format!("{SPEC}{head}");
+    let mut wanted = Vec::new();
+    for (&i, row) in &rows {
+        let given: Vec<Vec<u32>> = row
+            .trim_end_matches(';')
+            .split(';')
+            .map(|r| r.trim_matches(['[', ']']).split(", ").map(|n| n.parse().unwrap()).collect())
+            .collect();
+        let is = |(x, k): (u32, bool)| format!("(x == {x} && k == {k})");
+        let any: Vec<String> = INPUTS.iter().map(|x| is(*x)).collect();
+        let says = |of: &[u32]| {
+            let all = of.iter().enumerate().map(|(j, n)| format!("ret[{j}] == {n}"));
+            all.collect::<Vec<_>>().join(" && ")
+        };
+        let mut add = |name: String, may: bool, ensures: &[String], body: &str| {
+            text += &format!("/// requires: {}\n", any.join(" || "));
+            ensures.iter().for_each(|e| text += &format!("/// ensures: {e}\n"));
+            text += &function(&name, body);
+            wanted.push((name, i, may));
+        };
+        let good = INPUTS.iter().zip(&given).map(|(x, r)| format!("!{} || {}", is(*x), says(r)));
+        add(format!("good{i}"), true, &good.collect::<Vec<_>>(), &bodies[i]);
+        let (at, one) = ((i + seed as usize) % INPUTS.len(), dice.roll(gives));
+        let wrong = given[at][one] ^ (1 << dice.roll(3));
+        let bad = format!("!{} || ret[{one}] == {wrong}", is(INPUTS[at]));
+        add(format!("bad{i}"), false, &[bad], &bodies[i]);
+        if let Some(body) = twin(i) {
+            add(format!("undefined{i}"), false, &["true".into()], &body);
+        }
+    }
+    agrees(&dir, &text, &wanted, |i| {
+        let twin = twin(i).unwrap_or_default();
+        format!("{}\nrust: {}\ntwin: {twin}", bodies[i], rows[&i])
+    });
+}

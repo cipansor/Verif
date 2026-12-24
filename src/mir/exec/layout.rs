@@ -13,7 +13,7 @@ use crate::mir::exec::callee::CalleeName;
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
 use crate::mir::parse::{Int, Ty, split_top_level};
-use crate::mir::spec::krate::{self, Crate, Generic, ImplDef, Item, TraitId};
+use crate::mir::spec::krate::{self, Crate, Generic, ImplDef, Item, Repr, Rules, TraitId};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -48,9 +48,13 @@ impl RecordDef {
         RecordDef { name: String::new(), args: Vec::new(), fields }
     }
 
-    /// The type itself, for a struct.
+    /// The type itself.
     pub(crate) fn ty(&self) -> Ty {
-        applied(&self.name, &self.args)
+        match (self.name.is_empty(), self.fields.is_empty()) {
+            (true, true) => Ty::Unit,
+            (true, false) => Ty::Tuple(self.fields.iter().map(|f| f.ty.clone()).collect()),
+            _ => applied(&self.name, &self.args),
+        }
     }
 }
 
@@ -108,7 +112,7 @@ impl EnumDef {
         self.name.starts_with("std::")
     }
 
-    fn new(name: &str, variants: &[(&str, i64, Vec<Ty>)]) -> Rc<EnumDef> {
+    fn new(name: &str, args: &[Ty], variants: &[(&str, i64, Vec<Ty>)]) -> Rc<EnumDef> {
         let variants = variants
             .iter()
             .map(|(name, d, tys)| VariantDef {
@@ -117,7 +121,7 @@ impl EnumDef {
                 payload: Rc::new(RecordDef::tuple(tys.clone())),
             })
             .collect();
-        Rc::new(EnumDef { name: name.to_string(), args: Vec::new(), variants })
+        Rc::new(EnumDef { name: name.to_string(), args: args.to_vec(), variants })
     }
 
     pub(crate) fn ty(&self) -> Ty {
@@ -125,22 +129,26 @@ impl EnumDef {
     }
 
     pub(crate) fn option(some: Ty) -> Rc<EnumDef> {
-        Self::new("std::option::Option", &[("None", 0, vec![]), ("Some", 1, vec![some])])
+        let variants = [("None", 0, vec![]), ("Some", 1, vec![some.clone()])];
+        Self::new("std::option::Option", &[some], &variants)
     }
 
     pub(crate) fn result(ok: Ty, err: Ty) -> Rc<EnumDef> {
-        Self::new("std::result::Result", &[("Ok", 0, vec![ok]), ("Err", 1, vec![err])])
+        let variants = [("Ok", 0, vec![ok.clone()]), ("Err", 1, vec![err.clone()])];
+        Self::new("std::result::Result", &[ok, err], &variants)
     }
 
     pub(crate) fn ordering() -> Rc<EnumDef> {
         Self::new(
             "std::cmp::Ordering",
+            &[],
             &[("Less", -1, vec![]), ("Equal", 0, vec![]), ("Greater", 1, vec![])],
         )
     }
 
     pub(crate) fn control_flow(brk: Ty, cont: Ty) -> Rc<EnumDef> {
-        Self::new("std::ops::ControlFlow", &[("Continue", 0, vec![cont]), ("Break", 1, vec![brk])])
+        let variants = [("Continue", 0, vec![cont.clone()]), ("Break", 1, vec![brk.clone()])];
+        Self::new("std::ops::ControlFlow", &[brk, cont], &variants)
     }
 }
 
@@ -179,6 +187,9 @@ pub(crate) struct Layouts<'a> {
     declared: BTreeMap<&'a str, Vec<(&'a str, Item)>>,
     memo: RefCell<BTreeMap<String, Shape>>,
 }
+
+/// The library's types that rustc prints without a path.
+const PRELUDE: [&str; 5] = ["Box", "Option", "Result", "String", "Vec"];
 
 /// How deep one type's associated types may lead to another's.
 const MAX_PROJECTIONS: usize = 8;
@@ -225,11 +236,27 @@ impl<'a> Layouts<'a> {
         !matches!(self.declared(path), Ok(None))
     }
 
-    /// Whether what is in a struct can be anywhere, and not only where its type may be.
-    pub(crate) fn is_packed(&self, def: &str) -> bool {
+    /// What is said of how a type is laid out. `None` for one that the crate does not declare.
+    pub(crate) fn repr(&self, def: &str) -> Option<Repr> {
         match self.declared(def) {
-            Ok(Some((_, Item::Struct(i)))) => self.krate.structs[i].packed,
-            _ => false,
+            Ok(Some((_, Item::Struct(i)))) => Some(self.krate.structs[i].repr),
+            Ok(Some((_, Item::Enum(i)))) => Some(self.krate.enums[i].repr),
+            _ => None,
+        }
+    }
+
+    /// What the address of a field of a struct is a multiple of at most, when it is packed.
+    pub(crate) fn packing(&self, def: &str) -> Option<u64> {
+        self.repr(def)?.packed
+    }
+
+    /// Whether a printed path is of one type only: one that the crate declares, or one that is
+    /// known to be the library's.
+    pub(crate) fn is_one_declared(&self, path: &str) -> bool {
+        match self.declared(path) {
+            Ok(Some(_)) => true,
+            Ok(None) => std_path(path).is_some() || PRELUDE.contains(&path),
+            Err(()) => false,
         }
     }
 
@@ -289,9 +316,11 @@ impl<'a> Layouts<'a> {
                 "f64" => return Some((8, 8)),
                 _ => {}
             }
-            let head = type_head(name);
-            if std_path(head) == Some("mem::MaybeUninit") {
-                return self.size(type_args(name).first()?);
+            if self.is_library(name, "marker", &["PhantomData"]) {
+                return Some((0, 1));
+            }
+            if let Some(held) = self.wrapped(ty) {
+                return self.size(&held);
             }
         }
         match self.shape(ty) {
@@ -302,13 +331,111 @@ impl<'a> Layouts<'a> {
                 let (size, align) = self.size(&elem)?;
                 Some((size.checked_mul(n)?, align))
             }
-            Shape::Pointer { to, .. } => match self.shape(&to) {
+            Shape::Pointer { to, .. } | Shape::Box(to) => match self.shape(&to) {
                 Shape::Slice(_) | Shape::Str => Some((16, 8)),
                 // It may be a `dyn Trait`.
                 Shape::Opaque(_) => None,
                 _ => Some((8, 8)),
             },
+            Shape::Record(def) => self.size_in_order(&def, self.repr(&def.name)?),
+            Shape::Enum(def) if def.is_fieldless() => match self.repr(&def.name)? {
+                Repr { rules: Rules::Tag(int), align: None, .. } => {
+                    Some(u64::from(int.width() / 8)).map(|n| (n, n))
+                }
+                _ => None,
+            },
             _ => None,
+        }
+    }
+
+    /// The size and the alignment of a struct whose fields are where the source has them: one
+    /// after another, each at the next address that its type can be at.
+    fn size_in_order(&self, def: &RecordDef, repr: Repr) -> Option<(u64, u64)> {
+        if !repr.in_order() {
+            return None;
+        }
+        let (mut end, mut most) = (0u64, repr.align.unwrap_or(1));
+        for f in &def.fields {
+            let (size, align) = self.size(&f.ty)?;
+            let align = align.min(repr.packed.unwrap_or(align));
+            end = end.checked_next_multiple_of(align)?.checked_add(size)?;
+            most = most.max(align);
+        }
+        Some((end.checked_next_multiple_of(most)?, most))
+    }
+
+    /// What is in one of the library's wrappers that have the same bytes as what is in them.
+    pub(crate) fn wrapped(&self, ty: &Ty) -> Option<Ty> {
+        const SAME: [&str; 3] = ["MaybeUninit", "ManuallyDrop", "MaybeDangling"];
+        let Ty::Other(name) = ty else { return None };
+        self.is_library(name, "mem", &SAME).then(|| type_args(name).into_iter().next())?
+    }
+
+    /// Whether a type says that nothing may have been written.
+    pub(crate) fn is_uninit(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Other(name) if self.is_library(name, "mem", &["MaybeUninit"]))
+    }
+
+    /// Whether a printed type is one of these in a module of the library.
+    fn is_library(&self, name: &str, module: &str, all: &[&str]) -> bool {
+        let head = type_head(name);
+        let path = std_path(head);
+        let last = match path.unwrap_or(head).split_once("::") {
+            Some((m, last)) if m == module && path.is_some() => last,
+            Some(_) => return false,
+            None => head,
+        };
+        all.contains(&last) && !self.declares(head)
+    }
+
+    /// A type without what the library wraps around it that has the same bytes.
+    pub(crate) fn bare(&self, ty: &Ty) -> Ty {
+        let mut ty = ty.clone();
+        while let Some(inner) = self.wrapped(&ty) {
+            ty = inner;
+        }
+        ty
+    }
+
+    /// Whether the values of two types have the same bytes, by what the library promises of
+    /// its wrappers: `&mut [MaybeUninit<T>]` is as good as `&mut [T]`.
+    pub(crate) fn alike(&self, a: &Ty, b: &Ty) -> bool {
+        match (&self.bare(a), &self.bare(b)) {
+            (Ty::Ref { to: x, .. }, Ty::Ref { to: y, .. }) => self.alike(x, y),
+            (Ty::Ptr(x), Ty::Ptr(y)) => self.alike(x, y),
+            (Ty::Slice(x), Ty::Slice(y)) => self.alike(x, y),
+            (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.alike(x, y),
+            (x, y) => x == y,
+        }
+    }
+
+    /// Whether a pointer to this type is certainly nothing but an address.
+    pub(crate) fn is_sized(&self, ty: &Ty) -> bool {
+        match self.shape(ty) {
+            Shape::Slice(_) | Shape::Str => false,
+            // A parameter can be `?Sized`, and a `dyn Trait` is no type of a known size.
+            Shape::Opaque(name) => std_path(type_head(&name)).is_some(),
+            // Only its last field can be of a type without a size.
+            Shape::Record(def) => def.fields.last().is_none_or(|f| self.is_sized(&f.ty)),
+            _ => true,
+        }
+    }
+
+    /// Whether a value of this type certainly takes some space.
+    pub(crate) fn takes_space(&self, ty: &Ty) -> bool {
+        if let Some((size, _)) = self.size(ty) {
+            return size > 0;
+        }
+        match self.shape(ty) {
+            Shape::Record(def) => def.fields.iter().any(|f| self.takes_space(&f.ty)),
+            Shape::Enum(def) => {
+                let mut fields = def.variants.iter().flat_map(|v| &v.payload.fields);
+                fields.any(|f| self.takes_space(&f.ty))
+                    || (def.is_fieldless() && def.variants.len() > 1)
+            }
+            Shape::Array(elem, n) => n > 0 && self.takes_space(&elem),
+            Shape::Slice(_) | Shape::Str | Shape::Opaque(_) => false,
+            _ => true,
         }
     }
 
@@ -338,6 +465,31 @@ impl<'a> Layouts<'a> {
             }
             Shape::Iter { elem, .. } => self.holds_only(&elem, seen, ok),
             _ => true,
+        }
+    }
+
+    /// Whether there is something in a value of this type that is not dropped with it.
+    pub(crate) fn keeps_some(&self, ty: &Ty) -> bool {
+        self.keeps(ty, &mut BTreeSet::new())
+    }
+
+    fn keeps(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> bool {
+        if let Some(held) = self.wrapped(ty) {
+            return self.owns_heap(&held);
+        }
+        if !seen.insert(ty_label(ty)) {
+            return false;
+        }
+        match self.shape(ty) {
+            Shape::Record(def) => def.fields.iter().any(|f| self.keeps(&f.ty, seen)),
+            Shape::Enum(def) => {
+                let mut fields = def.variants.iter().flat_map(|v| &v.payload.fields);
+                fields.any(|f| self.keeps(&f.ty, seen))
+            }
+            Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => {
+                self.keeps(&t, seen)
+            }
+            _ => false,
         }
     }
 
@@ -371,6 +523,12 @@ impl<'a> Layouts<'a> {
                 Some(ty) => self.shape(&ty),
                 None => opaque(),
             };
+        }
+        // Reading one is the only thing that is not the same, and a `MaybeUninit` is not read.
+        if let (Some(held), false) =
+            (self.wrapped(&Ty::Other(name.into())), self.is_uninit(&Ty::Other(name.into())))
+        {
+            return self.shape(&held);
         }
         let head = type_head(name);
         let args = type_args(name);
@@ -466,6 +624,10 @@ impl<'a> Layouts<'a> {
             ("boxed::Box" | "Box", [t]) => Shape::Box(t.clone()),
             ("slice::Iter", [t]) => Shape::Iter { elem: t.clone(), mutable: false },
             ("slice::IterMut", [t]) => Shape::Iter { elem: t.clone(), mutable: true },
+            // One that is never null, which is for whoever makes it to see to.
+            ("ptr::NonNull" | "NonNull", [t]) => {
+                Shape::Pointer { to: t.clone(), mutable: true, raw: true }
+            }
             (path, args) => {
                 let (name, fields) = match (path.strip_prefix("ops::").unwrap_or(path), args) {
                     ("Range", [_]) => ("Range", &["start", "end"][..]),

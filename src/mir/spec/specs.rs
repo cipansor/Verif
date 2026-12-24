@@ -185,13 +185,21 @@ impl Crate {
     }
 
     /// The const parameters in effect in a scope, with their types.
-    pub(crate) fn const_params(&self, mut scope: ScopeId) -> Vec<(&str, &Ty)> {
+    pub(crate) fn const_params(&self, scope: ScopeId) -> Vec<(&str, &Ty)> {
+        let all = self.generics(scope).into_iter();
+        all.filter_map(|p| Some((p.name.as_str(), p.constant.as_ref()?))).collect()
+    }
+
+    /// The names of the type and const parameters in effect in a scope.
+    pub(crate) fn params(&self, scope: ScopeId) -> impl Iterator<Item = &str> {
+        self.generics(scope).into_iter().map(|p| p.name.as_str())
+    }
+
+    fn generics(&self, mut scope: ScopeId) -> Vec<&Generic> {
         let mut out = Vec::new();
         loop {
             let s = &self.scopes[scope];
-            out.extend(
-                s.params.iter().filter_map(|p| Some((p.name.as_str(), p.constant.as_ref()?))),
-            );
+            out.extend(&s.params);
             match s.parent {
                 Some(p) if s.module != scope => scope = p,
                 _ => return out,

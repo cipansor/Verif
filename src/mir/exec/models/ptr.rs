@@ -1,0 +1,877 @@
+//! Raw pointers, `NonNull`, `MaybeUninit`, `ManuallyDrop` and what goes to them and back.
+//!
+//! Each function asks for what its documentation calls its safety. Where the program does not
+//! keep to it, that is reported; where it cannot be told whether it does, the call is refused
+//! or the run is incomplete.
+
+use crate::mir::exec::destructor::FREED;
+use crate::mir::exec::layout::Shape;
+use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::models::numeric::{enum_def, one};
+use crate::mir::exec::models::{Model, StdCall};
+use crate::mir::exec::pointer::Moved;
+use crate::mir::exec::rvalue::usize_word;
+use crate::mir::exec::state::State;
+use crate::mir::exec::value::{Index, Loc, Owner, Seq, Slot, Step, Target, Value, constant};
+use crate::mir::parse::path::std_path;
+use crate::mir::parse::{BinOp, Int, Ty};
+use crate::smt::{self, Pred, Var, Verdict};
+
+/// The most values that are copied one by one.
+const MAX_COPIED: u64 = 64;
+
+impl<'a> Machine<'_, 'a> {
+    /// The raw pointer that an argument is, or that a reference in it leads to.
+    fn pointer(&self, st: &State, v: &Value) -> Option<Target> {
+        match self.cx.force(v) {
+            Value::Ptr(at) => Some(at),
+            Value::Ref(at) => match st.mem.read_target(self.cx, &at) {
+                Value::Ptr(at) => Some(at),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The raw pointer that an argument of a `*const T` is, where a reference was given.
+    fn as_pointer(&self, st: &mut State, v: &Value) -> Option<Target> {
+        match self.cx.force(v) {
+            Value::Ptr(at) => Some(at),
+            Value::Ref(at) => match self.raw(st, &at) {
+                Value::Ptr(at) => Some(at),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn word_of(&self, v: &Value) -> Option<Var> {
+        Some(self.cx.settled(self.cx.force(v).word()?))
+    }
+
+    /// Show that a pointer to a type is aligned as one of that type has to be.
+    fn aligned(&mut self, st: &mut State, at: &Target, ty: &Ty) {
+        let Some((size, align)) = self.cx.layouts.size(&self.cx.layouts.bare(ty)) else { return };
+        if align <= 1 || size == 0 {
+            return;
+        }
+        for (case, loc) in at.cases() {
+            // One that was not cast is where such a value is.
+            let cast = match loc.path.last() {
+                Some(Step::Cursor(c)) => c.view.is_some(),
+                Some(Step::Recast) => true,
+                _ => matches!(loc.slot, Slot::Nowhere(_)),
+            };
+            let packed = self.cx.packing(&st.mem, loc).is_some_and(|n| n < align);
+            if !cast && !packed {
+                continue;
+            }
+            let address = self.cx.address(&st.mem, &Target::At(loc.clone()));
+            st.absorb(self.cx);
+            let off = smt::not(smt::eq_const(smt::band(address, usize_word(align - 1)), 0));
+            let when = smt::and(case, off);
+            let what = "a raw pointer is used that is not aligned";
+            match self.cx.may_be_aligned(address) {
+                true => self.unless(st, when, what),
+                false => self.memory_if(st, when, what),
+            }
+        }
+    }
+
+    /// Read a value through a raw pointer.
+    fn read_through(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
+        if self.is_empty_type(ty) {
+            return self.cx.given(ty, "");
+        }
+        self.reach(st, at, usize_word(1), false);
+        let at = at.landed();
+        self.need_written(st, &at, ty);
+        self.read_out(st, &at, ty)
+    }
+
+    /// Write a value through a raw pointer. What was there is not dropped.
+    fn write_through(
+        &mut self,
+        st: &mut State,
+        at: &Target,
+        ty: &Ty,
+        v: Value,
+    ) -> Result<(), Stuck> {
+        if self.is_empty_type(ty) {
+            return Ok(());
+        }
+        self.reach(st, at, usize_word(1), true);
+        let at = at.landed();
+        self.note_written(st, &at, usize_word(1));
+        st.mem.put(self.cx, &at, v).map_err(|_| lost())
+    }
+
+    fn is_empty_type(&self, ty: &Ty) -> bool {
+        self.cx.layouts.size(&self.cx.layouts.bare(ty)).is_some_and(|(size, _)| size == 0)
+    }
+
+    /// `n` values from a raw pointer on, as what a copy of them puts elsewhere.
+    fn read_many(&mut self, st: &State, at: &Target, n: Var, ty: &Ty) -> Option<Many> {
+        self.reach(st, at, n, false);
+        if let Some(few) = constant(n).filter(|n| *n <= MAX_COPIED) {
+            // What nobody wrote is copied as well.
+            let each = (0..few).map(|k| st.mem.moved(self.cx, &at.nth(k).landed()));
+            return Some(Many::Few(each.collect()));
+        }
+        let slice = self.slice_from(at, n, ty)?;
+        match st.mem.moved(self.cx, &slice) {
+            Value::Seq(s) => Some(Many::All(s)),
+            _ => None,
+        }
+    }
+
+    fn write_many(
+        &mut self,
+        st: &mut State,
+        at: &Target,
+        n: Var,
+        ty: &Ty,
+        new: Many,
+    ) -> Result<(), Stuck> {
+        self.reach(st, at, n, true);
+        self.note_written(st, at, n);
+        match new {
+            Many::Few(each) => {
+                for (k, v) in (0..).zip(each) {
+                    st.mem.put(self.cx, &at.nth(k).landed(), v).map_err(|_| lost())?;
+                }
+                Ok(())
+            }
+            Many::All(s) => {
+                let slice = self.slice_from(at, n, ty).ok_or_else(lost)?;
+                st.mem.put(self.cx, &slice, Value::Seq(s)).map_err(|_| lost())
+            }
+        }
+    }
+
+    /// `ptr::copy` and `ptr::copy_nonoverlapping`.
+    fn copy(
+        &mut self,
+        st: &mut State,
+        (from, to): (&Target, &Target),
+        n: Var,
+        ty: &Ty,
+        apart: bool,
+    ) -> Result<Value, Stuck> {
+        if self.is_empty_type(ty) || constant(n) == Some(0) {
+            return Ok(Value::unit());
+        }
+        // Both would own what was copied.
+        if self.cx.layouts.owns_heap(ty) && constant(n) != Some(1) {
+            return Err("a copy of many values that own something is not modelled".into());
+        }
+        if self.cx.layouts.owns_a_box(ty) {
+            let mut lost_one = false;
+            from.landed().each(&mut |loc| lost_one |= st.mem.shared(self.cx, loc).is_none());
+            if lost_one {
+                return Err(lost());
+            }
+        }
+        if apart {
+            self.apart(st, from, to, n);
+        }
+        let what = self.read_many(st, from, n, ty).ok_or("a copy of what is not known")?;
+        self.write_many(st, to, n, ty, what)?;
+        Ok(Value::unit())
+    }
+
+    /// Show that `n` values from each of two pointers on have none in common.
+    fn apart(&mut self, st: &mut State, a: &Target, b: &Target, n: Var) {
+        for (p, x) in a.cases() {
+            for (q, y) in b.cases() {
+                if x.slot != y.slot {
+                    continue;
+                }
+                let both = smt::and(smt::and(p, q), smt::not(smt::eq_const(n, 0)));
+                let (x, y) = (Target::At(x.clone()), Target::At(y.clone()));
+                let overlap = match self.cx.distance(&x, &y) {
+                    Some(far) => {
+                        let back = smt::sub(usize_word(0), far);
+                        smt::or(smt::ult(far, n), smt::ult(back, n))
+                    }
+                    None if x == y => smt::truth(true),
+                    None => {
+                        self.unknown("whether two raw pointers lead to parts of one value");
+                        return;
+                    }
+                };
+                self.memory_if(
+                    st,
+                    smt::and(both, overlap),
+                    "values are copied to where some of them are, as if they were not",
+                );
+            }
+        }
+    }
+
+    /// A method of a raw pointer or of a `NonNull`.
+    pub(crate) fn pointer_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+        let own = c.path.self_ty.as_ref()?;
+        let non_null = !matches!(own, Ty::Ptr(_));
+        let Shape::Pointer { to: ty, .. } = self.cx.layouts.shape(own) else { return None };
+        let size = self.cx.layouts.size(&self.cx.layouts.bare(&ty)).map(|s| s.0);
+        // What is made of something else.
+        match c.method() {
+            "dangling" if non_null => {
+                let align = self.cx.layouts.size(&self.cx.layouts.bare(&ty))?.1;
+                return Some(one(st, Value::Ptr(self.cx.nowhere(usize_word(align)))));
+            }
+            "from_ref" | "from_mut" => {
+                let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+                let v = self.raw(&mut st, &at);
+                return Some(one(st, v));
+            }
+            _ => {}
+        }
+        let Some(at) = self.pointer(&st, &c.arg(0)) else {
+            return Some(Err(c.refuse("on a pointer that is not known")));
+        };
+        let done = |st: State, v: Value| Some(one(st, v));
+        let finish = |st: State, v: Result<Value, Stuck>| Some(v.map(|v| vec![(st, v)]));
+        let refuse = |why: &str| Some(Err(c.refuse(why)));
+        match c.method() {
+            m
+            @ ("add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset") => {
+                let n = self.word_of(&c.arg(1))?;
+                let by = Moved {
+                    back: m.ends_with("sub"),
+                    signed: m.ends_with("offset"),
+                    wrapping: m.starts_with("wrapping"),
+                };
+                let moved = self.moved_by(&mut st, &at, n, by, size);
+                finish(st, moved.map(Value::Ptr))
+            }
+            m @ ("byte_add"
+            | "byte_sub"
+            | "byte_offset"
+            | "wrapping_byte_add"
+            | "wrapping_byte_sub"
+            | "wrapping_byte_offset") => {
+                let n = self.word_of(&c.arg(1))?;
+                let by = Moved {
+                    back: m.ends_with("sub"),
+                    signed: m.ends_with("offset"),
+                    wrapping: m.starts_with("wrapping"),
+                };
+                let bytes = self.cast_pointer(&st, &at, Some(&ty), &Ty::U8);
+                let moved = self.moved_by(&mut st, &bytes, n, by, Some(1));
+                let back = moved.map(|at| self.cast_pointer(&st, &at, Some(&Ty::U8), &ty));
+                finish(st, back.map(Value::Ptr))
+            }
+            m @ ("offset_from" | "sub_ptr" | "offset_from_unsigned") => {
+                let other = self.pointer(&st, &c.arg(1))?;
+                if size == Some(0) {
+                    return refuse("on values that take no space");
+                }
+                let Some(far) = self.distance(&st, &at, &other) else {
+                    return refuse("of pointers that are not known to be into one sequence");
+                };
+                if m == "offset_from" {
+                    return done(st, Value::Word(far, Int::Isize));
+                }
+                let back = smt::slt(far, usize_word(0));
+                self.memory_if(&st, back, "the distance to a pointer further on is not negative");
+                st.assume(smt::not(back));
+                done(st, Value::usize(far))
+            }
+            "is_null" => {
+                let null = self.cx.is_null(&st.mem, &at);
+                done(st, Value::Bool(null))
+            }
+            "is_aligned" => {
+                let align = self.cx.layouts.size(&self.cx.layouts.bare(&ty))?.1;
+                let address = self.cx.address(&st.mem, &at);
+                let low = smt::band(address, usize_word(align - 1));
+                done(st, Value::Bool(smt::eq_const(low, 0)))
+            }
+            "addr" | "expose_provenance" => {
+                let address = self.cx.address(&st.mem, &at);
+                done(st, Value::usize(address))
+            }
+            "as_ptr" | "cast_mut" | "cast_const" if !matches!(ty, Ty::Slice(_)) || non_null => {
+                done(st, Value::Ptr(at))
+            }
+            // The first element of a slice.
+            "as_ptr" | "as_mut_ptr" | "as_non_null_ptr" => {
+                let Ty::Slice(elem) = &ty else { return None };
+                let first = self.cast_pointer(&st, &at, Some(&ty), elem);
+                done(st, Value::Ptr(first))
+            }
+            "cast" => {
+                let to = match self.cx.layouts.shape(&c.call.ret) {
+                    Shape::Pointer { to, .. } => to,
+                    _ => return None,
+                };
+                let cast = self.cast_pointer(&st, &at, Some(&ty), &to);
+                done(st, Value::Ptr(cast))
+            }
+            "len" => done(st.clone(), Value::usize(self.length(&st, &at)?)),
+            "is_empty" => {
+                let len = self.length(&st, &at)?;
+                done(st, Value::Bool(smt::eq_const(len, 0)))
+            }
+            m @ ("read" | "read_volatile" | "read_unaligned") => {
+                if m != "read_unaligned" {
+                    self.aligned(&mut st, &at, &ty);
+                }
+                let v = self.read_through(&mut st, &at, &ty);
+                done(st, v)
+            }
+            m @ ("write" | "write_volatile" | "write_unaligned") => {
+                if m != "write_unaligned" {
+                    self.aligned(&mut st, &at, &ty);
+                }
+                let written = self.write_through(&mut st, &at, &ty, c.arg(1));
+                finish(st, written.map(|()| Value::unit()))
+            }
+            "replace" => {
+                self.aligned(&mut st, &at, &ty);
+                let old = self.read_through(&mut st, &at, &ty);
+                let written = self.write_through(&mut st, &at, &ty, c.arg(1));
+                finish(st, written.map(|()| old))
+            }
+            "swap" => {
+                let other = self.pointer(&st, &c.arg(1))?;
+                let swapped = self.swap(&mut st, &at, &other, &ty);
+                finish(st, swapped)
+            }
+            "write_bytes" => {
+                let filled = self.write_bytes(&mut st, &at, &c.arg(1), &c.arg(2), &ty);
+                finish(st, filled)
+            }
+            m @ ("copy_to"
+            | "copy_from"
+            | "copy_to_nonoverlapping"
+            | "copy_from_nonoverlapping") => {
+                let other = self.as_pointer(&mut st, &c.arg(1))?;
+                let n = self.word_of(&c.arg(2))?;
+                let (from, to) = if m.starts_with("copy_to") { (at, other) } else { (other, at) };
+                for one in [&from, &to] {
+                    self.aligned(&mut st, one, &ty);
+                }
+                let v = self.copy(&mut st, (&from, &to), n, &ty, m.ends_with("overlapping"));
+                finish(st, v)
+            }
+            "drop_in_place" => self.drop_behind(st, c, &at, &ty),
+            "as_ref" | "as_mut" => {
+                let null = self.cx.is_null(&st.mem, &at);
+                if non_null {
+                    self.aligned(&mut st, &at, &ty);
+                    let v = self.reference(&mut st, &at, &ty);
+                    return done(st, v);
+                }
+                let def = enum_def(self, &c.call.ret)?;
+                let mut there = st.clone();
+                there.assume(smt::not(null));
+                let v = self.reference(&mut there, &at, &ty);
+                done(st, Value::some(&def, smt::not(null), v))
+            }
+            _ => None,
+        }
+    }
+
+    /// A reference to what a raw pointer points at.
+    fn reference(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
+        if !self.is_empty_type(ty) {
+            self.reach(st, at, usize_word(1), false);
+        }
+        let at = at.landed();
+        self.need_written(st, &at, ty);
+        Value::Ref(at)
+    }
+
+    /// How far one raw pointer is from another one, in values.
+    fn distance(&self, st: &State, a: &Target, b: &Target) -> Option<Var> {
+        let mut out: Option<Var> = None;
+        for (p, x) in a.cases() {
+            for (q, y) in b.cases() {
+                let both = smt::and(p, q);
+                if smt::truth_of(both) == Some(false) || self.is_dead(smt::and(st.path, both)) {
+                    continue;
+                }
+                let far = self.cx.distance(&Target::At(x.clone()), &Target::At(y.clone()))?;
+                out = Some(out.map_or(far, |rest| smt::ite(both, far, rest)));
+            }
+        }
+        out
+    }
+
+    fn swap(&mut self, st: &mut State, a: &Target, b: &Target, ty: &Ty) -> Result<Value, Stuck> {
+        for at in [a, b] {
+            self.aligned(st, at, ty);
+        }
+        let (x, y) = (self.read_through(st, a, ty), self.read_through(st, b, ty));
+        self.write_through(st, a, ty, y)?;
+        self.write_through(st, b, ty, x)?;
+        Ok(Value::unit())
+    }
+
+    /// Each byte of `n` values set to one. That is a value for numbers only.
+    fn write_bytes(
+        &mut self,
+        st: &mut State,
+        at: &Target,
+        byte: &Value,
+        n: &Value,
+        ty: &Ty,
+    ) -> Result<Value, Stuck> {
+        let known = || "bytes that are not known are written".to_string();
+        let int =
+            Int::of(&self.cx.layouts.bare(ty)).filter(|i| *i != Int::Char).ok_or_else(known)?;
+        let (byte, n) = (self.word_of(byte), self.word_of(n));
+        let (byte, n) = byte.zip(n).ok_or_else(known)?;
+        let wide = smt::truncate(byte, int.width());
+        let mut all = wide;
+        for k in 1..int.width() / 8 {
+            all = smt::bor(all, smt::shl(wide, u32::from(k * 8)));
+        }
+        if constant(n) == Some(0) {
+            return Ok(Value::unit());
+        }
+        self.aligned(st, at, ty);
+        let filled = Seq::filled(ty.clone(), n, Value::Word(all, int));
+        let what = match constant(n) {
+            Some(few @ ..=MAX_COPIED) => Many::Few(vec![Value::Word(all, int); few as usize]),
+            _ => Many::All(filled),
+        };
+        self.write_many(st, at, n, ty, what)?;
+        Ok(Value::unit())
+    }
+
+    /// Run the destructor of what is behind a raw pointer, and leave it as it is after that.
+    fn drop_behind(&mut self, st: State, c: &StdCall<'_>, at: &Target, ty: &Ty) -> Model {
+        self.reach(&st, at, usize_word(1), false);
+        let at = at.landed();
+        let mut st = st;
+        // It can be looked at after that, so it has to be known that it was freed.
+        let mut lost = false;
+        at.each(&mut |loc| lost |= st.mem.placed(self.cx, loc).is_none());
+        if lost {
+            return Some(Err(c.refuse("of what owns more than can be followed")));
+        }
+        self.not_freed(&st, &st.mem.held_target(self.cx, &at), FREED);
+        let done = match self.needs_drop(ty) {
+            Ok(false) => vec![st],
+            Ok(true) => match self.drop_value(st, &at, ty, c.call.depth) {
+                Ok(done) => done,
+                Err(why) => return Some(Err(why)),
+            },
+            Err(why) => return Some(Err(why)),
+        };
+        let gone = |mut st: State| {
+            let v = st.mem.held_target(self.cx, &at);
+            st.mem.free(self.cx, &v, !self.cx.layouts.keeps_some(ty));
+            (st, Value::unit())
+        };
+        Some(Ok(done.into_iter().map(gone).collect()))
+    }
+
+    /// The functions of `std::ptr`, and those of `std::slice` and `std::mem` that take a raw
+    /// pointer or what may not have been written.
+    pub(crate) fn pointer_function(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+        let module = std_path(&c.path.qualifier).unwrap_or(&c.path.qualifier);
+        if !matches!(module, "ptr" | "slice" | "str" | "intrinsics" | "") {
+            return None;
+        }
+        let ty = c.path.generics.first().cloned();
+        let finish = |st: State, v: Result<Value, Stuck>| Some(v.map(|v| vec![(st, v)]));
+        let known = |v: Option<Target>| v.ok_or_else(|| c.refuse("of a pointer that is not known"));
+        macro_rules! pointer {
+            ($i:expr) => {
+                match known(self.as_pointer(&mut st, &c.arg($i))) {
+                    Ok(at) => at,
+                    Err(why) => return Some(Err(why)),
+                }
+            };
+        }
+        match (module, c.method()) {
+            ("ptr" | "", "null" | "null_mut") => {
+                Some(one(st, Value::Ptr(self.cx.nowhere(usize_word(0)))))
+            }
+            ("ptr" | "", "dangling" | "dangling_mut") => {
+                let align = self.cx.layouts.size(&self.cx.layouts.bare(&ty?))?.1;
+                Some(one(st, Value::Ptr(self.cx.nowhere(usize_word(align)))))
+            }
+            ("ptr" | "", "without_provenance" | "without_provenance_mut")
+            | ("ptr" | "", "with_exposed_provenance" | "with_exposed_provenance_mut") => {
+                let n = self.word_of(&c.arg(0))?;
+                Some(one(st, Value::Ptr(self.cx.nowhere(n))))
+            }
+            ("ptr", "from_ref" | "from_mut") => {
+                let at = pointer!(0);
+                Some(one(st, Value::Ptr(at)))
+            }
+            ("ptr" | "", "eq" | "addr_eq") => {
+                let (a, b) = (pointer!(0), pointer!(1));
+                if c.method() == "eq" && a != b && !self.cx.layouts.is_sized(&ty?) {
+                    return None;
+                }
+                let same = self.cx.compare_pointers(&st.mem, BinOp::Eq, &a, &b);
+                Some(one(st, Value::Bool(same)))
+            }
+            ("ptr", m @ ("read" | "read_volatile" | "read_unaligned")) => {
+                let (at, ty) = (pointer!(0), ty?);
+                if m != "read_unaligned" {
+                    self.aligned(&mut st, &at, &ty);
+                }
+                let v = self.read_through(&mut st, &at, &ty);
+                Some(one(st, v))
+            }
+            ("ptr", m @ ("write" | "write_volatile" | "write_unaligned")) => {
+                let (at, ty) = (pointer!(0), ty?);
+                if m != "write_unaligned" {
+                    self.aligned(&mut st, &at, &ty);
+                }
+                let written = self.write_through(&mut st, &at, &ty, c.arg(1));
+                finish(st, written.map(|()| Value::unit()))
+            }
+            ("ptr", "replace") => {
+                let (at, ty) = (pointer!(0), ty?);
+                self.aligned(&mut st, &at, &ty);
+                let old = self.read_through(&mut st, &at, &ty);
+                let written = self.write_through(&mut st, &at, &ty, c.arg(1));
+                finish(st, written.map(|()| old))
+            }
+            ("ptr", "swap") => {
+                let (a, b) = (pointer!(0), pointer!(1));
+                let swapped = self.swap(&mut st, &a, &b, &ty?);
+                finish(st, swapped)
+            }
+            ("ptr" | "intrinsics" | "", m @ ("copy" | "copy_nonoverlapping"))
+                if !module.is_empty() || m != "copy" =>
+            {
+                let (from, to, ty) = (pointer!(0), pointer!(1), ty?);
+                let n = self.word_of(&c.arg(2))?;
+                for at in [&from, &to] {
+                    self.aligned(&mut st, at, &ty);
+                }
+                let v = self.copy(&mut st, (&from, &to), n, &ty, m != "copy");
+                finish(st, v)
+            }
+            ("ptr" | "intrinsics" | "", "write_bytes") => {
+                let at = pointer!(0);
+                let v = self.write_bytes(&mut st, &at, &c.arg(1), &c.arg(2), &ty?);
+                finish(st, v)
+            }
+            ("ptr" | "", "slice_from_raw_parts" | "slice_from_raw_parts_mut") => {
+                let at = pointer!(0);
+                let n = self.word_of(&c.arg(1))?;
+                // Whether that many are there is for whoever looks.
+                let slice = self.slice_from(&at, n, &ty?)?;
+                Some(one(st, Value::Ptr(slice)))
+            }
+            ("slice", "from_raw_parts" | "from_raw_parts_mut") => {
+                let (at, ty) = (pointer!(0), ty?);
+                let n = self.word_of(&c.arg(1))?;
+                self.aligned(&mut st, &at, &ty);
+                let null = self.cx.is_null(&st.mem, &at);
+                self.memory_if(&st, null, "a slice is made of a null pointer");
+                self.reach(&st, &at, n, false);
+                let Some(slice) = self.slice_from(&at, n, &ty) else {
+                    return Some(Err(c.refuse("of what is not a sequence of these")));
+                };
+                self.need_written(&st, &slice, &Ty::Slice(Box::new(ty)));
+                Some(one(st, Value::Ref(slice)))
+            }
+            ("slice", "from_ref" | "from_mut") => {
+                let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+                let Target::At(Loc { slot, path }) = &at else { return None };
+                let Some((Step::Elem(i), of)) = path.split_last() else { return None };
+                let of = Loc { slot: *slot, path: of.to_vec() };
+                let one_of = of.step(Step::Window(i.word(), usize_word(1)));
+                Some(one(st, Value::Ref(Target::At(one_of))))
+            }
+            ("ptr" | "", "drop_in_place") => {
+                let at = pointer!(0);
+                self.drop_behind(st, c, &at, &ty?)
+            }
+            ("str", "from_utf8_unchecked" | "from_utf8_unchecked_mut") => {
+                // That the bytes are text is not looked at, and nothing is made of it here.
+                let at = self.cx.force(&c.arg(0));
+                matches!(at, Value::Ref(_)).then(|| one(st, at))
+            }
+            _ => None,
+        }
+    }
+
+    /// A method of `MaybeUninit` or of `ManuallyDrop`, which are what is in them.
+    pub(crate) fn wrapper_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+        let own = c.path.self_ty.as_ref()?;
+        let held = self.cx.layouts.wrapped(own)?;
+        let refuse = |why: &str| Some(Err(c.refuse(why)));
+        if !self.cx.layouts.is_uninit(own) {
+            return match c.method() {
+                "new" | "into_inner" => Some(one(st, c.arg(0))),
+                "take" => {
+                    let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+                    let v = self.read_out(&mut st, &at, &held);
+                    Some(one(st, v))
+                }
+                "drop" => {
+                    let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+                    self.drop_behind(st, c, &at, &held)
+                }
+                _ => None,
+            };
+        }
+        match c.method() {
+            "new" => return Some(one(st, c.arg(0))),
+            "uninit" => {
+                let v = self.cx.unwritten(&held);
+                return Some(one(st, v));
+            }
+            "zeroed" => {
+                let v = self.zeroed(&held)?;
+                return Some(one(st, v));
+            }
+            "assume_init" => {
+                let v = self.cx.force(&c.arg(0));
+                if !self.is_whole(&v, &held) {
+                    self.unknown("whether something was written in a `MaybeUninit`");
+                }
+                return Some(one(st, v));
+            }
+            _ => {}
+        }
+        let Value::Ref(at) = self.cx.force(&c.arg(0)) else {
+            return refuse("on a receiver that is not known");
+        };
+        match c.method() {
+            "as_ptr" | "as_mut_ptr" => {
+                let v = self.raw(&mut st, &at);
+                Some(one(st, v))
+            }
+            "write" => match st.mem.put(self.cx, &at, c.arg(1)) {
+                Ok(()) => Some(one(st, Value::Ref(at))),
+                Err(_) => refuse("of a place that could not be followed"),
+            },
+            m @ ("assume_init_ref" | "assume_init_mut" | "assume_init_read") => {
+                self.need_written(&st, &at, &held);
+                let v = match m {
+                    "assume_init_read" => self.read_out(&mut st, &at, &held),
+                    _ => Value::Ref(at),
+                };
+                Some(one(st, v))
+            }
+            "assume_init_drop" => self.drop_behind(st, c, &at, &held),
+            _ => None,
+        }
+    }
+
+    /// A value whose bytes are all zero, for a type of which that is one.
+    pub(crate) fn zeroed(&self, ty: &Ty) -> Option<Value> {
+        Some(match self.cx.layouts.shape(&self.cx.layouts.bare(ty)) {
+            Shape::Int(int) => Value::int(0, int),
+            Shape::Bool => Value::Bool(smt::truth(false)),
+            Shape::Pointer { raw: true, .. } if matches!(ty, Ty::Ptr(_)) => {
+                Value::Ptr(self.cx.nowhere(usize_word(0)))
+            }
+            Shape::Record(def) => {
+                let parts = def.fields.iter().map(|f| self.zeroed(&f.ty));
+                Value::Record(def.clone(), parts.collect::<Option<_>>()?)
+            }
+            Shape::Array(elem, n) => {
+                let one = self.zeroed(&elem)?;
+                Value::Seq(Seq::filled(elem, usize_word(n), one))
+            }
+            _ => return None,
+        })
+    }
+
+    /// `Box::into_raw` and what brings it back.
+    pub(crate) fn box_and_raw(&mut self, mut st: State, c: &StdCall<'_>, held: &Ty) -> Model {
+        match c.method() {
+            "into_raw" | "leak" | "into_non_null" => {
+                let at = match self.cx.force(&c.arg(0)) {
+                    Value::Owned(at, Owner::Box) => at,
+                    Value::Boxed(v) => Target::At(Loc::slot(st.mem.allocate(self.cx, *v))),
+                    _ => return Some(Err(c.refuse("of a box that is not known"))),
+                };
+                let v = if c.method() == "leak" { Value::Ref(at) } else { Value::Ptr(at) };
+                Some(one(st, v))
+            }
+            "as_ptr" | "as_mut_ptr" => {
+                let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+                let v = self.raw(&mut st, &at.step(Step::Unbox));
+                Some(one(st, v))
+            }
+            "from_raw" | "from_non_null" => {
+                let Some(at) = self.pointer(&st, &c.arg(0)) else {
+                    return Some(Err(c.refuse("of a pointer that is not known")));
+                };
+                if self.is_empty_type(held) {
+                    return None;
+                }
+                for (case, loc) in at.cases() {
+                    self.comes_from_box(&st, loc, case, held);
+                }
+                Some(one(st, Value::Owned(at.uncast(), Owner::Box)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Show that a pointer is to what a box owned, and to all of it.
+    fn comes_from_box(&mut self, st: &State, loc: &Loc, case: Pred, held: &Ty) {
+        let whole = loc.path.is_empty() && matches!(loc.slot, Slot::Heap(_));
+        if whole && st.mem.is_freed(loc.slot).is_none() && st.mem.room(loc.slot).is_none() {
+            let v = st.mem.held(self.cx, loc);
+            let fits = match (&v, self.cx.layouts.shape(held)) {
+                (Value::Word(_, have), Shape::Int(want)) => *have == want,
+                (Value::Bool(_), Shape::Bool) => true,
+                (Value::Record(have, _), Shape::Record(want)) => **have == *want,
+                (Value::Enum(have), Shape::Enum(want)) => have.def == want,
+                (Value::Seq(_), Shape::Array(..) | Shape::Slice(_)) => true,
+                (Value::Seq(_), Shape::Vec(_) | Shape::String) => true,
+                (Value::Owned(..) | Value::Boxed(_), _) => true,
+                (Value::Ptr(_), Shape::Pointer { raw: true, .. }) => true,
+                (Value::Ref(_), Shape::Pointer { raw: false, .. }) => true,
+                _ => false,
+            };
+            if fits {
+                return;
+            }
+        }
+        match st.mem.is_freed(loc.slot) {
+            Some(true) => self.memory_if(st, case, "a box is made of what was freed"),
+            _ => match loc.slot {
+                Slot::Local { .. } => self.memory_if(st, case, "a box is made of a variable"),
+                _ if self.find(smt::and(st.path, case)) != Verdict::Unsat => {
+                    self.unknown("whether a raw pointer is one that a box gave away");
+                }
+                _ => {}
+            },
+        }
+    }
+
+    /// The methods of slices and of a `Vec` that go to raw pointers or trust an index.
+    pub(crate) fn raw_seq_method(
+        &mut self,
+        st: &mut State,
+        c: &StdCall<'_>,
+        at: &Target,
+        s: &Seq,
+    ) -> Option<Result<Value, Stuck>> {
+        let len = self.cx.settled(s.len);
+        match c.method() {
+            "as_ptr" | "as_mut_ptr" => {
+                let first = self.first_of(st, at);
+                Some(Ok(Value::Ptr(first)))
+            }
+            "as_ptr_range" | "as_mut_ptr_range" => {
+                let first = self.first_of(st, at);
+                let by = Moved { back: false, signed: false, wrapping: false };
+                let size = self.cx.layouts.size(&self.cx.layouts.bare(&s.elem)).map(|s| s.0);
+                let end = match self.moved_by(st, &first, len, by, size) {
+                    Ok(end) => end,
+                    Err(why) => return Some(Err(why)),
+                };
+                let Shape::Record(def) = self.cx.layouts.shape(&c.call.ret) else { return None };
+                Some(Ok(Value::Record(def, vec![Value::Ptr(first), Value::Ptr(end)])))
+            }
+            "get_unchecked" | "get_unchecked_mut" => match self.cx.force(&c.arg(1)) {
+                Value::Word(i, Int::Usize) => {
+                    let i = self.cx.settled(i);
+                    let outside = smt::not(smt::ult(i, len));
+                    self.memory_if(st, outside, "`get_unchecked` of an index out of bounds");
+                    st.assume(smt::not(outside));
+                    Some(Ok(Value::Ref(at.step(Step::Elem(Index::of(i))))))
+                }
+                Value::Record(def, ends) if def.is_std() => {
+                    let (from, to) = self.ends(&def, &ends, len)?;
+                    if def.name.ends_with("Inclusive") {
+                        return None;
+                    }
+                    let inside = smt::and(smt::ule(from, to), smt::ule(to, len));
+                    let outside = smt::not(inside);
+                    self.memory_if(st, outside, "`get_unchecked` of a range out of bounds");
+                    st.assume(inside);
+                    Some(Ok(Value::Ref(at.step(Step::Window(from, smt::sub(to, from))))))
+                }
+                _ => None,
+            },
+            "capacity" if s.growable => {
+                let first = self.first_of(st, at);
+                let Target::At(loc) = &first else { return None };
+                let room = st.mem.room(loc.slot)?;
+                Some(Ok(Value::usize(room)))
+            }
+            "set_len" if s.growable => {
+                let new = self.word_of(&c.arg(1))?;
+                let first = self.first_of(st, at);
+                let Target::At(Loc { slot, .. }) = &first else { return None };
+                let room = st.mem.room(*slot)?;
+                let past = smt::ult(room, new);
+                self.memory_if(st, past, "a length is set that is more than the capacity");
+                st.assume(smt::not(past));
+                let more = smt::ult(len, new);
+                if self.find(smt::and(st.path, more)) != Verdict::Unsat {
+                    let mut longer = st.clone();
+                    longer.assume(more);
+                    if !self.is_filled(&longer, *slot, len, new) {
+                        self.unknown(
+                            "whether every element up to a length that is set was written",
+                        );
+                    }
+                }
+                // Those that it had are there still.
+                st.mem.note_spare(*slot, usize_word(0), len);
+                let Value::Seq(now) = st.mem.held(self.cx, &Loc::slot(*slot)) else { return None };
+                let now = Value::Seq(Seq { len: new, text: None, ..now });
+                match st.mem.put(self.cx, &Target::At(Loc::slot(*slot)), now) {
+                    Ok(()) => Some(Ok(Value::unit())),
+                    Err(_) => Some(Err(lost())),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `Vec::from_raw_parts`, of the parts that a `Vec` had.
+    pub(crate) fn vec_of_parts(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+        let refuse = |why: &str| Some(Err(c.refuse(why)));
+        let Some(Target::At(loc)) = self.pointer(&st, &c.arg(0)) else {
+            return refuse("of a pointer that is not known");
+        };
+        let (len, room) = (self.word_of(&c.arg(1))?, self.word_of(&c.arg(2))?);
+        let Some((of, cursor)) = loc.cursor() else {
+            return refuse("of a pointer that is not to an element");
+        };
+        let known = of.path.is_empty() && st.mem.is_freed(of.slot).is_none();
+        let (true, None, Some(had)) = (known, cursor.view, st.mem.room(of.slot)) else {
+            return refuse("of a pointer that no `Vec` is known to have had");
+        };
+        let Value::Seq(s) = st.mem.held(self.cx, &of) else {
+            return refuse("of elements that are not known");
+        };
+        let right = smt::and(smt::eq_const(cursor.at, 0), smt::eq(room, had));
+        let right = smt::and(right, smt::ule(len, s.len));
+        if self.prove(st.path, right) != Verdict::Valid {
+            return refuse("where the parts are not known to be those that the `Vec` had");
+        }
+        st.mem.note_spare(of.slot, usize_word(0), s.len);
+        let now = Value::Seq(Seq { len, text: None, ..s });
+        if st.mem.put(self.cx, &Target::At(of.clone()), now).is_err() {
+            return refuse("of a place that could not be followed");
+        }
+        // Another one that was made of the same is left with a length that is not known.
+        let of = Target::At(of);
+        let owner = st.mem.another_owner(&of);
+        Some(one(st, Value::Owned(of, owner)))
+    }
+}
+
+/// What a copy carries.
+enum Many {
+    Few(Vec<Value>),
+    All(Seq),
+}
+
+fn lost() -> Stuck {
+    "a write through a raw pointer could not be followed".into()
+}

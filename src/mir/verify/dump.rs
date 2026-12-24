@@ -43,6 +43,9 @@ impl Dump {
         // it needs the dependencies compiled in full where `cargo check` leaves metadata.
         cmd.args(["--edition", edition.as_str(), "-Zunpretty=mir"]);
         // Each statement with its place in the source.
+        // By default the dump leaves out where a variable ends, which is where a raw pointer to
+        // it leads nowhere any more.
+        cmd.arg("-Zmir-enable-passes=-RemoveStorageMarkers");
         cmd.args(["-Zmir-include-spans=on", "-o"]).arg(&out_file);
         // A stable compiler takes the option with this.
         cmd.env("RUSTC_BOOTSTRAP", "1");

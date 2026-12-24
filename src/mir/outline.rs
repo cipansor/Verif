@@ -58,7 +58,7 @@ fn lines(f: &MirFn) -> Vec<String> {
     for b in &f.blocks {
         for s in &b.stmts {
             match s {
-                Stmt::Nop => {}
+                Stmt::Nop | Stmt::Dead(_) => {}
                 Stmt::Assign(p, r) => {
                     out.push(format!("bb{}: {} = {}", b.id, place(p), rvalue(r)));
                 }

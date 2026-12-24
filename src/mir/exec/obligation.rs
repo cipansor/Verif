@@ -13,6 +13,12 @@ pub enum ObligationKind {
         /// The message it would print.
         message: String,
     },
+    /// Something that no Rust program may do, and that `unsafe` lets it: to look through a
+    /// raw pointer where there is nothing, or to move one out of what it points into.
+    Memory {
+        /// What it is.
+        message: String,
+    },
     /// The declared postcondition, at a `return`.
     Postcondition,
     /// An `unreachable` the compiler put where it knows nothing arrives.
@@ -83,6 +89,7 @@ impl ObligationKind {
             | ObligationKind::RecursiveDecreases
             | ObligationKind::CalleePrecondition => Wanted::Always,
             ObligationKind::Panic { .. }
+            | ObligationKind::Memory { .. }
             | ObligationKind::Unreachable
             | ObligationKind::DivergingCall { .. }
             | ObligationKind::UnwindBound { .. } => Wanted::Never,
@@ -137,6 +144,7 @@ impl std::fmt::Display for ObligationKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ObligationKind::Panic { message } => write!(f, "panic: {message}"),
+            ObligationKind::Memory { message } => write!(f, "undefined behaviour: {message}"),
             ObligationKind::Postcondition => write!(f, "postcondition"),
             ObligationKind::Unreachable => write!(f, "reachable `unreachable`"),
             ObligationKind::VacuousPrecondition => write!(f, "vacuous precondition"),

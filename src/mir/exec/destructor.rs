@@ -12,6 +12,7 @@ use crate::mir::exec::value::{Index, Step, Target, Value, constant};
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Place, Ty};
+
 use std::collections::BTreeSet;
 
 /// The most elements of a sequence that are dropped one by one.
@@ -19,7 +20,7 @@ const MAX_DROPPED: u64 = 16;
 
 /// The standard library's types that own nothing but their arguments. Dropping one
 /// drops those and does nothing else.
-const TRANSPARENT: [&str; 20] = [
+const TRANSPARENT: [&str; 19] = [
     "slice::Iter",
     "slice::IterMut",
     "array::IntoIter",
@@ -39,11 +40,12 @@ const TRANSPARENT: [&str; 20] = [
     "num::Wrapping",
     "marker::PhantomData",
     "fmt::Arguments",
-    "mem::ManuallyDrop",
 ];
 
 /// How the type of a closure prints.
 const CLOSURE: &str = "{closure@";
+
+pub(crate) const FREED: &str = "what was freed is freed again";
 
 impl<'a> Machine<'_, 'a> {
     /// Whether dropping a value of this type runs any code.
@@ -52,6 +54,10 @@ impl<'a> Machine<'_, 'a> {
     }
 
     fn has_glue(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> Result<bool, Stuck> {
+        // What is in a `ManuallyDrop` or a `MaybeUninit` is not dropped with it.
+        if self.cx.layouts.wrapped(ty).is_some() {
+            return Ok(false);
+        }
         // A recursive type owns nothing its first occurrence does not.
         if !seen.insert(ty_label(ty)) {
             return Ok(false);
@@ -128,6 +134,11 @@ impl<'a> Machine<'_, 'a> {
         let ty = self
             .place_ty(frame, place)
             .ok_or_else(|| "drop of a value whose type is not known".to_string())?;
+        if self.cx.heaps.get() > 0 {
+            if let Some(at) = self.locate(frame, &st, place) {
+                self.not_freed(&st, &st.mem.held_target(self.cx, &at), FREED);
+            }
+        }
         if !ty_label(&ty).starts_with(CLOSURE) && !self.needs_drop(&ty)? {
             return Ok(vec![st]);
         }
@@ -144,7 +155,9 @@ impl<'a> Machine<'_, 'a> {
         }
         if let Some(at) = self.locate(frame, st, place) {
             let v = st.mem.held_target(self.cx, &at);
-            st.mem.free(self.cx, &v);
+            let ty = self.place_ty(frame, place);
+            let certain = ty.is_some_and(|t| !self.cx.layouts.keeps_some(&t));
+            st.mem.free(self.cx, &v, certain);
         }
     }
 

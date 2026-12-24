@@ -382,6 +382,10 @@ impl<'s, 'a> Eval<'s, 'a> {
         let given = smt::and(a.given, b.given);
         let p = match (self.settled(&a), self.settled(&b)) {
             (Value::Word(x, t), Value::Word(y, _)) => compare(op, x, y, t.is_signed()),
+            (x @ Value::Ptr(_), y @ Value::Ptr(_)) => {
+                let p = self.s.cx.order(self.memory(), &x, &y, op);
+                p.ok_or_else(|| format!("`{}` has no order a contract can use", show(ea)))?
+            }
             (x, y) => {
                 for (e, v) in [(ea, &x), (eb, &y)] {
                     if matches!(v, Value::Unknown | Value::Word(..)) {

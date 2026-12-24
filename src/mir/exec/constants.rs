@@ -3,7 +3,6 @@
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
-use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::{Region, State};
 use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
@@ -19,6 +18,10 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn named_constant(&mut self, name: &str) -> Value {
         if let Some(v) = self.root.params.get(name) {
             return self.cx.force(v);
+        }
+        // What is known of a size is to be known on every path that asks for it.
+        if let Some(v) = self.size_constant(name) {
+            return v;
         }
         if let Some(done) = self.constants.get(name) {
             // Still being evaluated: a constant defined through itself.
@@ -37,9 +40,6 @@ impl<'a> Machine<'_, 'a> {
                 true => Value::Closure(ty.into(), Vec::new()),
                 false => Value::Unknown,
             };
-        }
-        if let Some(v) = self.size_constant(name) {
-            return v;
         }
         let item = match name.rsplit_once("::") {
             Some((owner, number)) if number.starts_with("promoted[") => {
@@ -68,13 +68,13 @@ impl<'a> Machine<'_, 'a> {
     fn size_constant(&self, name: &str) -> Option<Value> {
         let (head, item) = name.rsplit_once("::")?;
         let ty = head.strip_prefix('<')?.strip_suffix(" as std::mem::SizedTypeProperties>")?;
-        let known = self.cx.layouts.size(&Ty::parse(ty));
+        let known = self.cx.size_of(&Ty::parse(ty));
         let bytes = match item {
             "SIZE" => known.map(|(size, _)| size),
             "ALIGN" => known.map(|(_, align)| align),
             _ => return None,
         };
-        Some(bytes.map_or(Value::Unknown, |n| Value::usize(usize_word(n))))
+        Some(bytes.map_or(Value::Unknown, Value::usize))
     }
 
     /// The value a definition gives.

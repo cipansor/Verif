@@ -1,0 +1,997 @@
+//! Raw pointers: what one leads to, what number it is, and when it may be looked through.
+//!
+//! A pointer into a sequence is a position in it. Adding to it moves the position, and what
+//! it reads there is an element, or an integer made of the bytes of some elements. Rust lets
+//! `unsafe` code get this wrong, so whoever looks through a pointer has to show that there is
+//! something: see [`Machine::reach`].
+
+use crate::mir::exec::arith::compare;
+use crate::mir::exec::layout::Shape;
+use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::memory::{Memory, set_element};
+use crate::mir::exec::obligation::ObligationKind;
+use crate::mir::exec::rvalue::usize_word;
+use crate::mir::exec::state::State;
+use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::value::{
+    Cursor, Index, Loc, Owner, Seq, Slot, Step, Target, Value, View, constant,
+};
+use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
+use crate::smt::{self, Pred, Shift, Var, Verdict};
+use std::rc::Rc;
+
+impl Symbols<'_> {
+    /// An address that nothing is at.
+    pub(crate) fn nowhere(&self, address: Var) -> Target {
+        let mut all = self.nowheres.borrow_mut();
+        let n = all.iter().position(|a| *a == address).unwrap_or_else(|| {
+            all.push(address);
+            all.len() - 1
+        });
+        Target::At(Loc::slot(Slot::Nowhere(n as u32)))
+    }
+
+    /// The number of an address that nothing is at.
+    pub(crate) fn number_of(&self, slot: Slot) -> Option<Var> {
+        match slot {
+            Slot::Nowhere(n) => Some(self.nowheres.borrow()[n as usize]),
+            _ => None,
+        }
+    }
+
+    /// How many elements fit into the buffer that those of a `Vec` are in.
+    pub(crate) fn room_for(&self, s: &Seq) -> Var {
+        self.room_from(s.len, &s.elem)
+    }
+
+    /// How many elements fit into a buffer that was made for some number of them.
+    pub(crate) fn room_from(&self, n: Var, elem: &Ty) -> Var {
+        // What takes no space always fits.
+        if let Some((0, _)) = self.layouts.size(elem) {
+            return usize_word(u64::MAX);
+        }
+        let room = self.hidden(USIZE_WIDTH);
+        self.assume(smt::ule(n, room));
+        self.assume(smt::ule(room, self.most_of(elem)));
+        room
+    }
+
+    /// A sequence, or a number as a sequence of one.
+    pub(crate) fn as_sequence(&self, v: &Value) -> Option<Seq> {
+        match self.force(v) {
+            Value::Seq(s) => Some(s),
+            Value::Word(x, int) => match Value::array(int.ty(), vec![Value::Word(x, int)]) {
+                Value::Seq(s) => Some(s),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The integer that the bytes at a place make, the first one the lowest.
+    pub(crate) fn gathered_bytes(&self, s: &Seq, at: Var, view: View) -> Option<Value> {
+        let (unit, wide) = (view.unit * 8, view.int.width());
+        let mut out = smt::word(0, wide);
+        for k in 0..view.units() {
+            let (index, part) = place_of(at, k, view);
+            let Value::Word(x, _) = self.force(&self.element(s, index)) else { return None };
+            let shifted = smt::shift_var(Shift::LogicalRight, x, shift_by(part, unit));
+            let piece = smt::truncate(smt::truncate(shifted, unit), wide);
+            out = smt::bor(out, smt::shl(piece, u32::from(k * unit)));
+        }
+        Some(Value::Word(out, view.int))
+    }
+
+    /// The elements that change when an integer is written over their bytes.
+    pub(crate) fn scattered(
+        &self,
+        s: &Seq,
+        at: Var,
+        view: View,
+        new: Var,
+    ) -> Option<Vec<(Index, Value)>> {
+        let (unit, wide) = (view.unit * 8, view.elem * 8);
+        let mut s = s.clone();
+        let mut out = Vec::new();
+        for k in 0..view.units() {
+            let (index, part) = place_of(at, k, view);
+            let shifted = smt::lshr(new, u32::from(k * unit));
+            let piece = smt::truncate(smt::truncate(shifted, unit), wide);
+            let int = Int::of(&s.elem)?;
+            let whole = match view.per_elem() {
+                1 => piece,
+                _ => {
+                    let old = self.force(&self.element(&s, index));
+                    let Value::Word(old, _) = old else { return None };
+                    let up = |x| smt::shift_var(Shift::Left, x, shift_by(part, unit));
+                    let ones = smt::word((1u64 << unit) - 1, wide);
+                    let kept = smt::band(old, smt::bxor(up(ones), smt::all_ones(wide)));
+                    smt::bor(kept, up(piece))
+                }
+            };
+            let whole = Value::Word(whole, int);
+            // Two units can be in one element.
+            set_element(Rc::make_mut(&mut s.contents), index, whole.clone());
+            out.push((index, whole));
+        }
+        Some(out)
+    }
+
+    /// How many elements there are where a raw pointer leads, and of what type.
+    fn elements_at(&self, mem: &Memory, of: &Loc, c: &Cursor) -> Option<(Var, Option<Ty>)> {
+        match self.force(&mem.held(self, of)) {
+            Value::Word(_, int) => Some((usize_word(1), Some(int.ty()))),
+            Value::Unknown if !c.one => None,
+            Value::Seq(s) if !c.one => Some((self.settled(s.len), Some(s.elem))),
+            Value::Bool(_) => Some((usize_word(1), Some(Ty::Bool))),
+            Value::Record(def, _) => Some((usize_word(1), Some(def.ty()))),
+            Value::Enum(e) => Some((usize_word(1), Some(e.def.ty()))),
+            _ if c.one => Some((usize_word(1), None)),
+            _ => None,
+        }
+    }
+
+    /// The bytes between two neighbours that a pointer can be at.
+    fn stride(&self, mem: &Memory, of: &Loc, c: &Cursor) -> Option<u64> {
+        if let Some(view) = c.view {
+            return Some(u64::from(view.unit));
+        }
+        let elem = self.elements_at(mem, of, c)?.1?;
+        self.layouts.size(&elem).map(|(size, _)| size)
+    }
+
+    /// Whether two neighbours are certainly not at the same address.
+    fn is_spaced(&self, mem: &Memory, of: &Loc, c: &Cursor) -> bool {
+        let elem = || self.elements_at(mem, of, c).and_then(|e| e.1);
+        c.view.is_some() || elem().is_some_and(|t| self.layouts.takes_space(&t))
+    }
+
+    /// Where a pointer behind the last value that there is would be. What a `Vec` has room
+    /// for is there as well.
+    fn end_of(&self, mem: &Memory, of: &Loc, c: &Cursor) -> Option<Var> {
+        let room = mem.room(of.slot).filter(|_| of.path.is_empty() && !c.one);
+        let n = room.or_else(|| Some(self.elements_at(mem, of, c)?.0))?;
+        Some(smt::mul(n, usize_word(c.view.map_or(1, |v| u64::from(v.per_elem())))))
+    }
+
+    /// What is known of a value because the pointers in it were only moved in what they
+    /// point into.
+    pub(crate) fn bounded(&self, mem: &Memory, v: &Value) -> Pred {
+        let all =
+            |vs: &[Value]| smt::all(&vs.iter().map(|v| self.bounded(mem, v)).collect::<Vec<_>>());
+        match v {
+            Value::Ptr(Target::At(loc)) => match loc.path.last() {
+                Some(Step::Cursor(c)) if c.strict => {
+                    let (of, c) = loc.cursor().expect("it ends in one");
+                    self.end_of(mem, &of, &c).map_or(smt::truth(true), |end| smt::ule(c.at, end))
+                }
+                _ => smt::truth(true),
+            },
+            Value::Record(_, vs) => all(vs),
+            _ => smt::truth(true),
+        }
+    }
+
+    /// The number that a raw pointer is. It is only known of it what Rust promises: that
+    /// nothing is at null, and that a value is where one of its type can be.
+    pub(crate) fn address(&self, mem: &Memory, at: &Target) -> Var {
+        match at {
+            Target::At(loc) => self.address_of(mem, loc),
+            Target::Either(c, a, b) => smt::ite(*c, self.address(mem, a), self.address(mem, b)),
+        }
+    }
+
+    fn address_of(&self, mem: &Memory, loc: &Loc) -> Var {
+        let mut loc = loc.clone();
+        let casts = loc.path.iter().rev().take_while(|s| matches!(s, Step::Recast)).count();
+        loc.path.truncate(loc.path.len() - casts);
+        if let (Some(n), true) = (self.number_of(loc.slot), loc.path.is_empty()) {
+            return n;
+        }
+        if let Some(Step::Window(from, _)) = loc.path.last().copied() {
+            loc.path.pop();
+            loc.path.push(Step::Cursor(Cursor::to(from)));
+        }
+        let packing = self.packing(mem, &loc);
+        // rustc looks at an address through a `*const ()`, which is one cast more.
+        let is_aligned = |v: Var, align: Option<u64>| {
+            let there = packing.is_none_or(|n| align.is_some_and(|align| align <= n));
+            if casts <= 1 && there && smt::is_var(v) {
+                self.aligned.borrow_mut().insert(smt::index(v));
+            }
+            v
+        };
+        let Some((of, c)) = loc.cursor() else {
+            let align = match self.force(&mem.held(self, &loc)) {
+                Value::Word(_, int) => Some(u64::from(int.width() / 8)),
+                Value::Bool(_) => Some(1),
+                Value::Ref(_) | Value::Ptr(_) | Value::Owned(..) | Value::Boxed(_) => Some(8),
+                _ => None,
+            };
+            return is_aligned(self.base(mem, loc, least(align, packing)), align);
+        };
+        let elem = self.elements_at(mem, &of, &c).and_then(|e| e.1);
+        let align = elem.and_then(|t| self.layouts.size(&t)).map(|s| s.1);
+        if constant(c.at) == Some(0) {
+            let base = self.base(mem, of, least(align, packing));
+            return if c.view.is_none() { is_aligned(base, align) } else { base };
+        }
+        let Some(stride) = self.stride(mem, &of, &c) else {
+            // The size of an element is not known, and so it is not known where one is.
+            let v = self.hidden(USIZE_WIDTH);
+            if c.strict {
+                self.assume(smt::not(smt::eq_const(v, 0)));
+            }
+            return is_aligned(v, align);
+        };
+        let end = self.end_of(mem, &of, &c);
+        let align = least(align, packing);
+        let base = self.base(mem, of, align);
+        let address = smt::add(base, smt::mul(c.at, usize_word(stride)));
+        if let (Some(align @ 2..), None) = (align, c.view) {
+            self.assume(smt::eq_const(smt::band(address, usize_word(align - 1)), 0));
+        }
+        // What is in memory ends before the last address, so no place in it is null.
+        if let Some(end) = end {
+            let last = smt::add(base, smt::mul(end, usize_word(stride)));
+            self.assume(smt::ule(base, last));
+            let inside = smt::ule(c.at, end);
+            self.assume(smt::implies(inside, smt::ule(base, address)));
+        }
+        address
+    }
+
+    /// What the address of a place is a multiple of at most because it is in a struct that is
+    /// `#[repr(packed)]`, and `None` where it is in none.
+    pub(crate) fn packing(&self, mem: &Memory, loc: &Loc) -> Option<u64> {
+        let mut least = None;
+        for (i, step) in loc.path.iter().enumerate() {
+            match step {
+                // What a box owns has a place of its own.
+                Step::Unbox => least = None,
+                Step::Field(_) => {
+                    let of = Loc { slot: loc.slot, path: loc.path[..i].to_vec() };
+                    let here = match self.force(&mem.held(self, &of)) {
+                        Value::Record(def, _) => self.layouts.packing(&def.name),
+                        Value::Unknown => Some(1),
+                        _ => None,
+                    };
+                    least = least.into_iter().chain(here).min();
+                }
+                _ => {}
+            }
+        }
+        least
+    }
+
+    /// The address that a place has for as long as it is there, which is not null.
+    fn base(&self, mem: &Memory, loc: Loc, align: Option<u64>) -> Var {
+        let life = mem.life(loc.slot);
+        let known = self.bases.borrow().iter().find(|b| b.0 == loc && b.1 == life).map(|b| b.2);
+        let v = known.unwrap_or_else(|| {
+            let v = self.hidden(USIZE_WIDTH);
+            self.bases.borrow_mut().push((loc, life, v));
+            v
+        });
+        self.assume(smt::not(smt::eq_const(v, 0)));
+        match align {
+            Some(1) => {}
+            Some(align) => {
+                self.assume(smt::eq_const(smt::band(v, usize_word(align - 1)), 0));
+            }
+            None => {
+                self.unaligned.borrow_mut().insert(smt::index(v));
+            }
+        }
+        v
+    }
+
+    /// Whether an address is one of a type whose alignment is not known here, so that it can
+    /// be a multiple of more than what is said of it.
+    pub(crate) fn may_be_aligned(&self, address: Var) -> bool {
+        let unaligned = self.unaligned.borrow();
+        smt::variables(&[address.0]).iter().any(|v| unaligned.contains(v))
+    }
+
+    /// Whether a raw pointer is null.
+    pub(crate) fn is_null(&self, mem: &Memory, at: &Target) -> Pred {
+        let null = |loc: &Loc| match loc.path.last() {
+            _ if matches!(loc.slot, Slot::Nowhere(_)) => {
+                smt::eq_const(self.address_of(mem, loc), 0)
+            }
+            Some(Step::Cursor(c)) if !c.strict => smt::eq_const(self.address_of(mem, loc), 0),
+            _ => smt::truth(false),
+        };
+        let cases = at.cases();
+        smt::any(&cases.iter().map(|(p, loc)| smt::and(*p, null(loc))).collect::<Vec<_>>())
+    }
+
+    /// Compare two raw pointers to values whose size is known when the program is compiled,
+    /// which is to compare their addresses.
+    pub(crate) fn compare_pointers(&self, mem: &Memory, op: BinOp, a: &Target, b: &Target) -> Pred {
+        let mut any = Vec::new();
+        for (p, x) in a.cases() {
+            for (q, y) in b.cases() {
+                let both = smt::and(p, q);
+                if smt::truth_of(both) != Some(false) {
+                    any.push(smt::and(both, self.compare_places(mem, op, x, y)));
+                }
+            }
+        }
+        smt::any(&any)
+    }
+
+    fn compare_places(&self, mem: &Memory, op: BinOp, x: &Loc, y: &Loc) -> Pred {
+        if x == y {
+            return smt::truth(matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge));
+        }
+        if let (Some((of, i)), Some((same, j))) = (x.cursor(), y.cursor()) {
+            let alike = of == same && i.view == j.view;
+            if alike && i.strict && j.strict && self.is_spaced(mem, &of, &i) {
+                return compare(op, i.at, j.at, false);
+            }
+        }
+        if mem.are_apart(self, x.slot, y.slot) {
+            if let (Some((a, n)), Some((b, m))) = (self.extent(mem, x), self.extent(mem, y)) {
+                let some = |n: Var| smt::ult(usize_word(0), n);
+                let (a_end, b_end) = (smt::add(a, n), smt::add(b, m));
+                let apart = smt::or(smt::ule(a_end, b), smt::ule(b_end, a));
+                let whole = smt::and(smt::ule(a, a_end), smt::ule(b, b_end));
+                self.assume(whole);
+                self.assume(smt::implies(smt::and(some(n), some(m)), apart));
+            }
+        }
+        compare(op, self.address_of(mem, x), self.address_of(mem, y), false)
+    }
+
+    /// Where the value begins that a pointer leads into, and how many bytes it has.
+    fn extent(&self, mem: &Memory, loc: &Loc) -> Option<(Var, Var)> {
+        if let Some((of, c)) = loc.cursor() {
+            let first = Cursor { at: usize_word(0), ..c };
+            let bytes =
+                smt::mul(self.end_of(mem, &of, &c)?, usize_word(self.stride(mem, &of, &c)?));
+            return Some((self.address_of(mem, &of.step(Step::Cursor(first))), bytes));
+        }
+        let size = match self.force(&mem.held(self, loc)) {
+            Value::Word(_, int) => u64::from(int.width() / 8),
+            Value::Bool(_) => 1,
+            _ => return None,
+        };
+        Some((self.address_of(mem, loc), usize_word(size)))
+    }
+
+    /// Where the first element of a sequence is, as a clause reads it. `None` for a `Vec` that
+    /// no raw pointer was made into so far.
+    pub(crate) fn first_in(&self, mem: &Memory, v: &Value) -> Option<Target> {
+        let first = |at: &Target| at.map(&mut |loc| Target::At(first_element(loc)));
+        match self.force(v) {
+            Value::Owned(to, Owner::Vec(_)) => Some(first(&to)),
+            Value::Ref(at) => match mem.held_target(self, &at) {
+                v @ (Value::Owned(_, Owner::Vec(_)) | Value::Ref(_)) => self.first_in(mem, &v),
+                Value::Seq(s) if !s.growable => {
+                    let mut plain = true;
+                    at.each(&mut |loc| plain &= !loc.path.contains(&Step::Unbox));
+                    plain.then(|| first(&at))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The pointer some values further on or further back, and whether that is still in what
+    /// it points into, for a clause.
+    pub(crate) fn further(
+        &self,
+        mem: &Memory,
+        at: &Target,
+        n: Var,
+        back: bool,
+    ) -> Option<(Target, Pred)> {
+        let (mut out, mut stays): (Option<Target>, _) = (None, smt::truth(true));
+        for (case, loc) in at.cases().into_iter().rev() {
+            let (of, c) = loc.cursor()?;
+            let end = self.end_of(mem, &of, &c)?;
+            let n = smt::mul(n, usize_word(u64::from(c.view.map_or(1, View::units))));
+            let (at, room) = match back {
+                true => (smt::sub(c.at, n), c.at),
+                false => (smt::add(c.at, n), smt::sub(end, c.at)),
+            };
+            let inside = smt::and(smt::ule(c.at, end), smt::ule(n, room));
+            stays = smt::and(stays, smt::implies(case, inside));
+            let next = Target::At(of.step(Step::Cursor(Cursor { at, ..c })));
+            out = Some(match out {
+                Some(rest) => Target::either(case, next, rest),
+                None => next,
+            });
+        }
+        Some((out?, stays))
+    }
+
+    /// How far a raw pointer is from another one, in values, where both are in one sequence.
+    pub(crate) fn distance(&self, x: &Target, y: &Target) -> Option<Var> {
+        let (Target::At(x), Target::At(y)) = (x, y) else { return None };
+        if x == y {
+            return Some(usize_word(0));
+        }
+        let ((of, i), (same, j)) = (x.cursor()?, y.cursor()?);
+        let units = i.view.map_or(1, |v| u64::from(v.units()));
+        (of == same && i.view == j.view && units == 1).then(|| smt::sub(i.at, j.at))
+    }
+}
+
+/// The element that a unit is in, and which unit of it that is.
+fn place_of(at: Var, k: u8, view: View) -> (Index, Var) {
+    let at = smt::add(at, usize_word(u64::from(k)));
+    match view.per_elem() {
+        1 => (Index::of(at), usize_word(0)),
+        n => (
+            Index::of(smt::lshr(at, n.trailing_zeros())),
+            smt::band(at, usize_word(u64::from(n) - 1)),
+        ),
+    }
+}
+
+/// How far a unit of an element is from its lowest bit.
+fn shift_by(part: Var, unit: u8) -> Var {
+    smt::mul(part, usize_word(u64::from(unit)))
+}
+
+impl<'a> Machine<'_, 'a> {
+    /// Report something that no program may do with memory, reachable under `when`.
+    pub(crate) fn memory_if(&mut self, st: &State, when: Pred, message: impl Into<String>) {
+        let reached = smt::and(st.path, when);
+        if smt::truth_of(reached) == Some(false) {
+            return;
+        }
+        if let Some(owed) = &mut self.owed {
+            return owed.push((reached, message.into()));
+        }
+        let verdict = self.find(reached);
+        self.oblige(ObligationKind::Memory { message: message.into() }, verdict);
+    }
+
+    /// Report a pointer to what is not there any more.
+    pub(crate) fn still_there(&mut self, st: &State, at: &Target, message: &str) {
+        for (case, loc) in at.cases() {
+            if st.mem.is_freed(loc.slot) == Some(true) {
+                self.memory_if(st, case, message);
+            }
+        }
+    }
+
+    /// Show that a value which is read through a raw pointer was written, or say that this is
+    /// not known.
+    pub(crate) fn need_written(&mut self, st: &State, at: &Target, ty: &Ty) {
+        let known = st.mem.unread(self.cx, at).is_some_and(|v| self.is_whole(&v, ty))
+            || self.is_whole(&st.mem.held_target(self.cx, at), ty);
+        if !known {
+            self.unknown("a raw pointer is read where it is not known that something was written");
+        }
+    }
+
+    /// Whether every part of a value is known to have been written.
+    pub(crate) fn is_whole(&self, v: &Value, ty: &Ty) -> bool {
+        if self.cx.layouts.is_uninit(ty) {
+            return true;
+        }
+        let ty = self.cx.layouts.bare(ty);
+        match v {
+            Value::Lazy(l) => {
+                !self.cx.layouts.is_uninit(&l.ty) || self.is_whole(&self.cx.force(v), &ty)
+            }
+            Value::Unknown => false,
+            Value::Record(def, vs) => {
+                vs.iter().zip(&def.fields).all(|(v, f)| self.is_whole(v, &f.ty))
+            }
+            Value::Enum(e) => {
+                e.tag.is_some()
+                    && e.payload.iter().all(|(k, vs)| {
+                        let fields = e.def.variants[*k as usize].payload.fields.iter();
+                        !e.admits(*k) || vs.iter().zip(fields).all(|(v, f)| self.is_whole(v, &f.ty))
+                    })
+            }
+            Value::Boxed(v) => match self.cx.layouts.shape(&ty) {
+                Shape::Box(to) => self.is_whole(v, &to),
+                _ => self.is_whole(v, &Ty::Other("_".into())),
+            },
+            Value::Seq(s) => {
+                let elem = match self.cx.layouts.shape(&ty) {
+                    Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) => t,
+                    _ => self.cx.layouts.bare(&s.elem),
+                };
+                let few = constant(self.cx.settled(s.len)).filter(|n| *n <= MAX_LOOKED);
+                match few {
+                    Some(n) => {
+                        (0..n).all(|k| self.is_whole(&self.cx.element(s, Index::At(k)), &elem))
+                    }
+                    None => {
+                        self.cx.layouts.is_uninit(&elem)
+                            || (!self.cx.layouts.is_uninit(&s.elem) && s.contents.is_known())
+                    }
+                }
+            }
+            _ => true,
+        }
+    }
+
+    /// Say that something is not known, unless it cannot happen.
+    pub(crate) fn unless(&mut self, st: &State, when: Pred, why: &str) {
+        if self.find(smt::and(st.path, when)) != Verdict::Unsat {
+            self.unknown(why);
+        }
+    }
+
+    /// Show that a raw pointer leads to `n` values in a row that are still there, or say that
+    /// this is not known. `put` is for a pointer that only writes.
+    pub(crate) fn reach(&mut self, st: &State, at: &Target, n: Var, put: bool) {
+        for (case, loc) in at.cases() {
+            self.reach_one(st, loc, n, case, put);
+        }
+    }
+
+    fn reach_one(&mut self, st: &State, loc: &Loc, n: Var, case: Pred, put: bool) {
+        let (loc, n) = match loc.path.last() {
+            // A pointer to a slice is one to each of its elements.
+            Some(Step::Window(..)) => {
+                let Loc { path, .. } = first_element(loc);
+                let Some(Step::Window(_, len)) = loc.path.last() else { return };
+                (Loc { slot: loc.slot, path }, *len)
+            }
+            _ => (loc.clone(), n),
+        };
+        let when = smt::and(case, smt::not(smt::eq_const(n, 0)));
+        if smt::truth_of(when) == Some(false) {
+            return;
+        }
+        if loc.path.last() == Some(&Step::Recast) {
+            return self.unless(
+                st,
+                when,
+                "a raw pointer is read as another type than what it points at",
+            );
+        }
+        if let Some(address) = self.cx.number_of(loc.slot) {
+            return match constant(address) {
+                Some(0) => self.memory_if(st, when, "a null pointer is looked through"),
+                _ => self.unless(st, when, NOWHERE),
+            };
+        }
+        match self.is_gone(st, loc.slot) {
+            Some(true) => {
+                let what = "a raw pointer is used after what it pointed at was freed";
+                return self.memory_if(st, when, what);
+            }
+            Some(false) => {
+                let what = "a raw pointer is used after what it points at was freed";
+                return self.unless(st, when, what);
+            }
+            None => {}
+        }
+        // The `Vec` can be shorter than it was when the pointer into an element was made.
+        if let (Some(_), Some(Step::Elem(first)), true) =
+            (st.mem.room(loc.slot), loc.path.first(), loc.path.len() > 1)
+        {
+            let of = Loc::slot(loc.slot);
+            let there = self.cx.elements_at(&st.mem, &of, &Cursor::to(first.word()));
+            let there = there.map_or(smt::truth(false), |(len, _)| smt::ult(first.word(), len));
+            self.unless(st, smt::and(when, smt::not(there)), BEHIND);
+        }
+        let Some((of, c)) = loc.cursor() else {
+            // One value.
+            return self.leaves(st, &loc, smt::and(when, smt::ugt_const(n, 1)), OUTSIDE);
+        };
+        let units = |v: Var, by: u8| smt::mul(v, usize_word(u64::from(by)));
+        let n = units(n, c.view.map_or(1, View::units));
+        let per = c.view.map_or(1, View::per_elem);
+        let Some((len, elem)) = self.cx.elements_at(&st.mem, &of, &c) else {
+            return self.unless(st, when, NOWHERE);
+        };
+        if elem.is_some_and(|t| self.cx.layouts.size(&t).is_some_and(|s| s.0 == 0)) {
+            return;
+        }
+        let fits = |len: Var| smt::and(smt::ule(n, len), smt::ule(c.at, smt::sub(len, n)));
+        let outside = |end: Var| smt::and(when, smt::not(fits(end)));
+        let end = self.cx.end_of(&st.mem, &of, &c).unwrap_or(usize_word(0));
+        self.leaves_from(st, &of, &c, outside(end), OUTSIDE);
+        // What is behind the last element of a `Vec` is its own as well, but nobody has
+        // written it.
+        if !put && st.mem.room(of.slot).is_some() && of.path.is_empty() {
+            let written = units(len, per);
+            let known = smt::and(outside(written), fits(end));
+            if self.find(smt::and(st.path, known)) != Verdict::Unsat
+                && (per > 1 || !self.is_filled(st, of.slot, c.at, smt::add(c.at, n)))
+            {
+                self.unknown(BEHIND);
+            }
+        }
+        if let Some((from, len)) = c.within {
+            let (from, len) = (units(from, per), units(len, per));
+            let there =
+                smt::and(smt::ule(n, len), smt::ule(smt::sub(c.at, from), smt::sub(len, n)));
+            let there = smt::and(smt::ule(from, c.at), there);
+            let why = "a raw pointer leaves the slice that it was made from";
+            self.unless(st, smt::and(when, smt::not(there)), why);
+        }
+    }
+
+    /// Note that a raw pointer put something where the elements of a `Vec` are.
+    pub(crate) fn note_written(&self, st: &mut State, at: &Target, n: Var) {
+        let Target::At(loc) = at else { return };
+        if st.mem.room(loc.slot).is_none() || loc.path.len() != 1 {
+            return;
+        }
+        // Parts of an element are not all of it.
+        let whole = |c: &Cursor| c.view.is_none_or(|v| v.per_elem() == 1);
+        if let Some((_, c)) = loc.cursor().filter(|(_, c)| whole(c)) {
+            let units = c.view.map_or(1, |v| u64::from(v.units()));
+            st.mem.note_spare(loc.slot, c.at, smt::mul(n, usize_word(units)));
+        }
+    }
+
+    /// Whether raw pointers put something in each of the elements of a `Vec` from one on up to
+    /// another one.
+    pub(crate) fn is_filled(&self, st: &State, slot: Slot, from: Var, to: Var) -> bool {
+        let put = st.mem.spare(slot);
+        let inside = |x: Var, y: Var, (start, n): (Var, Var)| {
+            smt::and(smt::ule(start, x), smt::ule(smt::sub(y, start), n))
+        };
+        let shown = |p: Pred| self.prove(st.path, p) == Verdict::Valid;
+        if put.iter().any(|r| shown(inside(from, to, *r))) {
+            return true;
+        }
+        let few = constant(smt::sub(to, from)).filter(|n| *n <= MAX_LOOKED);
+        few.is_some_and(|n| {
+            (0..n).all(|k| {
+                let at = smt::add(from, usize_word(k));
+                let next = smt::add(at, usize_word(1));
+                shown(smt::any(&put.iter().map(|r| inside(at, next, *r)).collect::<Vec<_>>()))
+            })
+        })
+    }
+
+    /// Report a pointer that leaves a sequence, or a value, that is all there is around it. A
+    /// part of a larger one has something next to it, and whether that may be reached is not
+    /// settled in Rust.
+    fn leaves(&mut self, st: &State, of: &Loc, when: Pred, message: &str) {
+        match of.path.is_empty() {
+            true => self.memory_if(st, when, message),
+            false => self.unless(st, when, message),
+        }
+    }
+
+    fn leaves_from(&mut self, st: &State, of: &Loc, c: &Cursor, when: Pred, message: &str) {
+        match self.cx.is_spaced(&st.mem, of, c) {
+            true => self.leaves(st, of, when, message),
+            false => self.unless(st, when, message),
+        }
+    }
+
+    /// Whether what was in a place is not there any more, and whether that is certain.
+    fn is_gone(&self, st: &State, slot: Slot) -> Option<bool> {
+        match slot {
+            // The calls of a run that asked for this one are not known here.
+            Slot::Local { call, .. } if !st.mem.holds(&slot) => {
+                Some(call >= self.first_call && !self.active.contains(&call))
+            }
+            slot => st.mem.is_freed(slot),
+        }
+    }
+
+    /// The pointer some values further on, or further back where `n` is negative.
+    ///
+    /// Unless it is `wrapping`, it may not leave what it points into, and it may be right
+    /// behind the last value of it.
+    pub(crate) fn moved_by(
+        &mut self,
+        st: &mut State,
+        at: &Target,
+        n: Var,
+        by: Moved,
+        size: Option<u64>,
+    ) -> Result<Target, Stuck> {
+        let n = self.cx.settled(n);
+        if constant(n) == Some(0) {
+            return Ok(at.clone());
+        }
+        match at {
+            Target::At(loc) => self.moved_loc(st, loc, n, by, size, smt::truth(true)),
+            Target::Either(..) => {
+                let mut out: Option<Target> = None;
+                for (case, loc) in at.cases().into_iter().rev() {
+                    let next = self.moved_loc(st, loc, n, by, size, case)?;
+                    out = Some(match out {
+                        Some(rest) => Target::either(case, next, rest),
+                        None => next,
+                    });
+                }
+                out.ok_or_else(|| MOVED.to_string())
+            }
+        }
+    }
+
+    fn moved_loc(
+        &mut self,
+        st: &mut State,
+        loc: &Loc,
+        n: Var,
+        by: Moved,
+        size: Option<u64>,
+        case: Pred,
+    ) -> Result<Target, Stuck> {
+        let unknown = || MOVED.to_string();
+        if size == Some(0) {
+            // It stays where it is.
+            return Ok(Target::At(loc.clone()));
+        }
+        let shift = |x: Var, n: Var| if by.back { smt::sub(x, n) } else { smt::add(x, n) };
+        if let Some(address) = self.cx.number_of(loc.slot) {
+            if !by.wrapping {
+                let some = smt::and(case, smt::not(smt::eq_const(n, 0)));
+                match constant(address) {
+                    Some(0) => self.memory_if(st, some, "a null pointer is moved"),
+                    _ if self.find(smt::and(st.path, some)) != Verdict::Unsat => {
+                        return Err(unknown());
+                    }
+                    _ => {}
+                }
+            }
+            let bytes = usize_word(size.ok_or_else(unknown)?);
+            return Ok(self.cx.nowhere(shift(address, smt::mul(n, bytes))));
+        }
+        if loc.path.last() == Some(&Step::Recast) || self.is_gone(st, loc.slot).is_some() {
+            return Err(unknown());
+        }
+        let (of, c) = match loc.cursor() {
+            Some(found) => found,
+            // One value, unless it is a pointer to a whole array.
+            None => match self.cx.force(&st.mem.held(self.cx, loc)) {
+                Value::Seq(_) => return Err(unknown()),
+                _ => (loc.clone(), Cursor::single()),
+            },
+        };
+        let end = self.cx.end_of(&st.mem, &of, &c).ok_or_else(unknown)?;
+        let n = smt::mul(n, usize_word(u64::from(c.view.map_or(1, View::units))));
+        let next = shift(c.at, n);
+        let mut strict = c.strict;
+        if by.wrapping || !strict {
+            // It can be anywhere, and may come back.
+            let leaves = smt::and(smt::and(st.path, case), smt::not(smt::ule(next, end)));
+            strict = self.find(leaves) == Verdict::Unsat;
+        }
+        if !by.wrapping {
+            let ahead = smt::ule(n, smt::sub(end, c.at));
+            let behind = smt::ule(n, c.at);
+            let back_by = smt::ule(smt::sub(usize_word(0), n), c.at);
+            let stays = match (by.signed, by.back) {
+                (true, _) => {
+                    let back = smt::slt(n, usize_word(0));
+                    smt::or(smt::and(back, back_by), smt::and(smt::not(back), ahead))
+                }
+                (false, true) => behind,
+                (false, false) => ahead,
+            };
+            let stays = smt::and(stays, smt::ule(c.at, end));
+            let leaves = smt::and(case, smt::not(stays));
+            self.leaves_from(
+                st,
+                &of,
+                &c,
+                leaves,
+                "a raw pointer is moved out of what it points into",
+            );
+            st.assume(smt::implies(case, stays));
+            strict = true;
+        }
+        Ok(Target::At(of.step(Step::Cursor(Cursor { at: next, strict, ..c }))))
+    }
+
+    /// The elements that a raw pointer to a sequence points at the first one of.
+    pub(crate) fn first_of(&self, st: &mut State, at: &Target) -> Target {
+        let at = st.mem.pointed(self.cx, at, true);
+        self.expose(&at);
+        at.map(&mut |loc| Target::At(first_element(loc)))
+    }
+
+    /// Note that there is a raw pointer to a variable.
+    pub(crate) fn expose(&self, at: &Target) {
+        at.each(&mut |loc| {
+            if matches!(loc.slot, Slot::Local { .. }) {
+                self.cx.exposed.borrow_mut().insert(loc.slot);
+            }
+        });
+    }
+
+    /// The same address as a pointer to another type.
+    ///
+    /// `from` is the type that it points at now, where that is known.
+    pub(crate) fn cast_pointer(
+        &self,
+        st: &State,
+        at: &Target,
+        from: Option<&Ty>,
+        to: &Ty,
+    ) -> Target {
+        let casts = at.casts();
+        let before = at.uncast();
+        // rustc looks at an address through a `*const ()`. That the pointer was cast before is
+        // still known then.
+        if *to == Ty::Unit {
+            let once = before.step(Step::Recast);
+            return if casts > 0 { once.step(Step::Recast) } else { once };
+        }
+        let from = from.filter(|t| casts == 0 && **t != Ty::Unit).map(|t| self.cx.layouts.bare(t));
+        let to = self.cx.layouts.bare(to);
+        before.map(&mut |loc| {
+            if matches!(loc.slot, Slot::Nowhere(_)) {
+                return Target::At(loc.clone());
+            }
+            let cast = self.cast_loc(st, loc, from.as_ref(), &to);
+            Target::At(cast.unwrap_or_else(|| loc.step(Step::Recast)))
+        })
+    }
+
+    fn cast_loc(&self, st: &State, loc: &Loc, from: Option<&Ty>, to: &Ty) -> Option<Loc> {
+        if from.is_some_and(|from| self.cx.layouts.alike(from, to)) {
+            return Some(loc.clone());
+        }
+        let wanted = self.cx.layouts.shape(to);
+        let held = |loc: &Loc| self.cx.force(&st.mem.held(self.cx, loc));
+        // An integer out of others, from `at` elements or units on.
+        let view = |of: &Loc, elem: &Ty, c: Cursor| -> Option<Loc> {
+            let plain = |t: &Ty| Int::of(t).filter(|i| *i != Int::Char);
+            let (have, want) = (plain(&self.cx.layouts.bare(elem))?, plain(to)?);
+            let (elem, wide) = (have.width() / 8, want.width() / 8);
+            let old = c.view.map_or(elem, |v| v.unit);
+            let unit = old.min(wide);
+            let at = smt::mul(c.at, usize_word(u64::from(old / unit)));
+            let view = View { int: want, unit, elem };
+            let view = (unit != elem || want != have).then_some(view);
+            Some(of.step(Step::Cursor(Cursor { at, view, ..c })))
+        };
+        if let Some((of, c)) = loc.cursor() {
+            let elem = match (held(&of), c.one) {
+                (Value::Seq(s), false) => s.elem,
+                (Value::Word(_, int), true) => int.ty(),
+                _ => return None,
+            };
+            let inside = self.cx.layouts.bare(&elem);
+            if c.view.is_none() {
+                if inside == *to {
+                    return Some(loc.clone());
+                }
+                if let Shape::Array(x, n) = &wanted {
+                    let all = Step::Window(c.at, usize_word(*n));
+                    return (self.cx.layouts.bare(x) == inside && !c.one).then(|| of.step(all));
+                }
+                if let Shape::Array(..) = self.cx.layouts.shape(&inside) {
+                    return self.cast_loc(st, &loc.landed(), None, to);
+                }
+            }
+            return view(&of, &elem, c);
+        }
+        match held(loc) {
+            Value::Seq(s) => {
+                let first = first_element(loc);
+                let inside = self.cx.layouts.bare(&s.elem);
+                if inside == *to {
+                    return Some(first);
+                }
+                match &wanted {
+                    Shape::Slice(x) if self.cx.layouts.bare(x) == inside => {
+                        return Some(loc.clone());
+                    }
+                    Shape::Str if inside == Ty::U8 => return Some(loc.clone()),
+                    Shape::Array(x, n) if self.cx.layouts.bare(x) == inside => {
+                        let all = usize_word(*n);
+                        return Some(match self.cx.settled(s.len) == all {
+                            true => loc.clone(),
+                            false => {
+                                let (of, c) = first.cursor()?;
+                                of.step(Step::Window(c.at, all))
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+                let (of, c) = first.cursor()?;
+                view(&of, &s.elem, c)
+            }
+            Value::Word(_, int) if int.ty() == *to => Some(loc.clone()),
+            Value::Word(_, int) => view(loc, &int.ty(), Cursor::single()),
+            Value::Bool(_) => (wanted == Shape::Bool).then(|| loc.clone()),
+            Value::Record(have, _) => match &wanted {
+                Shape::Record(want) => (have == *want).then(|| loc.clone()),
+                _ => None,
+            },
+            Value::Enum(have) => match &wanted {
+                Shape::Enum(want) => (have.def == *want).then(|| loc.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What is at the end of a raw pointer, to be put elsewhere. Both own the same then.
+    pub(crate) fn read_out(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
+        if !self.cx.layouts.owns_heap(ty) {
+            return st.mem.moved(self.cx, at);
+        }
+        match at {
+            Target::At(loc) => st.mem.handed_over(self.cx, loc).unwrap_or(Value::Unknown),
+            Target::Either(c, a, b) => {
+                let (a, b) = (self.read_out(st, a, ty), self.read_out(st, b, ty));
+                self.cx.select(*c, &a, &b)
+            }
+        }
+    }
+
+    /// Report a value that owns what was freed already. `unsafe` code can make a copy of what
+    /// owns something, and drop both.
+    pub(crate) fn not_freed(&mut self, st: &State, v: &Value, message: &str) {
+        if self.cx.heaps.get() == 0 {
+            return;
+        }
+        for (case, slot) in st.mem.freed_in(self.cx, v) {
+            match st.mem.is_freed(slot) {
+                Some(true) => self.memory_if(st, case, message),
+                _ => self.unless(st, case, "whether what is owned was freed already"),
+            }
+        }
+    }
+
+    /// `n` elements from a raw pointer on, as a slice. `None` where they are not elements.
+    pub(crate) fn slice_from(&self, at: &Target, n: Var, elem: &Ty) -> Option<Target> {
+        let mut lost = false;
+        let window = at.map(&mut |loc| {
+            if matches!(loc.slot, Slot::Nowhere(_)) {
+                // Only no elements at all can be there.
+                let empty = Value::array(elem.clone(), Vec::new());
+                return Target::At(Loc::slot(self.cx.outside(empty)));
+            }
+            match loc.cursor() {
+                Some((of, c)) if c.view.is_none() && !c.one => {
+                    Target::At(of.step(Step::Window(c.at, n)))
+                }
+                _ => {
+                    lost = true;
+                    Target::At(loc.clone())
+                }
+            }
+        });
+        (!lost).then_some(window)
+    }
+}
+
+/// The longest sequence whose elements are looked at one by one.
+const MAX_LOOKED: u64 = 64;
+
+/// How a pointer is moved.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Moved {
+    pub(crate) back: bool,
+    pub(crate) signed: bool,
+    pub(crate) wrapping: bool,
+}
+
+pub(crate) const NOWHERE: &str = "a raw pointer is used, and what it points at is not known";
+const MOVED: &str = "a raw pointer is moved, and what it points at is not known";
+const OUTSIDE: &str = "a raw pointer is used outside of what it points into";
+const BEHIND: &str = "a raw pointer is used behind the last element of a `Vec`";
+
+/// The first element of a sequence, and which of the others can be reached from there.
+fn first_element(loc: &Loc) -> Loc {
+    match loc.path.last() {
+        Some(Step::Window(from, len)) => {
+            let of = Loc { slot: loc.slot, path: loc.path[..loc.path.len() - 1].to_vec() };
+            let within = Some((*from, *len));
+            of.step(Step::Cursor(Cursor { within, ..Cursor::to(*from) }))
+        }
+        _ => loc.step(Step::Cursor(Cursor::to(usize_word(0)))),
+    }
+}
+
+/// The alignment of a type in a struct that is packed to a multiple of some number.
+fn least(align: Option<u64>, packing: Option<u64>) -> Option<u64> {
+    Some(align?.min(packing.unwrap_or(u64::MAX)))
+}

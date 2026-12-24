@@ -40,7 +40,7 @@ impl<'a> Machine<'_, 'a> {
         dest: &Place,
     ) -> Result<Returns, Stuck> {
         let ret = self.place_ty(frame, dest).unwrap_or(Ty::Other("?".into()));
-        let args: Vec<Value> = args.iter().map(|a| self.operand(frame, &st, a)).collect();
+        let args: Vec<Value> = args.iter().map(|a| self.passed(frame, &mut st, a)).collect();
         st.absorb(self.cx);
         match callee {
             Callee::Indirect(p) => {
@@ -350,12 +350,12 @@ impl<'a> Machine<'_, 'a> {
         let entry = st.mem.clone();
         // What the callee is given it can free.
         for arg in &c.args {
-            st.mem.free(self.cx, arg);
+            st.mem.free(self.cx, arg, false);
         }
         for (param, at) in &written {
             let old = st.mem.read_target(self.cx, at);
             let owned = st.mem.held_target(self.cx, at);
-            st.mem.free(self.cx, &owned);
+            st.mem.free(self.cx, &owned, false);
             // The callee can put another value there. Only a slice keeps its length.
             let any = match params.iter().find(|(name, _)| name == param) {
                 Some((_, Ty::Ref { to, .. })) if !matches!(**to, Ty::Slice(_)) => {

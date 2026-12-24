@@ -30,17 +30,23 @@ impl<'a> Machine<'_, 'a> {
                     Shape::Vec(elem) => elem.clone(),
                     _ => Ty::U8,
                 };
-                if c.method() == "with_capacity" {
-                    let n = self.cx.force(&c.arg(0)).word()?;
-                    self.has_to_fit(&mut st, n, &elem);
+                let v = self.empty(elem.clone());
+                if c.method() == "new" {
+                    return Some(one(st, v));
                 }
-                return Some(one(st, Self::empty(elem)));
+                let n = self.cx.force(&c.arg(0)).word()?;
+                self.has_to_fit(&mut st, n, &elem);
+                let Value::Seq(s) = v else { return None };
+                let room = s.room.map(|_| self.cx.room_from(n, &elem));
+                return Some(one(st, Value::Seq(Seq { room, ..s })));
             }
             (Shape::Slice(_), "into_vec") => {
                 let Value::Boxed(held) = self.cx.force(&c.arg(0)) else { return None };
                 let Value::Seq(s) = self.cx.force(&held) else { return None };
-                return Some(one(st, Value::Seq(Seq { growable: true, ..s })));
+                let v = self.cx.vec(s);
+                return Some(one(st, v));
             }
+            (Shape::Vec(_), "from_raw_parts") => return self.vec_of_parts(st, c),
             _ => {}
         }
         let known = |m: &Self, st: &State| -> Option<(Target, Seq)> {
@@ -57,6 +63,9 @@ impl<'a> Machine<'_, 'a> {
         let len = self.cx.settled(s.len);
         let fail = |why: &str| Some(Err(c.refuse(why)));
         let done = |st: State, v: Value| Some(one(st, v));
+        if let Some(v) = self.raw_seq_method(&mut st, c, &at, &s) {
+            return Some(v.map(|v| vec![(st, v)]));
+        }
         match c.method() {
             "len" => done(st, Value::usize(len)),
             "is_empty" => done(st, Value::Bool(smt::eq_const(len, 0))),
@@ -176,7 +185,8 @@ impl<'a> Machine<'_, 'a> {
                 if !self.copies(&s.elem) {
                     return None;
                 }
-                done(st, Value::Seq(Seq { growable: true, ..s }))
+                let v = self.cx.vec(s);
+                done(st, v)
             }
             "bytes" if matches!(shape, Shape::Str | Shape::String) => {
                 done(st, Value::Iter(Box::new(Iter::Copied(Box::new(Self::elements(at, len))))))
@@ -252,18 +262,7 @@ impl<'a> Machine<'_, 'a> {
                 self.grow(st, c, at, s, len)
             }
             "reserve" | "reserve_exact" | "shrink_to_fit" if s.growable => {
-                if c.method() != "shrink_to_fit" {
-                    // The sum of the two is not too large for a number where each fits.
-                    let more = self.cx.force(&c.arg(1)).word()?;
-                    let all = smt::add(len, more);
-                    let all = smt::ite(smt::ult(all, len), smt::word(u64::MAX, 64), all);
-                    self.has_to_fit(&mut st, all, &s.elem);
-                }
-                // The elements can be in another buffer now.
-                match st.mem.write_target(self.cx, &at, Value::Seq(s)) {
-                    Ok(()) => done(st, Value::unit()),
-                    Err(_) => fail("on a receiver that could not be followed"),
-                }
+                self.reserve(st, c, at, s)
             }
             _ => None,
         }
@@ -288,15 +287,105 @@ impl<'a> Machine<'_, 'a> {
         st.assume(smt::not(too_many));
     }
 
-    fn grow(&mut self, mut st: State, c: &StdCall<'_>, at: Target, s: Seq, len: Var) -> Model {
-        // A `Vec` never moves its elements to a smaller buffer by itself, and to a larger one
-        // when one more does not fit. What fits is not known here.
-        let stays = !matches!(c.method(), "push" | "insert" | "push_str" | "extend_from_slice");
+    /// Whether the elements of a `Vec` stay where they are when it has to have room for some
+    /// number of them, in each state that there can be, and what is known of it in that.
+    ///
+    /// A `Vec` moves its elements to a larger buffer when one more does not fit, and never to
+    /// a smaller one by itself.
+    fn buffers(&mut self, st: State, at: &Target, s: Seq, need: Var) -> Vec<(State, Seq, bool)> {
+        let Some(room) = s.room else { return vec![(st, s, false)] };
+        let fits = smt::ule(need, room);
+        let another = || Some(self.cx.room_from(need, &s.elem));
+        if !matches!(st.mem.held_target(self.cx, at), Value::Owned(..)) {
+            // Nothing points into it, so it is of no matter which one it is.
+            let room = match smt::truth_of(fits) {
+                Some(true) => Some(room),
+                Some(false) => another(),
+                None => another().map(|more| smt::ite(fits, room, more)),
+            };
+            return vec![(st, Seq { room, ..s }, false)];
+        }
+        let mut out = Vec::new();
+        for stays in [true, false] {
+            let when = if stays { fits } else { smt::not(fits) };
+            if !self.is_dead(smt::and(st.path, when)) {
+                let mut st = st.clone();
+                st.assume(when);
+                let room = if stays { Some(room) } else { another() };
+                st.absorb(self.cx);
+                out.push((st, Seq { room, ..s.clone() }, stays));
+            }
+        }
+        out
+    }
+
+    fn reserve(&mut self, mut st: State, c: &StdCall<'_>, at: Target, s: Seq) -> Model {
+        let lost = || c.refuse("on a receiver that could not be followed");
+        let len = self.cx.settled(s.len);
+        if c.method() == "shrink_to_fit" {
+            let room = s.room.map(|had| {
+                let room = self.cx.room_from(len, &s.elem);
+                st.assume(smt::ule(room, had));
+                room
+            });
+            let moved = st.mem.may_move(self.cx, &at, Seq { room, ..s });
+            return Some(moved.map(|()| vec![(st, Value::unit())]).map_err(|_| lost()));
+        }
+        // The sum of the two is not too large for a number where each fits.
+        let more = self.cx.force(&c.arg(1)).word()?;
+        let all = smt::add(len, more);
+        let all = smt::ite(smt::ult(all, len), smt::word(u64::MAX, 64), all);
+        // For as many again as there are, there is.
+        let asked = smt::ite(smt::ult(len, more), all, usize_word(0));
+        self.has_to_fit(&mut st, asked, &s.elem);
+        st.assume(smt::ule(all, self.cx.most_of(&s.elem)));
+        let mut out = Vec::new();
+        for (mut st, s, stays) in self.buffers(st, &at, s, all) {
+            if !stays && st.mem.write_target(self.cx, &at, Value::Seq(s)).is_err() {
+                return Some(Err(lost()));
+            }
+            out.push((st, Value::unit()));
+        }
+        Some(Ok(out))
+    }
+
+    fn grow(&mut self, st: State, c: &StdCall<'_>, at: Target, s: Seq, len: Var) -> Model {
+        let more = match c.method() {
+            "push" | "insert" => usize_word(1),
+            "push_str" | "extend_from_slice" => match self.follow(&st, &c.arg(1)) {
+                Value::Seq(more) => more.len,
+                _ => return Some(Err(c.refuse("of a text that is not known"))),
+            },
+            _ => return self.changed(st, c, at, s, true),
+        };
+        let mut out = Vec::new();
+        for (st, s, stays) in self.buffers(st, &at, s, smt::add(len, more)) {
+            match self.changed(st, c, at.clone(), s, stays)? {
+                Ok(sts) => out.extend(sts),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        Some(Ok(out))
+    }
+
+    /// What a method leaves in a `Vec`, whose elements stay in the buffer that they are in or
+    /// go to another one.
+    fn changed(
+        &mut self,
+        mut st: State,
+        c: &StdCall<'_>,
+        at: Target,
+        s: Seq,
+        stays: bool,
+    ) -> Model {
+        let len = self.cx.settled(s.len);
         if matches!(c.method(), "clear" | "truncate" | "retain") {
-            st.mem.free(self.cx, &Value::Seq(s.clone()));
+            st.mem.free(self.cx, &Value::Seq(s.clone()), false);
         }
         let write = |m: &Self, st: &mut State, s: Seq| {
+            let shorter = matches!(c.method(), "pop" | "clear" | "truncate");
             let written = match stays {
+                true if shorter => st.mem.shorten(m.cx, &at, s),
                 true => st.mem.refill(m.cx, &at, s),
                 false => st.mem.write_target(m.cx, &at, Value::Seq(s)),
             };
@@ -495,7 +584,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// Where a range of a sequence of `len` elements starts and where it stops. What
     /// follows the last `usize` is 0.
-    fn ends(&self, range: &RecordDef, ends: &[Value], len: Var) -> Option<(Var, Var)> {
+    pub(crate) fn ends(&self, range: &RecordDef, ends: &[Value], len: Var) -> Option<(Var, Var)> {
         let word = |k: usize| {
             let end = self.cx.force(ends.get(k)?).word()?;
             Some(self.cx.settled(end))
@@ -516,7 +605,12 @@ impl<'a> Machine<'_, 'a> {
         match c.method() {
             "new" => Some(one(st, Value::Boxed(Box::new(c.arg(0))))),
             "new_uninit" => Some(one(st, Value::Boxed(Box::new(Value::Unknown)))),
-            _ => None,
+            _ => {
+                let Shape::Box(held) = self.cx.layouts.shape(c.path.self_ty.as_ref()?) else {
+                    return None;
+                };
+                self.box_and_raw(st, c, &held)
+            }
         }
     }
 }

@@ -11,19 +11,20 @@ mod iter;
 mod numeric;
 mod open;
 mod ops;
+mod ptr;
 mod seq;
 
 use crate::mir::exec::call::{Call, Returns};
 use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::destructor::FREED;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Contents, Rest, Seq, Value};
+use crate::mir::exec::value::{Seq, Value};
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{Int, Ty};
 use crate::smt::{self, Pred, Var, Verdict};
-use std::rc::Rc;
 
 /// `None` for a call no model answers.
 pub(crate) type Model = Option<Result<Returns, Stuck>>;
@@ -66,8 +67,15 @@ impl<'a> Machine<'_, 'a> {
         if let Some(v) = self.hidden_function(&mut st, &c) {
             return Some(Ok(vec![(st, v)]));
         }
+        if let Some(done) = self.pointer_function(st.clone(), &c) {
+            return Some(done);
+        }
         let ty = c.path.self_ty.as_ref()?;
+        if self.cx.layouts.wrapped(ty).is_some() {
+            return self.wrapper_method(st, &c);
+        }
         match self.cx.layouts.shape(ty) {
+            Shape::Pointer { raw: true, .. } => self.pointer_method(st, &c),
             Shape::Int(_) | Shape::Bool => {
                 // An inherent method of a primitive can only be `core`'s, and the dump
                 // says it is one by printing the `impl` it stands in.
@@ -93,30 +101,27 @@ impl<'a> Machine<'_, 'a> {
             ("vec" | "", "from_elem" | "from_elem_global") => {
                 let elem = c.path.generics.first()?.clone();
                 let Value::Word(len, Int::Usize) = self.cx.force(&c.arg(1)) else { return None };
-                let contents =
-                    Contents::Base { rest: Rest::Fill(Box::new(c.arg(0))), writes: Vec::new() };
-                let contents = Rc::new(contents);
                 let copies = self.copies(&elem);
                 self.has_to_fit(st, len, &elem);
-                copies.then_some(Value::Seq(Seq {
-                    elem,
-                    len,
-                    growable: true,
-                    text: None,
-                    contents,
-                }))
+                let all = Seq::filled(elem, len, c.arg(0));
+                copies.then(|| self.cx.vec(all))
             }
             ("mem" | "", m @ ("size_of" | "align_of")) => {
-                let (size, align) = self.cx.layouts.size(c.path.generics.first()?)?;
-                Some(Value::usize(smt::word(if m == "size_of" { size } else { align }, 64)))
+                let (size, align) = self.cx.size_of(c.path.generics.first()?)?;
+                Some(Value::usize(if m == "size_of" { size } else { align }))
             }
+            ("mem" | "", "needs_drop") => {
+                let runs = self.needs_drop(c.path.generics.first()?).ok()?;
+                Some(Value::Bool(smt::truth(runs)))
+            }
+            ("mem" | "", "zeroed") => self.zeroed(c.path.generics.first()?),
             ("boxed", "box_assume_init_into_vec_unsafe") => {
                 let boxed = match self.follow(st, &c.arg(0)) {
                     Value::Boxed(array) => self.cx.force(&array),
                     array => array,
                 };
                 let Value::Seq(s) = boxed else { return None };
-                Some(Value::Seq(Seq { growable: true, ..s }))
+                Some(self.cx.vec(s))
             }
             // The address of memory that nothing is written to but through the box.
             ("alloc", "exchange_malloc") => Some(Value::Unknown),
@@ -131,10 +136,11 @@ impl<'a> Machine<'_, 'a> {
         match (module, c.method()) {
             ("mem", "drop") => {
                 let ty = c.path.generics.first()?.clone();
+                self.not_freed(&st, &c.arg(0), FREED);
                 let done = self.drop_loose(st, c.arg(0), &ty, c.call.depth);
                 Some(done.map(|sts| {
                     let gone = |mut st: State| {
-                        st.mem.free(self.cx, &c.arg(0));
+                        st.mem.free(self.cx, &c.arg(0), !self.cx.layouts.keeps_some(&ty));
                         (st, Value::unit())
                     };
                     sts.into_iter().map(gone).collect()

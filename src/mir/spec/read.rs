@@ -5,8 +5,8 @@
 //! contract over something that is not a function, or inside a macro's definition, ends
 //! up in [`Crate::strays`] rather than nowhere.
 
-use crate::mir::parse::Ty;
 use crate::mir::parse::path::type_args;
+use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::Build;
 use crate::mir::spec::cfg::{Attr, CfgSet, Presence, attr_value, expand};
 use crate::mir::spec::clause::{looks_like_block, read_block, read_docs};
@@ -699,14 +699,50 @@ impl<'s> Items<'_, '_, 's> {
         let path = join(&self.r.krate.scopes[scope].path, plain(name));
         let fields = self.fields(open);
         self.declare(scope, name, Item::Struct(self.r.krate.structs.len()), presence, private);
-        let packed = attrs.iter().any(|a| {
-            t.ident(a.from) == Some("repr")
-                && a.present != Presence::No
-                && (a.from..a.to).any(|i| t.ident(i) == Some("packed"))
-        });
-        let def = StructDef { path: path.clone(), scope, params: params.clone(), fields, packed };
+        let repr = self.repr(attrs);
+        let def = StructDef { path: path.clone(), scope, params: params.clone(), fields, repr };
         self.r.krate.structs.push(def);
         self.derives(scope, name, &params, attrs);
+    }
+
+    /// What the `#[repr(…)]`s among some attributes say.
+    fn repr(&self, attrs: &[Attr]) -> Repr {
+        let t = self.t;
+        let mut repr = Repr::default();
+        let mut sure = true;
+        for a in attrs.iter().filter(|a| t.ident(a.from) == Some("repr")) {
+            sure &= a.present == Presence::Yes;
+            let open = a.from + 1;
+            for (from, to) in t.split(open + 1, t.close(open), ",", false) {
+                let n = (from + 1 < to).then(|| t.source(from + 2, t.close(from + 1)));
+                let n = n.map_or(Some(1), |n| n.replace('_', "").parse::<u64>().ok());
+                match t.ident(from) {
+                    Some("C") if repr.rules == Rules::Rust => repr.rules = Rules::C,
+                    Some("transparent") => repr.rules = Rules::Transparent,
+                    // The one that asks for the least is what there may be.
+                    Some("packed") => {
+                        sure &= n.is_some();
+                        let n = n.unwrap_or(1);
+                        repr.packed = Some(repr.packed.map_or(n, |p| p.min(n)));
+                    }
+                    Some("align") => {
+                        sure &= n.is_some();
+                        repr.align = repr.align.max(n);
+                    }
+                    Some("Rust") => {}
+                    Some(int) if repr.rules == Rules::Rust => match Int::of(&Ty::parse(int)) {
+                        Some(int) => repr.rules = Rules::Tag(int),
+                        None => sure = false,
+                    },
+                    _ => sure = false,
+                }
+            }
+        }
+        match (sure, repr.packed) {
+            (true, _) => repr,
+            // It may not be there, and then what is in it is where its type asks for.
+            (false, packed) => Repr { packed: packed.map(|_| 1), ..Repr::default() },
+        }
     }
 
     /// The fields in the brackets at `open`. `None` when a `cfg` nothing here decides
@@ -771,7 +807,8 @@ impl<'s> Items<'_, '_, 's> {
         let path = join(&self.r.krate.scopes[scope].path, plain(name));
         let variants = self.variants(self.open_of(close));
         self.declare(scope, name, Item::Enum(self.r.krate.enums.len()), presence, private);
-        let def = EnumDef { path: path.clone(), scope, params: params.clone(), variants };
+        let repr = self.repr(attrs);
+        let def = EnumDef { path: path.clone(), scope, params: params.clone(), variants, repr };
         self.r.krate.enums.push(def);
         self.derives(scope, name, &params, attrs);
     }

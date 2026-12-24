@@ -362,6 +362,21 @@ pub fn shorter_cannot_prove_this() -> u32 {
     b[0] = 4;
     unsafe { *p }
 }
+spec! { ensures: ret == 1 }
+pub fn cleared() -> u32 {
+    let mut b = vec![1u32];
+    let p = &raw const b[0];
+    b.clear();
+    unsafe { *p }
+}
+spec! { ensures: ret == 1 }
+pub fn cleared_cannot_prove_this() -> u32 {
+    let mut b = vec![1u32];
+    let p = &raw const b[0];
+    b.clear();
+    b.push(2);
+    unsafe { *p }
+}
 "#,
     );
 }
@@ -381,7 +396,13 @@ pub fn reserved() -> u32 {
     unsafe { *p }
 }
 spec! { ensures: true }
-pub fn cleared() -> u32 { let mut b = vec![1u32]; let p = &raw const b[0]; b.clear(); unsafe { *p } }
+pub fn popped() -> u32 {
+    let mut b = vec![Box::new(1u32)];
+    let p = &raw const b[0];
+    let c = b.pop().unwrap();
+    drop(c);
+    unsafe { **p }
+}
 spec! { ensures: ret == 1 }
 pub fn dropped() -> u32 { let b = Box::new(1); let p = &raw const *b; drop(b); unsafe { *p } }
 spec! { ensures: ret == 9 }

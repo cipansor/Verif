@@ -9,7 +9,7 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, ObligationKind};
 use crate::mir::exec::state::{Frame, Region, State};
 use crate::mir::exec::symbols::{Show, Symbols};
-use crate::mir::exec::value::Value;
+use crate::mir::exec::value::{Loc, Slot, Value};
 use crate::mir::link::{Claim, Linked};
 use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::FnContract;
@@ -125,6 +125,11 @@ pub(crate) fn verify_fn(
     let first_free = f.arg_locals.iter().max().map_or(1, |l| l + 1);
     let mut cx = Symbols::new(Layouts::new(&env.specs.krate), first_free);
     cx.code = Some((env, options.overflow_checks));
+    cx.minds_buffers = env.minds_buffers;
+    if let Some(body) = env.number(f) {
+        let named = env.params(body).into_iter().filter(|p| !cx.layouts.declares(p));
+        cx.type_params = named.map(str::to_string).collect();
+    }
     let mut m = Machine::new(env, &cx, root, options.clock, options.overflow_checks);
     m.verify(claim)?;
     Ok(m.report)
@@ -274,13 +279,11 @@ impl<'a> Machine<'_, 'a> {
     /// Check the postcondition on a path that returned.
     pub(crate) fn returned(&mut self, mut st: State) {
         self.report.returned_paths += 1;
+        self.nothing_dangles(&st);
         if self.root.promises.ensures.is_empty() || self.out_of_budget() {
             return;
         }
-        let ret = crate::mir::exec::value::Loc::slot(crate::mir::exec::value::Slot::Local {
-            call: 0,
-            local: 0,
-        });
+        let ret = Loc::slot(Slot::Local { call: 0, local: 0 });
         let ret = st.mem.read(self.cx, &ret);
         st.absorb(self.cx);
         let entry = self.root.entry.clone();
@@ -300,6 +303,23 @@ impl<'a> Machine<'_, 'a> {
                 Ok(()) => {
                     self.oblige_clause(ObligationKind::Postcondition, clause, st.path, post);
                 }
+            }
+        }
+    }
+
+    /// Show that what a function gives back, and what it leaves in what it was given, is
+    /// there still. Only `unsafe` code can do otherwise.
+    fn nothing_dangles(&mut self, st: &State) {
+        if !self.cx.minds_buffers || self.out_of_budget() {
+            return;
+        }
+        let ret = st.mem.held(self.cx, &Loc::slot(Slot::Local { call: 0, local: 0 }));
+        self.not_freed(st, &ret, "what is returned is not there any more");
+        let left: Vec<Value> = self.root.args.values().cloned().collect();
+        for v in left {
+            if let Value::Ref(at) = self.cx.force(&v) {
+                let v = st.mem.held_target(self.cx, &at);
+                self.not_freed(st, &v, "what is left behind a reference is not there any more");
             }
         }
     }

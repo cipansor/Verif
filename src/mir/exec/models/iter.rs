@@ -485,7 +485,7 @@ impl<'a> Machine<'_, 'a> {
         }
         let (mut after, whole) = (st.clone(), it.clone());
         let one_by_one = self.attempt(|m| {
-            let Value::Seq(mut out) = Self::empty(elem.clone()) else { unreachable!("a sequence") };
+            let Value::Seq(mut out) = m.empty(elem.clone()) else { unreachable!("a sequence") };
             m.each(&mut after, &mut it, depth, name, |m, _, p| {
                 let len = out.len;
                 out = m.pushed(out.clone(), len, p.some, p.item.clone());

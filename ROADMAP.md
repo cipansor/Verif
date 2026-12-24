@@ -12,25 +12,25 @@ Each item says how to see that it is done.
 
 | | functions |
 | --- | --- |
-| proved to be free of panics | 458 |
-| an input that panics, for a function that says nothing of it | 215 |
-| not decided | 1688 |
+| proved to be free of panics | 489 |
+| an input that panics, for a function that says nothing of it | 248 |
+| not decided | 1624 |
 | not looked at | 37 |
 
-So a fifth of what such crates have is proved, and most of the rest is about memory that `verif`
-does not model. The reasons in the reports decide the order below.
+So a fifth of what such crates have is proved. Most of the rest needs the size of an array that is
+a parameter, a method of a type parameter, or a pointer that came from elsewhere. The reasons in the
+reports decide the order below.
 
 On the 30 functions of [the comparison](docs/comparison.md), which have only what is modelled,
 everything is decided. The gap is in what can be read and not in what can be proved.
 
 ## Reach
 
-1. **Raw pointers into a slice, a `Vec` or an array.** `as_ptr`, `add`, `offset`, reads and
-   writes within one allocation, with "it is inside" as something to prove. More than a third of
-   the functions that are not decided need this, since containers and parsers are built on it.
-   *Done when* `memchr`'s fallback and `httparse`'s cursor are decided.
-2. **`MaybeUninit` and `NonNull`.** The other half of the same crates. An element that was not
-   written may not be read. *Done when* the `push`, `pop` and `insert` of `arrayvec` are decided.
+1. **Arrays whose length is a parameter.** `[T; CAP]` of any `CAP`, which is a slice of unknown
+   length that is all there. *Done when* the `push`, `pop` and `insert` of `arrayvec` are decided.
+2. **What a raw pointer leads to that a function is given.** A clause that says so, such as
+   `valid(p, n)`, which the caller has to show, and a struct whose invariant says it of a field.
+   *Done when* `httparse`'s cursor and `fixedbitset`'s blocks are decided.
 3. **Methods of a type parameter without a contract.** `S::borrow()` of a private trait with one
    or two implementations: run each of them. *Done when* `heapless::Vec::push` is decided.
 4. **Integers of 128 bits.** The engine has words of 64. Two of them with a carry are enough for

@@ -1,6 +1,6 @@
 //! What a crate declares, as far as its contracts and its layouts need.
 
-use crate::mir::parse::Ty;
+use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
 pub(crate) use crate::mir::spec::token::Pos;
@@ -194,8 +194,37 @@ pub(crate) struct StructDef {
     pub(crate) params: Vec<Generic>,
     /// `None` when which fields it has is not known.
     pub(crate) fields: Option<Fields>,
-    /// True with a `#[repr(packed)]`, or with one that a `cfg_attr` may leave in place.
-    pub(crate) packed: bool,
+    pub(crate) repr: Repr,
+}
+
+/// What `#[repr(…)]` says of where the parts of a type are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Repr {
+    /// Which rules there are for it.
+    pub(crate) rules: Rules,
+    /// What the address of a field is a multiple of at most.
+    pub(crate) packed: Option<u64>,
+    /// What the address of a value is a multiple of at least.
+    pub(crate) align: Option<u64>,
+}
+
+impl Repr {
+    /// Whether the size of a struct is that of its fields one after another. Those of a
+    /// `packed` one have nothing between them in whatever order they are.
+    pub(crate) fn in_order(&self) -> bool {
+        self.rules != Rules::Rust || self.packed == Some(1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Rules {
+    /// Those of Rust, which leaves nearly everything open. What could not be read is also this.
+    #[default]
+    Rust,
+    C,
+    Transparent,
+    /// The tag of an enum is this integer.
+    Tag(Int),
 }
 
 #[derive(Clone, Debug)]
@@ -205,6 +234,7 @@ pub(crate) struct EnumDef {
     pub(crate) params: Vec<Generic>,
     /// `None` when which variants it has is not known.
     pub(crate) variants: Option<Vec<VariantDef>>,
+    pub(crate) repr: Repr,
 }
 
 #[derive(Clone, Debug)]

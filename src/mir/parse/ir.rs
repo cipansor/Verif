@@ -74,7 +74,7 @@ pub enum Operand {
 }
 
 impl Operand {
-    fn place(&self) -> Option<&Place> {
+    pub(crate) fn place(&self) -> Option<&Place> {
         match self {
             Operand::Copy(p) | Operand::Move(p) => Some(p),
             Operand::Const(_) => None,
@@ -206,8 +206,10 @@ pub enum Rvalue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
     Assign(Place, Rvalue),
-    /// `StorageLive` / `StorageDead` / `Nop` — no semantic effect here.
+    /// `StorageLive` / `Nop` — no semantic effect here.
     Nop,
+    /// `StorageDead`: the variable is gone, and nothing leads to it any more.
+    Dead(LocalIdx),
     Unknown(String),
 }
 
@@ -437,6 +439,16 @@ impl Term {
 const MAX_FLEETING: usize = 64;
 
 impl MirFn {
+    /// Whether the body has a raw pointer or asks a `Vec` for its capacity.
+    pub(crate) fn minds_buffers(&self) -> bool {
+        let raw = |ty: &Ty| matches!(ty, Ty::Ptr(_)) || ty.label().contains("NonNull<");
+        self.locals.values().any(raw)
+            || self.blocks.iter().any(|b| match &b.term {
+                Term::Call { callee: Callee::Name(name), .. } => name.ends_with("::capacity"),
+                _ => false,
+            })
+    }
+
     /// An item with its signature read and no body yet.
     pub(super) fn new(name: String, ret_ty: Ty) -> MirFn {
         MirFn {
@@ -500,6 +512,9 @@ impl MirFn {
                 continue;
             };
             i += 1;
+            if matches!(s, Stmt::Nop | Stmt::Dead(_)) {
+                continue;
+            }
             let checks =
                 matches!(s, Stmt::Assign(_, Rvalue::Cast(_, Ty::Ptr(to), _)) if **to == Ty::Unit);
             for p in s.places().iter().filter(|p| p.local == l) {

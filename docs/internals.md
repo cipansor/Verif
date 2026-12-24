@@ -42,6 +42,22 @@ pointer to it from then on. So a pointer goes on leading there when the box is m
 returned, and to nowhere when it is freed. The buffer of a `Vec` is treated alike: another one
 takes its place when the `Vec` may have grown.
 
+**A raw pointer is a place and how far it was moved from there.** It counts in elements, or in the
+bytes of them after a cast. What it was made to reach goes with it, so that one from
+`split_at_mut` does not lead into the other half. Its address is a number of which only what Rust
+promises is known: not null, a multiple of the alignment, and as far from another one in the same
+place as they are apart. Behind the elements of a `Vec` is the room that it has left, in which
+nothing was written.
+
+**Each buffer has one owner.** A `Vec` or a `Box` that is copied by `ptr::read` or moved out under
+a raw pointer is another owner of the same buffer, and the first one is none any more. Reading it
+through that one gives nothing that is known, and freeing it again is an error, as it is in the
+program.
+
+**The size of a type parameter is a number like any other.** What is known of it is that the
+alignment is a power of two, that the size is a multiple of it, and that it has room for its
+fields. So `size_of::<T>()` can be 0, and code that divides by it is found out.
+
 **A loop with an invariant is not run.** One round is, from a state in which everything that a
 round can change is arbitrary. What it can change is found by running it: a place that is
 different afterwards is made arbitrary as well, until no other one is. So nothing has to be

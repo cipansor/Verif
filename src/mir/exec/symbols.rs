@@ -5,8 +5,8 @@ use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sums::Sums;
 use crate::mir::exec::value::{
-    Contents, Elements, EnumValue, Index, Iter, Lazy, Loc, Place, Rest, Seq, Slot, Step, Target,
-    Value, constant,
+    Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Place, Rest, Seq, Slot, Step,
+    Target, Value, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Ty, USIZE_WIDTH};
@@ -54,10 +54,27 @@ pub(crate) struct Symbols<'a> {
     pub(super) unbounded: RefCell<BTreeSet<u32>>,
     /// The addresses of values of the type that the pointer to them has, by variable.
     pub(super) aligned: RefCell<BTreeSet<u32>>,
+    /// The addresses of values of a type whose alignment is not known here.
+    pub(super) unaligned: RefCell<BTreeSet<u32>>,
     /// How many values of each type fit into one allocation, where its size is not known.
     fitting: RefCell<BTreeMap<String, Var>>,
+    /// The size and the alignment of each type that Rust does not fix them of.
+    pub(super) sizes: RefCell<BTreeMap<String, (Var, Var)>>,
+    /// The type and const parameters of the function that is verified.
+    pub(crate) type_params: BTreeSet<String>,
+    /// Whether it matters which buffer the elements of a `Vec` are in.
+    pub(crate) minds_buffers: bool,
     /// How many places on the heap have a name.
     pub(super) heaps: Cell<u32>,
+    /// The number that each address is which nothing is at.
+    pub(super) nowheres: RefCell<Vec<Var>>,
+    /// The number that the address of each place is, and which life of the place that is.
+    pub(super) bases: RefCell<Vec<(Loc, u32, Var)>>,
+    /// The variables that a raw pointer was made to.
+    pub(super) exposed: RefCell<BTreeSet<Slot>>,
+    /// The places that are no other one: what a `&mut` that was given points at, and what a
+    /// value owns that nothing else does.
+    pub(super) alone: RefCell<BTreeSet<Slot>>,
 }
 
 #[derive(Clone, Debug)]
@@ -115,14 +132,27 @@ impl<'a> Symbols<'a> {
             lengths: RefCell::default(),
             unbounded: RefCell::default(),
             fitting: RefCell::default(),
+            sizes: RefCell::default(),
+            type_params: BTreeSet::new(),
+            minds_buffers: false,
             aligned: RefCell::default(),
+            unaligned: RefCell::default(),
             heaps: Cell::new(0),
+            nowheres: RefCell::default(),
+            bases: RefCell::default(),
+            exposed: RefCell::default(),
+            alone: RefCell::default(),
         }
     }
 
     /// A number for a call that no other call has.
     pub(crate) fn next_call(&self) -> u32 {
         self.calls.replace(self.calls.get() + 1)
+    }
+
+    /// How many calls have a number by now.
+    pub(crate) fn calls_made(&self) -> u32 {
+        self.calls.get()
     }
 
     pub(crate) fn assume(&self, fact: Pred) {
@@ -297,7 +327,7 @@ impl<'a> Symbols<'a> {
     pub(crate) fn at_entry(&self, slot: Slot) -> Option<Value> {
         match slot {
             Slot::Outside(n) => self.outside.borrow().get(n as usize).cloned(),
-            Slot::Local { .. } | Slot::Heap(_) => None,
+            Slot::Local { .. } | Slot::Heap(_) | Slot::Nowhere(_) => None,
         }
     }
 
@@ -305,6 +335,11 @@ impl<'a> Symbols<'a> {
     pub(crate) fn new_heap(&self) -> Slot {
         self.heaps.set(self.heaps.get() + 1);
         Slot::Heap(self.heaps.get())
+    }
+
+    /// Whether no other place can be this one, as long as it is there.
+    pub(crate) fn is_alone(&self, slot: Slot) -> bool {
+        matches!(slot, Slot::Local { .. }) || self.alone.borrow().contains(&slot)
     }
 
     /// An arbitrary value of a type, not made until something reads it.
@@ -385,6 +420,9 @@ impl<'a> Symbols<'a> {
                 // An element that another index names is then no longer the same.
                 let place = at("*").filter(|_| !mutable);
                 let slot = self.outside(self.any_at(&to, label, place, alone));
+                if mutable {
+                    self.alone.borrow_mut().insert(slot);
+                }
                 Value::Ref(Target::At(Loc::slot(slot)))
             }
             Shape::Box(to) => Value::Boxed(Box::new(self.any_at(&to, label, at("*"), alone))),
@@ -475,7 +513,14 @@ impl<'a> Symbols<'a> {
             false => Rest::Unknown,
         };
         let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
-        Value::Seq(Seq { elem, len, growable, text: None, contents })
+        let s = Seq { elem, len, growable, room: None, text: None, contents };
+        if growable { self.vec(s) } else { Value::Seq(s) }
+    }
+
+    /// The elements of a `Vec`, which is in a buffer that they fit into.
+    pub(crate) fn vec(&self, s: Seq) -> Value {
+        let room = self.minds_buffers.then(|| self.room_for(&s));
+        Value::Seq(Seq { growable: true, room, ..s })
     }
 
     fn origin(&self, elem: Ty, len: Var, label: &str, place: Option<Place>) -> u32 {
@@ -536,8 +581,12 @@ impl<'a> Symbols<'a> {
     /// The element of a sequence at an index inside it.
     pub(crate) fn element(&self, seq: &Seq, at: Index) -> Value {
         match constant(self.settled(seq.len)) {
-            // A subscript is checked before it is read, so nothing is read of this one.
-            Some(0) => self.given(&seq.elem, ""),
+            // A subscript is checked before it is read, so nothing is read of this one but what
+            // a raw pointer put behind the end.
+            Some(0) => match seq.contents.written(at) {
+                Some(v) => v.clone(),
+                None => self.given(&seq.elem, ""),
+            },
             len => self.content(&seq.elem, &seq.contents, at, len),
         }
     }
@@ -646,8 +695,22 @@ impl<'a> Symbols<'a> {
                 ..s
             }),
             (Value::Boxed(v), Step::Unbox) => *v,
+            (v, Step::Cursor(c)) => self.at_cursor(&v, &c),
             _ => Value::Unknown,
         }
+    }
+
+    /// What a raw pointer reads.
+    fn at_cursor(&self, v: &Value, c: &Cursor) -> Value {
+        let read = match (c.view, v) {
+            (Some(view), v) => {
+                self.as_sequence(v).and_then(|s| self.gathered_bytes(&s, c.at, view))
+            }
+            (None, Value::Seq(s)) if !c.one => Some(self.element(s, Index::of(c.at))),
+            (None, v) if c.one => Some(v.clone()),
+            _ => None,
+        };
+        read.unwrap_or(Value::Unknown)
     }
 
     /// The first value when the condition holds, the second when it does not.
@@ -692,6 +755,7 @@ impl<'a> Symbols<'a> {
             }
             (Value::Seq(x), Value::Seq(y)) if x.elem == y.elem => Value::Seq(Seq {
                 len: if x.len == y.len { x.len } else { smt::ite(c, x.len, y.len) },
+                room: x.room.zip(y.room).map(|(a, b)| smt::ite(c, a, b)),
                 growable: x.growable && y.growable,
                 text: None,
                 contents: if x.contents == y.contents {
@@ -702,6 +766,7 @@ impl<'a> Symbols<'a> {
                 elem: x.elem,
             }),
             (Value::Ref(x), Value::Ref(y)) => Value::Ref(Target::Either(c, Rc::new(x), Rc::new(y))),
+            (Value::Ptr(x), Value::Ptr(y)) => Value::Ptr(Target::either(c, x, y)),
             (Value::Boxed(x), Value::Boxed(y)) => Value::Boxed(Box::new(self.select(c, &x, &y))),
             (Value::Owned(x, k), Value::Owned(y, l)) if k == l => {
                 Value::Owned(Target::Either(c, Rc::new(x), Rc::new(y)), k)
@@ -799,6 +864,8 @@ impl<'a> Symbols<'a> {
             (Value::Seq(_), _) => false,
             (Value::Iter(any), Value::Iter(now)) => self.moved_from(any, &now),
             (Value::Iter(_), _) => false,
+            (Value::Ptr(any), Value::Ptr(now)) => any.covers(&now),
+            (Value::Ptr(_), _) => false,
             // Any number, any variant with anything in it, or nothing at all.
             _ => true,
         }
@@ -856,9 +923,15 @@ impl<'a> Symbols<'a> {
                 Some(it) => Value::Iter(Box::new(it)),
                 None => Value::Unknown,
             },
+            // Somewhere in the same sequence.
+            Value::Ptr(at) if !whole => match at.moved_to(|| self.hidden(USIZE_WIDTH)) {
+                Some(at) => Value::Ptr(at),
+                None => Value::Unknown,
+            },
             // A pointer or a function that a loop replaces could be any of them, which
             // is more than this can say.
             Value::Ref(_)
+            | Value::Ptr(_)
             | Value::Owned(..)
             | Value::Tag(..)
             | Value::Fn(_)
@@ -881,6 +954,7 @@ impl<'a> Symbols<'a> {
                 elem,
                 len: smt::word(n, USIZE_WIDTH),
                 growable: false,
+                room: None,
                 text: None,
                 contents: Rc::new(Contents::Base { rest: Rest::Unknown, writes: Vec::new() }),
             }),

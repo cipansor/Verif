@@ -519,7 +519,8 @@ impl Machine<'_, '_> {
         let rest = Rest::Each(Rc::new(Each { items: without_dropped(o.items), mem: o.mem }));
         let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
         *st = after;
-        Ok(Some(Value::Seq(Seq { elem: elem.clone(), len, growable: true, text: None, contents })))
+        let s = Seq { elem: elem.clone(), len, growable: true, room: None, text: None, contents };
+        Ok(Some(self.cx.vec(s)))
     }
 
     /// What a `take_while` on a `&mut I` leaves there, once it is known where it ended: what

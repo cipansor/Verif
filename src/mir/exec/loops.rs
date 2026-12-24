@@ -257,11 +257,15 @@ impl<'a> Machine<'_, 'a> {
                 };
                 // What it owns can be somewhere else by then, or freed.
                 let any = head.mem.whole(self.cx, &now);
-                head.mem.free(self.cx, &now);
+                head.mem.free(self.cx, &now, false);
                 let any = self.cx.havoc(&any, &label, replaced.contains(loc));
                 if head.mem.write(self.cx, loc, any, || Value::Unknown).is_err() {
                     return Err(format!("`{label}` changes in the loop and cannot be followed"));
                 }
+            }
+            for loc in &changed {
+                let any = head.mem.held(self.cx, loc);
+                head.assume(self.cx.bounded(&head.mem, &any));
             }
             head.absorb(self.cx);
             for (_, holds) in self.invariant(frame, contract, start, &mut head)? {
@@ -283,7 +287,8 @@ impl<'a> Machine<'_, 'a> {
             }
             let mut settled = true;
             for st in &inner.came_back {
-                let gone: Vec<Slot> = head.mem.heap().filter(|s| st.mem.is_freed(*s)).collect();
+                let gone: Vec<Slot> =
+                    head.mem.heap().filter(|s| st.mem.is_freed(*s).is_some()).collect();
                 settled &= gone.is_empty();
                 freed.extend(gone);
                 for loc in st.mem.changes_since(self.cx, &head.mem) {
@@ -604,7 +609,14 @@ fn whole_elements(loc: Loc) -> Loc {
         .path
         .iter()
         .position(|s| {
-            matches!(s, Step::Elem(_) | Step::Window(..) | Step::Payload(_) | Step::Recast)
+            matches!(
+                s,
+                Step::Elem(_)
+                    | Step::Window(..)
+                    | Step::Cursor(_)
+                    | Step::Payload(_)
+                    | Step::Recast
+            )
         })
         .unwrap_or(loc.path.len());
     Loc { slot: loc.slot, path: loc.path[..end].to_vec() }

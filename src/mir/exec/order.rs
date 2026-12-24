@@ -100,6 +100,32 @@ impl Symbols<'_> {
                 };
                 by_order(op, || None, smt::and(smt::eq(n, m), same))
             }
+            // The address, and the length for those that have one.
+            (Value::Ptr(x), Value::Ptr(y)) => {
+                if x == y {
+                    return Some(smt::truth(matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge)));
+                }
+                let mut lens = Vec::new();
+                for at in [x, y] {
+                    let mut thin = true;
+                    at.each(&mut |loc| thin &= loc.is_thin());
+                    if !thin {
+                        match mem.held_target(self, at) {
+                            Value::Seq(s) => lens.push(s.len),
+                            // It can be one to a `dyn Trait`.
+                            Value::Unknown => return None,
+                            _ => {}
+                        }
+                    }
+                }
+                let same = |op| self.compare_pointers(mem, op, x, y);
+                match (&lens[..], op) {
+                    ([], op) => Some(same(op)),
+                    ([a, b], BinOp::Eq) => Some(smt::and(same(op), smt::eq(*a, *b))),
+                    ([a, b], BinOp::Ne) => Some(smt::or(same(op), smt::not(smt::eq(*a, *b)))),
+                    _ => None,
+                }
+            }
             (Value::Record(d, xs), Value::Record(_, ys)) if d.name.is_empty() => {
                 let mut same = smt::truth(true);
                 for (x, y) in xs.iter().zip(ys) {

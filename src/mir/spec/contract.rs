@@ -35,6 +35,12 @@ pub struct FnContract {
 }
 
 impl FnContract {
+    /// What each clause that is a formula says.
+    pub(crate) fn clauses(&self) -> impl Iterator<Item = &str> {
+        let all = [&self.requires, &self.ensures, &self.invariants, &self.decreases];
+        all.into_iter().flatten().chain(&self.variant).map(String::as_str)
+    }
+
     /// True when nothing was written, not even something wrong.
     pub fn is_empty(&self) -> bool {
         self.requires.is_empty()

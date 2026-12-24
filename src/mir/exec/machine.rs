@@ -46,6 +46,9 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) owed: Option<Vec<(Pred, String)>>,
     /// Where the run is in each of the bodies it is in, outermost first.
     pub(crate) trace: Vec<At>,
+    /// The calls that it is in, and the number of the first one that it can have made.
+    pub(crate) active: Vec<u32>,
+    pub(crate) first_call: u32,
 }
 
 /// A path that cannot go on, with what stopped it. The report names it, and a report
@@ -85,6 +88,8 @@ impl<'m, 'a> Machine<'m, 'a> {
             halted: false,
             owed: None,
             trace: Vec::new(),
+            active: Vec::new(),
+            first_call: cx.calls_made(),
         }
     }
 
@@ -310,6 +315,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             self.step(frame, &mut flow, block, i);
             match s {
                 Stmt::Nop => {}
+                Stmt::Dead(local) => flow.state.mem.bury(self.cx, frame.local(*local).slot),
                 Stmt::Unknown(text) => return Err(format!("unmodelled statement: {text}")),
                 Stmt::Assign(dest, rv) => {
                     let value = self.rvalue(frame, &mut flow.state, dest, rv)?;
@@ -333,7 +339,8 @@ impl<'m, 'a> Machine<'m, 'a> {
                 // A pointer to a value is aligned as its type is, however that may be.
                 let address = msg_args.last().filter(|_| msg.contains("misaligned pointer"));
                 let address = address.map(|a| self.operand(frame, &flow.state, a));
-                let aligned = address.and_then(|v| v.word()).is_some_and(|v| {
+                let address = address.and_then(|v| v.word());
+                let aligned = address.is_some_and(|v| {
                     smt::is_var(v) && self.cx.aligned.borrow().contains(&smt::index(v))
                 });
                 let holds = match self.operand(frame, &flow.state, cond) {
@@ -345,6 +352,15 @@ impl<'m, 'a> Machine<'m, 'a> {
                     }
                 };
                 let fails = if *negated { holds } else { smt::not(holds) };
+                if !aligned && address.is_some_and(|v| self.cx.may_be_aligned(v)) {
+                    let when = smt::and(flow.state.path, fails);
+                    self.unless(
+                        &flow.state,
+                        when,
+                        "whether a raw pointer that was cast is aligned",
+                    );
+                    flow.state.assume(smt::not(fails));
+                }
                 self.panic_if(&mut flow.state, fails, as_printed(msg));
                 flow.unchecked = true;
                 self.enter(frame, block.id, *target, flow, region);
@@ -543,7 +559,9 @@ impl<'m, 'a> Machine<'m, 'a> {
             frame.loops = Rc::new(Loops { contracts, args: names, entry: state.mem.clone() });
         }
         let mut region = Region::body(entry, state);
+        self.active.push(frame.call);
         self.run(&frame, &mut region);
+        self.active.pop();
         self.trace.truncate(depth as usize);
         let done = region.returned.into_iter().map(|mut st| {
             let value = st.mem.moved(self.cx, &Target::At(frame.local(0)));

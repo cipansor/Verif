@@ -1,0 +1,702 @@
+//! What `unsafe` code does with raw pointers, and what it must not do.
+//!
+//! Each function that keeps to what the documentation calls safety is proved, and beside it is
+//! one that does nearly the same and does not.
+
+use crate::support::*;
+
+const USES: &str =
+    "use std::mem::{self, ManuallyDrop, MaybeUninit};\nuse std::ptr::{self, NonNull};\n";
+
+#[test]
+fn a_raw_pointer_walks_over_a_slice() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { requires: xs.len() <= 3, ensures: ret <= 765 }
+pub fn few(xs: &[u8]) -> u32 {
+    let mut p = xs.as_ptr();
+    let end = unsafe { p.add(xs.len()) };
+    let mut s = 0;
+    while p != end { unsafe { s += *p as u32; p = p.add(1); } }
+    s
+}
+spec! { requires: xs.len() <= 3, ensures: ret <= 764 }
+pub fn few_cannot_prove_this(xs: &[u8]) -> u32 {
+    let mut p = xs.as_ptr();
+    let end = unsafe { p.add(xs.len()) };
+    let mut s = 0;
+    while p != end { unsafe { s += *p as u32; p = p.add(1); } }
+    s
+}
+spec! { requires: xs.len() < 1000, ensures: ret == xs.iter().map(|x| *x as u32).sum::<u32>() }
+pub fn any(xs: &[u8]) -> u32 {
+    let mut p = xs.as_ptr();
+    let end = unsafe { p.add(xs.len()) };
+    let mut s = 0u32;
+    /// invariant: p <= end && end.offset_from(p) as usize <= xs.len()
+    /// invariant: s == xs[..p.offset_from(xs.as_ptr()) as usize].iter().map(|x| *x as u32).sum::<u32>()
+    /// variant: end.offset_from(p)
+    while p != end { unsafe { s += *p as u32; p = p.add(1); } }
+    s
+}
+spec! { requires: xs.len() < 1000, ensures: ret == xs.iter().map(|x| *x as u32).sum::<u32>() }
+pub fn any_cannot_prove_this(xs: &[u8]) -> u32 {
+    let mut p = xs.as_ptr();
+    let end = unsafe { p.add(xs.len()) };
+    let mut s = 0u32;
+    /// invariant: p <= end && end.offset_from(p) as usize <= xs.len()
+    /// invariant: s == xs[..p.offset_from(xs.as_ptr()) as usize].iter().map(|x| *x as u32).sum::<u32>()
+    /// variant: end.offset_from(p)
+    while p <= end { unsafe { s += *p as u32; p = p.add(1); } }
+    s
+}
+spec! { ensures: xs.iter().all(|x| *x == 0) }
+pub fn cleared(xs: &mut [u32]) {
+    let (n, p) = (xs.len(), xs.as_mut_ptr());
+    let mut i = 0;
+    /// invariant: i <= n && n == xs.len() && xs[..i].iter().all(|x| *x == 0)
+    while i < n { unsafe { *p.add(i) = 0 } i += 1; }
+}
+spec! { ensures: xs.iter().all(|x| *x == 0) }
+pub fn cleared_cannot_prove_this(xs: &mut [u32]) {
+    let (n, p) = (xs.len(), xs.as_mut_ptr());
+    let mut i = 0;
+    /// invariant: i <= n && n == xs.len() && xs[..i].iter().all(|x| *x == 0)
+    while i < n { unsafe { *p.add(i) = 1 } i += 1; }
+}
+spec! { ensures: ret == 0 }
+pub fn overwritten_cannot_prove_this(n: usize) -> u8 {
+    let mut a = [0u8; 4];
+    let p = a.as_mut_ptr();
+    let mut i = 0;
+    spec! { invariant: i <= n }
+    while i < n { unsafe { *p.add(i % 4) = 1 } i += 1; }
+    a[0]
+}
+"#
+    ));
+}
+
+#[test]
+fn what_is_behind_a_raw_pointer_is_read_and_written() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { ensures: if i < xs.len() { xs[i] == v } else { true } }
+pub fn put(xs: &mut [u16], i: usize, v: u16) {
+    if i < xs.len() { unsafe { *xs.as_mut_ptr().add(i) = v } }
+}
+spec! { ensures: if i < xs.len() { xs[i] == v } else { true } }
+pub fn put_cannot_prove_this(xs: &mut [u16], i: usize, v: u16) {
+    if i <= xs.len() { unsafe { *xs.as_mut_ptr().add(i) = v } }
+}
+spec! { requires: xs.len() > 0, ensures: ret == xs[0] }
+pub fn first(xs: &[u8]) -> u8 { unsafe { *xs.get_unchecked(0) } }
+spec! { ensures: true }
+pub fn first_cannot_prove_this(xs: &[u8]) -> u8 { unsafe { *xs.get_unchecked(0) } }
+spec! {
+    requires: xs.len() >= 4,
+    ensures: ret == (xs[0] as u32) | (xs[1] as u32) << 8 | (xs[2] as u32) << 16 | (xs[3] as u32) << 24,
+}
+pub fn number(xs: &[u8]) -> u32 { unsafe { xs.as_ptr().cast::<u32>().read_unaligned() } }
+spec! { requires: xs.len() >= 4, ensures: true }
+pub fn number_cannot_prove_this(xs: &[u8]) -> u32 { unsafe { xs.as_ptr().cast::<u32>().read() } }
+spec! { requires: xs.len() >= 4, ensures: ret[2] == xs[2] }
+pub fn array(xs: &[u8]) -> [u8; 4] { unsafe { *(xs.as_ptr() as *const [u8; 4]) } }
+spec! { requires: xs.len() >= 3, ensures: ret[2] == xs[2] }
+pub fn array_cannot_prove_this(xs: &[u8]) -> [u8; 4] { unsafe { *(xs.as_ptr() as *const [u8; 4]) } }
+spec! { ensures: ret == xs[3] }
+pub fn part(xs: &[u8; 8]) -> u8 { let p = xs as *const [u8; 8] as *const u8; unsafe { *p.offset(3) } }
+spec! { ensures: true }
+pub fn part_cannot_prove_this(xs: &[u8; 8]) -> u8 {
+    let p = xs as *const [u8; 8] as *const u8;
+    unsafe { *p.offset(8) }
+}
+spec! { ensures: ret.0 == 9 && ret.1 == 2 }
+pub fn field(mut t: (u8, u16)) -> (u8, u16) {
+    t.1 = 2;
+    let p = &raw mut t.0;
+    unsafe { *p = 9 }
+    t
+}
+spec! { ensures: ret.1 == 9 }
+pub fn field_cannot_prove_this(mut t: (u8, u16)) -> (u8, u16) {
+    t.1 = 2;
+    let p = &raw mut t.0;
+    unsafe { *p = 9 }
+    t
+}
+"#
+    ));
+}
+
+#[test]
+fn slices_are_made_of_raw_parts() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { requires: n <= xs.len(), ensures: ret.len() == xs.len() - n && (ret.len() == 0 || ret[0] == xs[n]) }
+pub fn rest(xs: &[u8], n: usize) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(xs.as_ptr().add(n), xs.len() - n) }
+}
+spec! { requires: n <= xs.len(), ensures: true }
+pub fn rest_cannot_prove_this(xs: &[u8], n: usize) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(xs.as_ptr().add(n), xs.len()) }
+}
+spec! {
+    requires: m <= xs.len(),
+    ensures: ret.0.len() == m && ret.1.len() == xs.len() - m && ret.1.iter().all(|x| xs.contains(x)),
+}
+pub fn split(xs: &mut [u8], m: usize) -> (&mut [u8], &mut [u8]) {
+    let (n, p) = (xs.len(), xs.as_mut_ptr());
+    unsafe {
+        (std::slice::from_raw_parts_mut(p, m), std::slice::from_raw_parts_mut(p.add(m), n - m))
+    }
+}
+spec! { ensures: true }
+pub fn split_cannot_prove_this(xs: &mut [u8], m: usize) -> (&mut [u8], &mut [u8]) {
+    let (n, p) = (xs.len(), xs.as_mut_ptr());
+    unsafe {
+        (std::slice::from_raw_parts_mut(p, m), std::slice::from_raw_parts_mut(p.add(m), n - m))
+    }
+}
+spec! { ensures: ret as usize == xs.len() }
+pub fn far(xs: &[u8]) -> isize { let r = xs.as_ptr_range(); unsafe { r.end.offset_from(r.start) } }
+spec! { ensures: if ret { true } else { xs.len() == 0 } }
+pub fn some(xs: &[u8]) -> bool { let r = xs.as_ptr_range(); r.start != r.end }
+spec! { ensures: ret }
+pub fn some_cannot_prove_this(xs: &[u8]) -> bool { let r = xs.as_ptr_range(); r.start != r.end }
+"#
+    ));
+}
+
+#[test]
+fn values_are_copied_behind_raw_pointers() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { ensures: *a == old(*b) && *b == old(*a) }
+pub fn swapped(a: &mut u8, b: &mut u8) {
+    unsafe { let t = ptr::read(a); ptr::copy_nonoverlapping(b, a, 1); ptr::write(b, t); }
+}
+spec! { ensures: *a == old(*b) && *b == old(*a) }
+pub fn swapped_cannot_prove_this(a: &mut u8, b: &mut u8) {
+    unsafe { ptr::copy_nonoverlapping(b, a, 1); let t = ptr::read(a); ptr::write(b, t); }
+}
+spec! { ensures: if xs.len() > 1 && ys.len() > 1 { ys[1] == xs[1] } else { true } }
+pub fn copied(xs: &[u8], ys: &mut [u8]) {
+    let n = xs.len().min(ys.len());
+    unsafe { ptr::copy_nonoverlapping(xs.as_ptr(), ys.as_mut_ptr(), n) }
+}
+spec! { ensures: true }
+pub fn copied_cannot_prove_this(xs: &[u8], ys: &mut [u8]) {
+    unsafe { ptr::copy_nonoverlapping(xs.as_ptr(), ys.as_mut_ptr(), ys.len()) }
+}
+spec! { ensures: if xs.len() > 2 { xs[1] == old(xs[2]) } else { true } }
+pub fn shifted(xs: &mut [u8]) {
+    let n = xs.len();
+    if n > 1 { unsafe { ptr::copy(xs.as_ptr().add(1), xs.as_mut_ptr(), n - 1) } }
+}
+spec! { ensures: true }
+pub fn shifted_cannot_prove_this(xs: &mut [u8]) {
+    let n = xs.len();
+    if n > 1 { unsafe { ptr::copy_nonoverlapping(xs.as_ptr().add(1), xs.as_mut_ptr(), n - 1) } }
+}
+spec! { ensures: ret == xs.len() }
+pub fn of_any_type<T>(xs: &mut [T]) -> usize {
+    let p = xs.as_mut_ptr();
+    if xs.len() > 1 { unsafe { ptr::swap(p, p.add(1)) } }
+    xs.len()
+}
+"#
+    ));
+}
+
+#[test]
+fn a_vec_is_filled_through_a_raw_pointer() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { ensures: ret.len() == 2 && ret[0] == a && ret[1] == b }
+pub fn two(a: u8, b: u8) -> Vec<u8> {
+    let mut v = Vec::with_capacity(2);
+    unsafe { let p: *mut u8 = v.as_mut_ptr(); p.write(a); p.add(1).write(b); v.set_len(2); }
+    v
+}
+spec! { ensures: ret.len() == xs.len() && ret[..] == xs[..] }
+pub fn copied(xs: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(xs.len());
+    unsafe { ptr::copy_nonoverlapping(xs.as_ptr(), v.as_mut_ptr(), xs.len()); v.set_len(xs.len()); }
+    v
+}
+spec! { ensures: ret.len() == old(v.len()) + 1 && ret[old(v.len())] == x }
+pub fn pushed(mut v: Vec<u8>, x: u8) -> Vec<u8> {
+    v.reserve(1);
+    let n = v.len();
+    unsafe { v.as_mut_ptr().add(n).write(x); v.set_len(n + 1); }
+    v
+}
+spec! { ensures: true }
+pub fn pushed_cannot_prove_this(mut v: Vec<u8>, x: u8) -> Vec<u8> {
+    let n = v.len();
+    unsafe { v.as_mut_ptr().add(n).write(x); v.set_len(n + 1); }
+    v
+}
+spec! {
+    requires: v.len() < v.capacity(),
+    ensures: ret.len() == v.len() + 1 && ret[v.len()] == x && ret.capacity() == v.capacity(),
+}
+pub fn within(mut v: Vec<u8>, x: u8) -> Vec<u8> {
+    let n = v.len();
+    unsafe { v.as_mut_ptr().add(n).write(x); v.set_len(n + 1); }
+    v
+}
+spec! { ensures: ret == 1 }
+pub fn stays() -> u8 {
+    let mut v = Vec::with_capacity(4);
+    v.push(1u8);
+    let p = v.as_ptr();
+    v.push(3);
+    unsafe { *p }
+}
+spec! { ensures: true }
+pub fn stays_cannot_prove_this() -> u8 {
+    let mut v = vec![1u8, 2];
+    let p = v.as_ptr();
+    v.push(3);
+    unsafe { *p }
+}
+spec! { requires: n <= v.len(), ensures: ret.len() == n }
+pub fn cut(mut v: Vec<u8>, n: usize) -> Vec<u8> { unsafe { v.set_len(n) } v }
+"#
+    ));
+}
+
+#[test]
+fn what_is_not_written_is_not_read() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+pub struct Two { a: u32, b: u32 }
+spec! { ensures: ret == 4 }
+pub fn fields() -> u32 {
+    let mut m = MaybeUninit::<Two>::uninit();
+    let p = m.as_mut_ptr();
+    unsafe { (&raw mut (*p).a).write(1); (&raw mut (*p).b).write(3); let v = m.assume_init(); v.a + v.b }
+}
+spec! { ensures: ret == 5 }
+pub fn number() -> u32 {
+    let mut a = MaybeUninit::<u32>::uninit();
+    unsafe { a.as_mut_ptr().write(5); a.assume_init() }
+}
+spec! { ensures: ret[0] == 0 && ret[1] == 1 && ret[2] == 2 }
+pub fn array() -> [u8; 3] {
+    let mut a = [MaybeUninit::<u8>::uninit(); 3];
+    for i in 0..3 { a[i].write(i as u8); }
+    unsafe { [a[0].assume_init(), a[1].assume_init(), a[2].assume_init()] }
+}
+"#
+    ));
+}
+
+/// Two that own the same, of which each is dropped, are found however they were made.
+#[test]
+fn nothing_is_freed_twice() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { ensures: ret == 1 }
+pub fn one_of_two() -> u32 {
+    let b = Box::new(1);
+    let c = unsafe { ptr::read(&b) };
+    mem::forget(b);
+    *c
+}
+spec! { ensures: true }
+pub fn one_of_two_cannot_prove_this() {
+    let b = Box::new(1);
+    let c = unsafe { ptr::read(&b) };
+    drop(b);
+    drop(c);
+}
+spec! { ensures: true }
+pub fn buffer_cannot_prove_this() {
+    let b = vec![1u8];
+    let c = unsafe { ptr::read(&b) };
+    drop(b);
+    drop(c);
+}
+spec! { ensures: ret <= 10 }
+pub fn text(s: String) -> usize {
+    let s = ManuallyDrop::new(s);
+    let t = unsafe { ptr::read(&*s) };
+    let n = t.len();
+    drop(t);
+    n.min(10)
+}
+spec! { ensures: true }
+pub fn text_cannot_prove_this(s: String) { let t = unsafe { ptr::read(&s) }; drop(t); }
+spec! { ensures: ret == 1 }
+pub fn taken() -> u32 {
+    let mut b = ManuallyDrop::new(Box::new(1));
+    let c = unsafe { ManuallyDrop::take(&mut b) };
+    *c
+}
+spec! { ensures: true }
+pub fn taken_cannot_prove_this() {
+    let mut b = ManuallyDrop::new(Box::new(1));
+    unsafe { drop(ManuallyDrop::take(&mut b)); drop(ManuallyDrop::take(&mut b)) }
+}
+spec! { ensures: true }
+pub fn dropped_cannot_prove_this() {
+    let mut b = ManuallyDrop::new(Box::new(1));
+    unsafe { ManuallyDrop::drop(&mut b); ManuallyDrop::drop(&mut b) }
+}
+spec! { ensures: ret == 1 }
+pub fn after_it_cannot_prove_this() -> u32 {
+    let mut b = ManuallyDrop::new(Box::new(1));
+    unsafe { ManuallyDrop::drop(&mut b); }
+    **b
+}
+spec! { ensures: ret == 8 }
+pub fn there_and_back() -> u32 {
+    let p = Box::into_raw(Box::new(7));
+    unsafe { *p += 1; let b = Box::from_raw(p); *b }
+}
+spec! { ensures: true }
+pub fn there_and_back_cannot_prove_this() {
+    let p = Box::into_raw(Box::new(7));
+    unsafe { drop(Box::from_raw(p)); drop(Box::from_raw(p)); }
+}
+spec! { ensures: ret == 2 }
+pub fn parts() -> usize {
+    let mut v = ManuallyDrop::new(vec![1u8, 2]);
+    let (p, len, cap) = (v.as_mut_ptr(), v.len(), v.capacity());
+    let w = unsafe { Vec::from_raw_parts(p, len, cap) };
+    w.len()
+}
+spec! { ensures: true }
+pub fn parts_cannot_prove_this() {
+    let mut b = vec![1u8];
+    let x = unsafe { Vec::from_raw_parts(b.as_mut_ptr(), 1, b.capacity()) };
+    drop(x);
+}
+spec! { ensures: true }
+pub fn variable_cannot_prove_this() { let mut x = 3; unsafe { drop(Box::from_raw(&raw mut x)) } }
+"#
+    ));
+}
+
+/// What is left where something was read from is looked at only as far as it is known, and
+/// nothing that was freed is given back.
+#[test]
+fn what_is_handed_over_has_one_owner() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { ensures: ret == 1 }
+pub fn longer() -> usize {
+    let b = vec![1u8];
+    let mut c = unsafe { ptr::read(&b) };
+    mem::forget(b);
+    c.push(2);
+    c.pop();
+    c.len()
+}
+spec! { ensures: ret == 1 }
+pub fn moved_cannot_prove_this() -> u32 {
+    let b = Box::new(1);
+    let p = &raw const b;
+    drop(b);
+    unsafe { **p }
+}
+spec! { ensures: ret.0 == 5 && ret.1.len() == 1 }
+pub fn both() -> (u32, Vec<u32>) {
+    let p = (Box::new(5u32), vec![7u32]);
+    let q = unsafe { ptr::read(&p) };
+    mem::forget(p);
+    (*q.0, q.1)
+}
+spec! { ensures: true }
+pub fn returned_cannot_prove_this() -> Box<u32> {
+    let b = Box::new(5);
+    let c = unsafe { ptr::read(&b) };
+    drop(c);
+    b
+}
+spec! { ensures: true }
+pub fn left_cannot_prove_this(x: &mut Box<u32>) { let c = unsafe { ptr::read(x) }; drop(c); }
+spec! { ensures: x.len() == old(x.len()) }
+pub fn put_back(x: &mut Vec<u32>) {
+    let mut c = unsafe { ptr::read(x) };
+    if c.len() > 0 { c[0] = 7; }
+    unsafe { ptr::write(x, c) }
+}
+spec! { ensures: x.len() == old(x.len()) }
+pub fn put_back_cannot_prove_this(x: &mut Vec<u32>) {
+    let mut c = unsafe { ptr::read(x) };
+    c.push(1);
+    unsafe { ptr::write(x, c) }
+}
+spec! { ensures: ret == 3 }
+pub fn exchanged(a: &mut Box<u32>, b: &mut Box<u32>) -> u32 { **a = 3; unsafe { ptr::swap(a, b) } **b }
+spec! { ensures: ret == 3 }
+pub fn exchanged_cannot_prove_this(a: &mut Box<u32>, b: &mut Box<u32>) -> u32 {
+    **a = 3;
+    unsafe { ptr::swap(a, b) }
+    **a
+}
+"#
+    ));
+}
+
+/// Two values have two addresses while both are there. Where the one ends the other can begin.
+#[test]
+fn addresses_differ_as_far_as_rust_promises() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { ensures: ret }
+pub fn one_can_be_written(x: &u32, y: &mut u32) -> bool { x as *const u32 != y as *const u32 }
+spec! { ensures: ret }
+pub fn none_can_cannot_prove_this(x: &u32, y: &u32) -> bool { x as *const u32 != y as *const u32 }
+spec! { ensures: ret }
+pub fn ends_cannot_prove_this() -> bool {
+    let (a, b) = ([1u8; 2], [2u8; 2]);
+    let p = unsafe { a.as_ptr().add(2) };
+    p != b.as_ptr()
+}
+spec! { ensures: if i > 3 { true } else { ret } }
+pub fn inside(x: &mut [u8; 4], y: &[u8; 4], i: usize) -> bool {
+    i > 3 || unsafe { x.as_mut_ptr().add(i) as *const u8 != y.as_ptr() }
+}
+spec! { ensures: ret }
+pub fn inside_cannot_prove_this(x: &mut [u8; 4], y: &[u8; 4], i: usize) -> bool {
+    i > 4 || unsafe { x.as_mut_ptr().add(i) as *const u8 != y.as_ptr() }
+}
+spec! { ensures: if x.len() > 0 && y.len() > 0 { ret } else { true } }
+pub fn slices(x: &mut [u8], y: &[u8]) -> bool { x.as_mut_ptr() as *const u8 != y.as_ptr() }
+spec! { ensures: ret }
+pub fn slices_cannot_prove_this(x: &mut [u8], y: &[u8]) -> bool { x.as_mut_ptr() as *const u8 != y.as_ptr() }
+spec! { ensures: ret }
+pub fn vecs(x: Vec<u8>, y: Vec<u8>) -> bool { x.len() == 0 || y.len() == 0 || x.as_ptr() != y.as_ptr() }
+spec! { ensures: ret }
+pub fn vecs_cannot_prove_this(x: &Vec<u8>, y: &Vec<u8>) -> bool {
+    x.len() == 0 || y.len() == 0 || x.as_ptr() != y.as_ptr()
+}
+spec! { ensures: ret }
+pub fn boxes() -> bool {
+    let (x, y) = (Box::into_raw(Box::new(1u32)), Box::into_raw(Box::new(1u32)));
+    let r = x != y;
+    unsafe { drop(Box::from_raw(y)); drop(Box::from_raw(x)) };
+    r
+}
+spec! { ensures: ret }
+pub fn boxes_cannot_prove_this() -> bool {
+    let x = Box::into_raw(Box::new(1u32));
+    unsafe { drop(Box::from_raw(x)) };
+    let y = Box::into_raw(Box::new(1u32));
+    let r = x != y;
+    unsafe { drop(Box::from_raw(y)) };
+    r
+}
+spec! { ensures: ret }
+pub fn variables() -> bool { let (x, y) = (1u8, 1u8); &raw const x != &raw const y }
+spec! { ensures: ret }
+pub fn variables_cannot_prove_this() -> bool {
+    let p = { let x = 1u8; &raw const x };
+    let y = 1u8;
+    p != &raw const y
+}
+"#
+    ));
+}
+
+#[test]
+fn null_and_dangling_pointers_are_not_followed() {
+    told_apart(&format!(
+        "{USES}{}",
+        r#"
+spec! { ensures: ret }
+pub fn null() -> bool { let p: *const u8 = ptr::null(); p.is_null() }
+pub struct Node { v: u32, next: *mut Node }
+spec! { ensures: ret == 3 }
+pub fn list() -> u32 {
+    let mut a = Node { v: 1, next: ptr::null_mut() };
+    let mut b = Node { v: 2, next: &mut a };
+    let mut p: *mut Node = &mut b;
+    let mut s = 0;
+    while !p.is_null() { unsafe { s += (*p).v; p = (*p).next; } }
+    s
+}
+spec! { ensures: true }
+pub fn list_cannot_prove_this() -> u32 {
+    let mut a = Node { v: 1, next: ptr::null_mut() };
+    let b = Node { v: 2, next: &mut a };
+    unsafe { let c = (*b.next).next; (*c).v }
+}
+spec! { ensures: ret == 3 && *x == 3 }
+pub fn non_null(x: &mut u32) -> u32 {
+    let p = NonNull::from(&mut *x);
+    unsafe { *p.as_ptr() = 3; *p.as_ref() }
+}
+spec! { ensures: ret == 3 }
+pub fn same(x: &mut u32) -> u32 { let p = NonNull::from(&mut *x); let q = p; if p == q { 3 } else { 4 } }
+spec! { ensures: true }
+pub fn variable_cannot_prove_this() -> i32 { let p = { let x = 5; &raw const x }; unsafe { *p } }
+"#
+    ));
+}
+
+/// Whether these go wrong is not certain, and that is no reason to say that they do not.
+#[test]
+fn what_may_go_wrong_is_not_proved() {
+    none_is_proved(&format!(
+        "{USES}{}",
+        r#"
+pub struct Two { a: u32, b: u32 }
+spec! { ensures: ret.len() == 2 }
+pub fn two_cannot_prove_this(a: u8) -> Vec<u8> {
+    let mut v = Vec::with_capacity(2);
+    unsafe { let p: *mut u8 = v.as_mut_ptr(); p.write(a); v.set_len(2); }
+    v
+}
+spec! { ensures: ret == xs.len() }
+pub fn of_any_type_cannot_prove_this<T>(xs: &mut [T]) -> usize {
+    let p = xs.as_mut_ptr();
+    if xs.len() > 0 { unsafe { ptr::swap(p, p.add(1)) } }
+    xs.len()
+}
+spec! { ensures: ret == 2 }
+pub fn longer_cannot_prove_this() -> usize {
+    let mut b = Vec::with_capacity(4);
+    b.push(1u8);
+    let mut c = unsafe { ptr::read(&b) };
+    c.push(2);
+    mem::forget(c);
+    b.len()
+}
+spec! { ensures: true }
+pub fn fields_cannot_prove_this() -> u32 {
+    let mut m = MaybeUninit::<Two>::uninit();
+    let p = m.as_mut_ptr();
+    unsafe { (&raw mut (*p).a).write(1); let v = m.assume_init(); v.a ^ v.b }
+}
+spec! { ensures: true }
+pub fn number_cannot_prove_this() -> u32 { let a = MaybeUninit::<u32>::uninit(); unsafe { a.assume_init() } }
+spec! { ensures: true }
+pub fn dangling_cannot_prove_this() -> u32 { let p = NonNull::<u32>::dangling(); unsafe { *p.as_ptr() } }
+spec! { requires: n <= v.capacity(), ensures: ret.len() == n }
+pub fn cut_cannot_prove_this(mut v: Vec<u8>, n: usize) -> Vec<u8> { unsafe { v.set_len(n) } v }
+spec! { ensures: ret == 1 }
+pub fn moved_buffer_cannot_prove_this() -> usize {
+    let b = vec![1];
+    let p = &raw const b;
+    let c = b;
+    let n = c.len();
+    drop(c);
+    unsafe { (*p).len() + n - 1 }
+}
+"#
+    ));
+}
+
+#[test]
+fn sizes_are_as_known_as_rust_makes_them() {
+    told_apart(
+        r#"
+use std::mem::{MaybeUninit, align_of, size_of};
+pub struct S { a: u32, b: *const u8 }
+spec! { ensures: ret % 8 == 0 && ret >= 8 }
+pub fn of_a_struct() -> usize { size_of::<S>() }
+spec! { ensures: ret == 16 }
+pub fn of_a_struct_cannot_prove_this() -> usize { size_of::<S>() }
+spec! { ensures: ret >= 4 }
+pub fn of_an_enum() -> usize { size_of::<Option<u32>>() }
+spec! { ensures: ret == 4 }
+pub fn of_an_enum_cannot_prove_this() -> usize { size_of::<Option<u32>>() }
+spec! { ensures: ret }
+pub fn of_a_parameter<T>() -> bool { size_of::<T>() % align_of::<T>() == 0 }
+spec! { ensures: ret }
+pub fn of_a_parameter_cannot_prove_this<T>() -> bool { size_of::<T>() > 0 }
+fn inner<T>() -> usize { size_of::<T>() }
+spec! { ensures: ret }
+pub fn one_type<T>() -> bool { inner::<T>() == size_of::<T>() }
+spec! { ensures: ret }
+pub fn one_type_cannot_prove_this<T, U>() -> bool { inner::<U>() == size_of::<T>() }
+spec! { ensures: ret }
+pub fn of_an_array<T>() -> bool { size_of::<[T; 4]>() == 4 * size_of::<T>() }
+spec! { ensures: ret }
+pub fn of_a_wrapper<T>() -> bool { size_of::<MaybeUninit<T>>() == size_of::<T>() }
+spec! { ensures: ret == 8 }
+pub fn of_an_option() -> usize { size_of::<Option<&u32>>() }
+spec! { ensures: ret == 8 }
+pub fn of_an_option_cannot_prove_this() -> usize { size_of::<Option<*const u32>>() }
+spec! { ensures: ret == 16 }
+pub fn of_a_slice() -> usize { size_of::<Option<&[u32]>>() }
+"#,
+    );
+}
+
+/// `#[repr(…)]` says where the fields are, and Rust says nothing of it without one.
+#[test]
+fn a_repr_says_where_the_fields_are() {
+    told_apart(
+        r#"
+use std::mem::{align_of, size_of};
+#[repr(C)]
+pub struct InOrder { a: u8, b: u32, c: u16 }
+#[repr(packed)]
+pub struct Packed { a: u8, b: u32 }
+#[repr(C, packed(2))]
+pub struct ByTwo { a: u8, b: u32 }
+#[repr(transparent)]
+pub struct Same(u32);
+#[repr(C, align(16))]
+pub struct Wide { a: u8 }
+#[repr(u16)]
+pub enum Tag { A, B }
+#[repr(C)]
+pub struct Rgb<T> { r: T, g: T, b: T }
+spec! { ensures: ret == 12 }
+pub fn in_order() -> usize { size_of::<InOrder>() }
+spec! { ensures: ret == 8 }
+pub fn in_order_cannot_prove_this() -> usize { size_of::<InOrder>() }
+spec! { ensures: ret == 5 }
+pub fn packed() -> usize { size_of::<Packed>() }
+spec! { ensures: ret == 8 }
+pub fn packed_cannot_prove_this() -> usize { size_of::<Packed>() }
+spec! { ensures: ret == (6, 2) }
+pub fn by_two() -> (usize, usize) { (size_of::<ByTwo>(), align_of::<ByTwo>()) }
+spec! { ensures: ret == 4 }
+pub fn the_same() -> usize { size_of::<Same>() }
+spec! { ensures: ret == (16, 16) }
+pub fn wide() -> (usize, usize) { (size_of::<Wide>(), align_of::<Wide>()) }
+spec! { ensures: ret == 1 }
+pub fn wide_cannot_prove_this() -> usize { size_of::<Wide>() }
+spec! { ensures: ret == 2 }
+pub fn tag() -> usize { size_of::<Tag>() }
+spec! { ensures: ret }
+pub fn three<T>() -> bool { size_of::<Rgb<T>>() == size_of::<[T; 3]>() }
+spec! { ensures: ret }
+pub fn three_cannot_prove_this<T>() -> bool { size_of::<Rgb<T>>() == size_of::<[T; 2]>() }
+spec! { ensures: ret == p.b }
+pub fn at_any_address(p: &Packed) -> u32 { let q = &raw const p.b; unsafe { q.read_unaligned() } }
+spec! { ensures: ret == p.b }
+pub fn at_any_address_cannot_prove_this(p: &Packed) -> u32 { let q = &raw const p.b; unsafe { q.read() } }
+"#,
+    );
+    none_is_proved(
+        r#"
+use std::mem::size_of;
+pub struct AnyOrder { a: u8, b: u32, c: u16 }
+#[cfg_attr(there, repr(C))]
+pub struct Perhaps { a: u8, b: u32, c: u16 }
+spec! { ensures: ret == 8 }
+pub fn any_order() -> usize { size_of::<AnyOrder>() }
+spec! { ensures: ret == 12 }
+pub fn perhaps() -> usize { size_of::<Perhaps>() }
+"#,
+    );
+}

@@ -268,6 +268,46 @@ pub fn gcd(a: u32, b: u32) -> u32 {
 Without the clause the calls are run, as deep as eight. Two functions that call each other are
 not proved by induction.
 
+## `unsafe` code
+
+A raw pointer that a function makes is followed: into a variable, an array, a slice, a `Vec` with
+the room behind its elements, or what a `Box` owns. Each use of one is checked, and one that Rust
+calls undefined is reported like a panic is, with an input:
+
+```rust
+/// requires: xs.len() > 0
+/// ensures: ret == xs[xs.len() - 1]
+pub fn last(xs: &[u32]) -> u32 {
+    let p = xs.as_ptr();
+    unsafe { *p.add(xs.len()).sub(1) }
+}
+```
+
+Without the `requires` this is `FAILED: undefined behaviour: a raw pointer is moved out of what it
+points into — xs.len() = 0`.
+What is checked is that a pointer
+
+- stays in what it was made from, or right behind it, as `add`, `sub` and `offset` ask for;
+- is used only for what is there: not behind the end, not in what was freed or has moved, and not
+  where nothing was written yet;
+- is aligned where it has to be, also in a `#[repr(packed)]` struct;
+- frees nothing twice, and that nothing which is returned owns what was freed;
+- goes to `copy_nonoverlapping` only with places that do not overlap.
+
+`as_ptr`, `as_mut_ptr`, `add`, `sub`, `offset`, `wrapping_add`, `offset_from`, `cast`, `read`,
+`write`, `read_unaligned`, `write_unaligned`, `copy`, `write_bytes`, `ptr::swap`, `ptr::replace`,
+`slice::from_raw_parts`, `Vec::set_len`, `Vec::from_raw_parts`, `Box::into_raw`, `Box::from_raw`,
+`drop_in_place`, and `MaybeUninit`, `ManuallyDrop` and `NonNull` are modelled. An integer is read
+as others of another size out of the bytes that it has in memory, in the order of the target.
+
+A clause can compare raw pointers, and use `is_null()`, `add(n)`, `sub(n)`, `offset_from(q)`,
+`xs.as_ptr()` and `v.capacity()`.
+
+Not checked is that references are apart from each other, which a `&mut` made from a raw pointer
+can break, and what a value of a type may be, such as that a `bool` is 0 or 1. Where a
+pointer leads that a function is *given* is not known, and a clause cannot say it yet, so a
+function that reads through one is `incomplete`.
+
 ## Reading a report
 
 | | |
@@ -331,19 +371,20 @@ included. A call to one that is not on this list is `incomplete`.
   `max`, `min_by_key`, `max_by_key`, `last`, `collect` into a `Vec`; and where there are few
   items `nth`, `product`, `fold`, `for_each`, and closures that write something. What `next` or a
   search leaves is still there, through `by_ref` or `for x in &mut it` too.
-- **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::size_of`,
-  `cmp::min`, `cmp::max`, `Default`, `Clone`, and the arguments of a `panic!`.
+- **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::forget`,
+  `mem::size_of` and `mem::align_of` of any type, as far as Rust says what they are, `cmp::min`, `cmp::max`, `Default`, `Clone`, and the arguments of a `panic!`.
 
 A function in the crate with one of these names is run, and is not taken for the one here.
 
 ## What is not modelled
 
-`f32` and `f64`, `u128` and `i128`, raw pointers that a function is given, atomics, threads,
+`f32` and `f64`, `u128` and `i128`, what a raw pointer leads to that a function is given, a
+pointer that is made of a number, `union`, atomics, threads,
 `async`, `HashMap` and the other collections, `Rc`, `RefCell`, files and time, formatting into a
 text that is then looked at, the value of a `static`, and inline assembly.
 
 A function that never looks at such a value can still be checked: one that adds two `f32` and
 returns an index is checked for the index.
 
-What `unsafe` code promises is not checked. References are assumed to be valid and apart from
-each other, as Rust demands, and a function that breaks this is not found out.
+References are assumed to be valid and apart from each other, as Rust demands. `unsafe` code
+that makes two of them to one place is not found out.

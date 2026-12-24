@@ -22,8 +22,11 @@ pub(crate) enum Value {
     Record(Rc<RecordDef>, Vec<Value>),
     Enum(EnumValue),
     Seq(Seq),
-    /// A reference or a raw pointer.
+    /// A reference.
     Ref(Target),
+    /// A raw pointer. Unlike a reference it can lead to nothing, and two are equal when they
+    /// are one address.
+    Ptr(Target),
     /// A `Box`, holding what it owns.
     Boxed(Box<Value>),
     /// A `Box` or a `Vec` that is not the only way to what it owns: a raw pointer leads there,
@@ -48,8 +51,9 @@ pub(crate) enum Value {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
     Box,
-    /// A `Vec` or a `String`. The place holds the elements and how many there are.
-    Vec,
+    /// A `Vec` or a `String`. The place holds the elements and how many there are, and that
+    /// is so for one `Vec` at a time: the one with the last number that the place gave.
+    Vec(u32),
 }
 
 /// An enum: which variant, and what each variant would hold if it were that one.
@@ -90,12 +94,21 @@ pub(crate) struct Seq {
     pub(crate) len: Var,
     /// True for a `Vec` or a `String`, whose length a write can change.
     pub(crate) growable: bool,
+    /// How many elements fit where these are, for a `Vec` or a `String` of which that matters.
+    pub(crate) room: Option<Var>,
     /// The literal this is, for a message that quotes it.
     pub(crate) text: Option<Rc<str>>,
     pub(crate) contents: Rc<Contents>,
 }
 
 impl Seq {
+    /// As many of one value as there should be.
+    pub(crate) fn filled(elem: Ty, len: Var, with: Value) -> Seq {
+        let rest = Rest::Fill(Box::new(with));
+        let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
+        Seq { elem, len, growable: false, room: None, text: None, contents }
+    }
+
     /// Whether an element that was written owns something in a place of its own.
     pub(crate) fn owns(&self) -> bool {
         let plain = matches!(self.elem, Ty::Bool | Ty::Ref { .. } | Ty::Ptr(_));
@@ -164,6 +177,27 @@ impl Contents {
         }
     }
 
+    /// Whether nothing in it was left as nobody wrote it.
+    pub(crate) fn is_known(&self) -> bool {
+        match self {
+            Contents::Base { rest, writes } => {
+                !matches!(rest, Rest::Unknown)
+                    && !matches!(rest, Rest::Fill(v) if **v == Value::Unknown)
+                    && writes.iter().all(|(_, v)| *v != Value::Unknown)
+            }
+            Contents::Either(_, a, b) => a.is_known() && b.is_known(),
+            Contents::From(_, c) => c.is_known(),
+            Contents::Splice { inner, outer, .. } => inner.is_known() && outer.is_known(),
+        }
+    }
+
+    /// What was written at an index, where nothing that came after can be there too.
+    pub(crate) fn written(&self, at: Index) -> Option<&Value> {
+        let Contents::Base { writes, .. } = self else { return None };
+        let apart = |i: &Index| matches!((i, at), (Index::At(_), Index::At(_))) && *i != at;
+        writes.iter().rev().find(|(i, _)| !apart(i)).filter(|(i, _)| *i == at).map(|(_, v)| v)
+    }
+
     /// The same with each element that was written changed.
     pub(crate) fn map(self: &Rc<Self>, f: &mut dyn FnMut(&Value) -> Value) -> Rc<Self> {
         Rc::new(match &**self {
@@ -227,6 +261,8 @@ pub(crate) enum Slot {
     Outside(u32),
     /// What a [`Value::Owned`] owns. It is there until it is freed.
     Heap(u32),
+    /// An address that nothing is at, by the number that the run gave it: null, for one.
+    Nowhere(u32),
 }
 
 /// One step from a value to a part of it.
@@ -243,6 +279,75 @@ pub(crate) enum Step {
     /// The same address, read as another type. Nothing can be read or written there,
     /// but it is still an address.
     Recast,
+    /// The last step to where a raw pointer leads that is counted from the first element of a
+    /// sequence, or from a single value.
+    Cursor(Cursor),
+}
+
+/// Where a raw pointer is in a sequence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cursor {
+    /// How much is in front of it: elements, or the units of `view`.
+    pub(crate) at: Var,
+    /// The first element and the number of those that it was made to reach, where these are
+    /// not all there are.
+    pub(crate) within: Option<(Var, Var)>,
+    /// What is read there, where that is not an element.
+    pub(crate) view: Option<View>,
+    /// Whether it was only moved to places in the sequence, or right behind the last one.
+    pub(crate) strict: bool,
+    /// Whether it is in front of a single value, which is as good as a sequence of one.
+    pub(crate) one: bool,
+}
+
+/// An integer that is read out of others, from the bytes that they are in memory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct View {
+    pub(crate) int: Int,
+    /// The bytes in a unit, which is a part of an element and of what is read.
+    pub(crate) unit: u8,
+    /// The bytes in an element.
+    pub(crate) elem: u8,
+}
+
+impl View {
+    /// How many units an element has.
+    pub(crate) fn per_elem(self) -> u8 {
+        self.elem / self.unit
+    }
+
+    /// How many units are read.
+    pub(crate) fn units(self) -> u8 {
+        self.int.width() / 8 / self.unit
+    }
+}
+
+impl Cursor {
+    /// To one element among all that there are.
+    pub(crate) fn to(at: Var) -> Cursor {
+        Cursor { at, within: None, view: None, strict: true, one: false }
+    }
+
+    /// To a value that is not in a sequence.
+    pub(crate) fn single() -> Cursor {
+        Cursor { one: true, ..Cursor::to(smt::word(0, 64)) }
+    }
+
+    /// Whichever of two that are in one sequence. `None` when they do not read alike.
+    fn either(c: Pred, a: Cursor, b: Cursor) -> Option<Cursor> {
+        let word = |x: Var, y: Var| if x == y { x } else { smt::ite(c, x, y) };
+        let within = match (a.within, b.within) {
+            (Some((x, n)), Some((y, m))) => Some((word(x, y), word(n, m))),
+            // The one that can go anywhere is held to what the other one can reach.
+            (one, other) => one.or(other),
+        };
+        (a.view == b.view && a.one == b.one).then(|| Cursor {
+            at: word(a.at, b.at),
+            within,
+            strict: a.strict && b.strict,
+            ..a
+        })
+    }
 }
 
 /// A place in memory.
@@ -274,6 +379,39 @@ impl Loc {
         }
         Loc { slot: self.slot, path }
     }
+
+    /// The sequence that a raw pointer to this place is in, and where it is there. `None`
+    /// when the place is not one of many.
+    /// Whether a pointer that leads here is certainly nothing but an address.
+    pub(crate) fn is_thin(&self) -> bool {
+        matches!(self.path.last(), Some(Step::Cursor(_) | Step::Elem(_)))
+            || matches!(self.slot, Slot::Nowhere(_))
+    }
+
+    pub(crate) fn cursor(&self) -> Option<(Loc, Cursor)> {
+        let (last, path) = self.path.split_last()?;
+        let cursor = match last {
+            Step::Cursor(c) => *c,
+            Step::Elem(i) => {
+                Cursor { within: Some((i.word(), smt::word(1, 64))), ..Cursor::to(i.word()) }
+            }
+            _ => return None,
+        };
+        Some((Loc { slot: self.slot, path: path.to_vec() }, cursor))
+    }
+
+    /// The place that a raw pointer to here points at.
+    pub(crate) fn landed(&self) -> Loc {
+        match self.path.last() {
+            Some(Step::Cursor(c)) if c.view.is_none() => {
+                let mut path = self.path.clone();
+                path.pop();
+                let of = Loc { slot: self.slot, path };
+                if c.one { of } else { of.step(Step::Elem(Index::of(c.at))) }
+            }
+            _ => self.clone(),
+        }
+    }
 }
 
 /// Where a reference points.
@@ -284,6 +422,75 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    /// Whichever of two. Two pointers into one sequence are one that is at either place, so
+    /// that a pointer which a loop moves stays one.
+    pub(crate) fn either(c: Pred, a: Target, b: Target) -> Target {
+        if a == b {
+            return a;
+        }
+        if let (Target::At(x), Target::At(y)) = (&a, &b) {
+            if let (Some((of, i)), Some((same, j))) = (x.cursor(), y.cursor()) {
+                if let Some(both) = Cursor::either(c, i, j).filter(|_| of == same) {
+                    return Target::At(of.step(Step::Cursor(both)));
+                }
+            }
+        }
+        Target::Either(c, Rc::new(a), Rc::new(b))
+    }
+
+    /// Each place that this can be, with the condition that it is the one.
+    pub(crate) fn cases(&self) -> Vec<(Pred, &Loc)> {
+        match self {
+            Target::At(loc) => vec![(smt::truth(true), loc)],
+            Target::Either(c, a, b) => {
+                let mut all: Vec<(Pred, &Loc)> =
+                    a.cases().into_iter().map(|(p, l)| (smt::and(*c, p), l)).collect();
+                let not = smt::not(*c);
+                all.extend(b.cases().into_iter().map(|(p, l)| (smt::and(not, p), l)));
+                all
+            }
+        }
+    }
+
+    /// Any place in the sequence that this one is in. `None` when it is in none.
+    pub(crate) fn moved_to(&self, any: impl FnOnce() -> Var) -> Option<Target> {
+        let Target::At(loc) = self else { return None };
+        let (of, c) = loc.cursor()?;
+        Some(Target::At(of.step(Step::Cursor(Cursor { at: any(), ..c }))))
+    }
+
+    /// Whether another one is in the same sequence, and reads alike there.
+    pub(crate) fn covers(&self, other: &Target) -> bool {
+        let (Target::At(any), Target::At(now)) = (self, other) else { return self == other };
+        match (any.cursor(), now.cursor()) {
+            (Some((of, c)), Some((same, now))) => {
+                let alike = c.view == now.view && c.within == now.within && c.one == now.one;
+                of == same && alike && (now.strict || !c.strict)
+            }
+            _ => any == now,
+        }
+    }
+
+    /// The raw pointer that is some values behind this one, which only a cursor can be.
+    pub(crate) fn nth(&self, k: u64) -> Target {
+        if k == 0 {
+            return self.clone();
+        }
+        self.map(&mut |loc| match loc.cursor() {
+            Some((of, c)) => {
+                let units = c.view.map_or(1, |v| u64::from(v.units()));
+                let at = smt::add(c.at, smt::word(k * units, 64));
+                Target::At(of.step(Step::Cursor(Cursor { at, ..c })))
+            }
+            None => Target::At(loc.clone()),
+        })
+    }
+
+    /// The place that a raw pointer to here points at.
+    pub(crate) fn landed(&self) -> Target {
+        self.map(&mut |loc| Target::At(loc.landed()))
+    }
+
     /// The same for each place that this can be.
     pub(crate) fn map(&self, f: &mut dyn FnMut(&Loc) -> Target) -> Target {
         match self {
@@ -308,7 +515,7 @@ impl Target {
         let path = match (owner, path.split_first()) {
             (Owner::Box, Some((Step::Unbox, rest))) => rest,
             (Owner::Box, _) => return None,
-            (Owner::Vec, _) => path,
+            (Owner::Vec(_), _) => path,
         };
         Some(self.map(&mut |loc| {
             let mut loc = loc.clone();
@@ -317,6 +524,13 @@ impl Target {
             }
             Target::At(loc)
         }))
+    }
+
+    /// Whether it is where a box is, and not a place that what it owns has of its own.
+    pub(crate) fn is_owned(&self) -> bool {
+        let mut owned = true;
+        self.each(&mut |loc| owned &= loc.path.last() == Some(&Step::Unbox));
+        owned
     }
 
     /// How many times its address was cast to another pointee.
@@ -416,6 +630,21 @@ impl Iter {
             Iter::Filter(..) | Iter::FilterMap(..) => false,
             Iter::TakeWhile(..) | Iter::SkipWhile(..) => false,
             Iter::Front(..) | Iter::Past(..) | Iter::Kept(..) => false,
+        }
+    }
+
+    /// Each place that its items are at, or that one of those that it asks is at.
+    pub(crate) fn each_target(&self, f: &mut dyn FnMut(&Target)) {
+        match self {
+            Iter::Elements {
+                of: Elements::Borrowed(at) | Elements::Parts { of: at, .. }, ..
+            }
+            | Iter::At(at) => f(at),
+            _ => {
+                for i in self.clone().asks_mut().into_iter().flatten() {
+                    i.each_target(f);
+                }
+            }
         }
     }
 
@@ -526,14 +755,14 @@ impl Value {
         let len = smt::word(parts.len() as u64, 64);
         let writes = parts.into_iter().enumerate().map(|(i, v)| (Index::At(i as u64), v));
         let contents = Rc::new(Contents::Base { rest: Rest::Nothing, writes: writes.collect() });
-        Value::Seq(Seq { elem, len, growable: false, text: None, contents })
+        Value::Seq(Seq { elem, len, growable: false, room: None, text: None, contents })
     }
 
     /// `[value; n]`
     pub(crate) fn filled(elem: Ty, n: u64, value: Value) -> Value {
         let contents = Contents::Base { rest: Rest::Fill(Box::new(value)), writes: Vec::new() };
         let (len, contents) = (smt::word(n, 64), Rc::new(contents));
-        Value::Seq(Seq { elem, len, growable: false, text: None, contents })
+        Value::Seq(Seq { elem, len, growable: false, room: None, text: None, contents })
     }
 
     /// The bytes of a literal. `text` keeps the literal for a message that quotes it.

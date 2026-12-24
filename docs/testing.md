@@ -33,11 +33,12 @@ models, the evaluator and the exported SMT-LIB text all have to agree with it. F
 to 64 bits, where not every input can be tried, are compared with z3.
 
 **Running a program says what it does.** `tests/programs.rs` does the same with programs, for
-the weakest preconditions. For Rust functions, `tests/mir/random.rs`, `tests/mir/chains.rs` and
-`tests/mir/heaps.rs` write programs, chains of iterators and programs that move and free boxes at
-random, compile and run them, and make a contract of
-what they returned. The true one must not be refuted, and that it returns something else must not
-be proved. Most of what was wrong lately was found this way. The rest of `tests/mir/` has
+the weakest preconditions. For Rust functions, four files in `tests/mir/` write programs at
+random, compile and run them, and make a contract of what they returned: `random.rs` those with
+numbers, `chains.rs` those with iterators, `heaps.rs` those that move and free boxes, and
+`cursors.rs` those that walk through memory with raw pointers. The true contract must not be
+refuted, and that it returns something else must not be proved. Neither may a program of
+`cursors.rs` that ends with something undefined. Most of what was wrong lately was found this way. The rest of `tests/mir/` has
 sources with contracts that are known to hold or not, and a counterexample is written as a
 `#[test]` and has to fail when it is run.
 

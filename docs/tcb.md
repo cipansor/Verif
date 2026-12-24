@@ -50,10 +50,11 @@ whose precondition is checked at the call. A recursive call is replaced by the c
 only when a `decreases` clause gets smaller with each call. Some functions of the standard
 library have a model of what is documented for them.
 
-**`unsafe` blocks.** What they promise is assumed, and references are taken to be valid and
-apart from each other. A read or a write through a raw pointer needs the place that it leads to
-to be known and to be there still, or the function is not verified. Other undefined behaviour,
-such as a `&mut` that overlaps another one, is not looked for.
+**`unsafe` blocks.** What a raw pointer is used for is checked: that it stays in what it was made
+from, that something was written there which was not freed or moved, that it is aligned, and that
+nothing is freed twice. References are taken to be valid and apart from each other. Other undefined
+behaviour is not looked for, such as a `&mut` that overlaps another one, a `bool` that is neither
+0 nor 1, or what a function of the C library does.
 
 **Memory.** There is enough of it, so that a `Box::new`, a `push` or a `collect` finds what it
 needs. A number that is too large for any memory is something else: `Vec::with_capacity(n)`,
@@ -65,7 +66,8 @@ expressions with Rust's types, and what `rustc` would reject in one is refused.
 
 ## What is refused
 
-`unsafe` code that uses pointers as numbers, floating point, atomics and threads, integers of
+A raw pointer that is made of a number or that a function is given, when something is read
+there, floating point, atomics and threads, integers of
 128 bits, a call without a body, contract or model, and targets whose pointers do not have 64
 bits. A function that needs one of these on some path is reported as incomplete with the
 reason. That is no proof, and `cargo verif` fails on it.

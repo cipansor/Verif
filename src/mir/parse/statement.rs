@@ -5,7 +5,7 @@
 //! and never into a verdict.
 
 use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Rvalue, Stmt, Term, UnOp};
-use crate::mir::parse::place::{parse_operand, parse_operands, parse_place};
+use crate::mir::parse::place::{parse_local, parse_operand, parse_operands, parse_place};
 use crate::mir::parse::text::{
     code_chars, find_assign_eq, find_top_level_as, find_top_level_colon, has_top_level_space,
     split_field_name, split_top_level, take_until_close, unquote,
@@ -275,13 +275,16 @@ pub(super) fn parse_stmt_or_term(line: &str) -> Result<Stmt, Term> {
         || t == "nop"
         || t == "ConstEvalCounter"
         || t.starts_with("StorageLive(")
-        || t.starts_with("StorageDead(")
         || t.starts_with("PlaceMention(")
         || t.starts_with("FakeRead(")
         || t.starts_with("AscribeUserType(")
         || t.starts_with("Coverage::")
     {
         return Ok(Stmt::Nop);
+    }
+    if let Some(r) = t.strip_prefix("StorageDead(") {
+        let local = r.strip_suffix(')').and_then(parse_local);
+        return Ok(local.map_or_else(|| Stmt::Unknown(t.to_string()), Stmt::Dead));
     }
     if let Some(r) = t.strip_prefix("goto ->") {
         return or_unknown(parse_bb_ref(r).map(Term::Goto));

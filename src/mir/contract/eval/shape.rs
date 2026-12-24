@@ -282,6 +282,10 @@ impl Eval<'_, '_> {
                 Ok(compare(BinOp::Eq, *x, *y, false))
             }
             (Value::Bool(p), Value::Bool(q)) => Ok(smt::iff(*p, *q)),
+            (Value::Ptr(_), Value::Ptr(_)) => {
+                let p = cx.order(self.memory(), &a, &b, BinOp::Eq);
+                p.ok_or_else(|| "two raw pointers cannot be compared here".to_string())
+            }
             (Value::Record(d, xs), Value::Record(e, ys)) => {
                 if d.name != e.name || xs.len() != ys.len() {
                     return differ(&d.name, &e.name);

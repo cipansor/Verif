@@ -3,10 +3,9 @@
 use crate::mir::exec::arith::{binary, overflow_pred};
 use crate::mir::exec::layout::{RecordDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::pointer::NOWHERE;
 use crate::mir::exec::state::{Frame, State};
-use crate::mir::exec::value::{
-    Contents, EnumValue, Index, Loc, Owner, Rest, Seq, Step, Target, Value,
-};
+use crate::mir::exec::value::{EnumValue, Index, Loc, Owner, Seq, Slot, Step, Target, Value};
 use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{BinOp, Const, Int, Operand, Place, Proj, Rvalue, Ty, USIZE_WIDTH, UnOp};
 use crate::smt::{self, Var, Verdict};
@@ -107,6 +106,7 @@ impl<'a> Machine<'_, 'a> {
                 }
                 Proj::Deref => match st.mem.read_target(self.cx, &at) {
                     Value::Ref(to) => to,
+                    Value::Ptr(to) => to.landed(),
                     Value::Boxed(_) => at.step(Step::Unbox),
                     _ => return None,
                 },
@@ -136,7 +136,7 @@ impl<'a> Machine<'_, 'a> {
         if let Some(at) = self.locate(frame, st, p) {
             return st.mem.read_target(self.cx, &at);
         }
-        self.box_pointer(frame, st, p).map_or(Value::Unknown, Value::Ref)
+        self.box_pointer(frame, st, p).map_or(Value::Unknown, Value::Ptr)
     }
 
     /// The pointer inside a `Box`.
@@ -170,8 +170,9 @@ impl<'a> Machine<'_, 'a> {
         value: Value,
     ) -> Result<(), Stuck> {
         let lost = || format!("a write to `{}` could not be followed", frame.f.name_of(dest.local));
-        self.follow_raw(frame, st, dest);
+        self.follow_raw(frame, st, dest, true);
         let at = self.locate(frame, st, dest).ok_or_else(lost)?;
+        self.note_written(st, &at, usize_word(1));
         let ty = frame.f.ty_of(dest.local);
         let written = match &at {
             Target::At(loc) => st
@@ -183,12 +184,46 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// What is passed on: to a call, or by a `move`.
+    pub(crate) fn passed(&mut self, frame: &Frame<'a>, st: &mut State, o: &Operand) -> Value {
+        match self.watched(frame, st, o) {
+            Some(at) => {
+                let ty = o.place().and_then(|p| self.place_ty(frame, p));
+                self.read_out(st, &at, &ty.unwrap_or(Ty::Other("_".into())))
+            }
+            None => self.operand(frame, st, o),
+        }
+    }
+
+    /// Where something is that is moved and owns something, when a raw pointer can lead there.
+    /// What such a pointer sees after that is what was left.
+    fn watched(&mut self, frame: &Frame<'a>, st: &State, o: &Operand) -> Option<Target> {
+        let p = o.place().filter(|_| self.cx.minds_buffers)?;
+        self.place_ty(frame, p).filter(|t| self.cx.layouts.owns_heap(t))?;
+        self.follow_raw(frame, st, p, false);
+        let at = self.locate(frame, st, p)?;
+        let mut seen = false;
+        at.each(&mut |loc| {
+            seen |= match loc.slot {
+                Slot::Heap(_) => true,
+                slot => self.cx.exposed.borrow().contains(&slot),
+            };
+        });
+        seen.then(|| {
+            self.check_written(frame, st, p, &at);
+            at
+        })
+    }
+
+    /// What an operand is, for a look at it.
     pub(crate) fn operand(&mut self, frame: &Frame<'a>, st: &State, o: &Operand) -> Value {
         match o {
             Operand::Copy(p) | Operand::Move(p) => {
-                self.follow_raw(frame, st, p);
+                self.follow_raw(frame, st, p, false);
                 match self.locate(frame, st, p) {
-                    Some(at) => st.mem.moved(self.cx, &at),
+                    Some(at) => {
+                        self.check_written(frame, st, p, &at);
+                        st.mem.moved(self.cx, &at)
+                    }
                     None => self.read_place(frame, st, p),
                 }
             }
@@ -200,48 +235,81 @@ impl<'a> Machine<'_, 'a> {
     /// function it says `copy` where one is moved, and reaches what it owns through either
     /// of the two. So both own the same afterwards.
     fn copied(&mut self, frame: &Frame<'a>, st: &mut State, o: &Operand) -> Value {
-        let Operand::Copy(p) = o else { return self.operand(frame, st, o) };
+        let (Operand::Copy(p), None) = (o, self.watched(frame, st, o)) else {
+            return self.passed(frame, st, o);
+        };
         let owns = self.place_ty(frame, p).is_none_or(|t| self.cx.layouts.owns_a_box(&t));
         if !owns {
             return self.operand(frame, st, o);
         }
-        self.follow_raw(frame, st, p);
+        self.follow_raw(frame, st, p, false);
         let Some(at) = self.locate(frame, st, p) else { return self.read_place(frame, st, p) };
+        self.check_written(frame, st, p, &at);
         let mut lost = false;
         at.each(&mut |loc| lost |= st.mem.shared(self.cx, loc).is_none());
         if lost { Value::Unknown } else { st.mem.moved(self.cx, &at) }
     }
 
-    /// Report a raw pointer that leads nowhere known. A compiler before 1.86 has no check
-    /// that it is not null, and none has one that there is a value behind it.
-    ///
-    /// Nor has any that the value is still there.
-    fn follow_raw(&mut self, frame: &Frame<'a>, st: &State, p: &Place) {
+    /// Show that each raw pointer that a place goes through leads to something. A compiler
+    /// before 1.86 has no check that it is not null, and none has one that there is a value
+    /// behind it, or that the value is still there. `put` is for a place that is written.
+    fn follow_raw(&mut self, frame: &Frame<'a>, st: &State, p: &Place, put: bool) {
+        let last = p.proj.iter().rposition(|s| *s == Proj::Deref);
         for n in (0..p.proj.len()).filter(|n| p.proj[*n] == Proj::Deref) {
-            let to = |n: usize| Place { local: p.local, proj: p.proj[..n].to_vec() };
-            if !matches!(self.place_ty(frame, &to(n)), Some(Ty::Ptr(_))) {
+            let head = Place { local: p.local, proj: p.proj[..n].to_vec() };
+            let to = match self.place_ty(frame, &head) {
+                Some(Ty::Ptr(to)) => to,
+                Some(Ty::Ref { .. }) => {
+                    // One that was made of a raw pointer lives as long as `unsafe` code says.
+                    if let Value::Ref(at) = self.read_place(frame, st, &head) {
+                        let gone = "a reference is used after what it pointed at was freed";
+                        self.still_there(st, &at, gone);
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if self.cx.layouts.size(&to).is_some_and(|(size, _)| size == 0) {
                 continue;
             }
-            let Some(at) = self.locate(frame, st, &to(n + 1)).filter(|at| at.casts() == 0) else {
-                self.unknown("a raw pointer is read through, and what it points at is not known");
-                return;
-            };
-            let mut inside = Some(smt::truth(true));
-            at.each(&mut |loc| {
-                let there = st.mem.has(self.cx, loc);
-                inside = inside.zip(there).map(|(p, q)| smt::and(p, q));
-            });
-            if !inside.is_some_and(|p| self.prove(st.path, p) == Verdict::Valid) {
-                self.unknown("a raw pointer is read through after what it points at was freed");
-                return;
+            match self.read_place(frame, st, &head) {
+                Value::Ptr(at) | Value::Ref(at) => {
+                    self.reach(st, &at, usize_word(1), put && Some(n) == last);
+                }
+                Value::Owned(at, Owner::Box) => {
+                    self.still_there(st, &at, "a box is used after what it owned was freed");
+                }
+                Value::Owned(..) | Value::Boxed(_) => {}
+                _ => {
+                    self.unknown(NOWHERE);
+                    return;
+                }
             }
         }
     }
 
-    /// A raw pointer that was a reference, or that a box had in it, still points at what it
-    /// did when what owns that is moved. One that rustc takes out of a box for a statement
-    /// that comes right after has no need of that.
-    fn pointer(
+    /// Whether a place is reached through a raw pointer that rustc did not take out of a box.
+    fn is_behind_raw(&self, frame: &Frame<'a>, st: &State, p: &Place) -> bool {
+        (0..p.proj.len()).filter(|n| p.proj[*n] == Proj::Deref).any(|n| {
+            let head = Place { local: p.local, proj: p.proj[..n].to_vec() };
+            matches!(self.place_ty(frame, &head), Some(Ty::Ptr(_)))
+                && matches!(self.read_place(frame, st, &head), Value::Ptr(at) if !at.is_owned())
+        })
+    }
+
+    /// Show that what is read through a raw pointer was written, or say that this is not
+    /// known.
+    fn check_written(&mut self, frame: &Frame<'a>, st: &State, p: &Place, at: &Target) {
+        if self.is_behind_raw(frame, st, p) {
+            let ty = self.place_ty(frame, p).unwrap_or(Ty::Other("_".into()));
+            self.need_written(st, at, &ty);
+        }
+    }
+
+    /// A pointer that rustc takes out of a box for a statement that comes right after has no
+    /// need of a place on the heap. Any other one still points at what it did when the box is
+    /// moved.
+    fn out_of_box(
         &self,
         frame: &Frame<'a>,
         st: &mut State,
@@ -249,17 +317,19 @@ impl<'a> Machine<'_, 'a> {
         from: &Operand,
         v: Value,
     ) -> Value {
-        let (Value::Ref(at), Operand::Copy(p) | Operand::Move(p)) = (&v, from) else { return v };
-        let is_raw = |t: Option<Ty>| matches!(t, Some(Ty::Ptr(_)));
-        if !is_raw(self.place_ty(frame, dest)) {
-            return v;
-        }
-        let boxed = self.box_pointer(frame, st, p).is_some();
+        let (Value::Ptr(at), Operand::Copy(p) | Operand::Move(p)) = (&v, from) else { return v };
         let passing = dest.proj.is_empty() && frame.f.fleeting.contains(&dest.local);
-        if if boxed { passing } else { is_raw(self.place_ty(frame, p)) } {
+        if passing || self.box_pointer(frame, st, p).is_none() {
             return v;
         }
-        Value::Ref(st.mem.pointed(self.cx, at, false))
+        self.raw(st, at)
+    }
+
+    /// A raw pointer to a place.
+    pub(crate) fn raw(&self, st: &mut State, at: &Target) -> Value {
+        let at = st.mem.pointed(self.cx, at, false);
+        self.expose(&at);
+        Value::Ptr(at)
     }
 
     fn is_box(&self, frame: &Frame<'a>, p: &Place) -> bool {
@@ -309,7 +379,7 @@ impl<'a> Machine<'_, 'a> {
         Ok(match rv {
             // The address of what a box owns, for a statement that comes right after.
             Rvalue::Use(Operand::Copy(p)) if self.is_box(frame, p) && passing(dest) => {
-                self.follow_raw(frame, st, p);
+                self.follow_raw(frame, st, p, false);
                 match self.locate(frame, st, p) {
                     Some(at) => match st.mem.held_target(self.cx, &at) {
                         v @ Value::Owned(..) => v,
@@ -320,7 +390,16 @@ impl<'a> Machine<'_, 'a> {
             }
             Rvalue::Use(o) => {
                 let v = self.copied(frame, st, o);
-                self.pointer(frame, st, dest, o, v)
+                self.out_of_box(frame, st, dest, o, v)
+            }
+            Rvalue::Binary(op, a, b) if self.is_raw(frame, a) => {
+                let thin = self.is_thin(frame, a);
+                match (self.operand(frame, st, a), self.operand(frame, st, b)) {
+                    (Value::Ptr(x), Value::Ptr(y)) if op.is_comparison() && (thin || x == y) => {
+                        Value::Bool(self.cx.compare_pointers(&st.mem, *op, &x, &y))
+                    }
+                    _ => Value::Unknown,
+                }
             }
             Rvalue::Binary(op, a, b) => {
                 let (a, b) = (self.operand(frame, st, a), self.operand(frame, st, b));
@@ -364,13 +443,12 @@ impl<'a> Machine<'_, 'a> {
                 _ => Value::Unknown,
             },
             Rvalue::Cast(o, ty, kind) => {
-                let through_box = match o {
-                    Operand::Copy(p) | Operand::Move(p) => self.box_pointer(frame, st, p).is_some(),
-                    Operand::Const(_) => false,
-                };
+                let from = o.place().and_then(|p| self.place_ty(frame, p));
+                let through_box =
+                    o.place().is_some_and(|p| self.box_pointer(frame, st, p).is_some());
                 let v = self.copied(frame, st, o);
-                let v = self.cast(st, v, ty, kind, through_box);
-                self.pointer(frame, st, dest, o, v)
+                let v = self.cast(st, v, from.as_ref(), ty, kind, through_box);
+                self.out_of_box(frame, st, dest, o, v)
             }
             Rvalue::Array(ops) => {
                 let elem = match self.place_ty(frame, dest).map(|t| self.cx.layouts.shape(&t)) {
@@ -384,14 +462,7 @@ impl<'a> Machine<'_, 'a> {
                     Some(Shape::Array(elem, _)) => elem,
                     _ => Ty::Other("_".into()),
                 };
-                let rest = Rest::Fill(Box::new(self.operand(frame, st, o)));
-                Value::Seq(Seq {
-                    elem,
-                    len: usize_word(*n),
-                    growable: false,
-                    text: None,
-                    contents: Rc::new(Contents::Base { rest, writes: Vec::new() }),
-                })
+                Value::Seq(Seq::filled(elem, usize_word(*n), self.operand(frame, st, o)))
             }
             Rvalue::Tuple(ops) => Value::tuple(self.operands(frame, st, ops)),
             // An older compiler's `vec![..]`: a box around memory that is not written yet.
@@ -405,12 +476,26 @@ impl<'a> Machine<'_, 'a> {
                     .ok_or_else(|| format!("unmodelled operation `{name}`"))?
             }
             Rvalue::Ref(p) => {
-                self.follow_raw(frame, st, p);
-                match self.locate(frame, st, p) {
-                    Some(at) if matches!(self.place_ty(frame, dest), Some(Ty::Ptr(_))) => {
-                        Value::Ref(st.mem.pointed(self.cx, &at, false))
+                let raw = matches!(self.place_ty(frame, dest), Some(Ty::Ptr(_)));
+                if let (true, Some((Proj::Deref, before))) = (raw, p.proj.split_last()) {
+                    let head = Place { local: p.local, proj: before.to_vec() };
+                    if matches!(self.place_ty(frame, &head), Some(Ty::Ptr(_))) {
+                        let v = self.read_place(frame, st, &head);
+                        if matches!(&v, Value::Ptr(at) if !at.is_owned()) {
+                            // The same pointer again. Nothing is looked at.
+                            self.follow_raw(frame, st, &head, false);
+                            return Ok(v);
+                        }
                     }
-                    at => at.map_or(Value::Unknown, Value::Ref),
+                }
+                self.follow_raw(frame, st, p, raw);
+                match self.locate(frame, st, p) {
+                    Some(at) if raw => self.raw(st, &at),
+                    Some(at) => {
+                        self.check_written(frame, st, p, &at);
+                        Value::Ref(at)
+                    }
+                    None => Value::Unknown,
                 }
             }
             Rvalue::Len(p) => match self.locate(frame, st, p).and_then(|at| self.length(st, &at)) {
@@ -418,7 +503,7 @@ impl<'a> Machine<'_, 'a> {
                 None => Value::Unknown,
             },
             Rvalue::Discriminant(p) => {
-                self.follow_raw(frame, st, p);
+                self.follow_raw(frame, st, p, false);
                 match self.read_place(frame, st, p) {
                     Value::Enum(EnumValue { def, tag: Some(tag), .. }) => Value::Tag(def, tag),
                     _ => Value::Unknown,
@@ -499,8 +584,28 @@ impl<'a> Machine<'_, 'a> {
         Value::Word(word, int)
     }
 
-    /// `value as ty`.
-    fn cast(&mut self, st: &mut State, v: Value, ty: &Ty, kind: &str, through_box: bool) -> Value {
+    /// Whether an operand is a raw pointer.
+    fn is_raw(&self, frame: &Frame<'a>, o: &Operand) -> bool {
+        let ty = o.place().and_then(|p| self.place_ty(frame, p));
+        matches!(ty, Some(Ty::Ptr(_)))
+    }
+
+    /// Whether a raw pointer is certainly nothing but an address.
+    fn is_thin(&self, frame: &Frame<'a>, o: &Operand) -> bool {
+        let ty = o.place().and_then(|p| self.place_ty(frame, p));
+        matches!(ty, Some(Ty::Ptr(to)) if self.cx.layouts.is_sized(&to))
+    }
+
+    /// `value as ty`, of a value of the type `was`.
+    fn cast(
+        &mut self,
+        st: &mut State,
+        v: Value,
+        was: Option<&Ty>,
+        ty: &Ty,
+        kind: &str,
+        through_box: bool,
+    ) -> Value {
         if let Some(int) = Int::of(ty) {
             return match self.untagged(v, Some(int)) {
                 Value::Word(x, from) if kind == "Transmute" => {
@@ -512,22 +617,39 @@ impl<'a> Machine<'_, 'a> {
                     let w = int.width();
                     Value::Word(smt::ite(p, smt::word(1, w), smt::word(0, w)), int)
                 }
-                Value::Ref(at) if int == Int::Usize => Value::usize(self.address(st, &at)),
+                Value::Ref(at) | Value::Ptr(at) if int == Int::Usize => {
+                    Value::usize(self.cx.address(&st.mem, &at))
+                }
                 _ => Value::Unknown,
             };
         }
+        // `NonNull` is a raw pointer as well.
+        if let Shape::Pointer { to, raw: true, .. } = self.cx.layouts.shape(ty) {
+            let at = match v {
+                Value::Ptr(at) => at,
+                Value::Ref(at) => match self.raw(st, &at) {
+                    Value::Ptr(at) => at,
+                    _ => return Value::Unknown,
+                },
+                Value::Word(x, Int::Usize) => return Value::Ptr(self.cx.nowhere(x)),
+                _ => return Value::Unknown,
+            };
+            if through_box || kind.contains("Unsize") {
+                return Value::Ptr(at.uncast());
+            }
+            let from = was.and_then(|t| match self.cx.layouts.shape(t) {
+                Shape::Pointer { to, .. } => Some(to),
+                _ => None,
+            });
+            return Value::Ptr(self.cast_pointer(st, &at, from.as_ref(), &to));
+        }
         match (v, ty) {
             (Value::Bool(p), Ty::Bool) => Value::Bool(p),
-            (Value::Ref(at), Ty::Ref { to, .. } | Ty::Ptr(to)) => {
-                // A pointer cast to another pointee would read one type's bits as
+            (Value::Ref(at), Ty::Ref { to, .. }) => {
+                // A reference cast to another pointee would read one type's bits as
                 // another's. Dropping an array's length is the one such cast that
                 // reads the same elements.
-                let (before, at) = (at.casts(), at.uncast());
-                // rustc looks at an address through a `*const ()`. That the pointer was
-                // cast before is still known then.
-                if **to == Ty::Unit && before > 0 {
-                    return Value::Ref(at.step(Step::Recast).step(Step::Recast));
-                }
+                let at = at.uncast();
                 let sound = through_box || kind.contains("Unsize") || {
                     match (st.mem.read_target(self.cx, &at), self.cx.layouts.shape(to)) {
                         (Value::Word(_, have), Shape::Int(want)) => have == want,
@@ -556,51 +678,6 @@ impl<'a> Machine<'_, 'a> {
             },
             _ => Value::Unknown,
         }
-    }
-
-    /// The number a pointer is, which is only ever nonzero and a multiple of the
-    /// pointee's alignment. That is what the checks rustc puts before a raw
-    /// dereference ask of it.
-    fn address(&self, st: &mut State, at: &Target) -> Var {
-        let mut packed = false;
-        at.each(&mut |loc| packed |= self.is_packed(st, loc));
-        if packed {
-            let v = self.cx.hidden(USIZE_WIDTH);
-            st.assume(smt::not(smt::eq_const(v, 0)));
-            return v;
-        }
-        let align = match st.mem.read_target(self.cx, &at.uncast()) {
-            Value::Word(_, int) => u64::from(int.width() / 8),
-            _ => 1,
-        };
-        let v = self.cx.hidden(USIZE_WIDTH);
-        st.assume(smt::not(smt::eq_const(v, 0)));
-        if at.casts() <= 1 {
-            self.cx.aligned.borrow_mut().insert(smt::index(v));
-        }
-        if align > 1 {
-            st.assume(smt::eq_const(smt::band(v, usize_word(align - 1)), 0));
-        }
-        v
-    }
-
-    /// Whether a place is in a `#[repr(packed)]` struct, and so not where its type asks for.
-    fn is_packed(&self, st: &State, loc: &Loc) -> bool {
-        let mut packed = false;
-        for (i, step) in loc.path.iter().enumerate() {
-            match step {
-                // What a box owns has a place of its own.
-                Step::Unbox => packed = false,
-                Step::Field(_) => {
-                    let of = Loc { slot: loc.slot, path: loc.path[..i].to_vec() };
-                    if let Value::Record(def, _) = st.mem.read(self.cx, &of) {
-                        packed |= self.cx.layouts.is_packed(&def.name);
-                    }
-                }
-                _ => {}
-            }
-        }
-        packed
     }
 }
 

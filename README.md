@@ -108,10 +108,11 @@ it is in what you ship.
 
 Integers up to 64 bits, `bool`, `char`, structs, enums, tuples, arrays, slices, `&str`, `Vec`,
 `String`, `Box`, `Option` and `Result`; references to any of them; generics, traits, closures,
-iterators, `?`, loops and recursion; and the functions of the standard library that are used
-most with them. [The guide](docs/mir.md) has the contract language and the whole list.
+iterators, `?`, loops and recursion; raw pointers into what a function can see, with
+`MaybeUninit` and `NonNull`; and the functions of the standard library that are used most with
+them. [The guide](docs/mir.md) has the contract language and the whole list.
 
-It does not read raw pointers, floating point, 128-bit integers, atomics, threads or maps. A
+It does not read floating point, 128-bit integers, atomics, threads or maps. A
 function that needs one of them is reported as `incomplete`, with the line and the reason, and
 that is never counted as proved.
 

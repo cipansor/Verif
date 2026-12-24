@@ -4,7 +4,7 @@ use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::number::same_type;
 use crate::mir::contract::eval::range::iterates;
 use crate::mir::contract::eval::{Eval, Known, Term, Truth, show, single};
-use crate::mir::exec::{EnumDef, EnumValue, Index, Seq, Step, Value, compare, constant};
+use crate::mir::exec::{EnumDef, EnumValue, Index, Seq, Step, Target, Value, compare, constant};
 use crate::mir::intrinsics::{self, BoolKind, Intrinsic, Outcome};
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt;
@@ -106,6 +106,13 @@ impl Eval<'_, '_> {
                 Ok(k.part(v))
             }
             Value::Word(x, int) => self.of_number(e, m, args, &k, (x, int)),
+            Value::Ptr(at) => self.of_pointer(e, m, args, &k, &at),
+            Value::Seq(_) if m == "as_ptr" || m == "as_mut_ptr" => {
+                match self.s.cx.first_in(self.memory(), &k.value) {
+                    Some(at) => Ok(k.part(Value::Ptr(at))),
+                    None => Err(format!("where the elements of `{}` are is not known", show(e))),
+                }
+            }
             Value::Seq(s) => self.of_sequence(m, args, &k, s).unwrap_or_else(|| Err(refuse())),
             Value::Enum(x) if x.def.is_std() => {
                 self.of_choice(e, m, args, &k, &x).unwrap_or_else(|| Err(refuse()))
@@ -114,6 +121,47 @@ impl Eval<'_, '_> {
         };
         self.computed.set(outer || self.computed.get());
         out
+    }
+
+    fn of_pointer(
+        &self,
+        e: &Expr,
+        m: &str,
+        args: &[Expr],
+        k: &Known,
+        at: &Target,
+    ) -> Result<Known, String> {
+        let cx = self.s.cx;
+        match (m, args) {
+            ("is_null", []) => Ok(k.part(Value::Bool(cx.is_null(self.memory(), at)))),
+            ("cast_const" | "cast_mut" | "as_ptr", []) => Ok(k.part(Value::Ptr(at.clone()))),
+            ("add" | "sub", [n]) => {
+                let by = self.known(n, Some(Int::Usize))?;
+                let Value::Word(n, Int::Usize) = self.settled(&by) else {
+                    return Err(self.no_method(e, m));
+                };
+                let next = cx.further(self.memory(), at, n, m == "sub");
+                let (next, stays) =
+                    next.ok_or_else(|| format!("what `{}` points into is not known", show(e)))?;
+                let what = format!("`{}` to stay in what it points into", show_call(e, m, args));
+                self.need(stays, what, !self.computed.get());
+                let given = smt::and(k.given, by.given);
+                Ok(Known { given, ..Known::plain(Value::Ptr(next)) })
+            }
+            ("offset_from", [other]) => {
+                let other = self.known(other, None)?;
+                let far = match self.settled(&other) {
+                    Value::Ptr(from) => cx.distance(at, &from),
+                    _ => None,
+                };
+                let far = far.ok_or_else(|| {
+                    format!("the pointers in `{}` are not into one sequence", show_call(e, m, args))
+                })?;
+                let given = smt::and(k.given, other.given);
+                Ok(Known { given, ..Known::plain(Value::Word(far, Int::Isize)) })
+            }
+            _ => Err(self.no_method(e, m)),
+        }
     }
 
     fn of_number(
@@ -220,6 +268,10 @@ impl Eval<'_, '_> {
         Some(match (m, args) {
             ("len", []) => Ok(k.part(Value::usize(len))),
             ("is_empty", []) => Ok(k.part(Value::Bool(empty))),
+            ("capacity", []) if s.growable => match s.room {
+                Some(room) => Ok(k.part(Value::usize(room))),
+                None => Err("the capacity is not known here".into()),
+            },
             ("as_slice" | "as_bytes" | "as_str" | "to_vec" | "as_mut_slice", []) => {
                 Ok(k.part(Value::Seq(s)))
             }

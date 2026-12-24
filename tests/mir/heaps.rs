@@ -8,7 +8,7 @@
 //!
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does.
 
-use crate::support::{Dice, SPEC, agrees, compile_and_run, rustc, sweep};
+use crate::support::{Dice, hold_what_they_gave, rustc, sweep};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::rc::Rc;
@@ -379,8 +379,6 @@ fn program(dice: &mut Dice) -> String {
     body
 }
 
-const INPUTS: [(u32, bool); 4] = [(0, false), (3, true), (6, false), (0xFFFF_FFFF, true)];
-
 #[test]
 fn random_heaps_hold_what_the_verifier_says() {
     let Some(rustc) = rustc() else {
@@ -388,48 +386,20 @@ fn random_heaps_hold_what_the_verifier_says() {
     };
     let (seed, cases, mut dice) = sweep(40);
     let bodies: Vec<String> = (0..cases).map(|_| program(&mut dice)).collect();
-    let function = |name: &str, i: usize| {
+    let function = |name: &str, body: &str| {
         format!(
             "#[allow(unused)]\npub fn {name}(mut x: u32, k: bool) -> [u32; {GIVES}] {{\n    \
-             {FIRST}{}\n    {LAST}\n}}\n",
-            bodies[i]
+             {FIRST}{body}\n    {LAST}\n}}\n"
         )
     };
-    let dir = std::env::temp_dir().join(format!("verif-heaps-{}-{seed}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let programs: Vec<String> = (0..bodies.len()).map(|i| function(&format!("f{i}"), i)).collect();
-    let rows = compile_and_run(&rustc, &dir, HEAD, &programs, |i| {
-        let each = INPUTS.iter().map(|(x, k)| format!("print!(\"{{:?}};\", f{i}({x}, {k}));\n"));
-        each.collect()
-    });
-    assert!(rows.len() * 4 > bodies.len() * 3, "only {} of {cases} compile", rows.len());
-
-    let mut text = format!("{SPEC}{HEAD}");
-    let mut wanted = Vec::new();
-    for (&i, row) in &rows {
-        let given: Vec<Vec<u32>> = row
-            .trim_end_matches(';')
-            .split(';')
-            .map(|r| r.trim_matches(['[', ']']).split(", ").map(|n| n.parse().unwrap()).collect())
-            .collect();
-        let is = |(x, k): (u32, bool)| format!("(x == {x} && k == {k})");
-        let any: Vec<String> = INPUTS.iter().map(|x| is(*x)).collect();
-        let says = |of: &[u32]| {
-            let all = of.iter().enumerate().map(|(j, n)| format!("ret[{j}] == {n}"));
-            all.collect::<Vec<_>>().join(" && ")
-        };
-        let mut add = |name: String, may: bool, ensures: &[String]| {
-            let _ = writeln!(text, "/// requires: {}", any.join(" || "));
-            ensures.iter().for_each(|e| text += &format!("/// ensures: {e}\n"));
-            text += &function(&name, i);
-            wanted.push((name, i, may));
-        };
-        let good = INPUTS.iter().zip(&given).map(|(x, r)| format!("!{} || {}", is(*x), says(r)));
-        add(format!("good{i}"), true, &good.collect::<Vec<_>>());
-        let (at, one) = ((i + seed as usize) % INPUTS.len(), dice.roll(GIVES));
-        let wrong = given[at][one] ^ (1 << dice.roll(3));
-        let bad = format!("!{} || ret[{one}] == {wrong}", is(INPUTS[at]));
-        add(format!("bad{i}"), false, &[bad]);
-    }
-    agrees(&dir, &text, &wanted, |i| format!("{}\nrust: {}", bodies[i], rows[&i]));
+    hold_what_they_gave(
+        &rustc,
+        ("heaps", seed),
+        HEAD,
+        &bodies,
+        GIVES,
+        &mut dice,
+        &function,
+        &|_| None,
+    );
 }

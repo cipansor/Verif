@@ -8,11 +8,10 @@ use crate::mir::exec::models::numeric::one;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Contents, EnumValue, Loc, Rest, Seq, Step, Target, Value};
+use crate::mir::exec::value::{EnumValue, Loc, Seq, Step, Target, Value};
 use crate::mir::parse::{Int, Ty};
 use crate::smt;
 use std::collections::BTreeSet;
-use std::rc::Rc;
 
 impl<'a> Machine<'_, 'a> {
     pub(crate) fn trait_call(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
@@ -53,6 +52,16 @@ impl<'a> Machine<'_, 'a> {
             ("Try", "branch") => self.branch(st, c),
             ("FromResidual", "from_residual") => self.take_residual(st, c),
             ("Index" | "IndexMut", "index" | "index_mut") => self.index(st, c),
+            // A `ManuallyDrop` is what is in it.
+            ("Deref" | "DerefMut", "deref" | "deref_mut")
+                if c.path
+                    .self_ty
+                    .as_ref()
+                    .is_some_and(|t| self.cx.layouts.wrapped(t).is_some()) =>
+            {
+                let at = self.cx.force(&c.arg(0));
+                matches!(at, Value::Ref(_)).then(|| one(st, at))
+            }
             ("Deref" | "DerefMut", "deref" | "deref_mut") => match self.cx.force(&c.arg(0)) {
                 Value::Ref(at) => {
                     let v = match st.mem.read_target(self.cx, &at) {
@@ -118,11 +127,19 @@ impl<'a> Machine<'_, 'a> {
                 return Some(self.dispatch(st, &Call { name, ..c.call.clone() }));
             }
         }
+        // `NonNull::from(&mut x)`.
+        if let (Shape::Pointer { raw: true, .. }, Value::Ref(at)) =
+            (self.cx.layouts.shape(&c.call.ret), &arg)
+        {
+            let v = self.raw(&mut st, at);
+            return Some(one(st, v));
+        }
         // `String::from("..")` copies the text.
         if let (Shape::String, "from" | "into") = (self.cx.layouts.shape(&c.call.ret), c.method()) {
             let Value::Ref(at) = arg else { return None };
             let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
-            return Some(one(st, Value::Seq(Seq { growable: true, ..s })));
+            let v = self.cx.vec(s);
+            return Some(one(st, v));
         }
         // `Box::from(x)`, `Some(x)` from `x`.
         if let ("from" | "into", Shape::Enum(def)) =
@@ -152,17 +169,11 @@ impl<'a> Machine<'_, 'a> {
                 Value::Enum(EnumValue::new(def, 0, Vec::new()))
             }
             Shape::Array(elem, n) => {
-                let rest = Rest::Fill(Box::new(self.default_of(&elem)?));
-                Value::Seq(Seq {
-                    elem,
-                    len: usize_word(n),
-                    growable: false,
-                    text: None,
-                    contents: Rc::new(Contents::Base { rest, writes: Vec::new() }),
-                })
+                let one = self.default_of(&elem)?;
+                Value::Seq(Seq::filled(elem, usize_word(n), one))
             }
-            Shape::Vec(elem) => Self::empty(elem),
-            Shape::String => Self::empty(Ty::U8),
+            Shape::Vec(elem) => self.empty(elem),
+            Shape::String => self.empty(Ty::U8),
             Shape::Box(t) => Value::Boxed(Box::new(self.default_of(&t)?)),
             // `&[]` and `""`.
             Shape::Pointer { to, .. } if !matches!(ty, Ty::Ptr(_)) => {
@@ -177,9 +188,15 @@ impl<'a> Machine<'_, 'a> {
         })
     }
 
-    pub(crate) fn empty(elem: Ty) -> Value {
+    /// A `Vec` that nothing is in, with no buffer.
+    pub(crate) fn empty(&self, elem: Ty) -> Value {
+        // One that takes no space always fits.
+        let room = self.cx.minds_buffers.then(|| match self.cx.size_of(&elem) {
+            Some((n, _)) => smt::ite(smt::eq_const(n, 0), usize_word(u64::MAX), usize_word(0)),
+            None => self.cx.hidden(64),
+        });
         match Value::array(elem, Vec::new()) {
-            Value::Seq(s) => Value::Seq(Seq { growable: true, ..s }),
+            Value::Seq(s) => Value::Seq(Seq { growable: true, room, ..s }),
             other => other,
         }
     }
