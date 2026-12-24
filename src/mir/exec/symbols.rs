@@ -44,6 +44,10 @@ pub(crate) struct Symbols<'a> {
     next_named: Cell<u32>,
     /// The variables that are part of an element of an input, with the part.
     pub(super) placed: RefCell<BTreeMap<u32, Placed>>,
+    /// The places of those whose indices are all numbers.
+    numbered: RefCell<BTreeSet<(Rc<str>, Vec<u64>)>>,
+    /// Whether two of them can be the same part of the same element.
+    pub(super) can_meet: Cell<bool>,
     pub(super) quantifiers: RefCell<Quantifiers>,
     pub(super) sums: RefCell<Sums>,
     /// How many calls were numbered. The function being verified is 0.
@@ -136,6 +140,8 @@ impl<'a> Symbols<'a> {
             pins: RefCell::default(),
             next_named: Cell::new(first_free),
             placed: RefCell::default(),
+            numbered: RefCell::default(),
+            can_meet: Cell::new(false),
             quantifiers: RefCell::default(),
             sums: RefCell::default(),
             calls: Cell::new(1),
@@ -382,6 +388,14 @@ impl<'a> Symbols<'a> {
     /// so when a query is about both.
     fn place(&self, var: Var, place: Option<Place>) -> Var {
         if let Some(place) = place.filter(|_| smt::is_var(var)) {
+            let numbers = place.at.iter().map(|i| match i {
+                Index::At(k) => Some(*k),
+                Index::Sym(_) => None,
+            });
+            let at = numbers.collect::<Option<_>>().map(|at| (place.shape.clone(), at));
+            if !at.is_some_and(|at| self.numbered.borrow_mut().insert(at)) {
+                self.can_meet.set(true);
+            }
             self.placed.borrow_mut().insert(smt::index(var), Placed { var, place });
         }
         var

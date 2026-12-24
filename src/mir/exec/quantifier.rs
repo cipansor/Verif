@@ -454,8 +454,7 @@ impl<'a> Symbols<'a> {
                 Some(true) if round < rounds => {}
                 _ => return false,
             }
-            let none = self.quantifiers.borrow().all.is_empty() && self.sums.borrow().is_empty();
-            if self.placed.borrow().is_empty() && none {
+            if self.has_no_facts() {
                 return false;
             }
             let (more, m) = self.agree(question, known);
@@ -467,6 +466,13 @@ impl<'a> Symbols<'a> {
             known = more;
         }
         false
+    }
+
+    /// Whether there is nothing to add to any question.
+    fn has_no_facts(&self) -> bool {
+        !self.can_meet.get()
+            && self.quantifiers.borrow().all.is_empty()
+            && self.sums.borrow().is_empty()
     }
 
     /// What is known, and that equal elements are equal: an index can be an element itself.
@@ -498,8 +504,7 @@ impl<'a> Symbols<'a> {
         if settled(&answer) || answer == Verdict::Unknown {
             return answer;
         }
-        let none = self.quantifiers.borrow().all.is_empty() && self.sums.borrow().is_empty();
-        if self.placed.borrow().is_empty() && none {
+        if self.has_no_facts() {
             return self.short(question, known, ask, settled, answer);
         }
         let mut budget = MAX_INSTANCES;
