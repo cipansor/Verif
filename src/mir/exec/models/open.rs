@@ -139,6 +139,37 @@ impl Symbols<'_> {
         })
     }
 
+    /// The lower bound of `size_hint`, or the largest number where it says that there are more.
+    pub(super) fn at_least(&self, it: &Iter, mem: &Memory) -> Option<Var> {
+        let all = number(u64::MAX);
+        Some(match it {
+            Iter::Filter(..) | Iter::FilterMap(..) => number(0),
+            Iter::TakeWhile(..) | Iter::SkipWhile(..) => number(0),
+            Iter::Copied(i) | Iter::Rev(i) | Iter::Map(i, _) | Iter::Enumerate(i, _) => {
+                self.at_least(i, mem)?
+            }
+            Iter::Chain(a, b) => {
+                let (a, b) = (self.at_least(a, mem)?, self.at_least(b, mem)?);
+                let sum = smt::add(a, b);
+                smt::ite(smt::ult(sum, a), all, sum)
+            }
+            Iter::Range(v) => {
+                let (start, end, int, last) = self.ends_of(v)?;
+                match last {
+                    Some(left) if int.width() == 64 => {
+                        let n = smt::sub(end, start);
+                        let some = compare(BinOp::Le, start, end, int.is_signed());
+                        let more = smt::ite(smt::eq(n, all), all, smt::add(n, number(1)));
+                        smt::ite(smt::and(left, some), more, number(0))
+                    }
+                    _ => self.positions(it, mem)?,
+                }
+            }
+            _ if is_full(it) => self.positions(it, mem)?,
+            _ => return None,
+        })
+    }
+
     /// The most positions an iterator can have.
     fn most(&self, it: &Iter) -> u128 {
         match it {

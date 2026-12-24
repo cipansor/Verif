@@ -402,6 +402,23 @@ impl Iter {
         asks || matches!(self, Iter::At(_))
     }
 
+    /// Whether numbers and not what is in memory say how many items there are at least.
+    pub(crate) fn is_counted(&self) -> bool {
+        match self {
+            Iter::Range(_) | Iter::At(_) => true,
+            Iter::Zip(a, b) => a.is_counted() && b.is_counted(),
+            Iter::Chain(a, b) => a.is_counted() || b.is_counted(),
+            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Skip(i, _) => {
+                i.is_counted()
+            }
+            Iter::Take(i, _) | Iter::StepBy(i, ..) | Iter::Map(i, _) => i.is_counted(),
+            Iter::Elements { .. } | Iter::Queue(_) | Iter::Lost => false,
+            Iter::Filter(..) | Iter::FilterMap(..) => false,
+            Iter::TakeWhile(..) | Iter::SkipWhile(..) => false,
+            Iter::Front(..) | Iter::Past(..) | Iter::Kept(..) => false,
+        }
+    }
+
     /// The iterators that this one asks.
     pub(crate) fn asks_mut(&mut self) -> [Option<&mut Iter>; 2] {
         match self {

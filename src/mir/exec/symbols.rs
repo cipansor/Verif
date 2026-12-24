@@ -1,6 +1,6 @@
 //! Making symbolic values, reading parts of them, and merging two of them.
 
-use crate::mir::exec::layout::{EnumDef, Layouts, Shape};
+use crate::mir::exec::layout::{EnumDef, Layouts, Shape, ty_label};
 use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sums::Sums;
@@ -54,6 +54,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) unbounded: RefCell<BTreeSet<u32>>,
     /// The addresses of values of the type that the pointer to them has, by variable.
     pub(super) aligned: RefCell<BTreeSet<u32>>,
+    /// How many values of each type fit into one allocation, where its size is not known.
+    fitting: RefCell<BTreeMap<String, Var>>,
     /// How many places on the heap have a name.
     pub(super) heaps: Cell<u32>,
 }
@@ -112,6 +114,7 @@ impl<'a> Symbols<'a> {
             answers: RefCell::default(),
             lengths: RefCell::default(),
             unbounded: RefCell::default(),
+            fitting: RefCell::default(),
             aligned: RefCell::default(),
             heaps: Cell::new(0),
         }
@@ -428,9 +431,34 @@ impl<'a> Symbols<'a> {
             Some((n @ 1.., _)) => self.assume(smt::ule_const(len, i64::MAX as u64 / n)),
             _ => {
                 self.unbounded.borrow_mut().extend(smt::variables(&[len.0]));
+                if let Some(most) = self.fitting.borrow().get(&ty_label(&elem)) {
+                    self.assume(smt::ule(len, *most));
+                }
             }
         }
         self.sequence(elem, len, growable, label, place.cloned(), alone)
+    }
+
+    /// The most values of a type that fit into one allocation, which has at most
+    /// `isize::MAX` bytes. Of a type of an unknown size that is a number of its own.
+    pub(crate) fn most_of(&self, elem: &Ty) -> Var {
+        match self.layouts.size(elem) {
+            Some((0, _)) => return smt::word(u64::MAX, USIZE_WIDTH),
+            Some((n, _)) => return smt::word(i64::MAX as u64 / n, USIZE_WIDTH),
+            None => {}
+        }
+        let name = ty_label(elem);
+        if let Some(most) = self.fitting.borrow().get(&name) {
+            return *most;
+        }
+        let most = self.hidden(USIZE_WIDTH);
+        // No value takes more than 4 GiB, and what is there does fit.
+        self.assume(smt::ule(smt::word(i64::MAX as u64 >> 32, USIZE_WIDTH), most));
+        for origin in self.elements.borrow().iter().filter(|o| o.elem == *elem) {
+            self.assume(smt::ule(origin.len, most));
+        }
+        self.fitting.borrow_mut().insert(name, most);
+        most
     }
 
     fn sequence(

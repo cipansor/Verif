@@ -10,8 +10,8 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::value::{
     Contents, Elements, Index, Iter, Rest, Seq, Step, Target, Value, constant,
 };
-use crate::mir::parse::{BinOp, Int};
-use crate::smt::{self, Pred, Var};
+use crate::mir::parse::{BinOp, Int, Ty};
+use crate::smt::{self, Pred, Var, Verdict};
 use std::rc::Rc;
 
 /// The longest appended text that is copied byte by byte.
@@ -25,16 +25,21 @@ impl<'a> Machine<'_, 'a> {
         let ty = c.path.self_ty.as_ref()?;
         let shape = self.cx.layouts.shape(ty);
         match (&shape, c.method()) {
-            (Shape::Vec(elem), "new" | "with_capacity") => {
-                return Some(one(st, Self::empty(elem.clone())));
+            (Shape::Vec(_) | Shape::String, "new" | "with_capacity") => {
+                let elem = match &shape {
+                    Shape::Vec(elem) => elem.clone(),
+                    _ => Ty::U8,
+                };
+                if c.method() == "with_capacity" {
+                    let n = self.cx.force(&c.arg(0)).word()?;
+                    self.has_to_fit(&mut st, n, &elem);
+                }
+                return Some(one(st, Self::empty(elem)));
             }
             (Shape::Slice(_), "into_vec") => {
                 let Value::Boxed(held) = self.cx.force(&c.arg(0)) else { return None };
                 let Value::Seq(s) = self.cx.force(&held) else { return None };
                 return Some(one(st, Value::Seq(Seq { growable: true, ..s })));
-            }
-            (Shape::String, "new" | "with_capacity") => {
-                return Some(one(st, Self::empty(crate::mir::parse::Ty::U8)));
             }
             _ => {}
         }
@@ -247,6 +252,13 @@ impl<'a> Machine<'_, 'a> {
                 self.grow(st, c, at, s, len)
             }
             "reserve" | "reserve_exact" | "shrink_to_fit" if s.growable => {
+                if c.method() != "shrink_to_fit" {
+                    // The sum of the two is not too large for a number where each fits.
+                    let more = self.cx.force(&c.arg(1)).word()?;
+                    let all = smt::add(len, more);
+                    let all = smt::ite(smt::ult(all, len), smt::word(u64::MAX, 64), all);
+                    self.has_to_fit(&mut st, all, &s.elem);
+                }
                 // The elements can be in another buffer now.
                 match st.mem.write_target(self.cx, &at, Value::Seq(s)) {
                     Ok(()) => done(st, Value::unit()),
@@ -255,6 +267,25 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// Panic where there is no buffer for that many elements, however much memory there is.
+    ///
+    /// This is asked where a number says how many there will be. Elements that are there are
+    /// in memory, and so there is room for as many again.
+    pub(crate) fn has_to_fit(&mut self, st: &mut State, n: Var, elem: &Ty) {
+        let too_many = smt::ult(self.cx.most_of(elem), n);
+        st.absorb(self.cx);
+        if self.cx.layouts.size(elem).is_some() {
+            return self.panic_if(st, too_many, "capacity overflow");
+        }
+        if self.find(smt::and(st.path, too_many)) != Verdict::Unsat {
+            self.unknown(format!(
+                "whether that many values of `{}` fit into memory, since its size is not known",
+                elem.label()
+            ));
+        }
+        st.assume(smt::not(too_many));
     }
 
     fn grow(&mut self, mut st: State, c: &StdCall<'_>, at: Target, s: Seq, len: Var) -> Model {

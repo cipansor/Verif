@@ -1,7 +1,7 @@
 //! Functions of the standard library, each with a contract that says what it does and with
 //! one that it does not keep.
 
-use crate::support::told_apart;
+use crate::support::{none_is_proved, told_apart};
 
 /// `Vec` operations that move elements: each says where every element went.
 #[test]
@@ -387,6 +387,55 @@ pub fn exclusive_cannot_prove_this(x: &mut [u8; 3], mut y: u8) -> u8 {
 }
 spec! { ensures: ret == s.len() }
 pub fn texts(s: &str) -> usize { let v = vec![s, "ab"]; v[0].len() }
+"#,
+    );
+}
+
+/// `Vec::with_capacity(n)` and what else makes a buffer for a number of elements panics where no
+/// buffer can be that large, which has nothing to do with how much memory there is.
+#[test]
+fn a_buffer_can_be_too_large_for_any_memory() {
+    none_is_proved(
+        r#"
+spec! { ensures: ret.len() == 0 }
+pub fn with_capacity(n: usize) -> Vec<u8> { Vec::with_capacity(n) }
+spec! { ensures: ret.len() == 0 }
+pub fn a_string(n: usize) -> String { String::with_capacity(n) }
+spec! { ensures: ret.len() == xs.len() }
+pub fn reserve(xs: Vec<u8>, n: usize) -> Vec<u8> { let mut v = xs; v.reserve(n); v }
+spec! { ensures: ret.len() == n }
+pub fn of_one(n: usize) -> Vec<u32> { vec![0; n] }
+spec! { requires: n <= 1 << 61, ensures: ret.len() == n }
+pub fn of_large_ones(n: usize) -> Vec<u32> { vec![0; n] }
+spec! { ensures: ret.len() == n }
+pub fn collected(n: usize) -> Vec<u8> { (0..n).map(|_| 0).collect() }
+spec! { ensures: ret.len() > 0 }
+pub fn one_more(n: u64) -> Vec<u8> { (0..=n).map(|_| 0).collect() }
+spec! { ensures: ret.len() >= n }
+pub fn chained(xs: &[u8], n: usize) -> Vec<u8> { xs.iter().copied().chain((0..n).map(|_| 0)).collect() }
+spec! { ensures: ret.len() == 0 }
+pub fn of_any_type<T>(n: usize) -> Vec<T> { Vec::with_capacity(n) }
+"#,
+    );
+    // There is room for as many as there are already, and for few of any type.
+    told_apart(
+        r#"
+spec! { requires: n < 1 << 61, ensures: ret.len() == n }
+pub fn of_one(n: usize) -> Vec<u32> { vec![0; n] }
+spec! { requires: n < 1 << 61, ensures: ret.len() == n + 1 }
+pub fn of_one_cannot_prove_this(n: usize) -> Vec<u32> { vec![0; n] }
+spec! { ensures: ret.len() == 0 }
+pub fn as_many<T>(xs: &[T]) -> Vec<T> { Vec::with_capacity(xs.len()) }
+spec! { ensures: ret.len() == xs.len() }
+pub fn wider(xs: &[u8]) -> Vec<u64> { xs.iter().map(|x| *x as u64).collect() }
+spec! { ensures: ret.len() == 0 }
+pub fn few_of_any_type<T>() -> Vec<T> { Vec::with_capacity(16) }
+spec! { ensures: ret.len() <= n }
+pub fn not_all_are_kept(n: usize) -> Vec<usize> { (0..n).filter(|x| *x < 3).collect() }
+spec! { ensures: ret.len() == n }
+pub fn of_what_takes_no_space(n: usize) -> Vec<()> { vec![(); n] }
+spec! { ensures: ret.len() == n as usize }
+pub fn a_small_number(n: u16) -> Vec<u64> { (0..n).map(|x| x as u64).collect() }
 "#,
     );
 }

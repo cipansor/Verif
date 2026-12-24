@@ -472,6 +472,14 @@ impl<'a> Machine<'_, 'a> {
         depth: u32,
         name: &str,
     ) -> Result<Value, Stuck> {
+        if it.is_counted() {
+            // The buffer is made for as many as there will be at least.
+            let seen = self.taken(&mut st.clone(), &it, true).unwrap_or_else(|_| it.clone());
+            match self.cx.at_least(&seen, &st.mem) {
+                Some(n) => self.has_to_fit(st, n, &elem),
+                None => self.unknown("whether as many items as there are fit into memory"),
+            }
+        }
         if let Some(all) = self.collect_open(st, &it, &elem, name, false)? {
             return Ok(all);
         }

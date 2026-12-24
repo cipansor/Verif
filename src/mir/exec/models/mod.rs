@@ -55,7 +55,7 @@ impl StdCall<'_> {
 
 impl<'a> Machine<'_, 'a> {
     /// Answer a call to the standard library.
-    pub(crate) fn model(&mut self, st: State, call: &Call) -> Model {
+    pub(crate) fn model(&mut self, mut st: State, call: &Call) -> Model {
         let c = StdCall { call, path: CalleeName::parse(&call.name) };
         if c.path.trait_path.is_some() {
             return self.trait_call(st, &c);
@@ -63,7 +63,7 @@ impl<'a> Machine<'_, 'a> {
         if let Some(done) = self.format_call(&st, &c) {
             return Some(done.map(|v| vec![(st, v)]));
         }
-        if let Some(v) = self.hidden_function(&st, &c) {
+        if let Some(v) = self.hidden_function(&mut st, &c) {
             return Some(Ok(vec![(st, v)]));
         }
         let ty = c.path.self_ty.as_ref()?;
@@ -87,7 +87,7 @@ impl<'a> Machine<'_, 'a> {
     /// The size of a type, and the functions that `vec![..]` calls, which are hidden. An
     /// older compiler prints these without a module; a crate's own function has been run
     /// by now.
-    fn hidden_function(&self, st: &State, c: &StdCall<'_>) -> Option<Value> {
+    fn hidden_function(&mut self, st: &mut State, c: &StdCall<'_>) -> Option<Value> {
         let module = std_path(&c.path.qualifier).unwrap_or(&c.path.qualifier);
         match (module, c.method()) {
             ("vec" | "", "from_elem" | "from_elem_global") => {
@@ -97,6 +97,7 @@ impl<'a> Machine<'_, 'a> {
                     Contents::Base { rest: Rest::Fill(Box::new(c.arg(0))), writes: Vec::new() };
                 let contents = Rc::new(contents);
                 let copies = self.copies(&elem);
+                self.has_to_fit(st, len, &elem);
                 copies.then_some(Value::Seq(Seq {
                     elem,
                     len,

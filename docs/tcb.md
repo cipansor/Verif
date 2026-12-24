@@ -55,6 +55,11 @@ apart from each other. A read or a write through a raw pointer needs the place t
 to be known and to be there still, or the function is not verified. Other undefined behaviour,
 such as a `&mut` that overlaps another one, is not looked for.
 
+**Memory.** There is enough of it, so that a `Box::new`, a `push` or a `collect` finds what it
+needs. A number that is too large for any memory is something else: `Vec::with_capacity(n)`,
+`reserve(n)`, `vec![0; n]` and `(0..n).collect()` panic for one, and that is checked. No single
+value takes more than 4 GiB.
+
 **Contracts.** `requires` is assumed and `ensures` is checked for the final state. Both are Rust
 expressions with Rust's types, and what `rustc` would reject in one is refused.
 
