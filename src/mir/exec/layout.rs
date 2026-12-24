@@ -225,6 +225,14 @@ impl<'a> Layouts<'a> {
         !matches!(self.declared(path), Ok(None))
     }
 
+    /// Whether what is in a struct can be anywhere, and not only where its type may be.
+    pub(crate) fn is_packed(&self, def: &str) -> bool {
+        match self.declared(def) {
+            Ok(Some((_, Item::Struct(i)))) => self.krate.structs[i].packed,
+            _ => false,
+        }
+    }
+
     /// Whether a path in a contract names the type that is called `def` here.
     pub(crate) fn names(&self, path: &str, def: &str) -> bool {
         match self.declared(path) {

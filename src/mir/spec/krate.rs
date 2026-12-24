@@ -194,6 +194,8 @@ pub(crate) struct StructDef {
     pub(crate) params: Vec<Generic>,
     /// `None` when which fields it has is not known.
     pub(crate) fields: Option<Fields>,
+    /// True with a `#[repr(packed)]`, or with one that a `cfg_attr` may leave in place.
+    pub(crate) packed: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -562,6 +562,13 @@ impl<'a> Machine<'_, 'a> {
     /// pointee's alignment. That is what the checks rustc puts before a raw
     /// dereference ask of it.
     fn address(&self, st: &mut State, at: &Target) -> Var {
+        let mut packed = false;
+        at.each(&mut |loc| packed |= self.is_packed(st, loc));
+        if packed {
+            let v = self.cx.hidden(USIZE_WIDTH);
+            st.assume(smt::not(smt::eq_const(v, 0)));
+            return v;
+        }
         let align = match st.mem.read_target(self.cx, &at.uncast()) {
             Value::Word(_, int) => u64::from(int.width() / 8),
             _ => 1,
@@ -575,6 +582,25 @@ impl<'a> Machine<'_, 'a> {
             st.assume(smt::eq_const(smt::band(v, usize_word(align - 1)), 0));
         }
         v
+    }
+
+    /// Whether a place is in a `#[repr(packed)]` struct, and so not where its type asks for.
+    fn is_packed(&self, st: &State, loc: &Loc) -> bool {
+        let mut packed = false;
+        for (i, step) in loc.path.iter().enumerate() {
+            match step {
+                // What a box owns has a place of its own.
+                Step::Unbox => packed = false,
+                Step::Field(_) => {
+                    let of = Loc { slot: loc.slot, path: loc.path[..i].to_vec() };
+                    if let Value::Record(def, _) = st.mem.read(self.cx, &of) {
+                        packed |= self.cx.layouts.is_packed(&def.name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        packed
     }
 }
 

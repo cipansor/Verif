@@ -699,7 +699,12 @@ impl<'s> Items<'_, '_, 's> {
         let path = join(&self.r.krate.scopes[scope].path, plain(name));
         let fields = self.fields(open);
         self.declare(scope, name, Item::Struct(self.r.krate.structs.len()), presence, private);
-        let def = StructDef { path: path.clone(), scope, params: params.clone(), fields };
+        let packed = attrs.iter().any(|a| {
+            t.ident(a.from) == Some("repr")
+                && a.present != Presence::No
+                && (a.from..a.to).any(|i| t.ident(i) == Some("packed"))
+        });
+        let def = StructDef { path: path.clone(), scope, params: params.clone(), fields, packed };
         self.r.krate.structs.push(def);
         self.derives(scope, name, &params, attrs);
     }

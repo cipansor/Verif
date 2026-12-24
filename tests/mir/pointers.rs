@@ -411,3 +411,36 @@ pub fn written() -> u32 { let b = Box::new(1); let p = &raw const *b; drop(b); u
 "#,
     );
 }
+
+/// A field of a `#[repr(packed)]` struct can be at any address.
+#[test]
+fn what_is_in_a_packed_struct_is_not_aligned() {
+    none_is_proved(
+        r#"
+#[repr(packed)]
+pub struct P { pub a: u8, pub b: u32 }
+#[repr(C, packed(2))]
+pub struct Q { pub a: u8, pub in_it: R }
+pub struct R { pub b: u32 }
+spec! { ensures: ret == p.b }
+pub fn read(p: &P) -> u32 { let q = &raw const p.b; unsafe { *q } }
+spec! { ensures: ret == 0 }
+pub fn address(p: &P) -> usize { let q = &raw const p.b; q as usize % 4 }
+spec! { ensures: ret == 0 }
+pub fn further_in(p: &Q) -> usize { let q = &raw const p.in_it.b; q as usize % 4 }
+spec! { ensures: ret == 0 }
+pub fn of_a_variable(p: P) -> usize { let q = &raw const p.b; q as usize % 4 }
+"#,
+    );
+    told_apart(
+        r#"
+#[repr(packed)]
+pub struct P { pub a: u8, pub b: Box<u32>, pub c: u8 }
+pub struct R { pub a: u8, pub b: u32 }
+spec! { ensures: ret == 0 }
+pub fn not_packed(p: &R) -> usize { let q = &raw const p.b; q as usize % 4 }
+spec! { ensures: ret == p.c }
+pub fn a_byte_is_where_it_is(p: &P) -> u8 { let q = &raw const p.c; unsafe { *q } }
+"#,
+    );
+}
