@@ -224,7 +224,9 @@ fn a_counterexample_value_is_an_argument_of_its_type() {
         (Ty::Char, "'\\n'", true),
         (Ty::Bool, "1", false),
         (Ty::U8, "'a'", false),
-        (Ty::U128, "3", false),
+        (Ty::U128, "340282366920938463463374607431768211455", true),
+        (Ty::I128, "-170141183460469231731687303715884105728", true),
+        (Ty::U128, "340282366920938463463374607431768211456", false),
         (Ty::Other("S".into()), "3", false),
     ] {
         let want = ok.then(|| value.to_string());

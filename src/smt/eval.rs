@@ -12,12 +12,12 @@ impl Engine {
     /// which are given by the index of the variable.
     ///
     /// A term whose number depends on an input that is not given has none.
-    pub(super) fn evaluate(&mut self, input: impl Fn(&Engine, u32) -> Option<u64>) {
+    pub(super) fn evaluate(&mut self, input: impl Fn(&Engine, u32) -> Option<u128>) {
         for i in 0..self.cone.len() {
             let id = self.cone.get(i);
             let n = self.terms.node(id);
             let of = |x: Id| (self.known[x as usize] == 1).then_some(self.number[x as usize]);
-            let given = |x: Id, v: u64| of(x) == Some(v);
+            let given = |x: Id, v: u128| of(x) == Some(v);
             let r = match n.op {
                 Op::Var => input(self, n.a).map(|v| v & crate::smt::arena::mask(n.width)),
                 Op::Const => self.terms.value(id),
@@ -37,7 +37,7 @@ impl Engine {
     }
 
     /// The number of a term of the cone that was evaluated last.
-    pub(super) fn result(&self, id: Id) -> Option<u64> {
+    pub(super) fn result(&self, id: Id) -> Option<u128> {
         (id >= FIRST && self.known[id as usize] == 1).then_some(self.number[id as usize])
     }
 }
@@ -110,16 +110,16 @@ pub fn var_width(index: u32) -> u8 {
 ///
 /// `None` when it depends on a variable `value` gives nothing for, or when `t` has no
 /// meaning here. `value` may use the engine itself.
-pub fn evaluate(t: Var, value: impl Fn(u32) -> Option<u64>) -> Option<u64> {
+pub fn evaluate(t: Var, value: impl Fn(u32) -> Option<u128>) -> Option<u128> {
     evaluate_term(t.0, &value)
 }
 
 /// [`evaluate`] for a truth value.
-pub fn evaluate_pred(p: Pred, value: impl Fn(u32) -> Option<u64>) -> Option<bool> {
+pub fn evaluate_pred(p: Pred, value: impl Fn(u32) -> Option<u128>) -> Option<bool> {
     evaluate_term(p.0, &value).map(|v| v != 0)
 }
 
-fn evaluate_term(t: Term, value: &dyn Fn(u32) -> Option<u64>) -> Option<u64> {
+fn evaluate_term(t: Term, value: &dyn Fn(u32) -> Option<u128>) -> Option<u128> {
     // Which variables it depends on is found first, and `value` is asked with the engine
     // free.
     let mut few = [(0u32, None); FEW];
@@ -151,7 +151,7 @@ fn evaluate_term(t: Term, value: &dyn Fn(u32) -> Option<u64>) -> Option<u64> {
     #[cfg(feature = "std")]
     let many = many.as_slice();
     #[cfg(not(feature = "std"))]
-    let many: &[(u32, Option<u64>)] = &[];
+    let many: &[(u32, Option<u128>)] = &[];
     with_engine(|e| {
         let id = e.terms.open(t);
         // `value` may have put another cone in place of this one.

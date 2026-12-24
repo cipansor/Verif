@@ -11,7 +11,7 @@ use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{Target, Value};
 use crate::mir::link::Linked;
-use crate::mir::parse::{At, Block, Int, MirFn, Stmt, Term, Ty};
+use crate::mir::parse::{At, Block, Int, MirFn, Stmt, Term};
 use crate::smt::{self, Pred, Verdict};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -347,8 +347,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                     _ if aligned => smt::truth(!*negated),
                     Value::Bool(p) => p,
                     _ => {
-                        let what = format!("unmodelled assert condition: {msg}");
-                        return Err(self.blame_width(frame, what));
+                        return Err(format!("unmodelled assert condition: {msg}"));
                     }
                 };
                 let fails = if *negated { holds } else { smt::not(holds) };
@@ -372,8 +371,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                 let mut rest = flow.state.path;
                 for (k, target) in cases {
                     let Some(is) = self.equals_case(&d, int, *k) else {
-                        let what = "unmodelled switch discriminant".into();
-                        return Err(self.blame_width(frame, what));
+                        return Err("unmodelled switch discriminant".into());
                     };
                     let mut arm = flow.clone();
                     arm.state.assume(is);
@@ -455,17 +453,6 @@ impl<'m, 'a> Machine<'m, 'a> {
         region.work.push(flow);
     }
 
-    /// Say what is behind most values nothing is known about.
-    fn blame_width(&self, frame: &Frame<'a>, mut what: String) -> String {
-        if frame.f.locals.values().any(Ty::has_unrepresentable_leaf) {
-            what += &format!(
-                " (`{}` computes with integers wider than the engine's 64 bits)",
-                frame.f.name
-            );
-        }
-        what
-    }
-
     fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State, bound: Option<u32>) {
         if self.find(st.path) == Verdict::Unsat {
             return;
@@ -490,19 +477,14 @@ impl<'m, 'a> Machine<'m, 'a> {
             Value::Bool(p) => *p,
             // The arm prints the discriminant's bit pattern, at the width it is
             // compared at; a pattern the word cannot hold is an arm it never takes.
-            Value::Word(v, int) => match u64::try_from(k) {
-                Ok(k) if int.width() == 64 || k < 1 << int.width() => smt::eq_const(*v, k),
-                _ => smt::truth(false),
-            },
+            Value::Word(v, _) => smt::eq_const(*v, k),
             Value::Tag(def, tag) => {
                 // `-1` prints as 255 for an `i8` and as 65535 for an `i16`, which can have a
                 // variant that is 255 as well.
-                let unused = 64 - u32::from(int?.width());
-                let hits = def.variants.iter().enumerate().filter(|(_, v)| {
-                    let printed = v.discriminant << unused >> unused;
-                    u128::from(printed) == k
-                });
-                let is: Vec<Pred> = hits.map(|(i, _)| smt::eq_const(*tag, i as u64)).collect();
+                let int = int?;
+                let hits =
+                    def.variants.iter().enumerate().filter(|(_, v)| int.bits(v.discriminant) == k);
+                let is: Vec<Pred> = hits.map(|(i, _)| smt::eq_const(*tag, i as u128)).collect();
                 smt::any(&is)
             }
             _ => return None,

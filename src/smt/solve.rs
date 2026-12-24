@@ -164,7 +164,7 @@ impl Engine {
 
     /// Whether everything that is said of products leaves an input for `p`.
     #[cfg(test)]
-    pub(super) fn allows(&mut self, p: Id, points: &[(u64, u64)]) -> bool {
+    pub(super) fn allows(&mut self, p: Id, points: &[(u128, u128)]) -> bool {
         self.cone.collect(&self.terms, [p].into_iter());
         let mut products = Products::new();
         assert!(self.circuits(p, true, Some(&mut products)));
@@ -179,7 +179,7 @@ impl Engine {
         &mut self,
         p: Id,
         budget: &Budget,
-    ) -> (Option<bool>, std::vec::Vec<u64>) {
+    ) -> (Option<bool>, std::vec::Vec<u128>) {
         self.cone.collect(&self.terms, [p].into_iter());
         let found = match self.search_smaller(p, true, budget) {
             Found::All | Found::Some => Some(true),
@@ -192,7 +192,7 @@ impl Engine {
     /// Whether running the formula on the input that was found gives what was looked for.
     fn is_input(&mut self, p: Id, want: bool) -> bool {
         self.evaluate(|e, i| Some(e.model[i as usize]));
-        self.result(p) == Some(u64::from(want))
+        self.result(p) == Some(u128::from(want))
     }
 
     /// Clear the input of every variable the formula has.
@@ -227,7 +227,7 @@ impl Engine {
                 self.no_input();
                 let model = &mut self.model;
                 self.diagram.satisfy(root, |var, bit, set| {
-                    model[var as usize] |= u64::from(set) << bit;
+                    model[var as usize] |= u128::from(set) << bit;
                 });
                 Found::Some
             }
@@ -277,7 +277,7 @@ impl Engine {
 
     /// The number a variable of the last query has in the input that was found.
     #[cfg(feature = "std")]
-    pub(super) fn input(&self, index: u32) -> Option<u64> {
+    pub(super) fn input(&self, index: u32) -> Option<u128> {
         let at = self.found.binary_search_by_key(&index, |(v, _)| *v).ok()?;
         Some(self.found[at].1)
     }

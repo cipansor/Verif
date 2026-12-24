@@ -27,35 +27,37 @@ impl Random {
     }
 }
 
-fn low(v: i128, w: u8) -> u64 {
-    (v as u128 & ((1 << w) - 1)) as u64
+/// What a width leaves of a number.
+fn low(v: u128, w: u8) -> u128 {
+    v & (u128::MAX >> (128 - w))
 }
 
 /// A number of a width as a signed one.
-fn signed(v: u64, w: u8) -> i128 {
-    let v = i128::from(v);
-    if v >> (w - 1) == 1 { v - (1 << w) } else { v }
+fn signed(v: u128, w: u8) -> i128 {
+    (v << (128 - w)) as i128 >> (128 - w)
 }
 
-type Words = (&'static str, fn(Var, Var) -> Var, fn(u64, u64, u8) -> i128);
-type Truths = (&'static str, fn(Var, Var) -> Pred, fn(u64, u64, u8) -> bool);
+type Words = (&'static str, fn(Var, Var) -> Var, fn(u128, u128, u8) -> u128);
+type Truths = (&'static str, fn(Var, Var) -> Pred, fn(u128, u128, u8) -> bool);
 
-fn wide(v: u64) -> i128 {
-    i128::from(v)
+/// Of two signed numbers, with what a division by zero gives.
+fn division(x: u128, y: u128, w: u8, by: fn(i128, i128) -> i128, zero: u128) -> u128 {
+    if y == 0 { zero } else { by(signed(x, w), signed(y, w)) as u128 }
 }
 
 /// The operations on two words. Dividing by zero gives all ones and leaves the dividend.
+/// Only as many of the bits count as the width has.
 const WORDS: [Words; 10] = [
-    ("add", smt::add, |x, y, _| wide(x) + wide(y)),
-    ("sub", smt::sub, |x, y, _| wide(x) - wide(y)),
-    ("mul", smt::mul, |x, y, _| wide(x).wrapping_mul(wide(y))),
-    ("and", smt::band, |x, y, _| wide(x & y)),
-    ("or", smt::bor, |x, y, _| wide(x | y)),
-    ("xor", smt::bxor, |x, y, _| wide(x ^ y)),
-    ("udiv", smt::udiv, |x, y, _| wide(x).checked_div(wide(y)).unwrap_or(-1)),
-    ("urem", smt::urem, |x, y, _| wide(x).checked_rem(wide(y)).unwrap_or(wide(x))),
-    ("sdiv", smt::sdiv, |x, y, w| signed(x, w).checked_div(signed(y, w)).unwrap_or(-1)),
-    ("srem", smt::srem, |x, y, w| signed(x, w).checked_rem(signed(y, w)).unwrap_or(wide(x))),
+    ("add", smt::add, |x, y, _| x.wrapping_add(y)),
+    ("sub", smt::sub, |x, y, _| x.wrapping_sub(y)),
+    ("mul", smt::mul, |x, y, _| x.wrapping_mul(y)),
+    ("and", smt::band, |x, y, _| x & y),
+    ("or", smt::bor, |x, y, _| x | y),
+    ("xor", smt::bxor, |x, y, _| x ^ y),
+    ("udiv", smt::udiv, |x, y, _| x.checked_div(y).unwrap_or(u128::MAX)),
+    ("urem", smt::urem, |x, y, _| x.checked_rem(y).unwrap_or(x)),
+    ("sdiv", smt::sdiv, |x, y, w| division(x, y, w, i128::wrapping_div, u128::MAX)),
+    ("srem", smt::srem, |x, y, w| division(x, y, w, i128::wrapping_rem, x)),
 ];
 
 const COMPARISONS: [Truths; 7] = [
@@ -69,7 +71,7 @@ const COMPARISONS: [Truths; 7] = [
 ];
 
 /// With a number that may be larger than the word can be.
-type Against = (&'static str, fn(Var, u64) -> Pred, fn(u64, u64) -> bool);
+type Against = (&'static str, fn(Var, u128) -> Pred, fn(u128, u128) -> bool);
 const AGAINST: [Against; 5] = [
     ("eq_const", smt::eq_const, |x, k| x == k),
     ("ult_const", smt::ult_const, |x, k| x < k),
@@ -80,12 +82,15 @@ const AGAINST: [Against; 5] = [
 
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::LogicalRight, Shift::ArithmeticRight];
 
-fn shifted(op: Shift, x: u64, n: u64, w: u8) -> i128 {
-    let n = n.min(u64::from(w)) as u32;
+fn shifted(op: Shift, x: u128, n: u128, w: u8) -> u128 {
+    let far = n >= w.into();
+    let n = n as u32;
     match op {
-        Shift::Left => wide(x) << n,
-        Shift::LogicalRight => wide(x) >> n,
-        Shift::ArithmeticRight => signed(x, w) >> n,
+        Shift::ArithmeticRight if far => (signed(x, w) >> 127) as u128,
+        _ if far => 0,
+        Shift::Left => x << n,
+        Shift::LogicalRight => x >> n,
+        Shift::ArithmeticRight => (signed(x, w) >> n) as u128,
     }
 }
 
@@ -101,7 +106,7 @@ const CONNECTIVES: [Connective; 5] = [
 /// A term, and what it is for each input.
 struct Word {
     term: Var,
-    of: Vec<u64>,
+    of: Vec<u128>,
 }
 
 struct Truth {
@@ -122,15 +127,15 @@ struct Maker {
 
 impl Maker {
     fn word(&mut self, w: u8, depth: u32) -> Word {
-        let each = |f: &dyn Fn(usize) -> i128| (0..INPUTS as usize).map(|i| low(f(i), w)).collect();
+        let each = |f: &dyn Fn(usize) -> u128| (0..INPUTS as usize).map(|i| low(f(i), w)).collect();
         if depth == 0 || self.r.below(6) == 0 {
             return match self.r.below(3) {
                 0 => {
-                    let k = self.r.below(1 << w);
-                    Word { term: smt::word(k, w), of: each(&|_| wide(k)) }
+                    let k = self.r.below(1 << w).into();
+                    Word { term: smt::word(k, w), of: each(&|_| k) }
                 }
-                1 => Word { term: smt::truncate(self.x, w), of: each(&|i| i as i128 & 31) },
-                _ => Word { term: smt::truncate(self.y, w), of: each(&|i| i as i128 >> X) },
+                1 => Word { term: smt::truncate(self.x, w), of: each(&|i| i as u128 & 31) },
+                _ => Word { term: smt::truncate(self.y, w), of: each(&|i| i as u128 >> X) },
             };
         }
         match self.r.below(9) {
@@ -156,23 +161,26 @@ impl Maker {
                     Shift::LogicalRight => smt::lshr,
                     Shift::ArithmeticRight => smt::ashr,
                 };
-                let of = each(&|i| shifted(op, a.of[i], u64::from(k), w));
+                let of = each(&|i| shifted(op, a.of[i], k.into(), w));
                 Word { term: by(a.term, k), of }
             }
             6 => {
                 let v = 1 + self.r.below(7) as u8;
                 let a = self.word(v, depth - 1);
-                Word { term: smt::truncate(a.term, w), of: each(&|i| wide(a.of[i])) }
+                Word { term: smt::truncate(a.term, w), of: each(&|i| a.of[i]) }
             }
             7 => {
                 let v = 1 + self.r.below(7) as u8;
                 let a = self.word(v, depth - 1);
-                Word { term: smt::sign_extend(a.term, w), of: each(&|i| signed(a.of[i], v)) }
+                Word {
+                    term: smt::sign_extend(a.term, w),
+                    of: each(&|i| signed(a.of[i], v) as u128),
+                }
             }
             _ => {
                 let p = self.truth(depth - 1);
                 let (a, b) = (self.word(w, depth - 1), self.word(w, depth - 1));
-                let of = each(&|i| wide(if p.of[i] { a.of[i] } else { b.of[i] }));
+                let of = each(&|i| if p.of[i] { a.of[i] } else { b.of[i] });
                 Word { term: smt::ite(p.term, a.term, b.term), of }
             }
         }
@@ -191,7 +199,7 @@ impl Maker {
             3 => {
                 let (_, term, value) = self.r.pick(&AGAINST);
                 let a = self.word(w, below);
-                let k = self.r.below(1 << (w + 1));
+                let k = self.r.below(1 << (w + 1)).into();
                 Truth { term: term(a.term, k), of: each(&|i| value(a.of[i], k)) }
             }
             4 => {
@@ -220,7 +228,8 @@ impl Maker {
     }
 }
 
-fn input(i: u64) -> impl Fn(u32) -> Option<u64> {
+fn input(i: u64) -> impl Fn(u32) -> Option<u128> {
+    let i = u128::from(i);
     move |v| [Some(i & 31), Some(i >> X)].get(v as usize).copied().flatten()
 }
 
@@ -244,8 +253,8 @@ fn sweep(seeds: std::ops::Range<u64>) {
                 }
                 // The text asserts the opposite of the goal.
                 let named = |n: &str| match n {
-                    "x0_5" => i & 31,
-                    "x1_3" => i >> X,
+                    "x0_5" => u128::from(i) & 31,
+                    "x1_3" => u128::from(i) >> X,
                     _ => panic!("{n} is no variable of {}", shown()),
                 };
                 assert_eq!(exported.holds(&named), !want, "at {i} {}", shown());
@@ -291,16 +300,21 @@ fn every_formula_means_what_rust_computes_3() {
 /// At the widths programs use, on the numbers where something changes.
 fn every_operation_is_rusts(w: u8) {
     let half = 1u128 << (w - 1);
-    let edge = [0, 1, 2, 7, half - 1, half, half + 1, 2 * half - 1];
-    for x in edge.map(|v| v as u64) {
+    let all = low(u128::MAX, w);
+    let mut edge = vec![0, 1, 2, 7, half - 1, half, half + 1, all];
+    if w > 64 {
+        // Where the lower half of a number ends, and one with no two halves the same.
+        edge.extend([u64::MAX.into(), 1 << 64, low(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210, w)]);
+    }
+    for &x in &edge {
         smt::with_fresh(|| {
-            for y in edge.map(|v| v as u64) {
+            for &y in &edge {
                 // As constants, and as inputs the engine has to reason about.
                 let (a, b) = (smt::word(x, w), smt::word(y, w));
                 let (p, q) = (smt::var_named(0, w), smt::var_named(1, w));
                 let at = |i| Some([x, y][i as usize]);
                 let given = smt::and(smt::eq(p, a), smt::eq(q, b));
-                let same = |name: &str, folded: Var, term: Var, want: u64| {
+                let same = |name: &str, folded: Var, term: Var, want: u128| {
                     assert_eq!(evaluate(folded, |_| None), Some(want), "{x} {name} {y} u{w}");
                     assert_eq!(evaluate(term, at), Some(want), "{x} {name} {y} u{w}");
                     let is = smt::eq_const(term, want);
@@ -341,10 +355,78 @@ fn every_operation_is_rusts_at_64_bits() {
     every_operation_is_rusts(64);
 }
 
+#[test]
+fn every_operation_is_rusts_at_65_bits() {
+    every_operation_is_rusts(65);
+}
+
+#[test]
+fn every_operation_is_rusts_at_128_bits() {
+    every_operation_is_rusts(128);
+}
+
+/// Every bit of a constant is in the text, also those above the 64 that one node has.
+#[test]
+fn the_text_has_a_constant_of_any_width_whole() {
+    for w in [1, 8, 63, 64, 65, 100, 127, 128] {
+        for k in [0, 1, 1 << 63, 1 << 64, (1 << 64) + 1, 3 << 126, u128::MAX - 1, u128::MAX] {
+            let k = low(k, w);
+            let text = smt::with_fresh(|| {
+                let x = smt::var(w);
+                Query::new(&[x], smt::ule(x, smt::word(k, w))).to_smtlib2()
+            });
+            let script = smtlib::read(&text);
+            let above = |x: u128| script.holds(&|_| x);
+            assert!(!above(k), "{text}");
+            assert_eq!(
+                k.checked_add(1).is_some_and(|x| low(x, w) == x && above(x)),
+                k != low(u128::MAX, w)
+            );
+        }
+    }
+}
+
+/// Words that were made wider, which are computed with in fewer bits than they have.
+#[test]
+fn what_fits_in_fewer_bits_is_the_same_in_more() {
+    type Both = (fn(Var, Var) -> Var, fn(u128, u128) -> u128);
+    let sums: [Both; 5] = [
+        (|x, _| x, |x, _| x),
+        (smt::add, |x, y| x + y),
+        (smt::sub, |x, y| x.wrapping_sub(y)),
+        (
+            |x, y| smt::add(smt::udiv(x, smt::word(3, 128)), smt::urem(y, x)),
+            |x, y| x / 3 + y.checked_rem(x).unwrap_or(y),
+        ),
+        (|x, y| smt::lshr(smt::bxor(x, y), 60), |x, y| (x ^ y) >> 60),
+    ];
+    const EDGE: [u64; 7] = [0, 1, 2, 3, u32::MAX as u64, 1 << 63, u64::MAX];
+    let inputs = EDGE.into_iter().flat_map(|x| {
+        EDGE.into_iter()
+            .flat_map(move |y| [[x, y, 0], [x, y, 7], [x, y, 1 << 40], [x, y, u64::MAX]])
+    });
+    for (term, sum) in sums {
+        smt::with_fresh(|| {
+            let v = [0, 1, 2].map(|i| smt::truncate(smt::var_named(i, 64), 128));
+            let (x, z) = (term(v[0], v[1]), v[2]);
+            for (name, term, value) in WORDS {
+                let both = [term(x, z), term(z, x)];
+                for input in inputs.clone() {
+                    let at = |i| Some(input[i as usize].into());
+                    let [a, b, c] = input.map(u128::from);
+                    let want = [value(sum(a, b), c, 128), value(c, sum(a, b), 128)];
+                    let got = both.map(|t| evaluate(t, at));
+                    assert_eq!(got, want.map(Some), "{name} of {input:?}");
+                }
+            }
+        });
+    }
+}
+
 /// A product and a quotient by a number are not computed as those by an input are.
 #[test]
 fn a_product_by_a_number_is_a_product() {
-    for c in [0u64, 1, 2, 3, 5, 7, 10, 15, 17, 100, 127, 128, 129, 170, 254, 255] {
+    for c in [0, 1, 2, 3, 5, 7, 10, 15, 17, 100, 127, 128, 129, 170, 254, 255] {
         smt::with_fresh(|| {
             let (x, y, k) = (smt::var(8), smt::var(8), smt::word(c, 8));
             let is_k = smt::eq(y, k);
@@ -444,7 +526,7 @@ fn z3_gives_the_same_answers() {
     for seed in 0..3000u64 {
         smt::with_fresh(|| {
             let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-            let w = r.pick(&[8, 12, 16, 32, 64]);
+            let w = r.pick(&[8, 12, 16, 32, 64, 100, 128]);
             let vars = [smt::var(w), smt::var(w), smt::var(w)];
             let p = large(&mut r, &vars, 3);
             match prove(p) {
@@ -485,7 +567,7 @@ fn z3_gives_the_same_answers() {
     assert!(proved > 200 && texts.len() - proved > 200 && undecided < 600);
 }
 
-/// A formula over words of 8 to 64 bits. Half of them say that a term is equal to one that
+/// A formula over words of 8 to 128 bits. Half of them say that a term is equal to one that
 /// is another way to write it, or almost.
 fn large(r: &mut Random, vars: &[Var; 3], depth: u32) -> Pred {
     if r.below(2) == 0 {
@@ -525,7 +607,7 @@ fn large_word(r: &mut Random, vars: &[Var; 3], depth: u32) -> Var {
     let w = smt::bits(vars[0]);
     if depth == 0 || r.below(5) == 0 {
         return match r.below(4) {
-            0 => smt::word(low(wide(r.below(1 << 20)) - (1 << 19), w), w),
+            0 => smt::word(low(u128::from(r.below(1 << 20)).wrapping_sub(1 << 19), w), w),
             _ => r.pick(vars),
         };
     }

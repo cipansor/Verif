@@ -485,7 +485,7 @@ impl<'a> Machine<'_, 'a> {
                     "std::ops::Range" => start,
                     "std::ops::RangeInclusive" => {
                         let Value::Bool(done) = self.cx.force(&parts[2]) else { return Err(no()) };
-                        let last = smt::eq_const(start, int.max() as u64);
+                        let last = smt::eq_const(start, int.max());
                         let past = smt::and(smt::and(st.path, also), smt::and(done, last));
                         if self.find(past) != Verdict::Unsat {
                             return Err(

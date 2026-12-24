@@ -14,9 +14,9 @@ use crate::smt::term::{FIRST, Op, Pred, Var};
 ///
 /// # Panics
 ///
-/// When `width` is not 1 to 64.
+/// When `width` is not 1 to 128.
 pub fn var(width: u8) -> Var {
-    assert!((1..=64).contains(&width), "width must be 1..=64");
+    assert!((1..=128).contains(&width), "width must be 1..=128");
     with_engine(|e| {
         let id = e.terms.variable(e.terms.n_vars, width);
         Var(e.terms.close(id))
@@ -28,9 +28,9 @@ pub fn var(width: u8) -> Var {
 ///
 /// # Panics
 ///
-/// When `width` is not 1 to 64 or the index is not below [`MAX_VARS`].
+/// When `width` is not 1 to 128 or the index is not below [`MAX_VARS`].
 pub fn var_named(idx: u32, width: u8) -> Var {
-    assert!((1..=64).contains(&width), "width must be 1..=64");
+    assert!((1..=128).contains(&width), "width must be 1..=128");
     assert!((idx as usize) < MAX_VARS, "index out of range");
     with_engine(|e| {
         let id = e.terms.variable(idx as usize, width);
@@ -55,7 +55,7 @@ pub fn is_var(v: Var) -> bool {
 }
 
 /// The number of a constant.
-pub(crate) fn const_of(v: Var) -> Option<u64> {
+pub(crate) fn const_of(v: Var) -> Option<u128> {
     with_engine(|e| {
         let id = e.terms.open(v.0);
         if id < FIRST { None } else { e.terms.value(id) }
@@ -69,7 +69,7 @@ pub(crate) fn truth_of(p: Pred) -> Option<bool> {
 }
 
 /// The constant `v`. One that needs more than `width` bits has no meaning.
-pub fn word(v: u64, width: u8) -> Var {
+pub fn word(v: u128, width: u8) -> Var {
     Var(make([], |t, []| t.number(v, width)))
 }
 
@@ -171,7 +171,7 @@ pub fn sge(x: Var, y: Var) -> Pred {
 }
 
 /// Compare with a number that may be larger than `x` can be, which decides it.
-fn against(x: Var, k: u64, larger: bool, f: impl FnOnce(Var, Var) -> Pred) -> Pred {
+fn against(x: Var, k: u128, larger: bool, f: impl FnOnce(Var, Var) -> Pred) -> Pred {
     let w = bits(x);
     if k > mask(w) {
         // `x` may still be a term without a meaning.
@@ -181,27 +181,27 @@ fn against(x: Var, k: u64, larger: bool, f: impl FnOnce(Var, Var) -> Pred) -> Pr
 }
 
 /// `x == k`. False when `x` has too few bits to be `k`.
-pub fn eq_const(x: Var, k: u64) -> Pred {
+pub fn eq_const(x: Var, k: u128) -> Pred {
     against(x, k, false, eq)
 }
 
 /// `x < k`, where `k` may need more bits than `x` has.
-pub fn ult_const(x: Var, k: u64) -> Pred {
+pub fn ult_const(x: Var, k: u128) -> Pred {
     against(x, k, true, ult)
 }
 
 /// `x <= k`, where `k` may need more bits than `x` has.
-pub fn ule_const(x: Var, k: u64) -> Pred {
+pub fn ule_const(x: Var, k: u128) -> Pred {
     against(x, k, true, ule)
 }
 
 /// `x > k`, where `k` may need more bits than `x` has.
-pub fn ugt_const(x: Var, k: u64) -> Pred {
+pub fn ugt_const(x: Var, k: u128) -> Pred {
     against(x, k, false, |x, k| ult(k, x))
 }
 
 /// `x >= k`, where `k` may need more bits than `x` has.
-pub fn uge_const(x: Var, k: u64) -> Pred {
+pub fn uge_const(x: Var, k: u128) -> Pred {
     against(x, k, false, |x, k| ule(k, x))
 }
 
@@ -214,7 +214,7 @@ pub fn negative(x: Var) -> Pred {
 pub fn bit_set(x: Var, k: u32) -> Pred {
     let w = bits(x);
     if k >= u32::from(w) {
-        return against(x, u64::MAX, false, |_, _| truth(false));
+        return against(x, u128::MAX, false, |_, _| truth(false));
     }
     eq_const(truncate(lshr(x, k), 1), 1)
 }
@@ -320,7 +320,7 @@ pub fn srem(x: Var, y: Var) -> Var {
 fn shift_by(op: Op, x: Var, k: u32) -> Var {
     let w = bits(x);
     // By the width there is nothing left, and by more there is no less.
-    let k = u64::from(k.min(u32::from(w)));
+    let k = u128::from(k.min(u32::from(w)));
     Var(make([x.0], |t, [x]| {
         // One bit cannot hold a shift by one; it is the same as a shift by all there is.
         let k = t.number(k.min(mask(w)), w);
@@ -375,9 +375,9 @@ pub fn shift_var(op: Shift, x: Var, n: Var) -> Var {
 ///
 /// # Panics
 ///
-/// When `width` is not 1 to 64.
+/// When `width` is not 1 to 128.
 pub fn truncate(x: Var, width: u8) -> Var {
-    assert!((1..=64).contains(&width), "width must be 1..=64");
+    assert!((1..=128).contains(&width), "width must be 1..=128");
     Var(make([x.0], |t, [x]| t.resize(x, width)))
 }
 
@@ -385,9 +385,9 @@ pub fn truncate(x: Var, width: u8) -> Var {
 ///
 /// # Panics
 ///
-/// When `wide` is not 1 to 64.
+/// When `wide` is not 1 to 128.
 pub fn sign_extend(x: Var, wide: u8) -> Var {
-    assert!((1..=64).contains(&wide), "width must be 1..=64");
+    assert!((1..=128).contains(&wide), "width must be 1..=128");
     Var(make([x.0], |t, [x]| t.extend(x, wide)))
 }
 

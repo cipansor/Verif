@@ -538,33 +538,6 @@ impl MirFn {
         self.locals.get(&local)
     }
 
-    /// The first type in this function the bit-level engine cannot represent, if
-    /// any.
-    ///
-    /// The engine is 64-bit; `u128`/`i128` are wider, and every constructor that
-    /// takes a width (`smt::var`, `truncate`, …) asserts `1..=64`. A 128-bit type
-    /// therefore cannot be modelled at all, and the honest answer is to refuse the
-    /// whole function rather than model part of it. Refusing at this one place is
-    /// what keeps the refusal *whole*: `arg_vars`, the argument seeding in `exec`
-    /// and the loop havoc each consult a type's width, and a 128-bit local would
-    /// otherwise be a panic in whichever of them ran first. A panic is not a
-    /// refusal — it takes the run down and reports nothing — so the guard has to
-    /// come before any of them.
-    ///
-    /// The check descends into aggregates, because a `[u128; 4]` or a `(u128, u8)`
-    /// argument is bound field by field and each field's width is consulted
-    /// separately — so the 128-bit leaf is what panics, not the aggregate.
-    pub fn first_unrepresentable_type(&self) -> Option<&Ty> {
-        if self.ret_ty.has_unrepresentable_leaf() {
-            return Some(&self.ret_ty);
-        }
-        self.arg_locals
-            .iter()
-            .filter_map(|&l| self.ty_of(l))
-            .chain(self.locals.values())
-            .find(|t| t.has_unrepresentable_leaf())
-    }
-
     /// Source name → the *argument* local it is a direct alias of.
     ///
     /// A contract may subscript with a name that is not an argument —

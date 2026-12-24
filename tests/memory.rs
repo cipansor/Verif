@@ -92,7 +92,7 @@ impl Place {
             Place::Cell(k) => m.read_const(k),
             Place::A => i.a,
             Place::V => i.v,
-            Place::At(k) => word(k, 2),
+            Place::At(k) => word(k.into(), 2),
         }
     }
 }

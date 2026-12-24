@@ -273,21 +273,36 @@ fn a_target_that_is_not_modelled_has_no_verdict() {
 /// the bug and not about this run.
 #[test]
 fn a_counterexample_becomes_a_test_that_fails_until_the_bug_is_gone() {
-    let Some(rustc) = rustc() else { return };
     // The comment has the parameters the other way round.
-    let bad = "// fn bad(b: u8, a: u8)\n/// requires: b == 1\n\
-               pub fn bad(a: u8, b: u8) -> u8 { 100 / (a - b) }\n\
-               /// ensures: ret == 1\npub fn wrong() -> u8 { 2 }\n";
+    let small = "// fn bad(b: u8, a: u8)\n/// requires: b == 1\n\
+                 pub fn bad(a: u8, b: u8) -> u8 { 100 / (a - b) }\n\
+                 /// ensures: ret == 1\npub fn wrong() -> u8 { 2 }\n";
+    fails_until_mended(
+        small,
+        "bad(0, 1)",
+        ("100 / (a - b)", "if a <= b { 0 } else { 100 / (a - b) }"),
+    );
+    let large = "/// requires: true\npub fn bad(a: i128, b: u128) -> (i128, u128) { (-a, b + 1) }\n\
+                 /// ensures: ret == 1\npub fn wrong() -> u8 { 2 }\n";
+    let min = format!("bad({}, 0)", i128::MIN);
+    fails_until_mended(large, &min, ("(-a, b + 1)", "(a.wrapping_neg(), b.wrapping_add(1))"));
+    let large = large.replace("-a", "a");
+    let max = format!("bad(0, {})", u128::MAX);
+    fails_until_mended(&large, &max, ("b + 1", "b.wrapping_add(1)"));
+}
+
+fn fails_until_mended(bad: &str, call: &str, (from, to): (&str, &str)) {
+    let Some(rustc) = rustc() else { return };
     let files = Files::new(&[("f.rs", bad)]);
     let dump = Dump::of_file(&files.path("f.rs"), &probe_opts()).unwrap();
     let specs = dump.specs().unwrap();
     let report = dump.verify(&specs, &[], &MirOptions::default()).unwrap();
     let test = verify::emit_test_source(&specs, &report, "bad", "dev").unwrap();
-    assert!(test.contains("bad(0, 1)") && test.contains("cargo test --profile dev"), "{test}");
+    assert!(test.contains(call) && test.contains("cargo test --profile dev"), "{test}");
     for name in ["wrong", "nobody"] {
         assert!(verify::emit_test_source(&specs, &report, name, "dev").is_err(), "{name}");
     }
-    let mended = bad.replace("100 / (a - b)", "if a <= b { 0 } else { 100 / (a - b) }");
+    let mended = bad.replace(from, to);
     for (name, body, passes) in [("before", bad, false), ("after", &mended, true)] {
         files.write("t.rs", &format!("{body}\n{test}"));
         let exe = files.path(name);

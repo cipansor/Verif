@@ -3,6 +3,7 @@
 use crate::mir::parse::ir::Const;
 use crate::mir::parse::place::type_in_impl_path;
 use crate::mir::parse::ty::Ty;
+use crate::smt::mask;
 
 /// Parse a Rust string literal exactly as the MIR has it.
 ///
@@ -228,10 +229,7 @@ pub(crate) fn parse_const(s: &str) -> Const {
         // unmodelled condition.
         if let Some(mag) = digits.strip_prefix('-') {
             if let (Ok(mag), Some(w)) = (mag.parse::<u128>(), ty.width()) {
-                if w < 128 {
-                    let mask = (1u128 << w) - 1;
-                    return Const::UInt((0u128.wrapping_sub(mag)) & mask, Some(ty));
-                }
+                return Const::UInt(mag.wrapping_neg() & mask(w), Some(ty));
             }
         }
     }
@@ -259,7 +257,7 @@ pub(crate) fn parse_const(s: &str) -> Const {
 /// pattern of its most negative value, not zero.
 pub(crate) fn type_bound(ty: &Ty, name: &str) -> Option<Const> {
     let w = ty.width().filter(|_| *ty != Ty::Bool)?;
-    let ones = |n: u8| if n >= 128 { u128::MAX } else { (1u128 << n) - 1 };
+    let ones = mask;
     let value = match name {
         "BITS" if *ty != Ty::Char => return Some(Const::UInt(u128::from(w), Some(Ty::U32))),
         "MAX" if *ty == Ty::Char => u128::from(u32::from(char::MAX)),

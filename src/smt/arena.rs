@@ -56,8 +56,8 @@ pub(crate) struct Terms {
 }
 
 /// The largest number of a width.
-pub(crate) const fn mask(width: u8) -> u64 {
-    if width >= 64 { u64::MAX } else { (1 << width) - 1 }
+pub(crate) const fn mask(width: u8) -> u128 {
+    if width >= 128 { u128::MAX } else { (1 << width) - 1 }
 }
 
 /// Where the search for a node in the table starts.
@@ -140,9 +140,21 @@ impl Terms {
     }
 
     /// The number a constant is.
-    pub(crate) fn value(&self, id: Id) -> Option<u64> {
-        let number = u64::from(self.a[id as usize]) | u64::from(self.b[id as usize]) << 32;
-        (self.op(id) == Op::Const).then_some(number)
+    pub(crate) fn value(&self, id: Id) -> Option<u128> {
+        if self.op(id) != Op::Const {
+            return None;
+        }
+        self.number_of(&self.node(id))
+    }
+
+    /// The same, of a node.
+    pub(crate) fn number_of(&self, n: &Node) -> Option<u128> {
+        if n.op != Op::Const {
+            return None;
+        }
+        let low = u128::from(n.a) | u128::from(n.b) << 32;
+        let above = if n.c == NONE { 0 } else { self.value(n.c)? };
+        Some(above << 64 | low)
     }
 
     pub(crate) fn ill(&mut self) -> Id {

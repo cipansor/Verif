@@ -84,48 +84,48 @@ macro_rules! impl_word_literal_ops {
         impl BitAnd<$t> for Var {
             type Output = Var;
             fn bitand(self, rhs: $t) -> Var {
-                smt::band(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::band(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl BitOr<$t> for Var {
             type Output = Var;
             fn bitor(self, rhs: $t) -> Var {
-                smt::bor(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::bor(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl BitXor<$t> for Var {
             type Output = Var;
             fn bitxor(self, rhs: $t) -> Var {
-                smt::bxor(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::bxor(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl Add<$t> for Var {
             type Output = Var;
             fn add(self, rhs: $t) -> Var {
-                smt::add(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::add(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl Sub<$t> for Var {
             type Output = Var;
             fn sub(self, rhs: $t) -> Var {
-                smt::sub(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::sub(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl Mul<$t> for Var {
             type Output = Var;
             fn mul(self, rhs: $t) -> Var {
-                smt::mul(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::mul(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
     )*};
 }
 
-impl_word_literal_ops!(u32, u64);
+impl_word_literal_ops!(u32, u64, u128);
 
 // --- predicates ------------------------------------------------------------
 
@@ -191,7 +191,7 @@ impl Var {
         smt::eq(self, other)
     }
     /// `self == k`
-    pub fn eq_val(self, k: u64) -> Pred {
+    pub fn eq_val(self, k: u128) -> Pred {
         smt::eq_const(self, k)
     }
     /// `self != other`
@@ -215,19 +215,19 @@ impl Var {
         smt::ult(other, self)
     }
     /// `self < k`
-    pub fn lt_val(self, k: u64) -> Pred {
+    pub fn lt_val(self, k: u128) -> Pred {
         smt::ult_const(self, k)
     }
     /// `self <= k`
-    pub fn le_val(self, k: u64) -> Pred {
+    pub fn le_val(self, k: u128) -> Pred {
         smt::ule_const(self, k)
     }
     /// `self >= k`
-    pub fn ge_val(self, k: u64) -> Pred {
+    pub fn ge_val(self, k: u128) -> Pred {
         smt::uge_const(self, k)
     }
     /// `self > k`
-    pub fn gt_val(self, k: u64) -> Pred {
+    pub fn gt_val(self, k: u128) -> Pred {
         smt::ugt_const(self, k)
     }
 }

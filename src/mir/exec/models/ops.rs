@@ -84,7 +84,7 @@ impl<'a> Machine<'_, 'a> {
                     return None;
                 }
                 let w = int.width();
-                let min = smt::eq_const(x, 1u64 << (w - 1));
+                let min = smt::eq_const(x, 1 << (w - 1));
                 self.overflow_if(&mut st, min, "attempt to negate with overflow");
                 Some(one(st, Value::Word(smt::sub(smt::word(0, w), x), int)))
             }

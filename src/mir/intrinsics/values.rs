@@ -12,7 +12,7 @@ use crate::smt::{Pred, Var};
 /// Every width this is asked about is a power of two, so the remainder is the low bits,
 /// which is one `and` where a division would be a circuit.
 fn reduced(n: Var, w: u8) -> Var {
-    smt::band(n, smt::word(u64::from(w) - 1, smt::bits(n)))
+    smt::band(n, smt::word(u128::from(w) - 1, smt::bits(n)))
 }
 
 /// `x.rotate_left(n)` and `x.rotate_right(n)`.
@@ -22,7 +22,7 @@ fn reduced(n: Var, w: u8) -> Var {
 /// zero, so `x` is unchanged.
 pub(super) fn rotate(x: Var, n: Var, w: u8, dir: Dir) -> Var {
     let n = reduced(n, w);
-    let back = smt::sub(smt::word(u64::from(w), smt::bits(n)), n);
+    let back = smt::sub(smt::word(u128::from(w), smt::bits(n)), n);
     let (there, here) = match dir {
         Dir::Left => (smt::Shift::Left, smt::Shift::LogicalRight),
         Dir::Right => (smt::Shift::LogicalRight, smt::Shift::Left),
@@ -174,57 +174,23 @@ pub(super) fn ilog_value(kind: LogKind, x: Var, w: u8) -> Var {
         // this is `-1` at `w` bits, but the failing path never reads it.
         LogKind::Ilog2 => {
             let lz = bit_count(BitKind::LeadingZeros, x);
-            smt::sub(smt::word(u64::from(w) - 1, w), lz)
+            smt::sub(smt::word(u128::from(w) - 1, w), lz)
         }
         // The number of `10^k` thresholds `x` reaches: `sum_k [10^k <= x]`. The
-        // thresholds are the powers of ten that fit `w` bits, taken from a table
-        // rather than computed with a divider, so the model builds no circuit the
+        // thresholds are the powers of ten that fit `w` bits, computed here
+        // rather than with a divider, so the model builds no circuit the
         // blaster has to hold. A value below `10` contributes nothing, which is
         // `ilog10(x) == 0`.
         LogKind::Ilog10 => {
             let one = smt::word(1, w);
             let mut acc = smt::word(0, w);
-            for pow in POWERS_OF_TEN {
-                if pow > max_of_width(w) {
-                    break;
-                }
+            let powers = std::iter::successors(Some(10u128), |p| p.checked_mul(10));
+            for pow in powers.take_while(|p| *p <= smt::mask(w)) {
                 acc = smt::add(acc, smt::ite(smt::uge_const(x, pow), one, smt::word(0, w)));
             }
             acc
         }
     }
-}
-
-/// `10^1` through `10^19`, the powers of ten that fit in 64 bits.
-///
-/// A fixed table because every power the model can need is known up front: the
-/// widest operand the engine holds is 64 bits and `10^19 < 2^64 < 10^20`, so no
-/// operand can reach `10^20`.
-const POWERS_OF_TEN: [u64; 19] = [
-    10,
-    100,
-    1_000,
-    10_000,
-    100_000,
-    1_000_000,
-    10_000_000,
-    100_000_000,
-    1_000_000_000,
-    10_000_000_000,
-    100_000_000_000,
-    1_000_000_000_000,
-    10_000_000_000_000,
-    100_000_000_000_000,
-    1_000_000_000_000_000,
-    10_000_000_000_000_000,
-    100_000_000_000_000_000,
-    1_000_000_000_000_000_000,
-    10_000_000_000_000_000_000,
-];
-
-/// The largest value an unsigned `w`-bit word holds. `w >= 1`.
-fn max_of_width(w: u8) -> u64 {
-    if w >= 64 { u64::MAX } else { (1u64 << w) - 1 }
 }
 
 /// The failure predicate of `ilog2`/`ilog10`: the argument is non-positive.
@@ -331,14 +297,14 @@ pub(super) fn byte_order_value(x: Var, w: u8, kind: ByteOrderKind) -> Var {
 pub(super) fn ascii_case_value(x: Var, kind: AsciiCaseKind) -> Var {
     let w = smt::bits(x);
     let (lo, hi, delta) = match kind {
-        AsciiCaseKind::Upper => (b'a' as u64, b'z' as u64, -32i64),
-        AsciiCaseKind::Lower => (b'A' as u64, b'Z' as u64, 32i64),
+        AsciiCaseKind::Upper => (b'a', b'z', -32i8),
+        AsciiCaseKind::Lower => (b'A', b'Z', 32i8),
     };
-    let in_range = smt::and(smt::ule_const(x, hi), smt::ule(smt::word(lo, w), x));
+    let in_range = smt::and(smt::ule_const(x, hi.into()), smt::ule(smt::word(lo.into(), w), x));
     let shifted = if delta < 0 {
-        smt::sub(x, smt::word(delta.unsigned_abs(), w))
+        smt::sub(x, smt::word(delta.unsigned_abs().into(), w))
     } else {
-        smt::add(x, smt::word(delta as u64, w))
+        smt::add(x, smt::word(delta.unsigned_abs().into(), w))
     };
     smt::ite(in_range, shifted, x)
 }
@@ -408,29 +374,17 @@ pub(super) fn bit_count(kind: BitKind, x: Var) -> Var {
         // for zero -- an off-by-one at exactly one input, which the exhaustive
         // walk against `core` is what caught.
         //
-        // `k` runs to `w - 1`, so the host shift `1u64 << k` is at most `63` even
-        // at `w == 64` and never overflows.
         BitKind::LeadingZeros => {
             for k in 0..w {
-                acc = smt::add(acc, smt::ite(smt::ult_const(x, 1u64 << k), one, zero));
+                acc = smt::add(acc, smt::ite(smt::ult_const(x, 1 << k), one, zero));
             }
         }
         // The zero bits below the lowest set bit: the `k`-th term is added while
         // the low `k` bits are all clear. Written as `x & (2^k - 1) == 0`, which
         // is one `and` and one compare per bit.
-        //
-        // The mask `2^k - 1` is built with a *host* shift, and `k` runs to `w`, so
-        // at `w == 64` the last step would evaluate `1u64 << 64` -- which panics
-        // under overflow checks and, without them, masks the shift amount to `0`
-        // and yields an all-zero mask. An all-zero mask makes `x & mask == 0` true
-        // for *every* operand, so the final term adds `1` unconditionally and
-        // every `trailing_zeros`/`trailing_ones` at 64 bits is one too large --
-        // `0u64.trailing_zeros()` would read `65`, not `64`. The last mask is
-        // therefore `all_ones(w)`, which is the same low-bit mask without the
-        // shift (`x & all_ones == x`, and `x == 0` iff all `w` low bits are clear).
         BitKind::TrailingZeros => {
             for k in 1..=w {
-                let mask = if k == w { smt::all_ones(w) } else { smt::word((1u64 << k) - 1, w) };
+                let mask = smt::word(smt::mask(k), w);
                 let low = smt::band(x, mask);
                 acc = smt::add(acc, smt::ite(smt::eq_const(low, 0), one, zero));
             }
@@ -514,8 +468,8 @@ pub(super) fn bool_pred(kind: BoolKind, x: Var, y: Var) -> Pred {
 fn ascii_pred(kind: AsciiKind, x: Var) -> Pred {
     let in_range = |lo: u8, hi: u8| -> Pred {
         let w = smt::bits(x);
-        let lo = smt::word(lo as u64, w);
-        let hi = smt::word(hi as u64, w);
+        let lo = smt::word(lo.into(), w);
+        let hi = smt::word(hi.into(), w);
         smt::and(smt::ule(lo, x), smt::ule(x, hi))
     };
     match kind {
@@ -532,7 +486,7 @@ fn ascii_pred(kind: AsciiKind, x: Var) -> Pred {
         // `core`'s list is space, tab, newline, form feed and carriage return --
         // not vertical tab (`0x0b`), which is why it is a disjunction of five
         // equalities rather than one range.
-        AsciiKind::Whitespace => [0x20u64, 0x09, 0x0a, 0x0c, 0x0d]
+        AsciiKind::Whitespace => [0x20, 0x09, 0x0a, 0x0c, 0x0d]
             .into_iter()
             .map(|c| smt::eq_const(x, c))
             .reduce(smt::or)

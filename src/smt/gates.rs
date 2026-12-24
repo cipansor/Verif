@@ -13,7 +13,7 @@ pub(crate) const TRUE: Bit = 0;
 pub(crate) const FALSE: Bit = 1;
 
 /// The most bits a term has.
-pub(crate) const WIDEST: usize = 64;
+pub(crate) const WIDEST: usize = 128;
 
 pub(crate) trait Gates {
     fn and(&mut self, a: Bit, b: Bit) -> Bit;
@@ -98,7 +98,8 @@ pub(super) fn multiply<G: Gates>(g: &mut G, a: &[Bit], b: &[Bit], out: &mut [Bit
         while c != 0 && k < w {
             if c & 1 == 1 {
                 let minus = c & 3 == 3;
-                c = if minus { c + 1 } else { c - 1 };
+                // What it wraps at is above the highest bit.
+                c = if minus { c.wrapping_add(1) } else { c - 1 };
                 let mut row = [FALSE; WIDEST];
                 row[..w - k].copy_from_slice(&out[k..]);
                 add(g, &row[..w - k], &a[..w - k], minus, &mut out[k..]);
@@ -155,9 +156,9 @@ fn by_number<G: Gates>(g: &mut G, a: &[Bit], b: &[Bit], out: &mut [Bit], rest: &
         return false;
     }
     let w = a.len();
-    let k = b.iter().rev().fold(0u64, |k, b| k << 1 | u64::from(*b == TRUE));
-    let Some(most) = (u64::MAX >> (64 - w)).checked_div(k) else { return false };
-    let long = (64 - most.leading_zeros()) as usize;
+    let k = b.iter().rev().fold(0u128, |k, b| k << 1 | u128::from(*b == TRUE));
+    let Some(most) = (u128::MAX >> (WIDEST - w)).checked_div(k) else { return false };
+    let long = (u128::BITS - most.leading_zeros()) as usize;
     for (i, o) in out.iter_mut().enumerate() {
         *o = match i < long {
             true => match g.guess() {

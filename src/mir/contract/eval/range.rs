@@ -415,15 +415,15 @@ impl Eval<'_, '_> {
         let (k, s) = self.sequence(of)?;
         let [n] = args else { return Err("`windows` takes one number".into()) };
         let n = self.known(n, Some(Int::Usize))?;
-        let Some(n) = n.exact.and_then(|n| u64::try_from(n).ok()).filter(|n| *n > 0) else {
+        let Some(n) = n.count().filter(|n| *n > 0) else {
             return Err("`windows` in a contract takes a constant other than zero".into());
         };
         let len = self.s.cx.settled(s.len);
         let item: Item = Rc::new(move |eval, i| {
-            let window = Step::Window(i, smt::word(n, 64));
+            let window = Step::Window(i, smt::word(n.into(), 64));
             Ok(Known::plain(eval.s.cx.part(&Value::Seq(s.clone()), window)))
         });
-        Ok(Walk { given: k.given, ..Walk::over(less(len, smt::word(n - 1, 64)), item) })
+        Ok(Walk { given: k.given, ..Walk::over(less(len, smt::word((n - 1).into(), 64)), item) })
     }
 
     /// `sum`, `count`, `max`, `min` and `position`: the methods that make one value of an
@@ -448,6 +448,7 @@ impl Eval<'_, '_> {
         let some = walk.range.holds(from);
         let apart = smt::truncate(smt::sub(to, from), 64);
         let n = match closed {
+            _ if w > 64 => return Err(format!("a contract cannot call `{m}` on this range")),
             true if w == 64 => return Err(format!("a contract cannot call `{m}` on this range")),
             true => smt::add(apart, smt::word(1, 64)),
             false => apart,

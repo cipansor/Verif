@@ -77,7 +77,7 @@ The engine needs no `std`, no allocator and no other program, so it can run in f
 use verif::prelude::*;
 
 /// Whether the configured limits keep every reading in range.
-pub fn limits_are_sound(low: u64, high: u64) -> bool {
+pub fn limits_are_sound(low: u128, high: u128) -> bool {
     verif::smt::with_fresh(|| {
         let x = var(16);
         let clamped = verif::smt::ite(x.gt_val(high), verif::smt::word(high, 16), x);

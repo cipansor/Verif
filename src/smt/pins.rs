@@ -9,10 +9,10 @@ use std::vec::Vec;
 ///
 /// Those are the ones `p` equates with a constant in one of its conjuncts, and then the
 /// ones it equates with what is computed from those.
-pub(crate) fn pinned_vars(p: Pred) -> Vec<(u32, u64)> {
+pub(crate) fn pinned_vars(p: Pred) -> Vec<(u32, u128)> {
     with_engine(|e| {
         let p = e.terms.open(p.0);
-        let mut pins: Vec<(u32, u64)> = Vec::new();
+        let mut pins: Vec<(u32, u128)> = Vec::new();
         if p < FIRST {
             return pins;
         }

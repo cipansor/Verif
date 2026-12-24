@@ -104,7 +104,7 @@ impl Symbols<'_> {
                     let old = self.force(&self.element(&s, index));
                     let Value::Word(old, _) = old else { return None };
                     let up = |x| smt::shift_var(Shift::Left, x, shift_by(part, unit));
-                    let ones = smt::word((1u64 << unit) - 1, wide);
+                    let ones = smt::word((1 << unit) - 1, wide);
                     let kept = smt::band(old, smt::bxor(up(ones), smt::all_ones(wide)));
                     smt::bor(kept, up(piece))
                 }

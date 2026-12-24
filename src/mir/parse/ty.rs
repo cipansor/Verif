@@ -2,6 +2,7 @@
 
 use crate::mir::parse::path::substitute_text;
 use crate::mir::parse::text::split_top_level;
+use crate::smt::mask;
 
 /// A bit-vector (or boolean) type, as far as this frontend models it.
 ///
@@ -74,6 +75,8 @@ pub enum Int {
     I32,
     I64,
     Isize,
+    U128,
+    I128,
     Char,
 }
 
@@ -91,6 +94,8 @@ impl Int {
             Ty::I32 => Int::I32,
             Ty::I64 => Int::I64,
             Ty::Isize => Int::Isize,
+            Ty::U128 => Int::U128,
+            Ty::I128 => Int::I128,
             Ty::Char => Int::Char,
             _ => return None,
         })
@@ -109,6 +114,8 @@ impl Int {
             Int::I32 => Ty::I32,
             Int::I64 => Ty::I64,
             Int::Isize => Ty::Isize,
+            Int::U128 => Ty::U128,
+            Int::I128 => Ty::I128,
             Int::Char => Ty::Char,
         }
     }
@@ -126,6 +133,8 @@ impl Int {
             (Int::U64 | Int::I64, false) => Int::U64,
             (Int::Usize | Int::Isize, true) => Int::Isize,
             (Int::Usize | Int::Isize, false) => Int::Usize,
+            (Int::U128 | Int::I128, true) => Int::I128,
+            (Int::U128 | Int::I128, false) => Int::U128,
             (Int::Char, _) => Int::Char,
         }
     }
@@ -137,11 +146,12 @@ impl Int {
             Int::U32 | Int::I32 | Int::Char => 32,
             Int::U64 | Int::I64 => 64,
             Int::Usize | Int::Isize => USIZE_WIDTH,
+            Int::U128 | Int::I128 => 128,
         }
     }
 
     pub fn is_signed(self) -> bool {
-        matches!(self, Int::I8 | Int::I16 | Int::I32 | Int::I64 | Int::Isize)
+        matches!(self, Int::I8 | Int::I16 | Int::I32 | Int::I64 | Int::Isize | Int::I128)
     }
 
     pub fn name(self) -> &'static str {
@@ -156,22 +166,34 @@ impl Int {
             Int::I32 => "i32",
             Int::I64 => "i64",
             Int::Isize => "isize",
+            Int::U128 => "u128",
+            Int::I128 => "i128",
             Int::Char => "char",
         }
     }
 
-    pub(crate) fn min(self) -> i128 {
-        if self.is_signed() { -(1i128 << (self.width() - 1)) } else { 0 }
+    /// The bits of the least number.
+    pub(crate) fn min(self) -> u128 {
+        if self.is_signed() { 1 << (self.width() - 1) } else { 0 }
     }
 
-    pub(crate) fn max(self) -> i128 {
-        self.min() + (1i128 << self.width()) - 1
+    /// The bits of the largest number.
+    pub(crate) fn max(self) -> u128 {
+        mask(self.width()) >> u32::from(self.is_signed())
     }
 
-    /// `v as` this type, from an integer of any other.
-    pub(crate) fn wrap(self, v: i128) -> i128 {
-        let low = v & ((1i128 << self.width()) - 1);
-        if low > self.max() { low - (1i128 << self.width()) } else { low }
+    /// The bits of `v as` this type, from an integer of any other.
+    pub(crate) fn bits(self, v: i128) -> u128 {
+        v as u128 & mask(self.width())
+    }
+
+    /// The number that some bits are. There is none here for a `u128` above `i128::MAX`.
+    pub(crate) fn number(self, bits: u128) -> Option<i128> {
+        let unused = 128 - u32::from(self.width());
+        match self.is_signed() {
+            true => Some((bits << unused) as i128 >> unused),
+            false => i128::try_from(bits).ok(),
+        }
     }
 }
 
@@ -199,27 +221,6 @@ impl Ty {
             Ty::I128 => 128,
             _ => return None,
         })
-    }
-
-    /// True when this type is, or contains, one the 64-bit engine cannot
-    /// represent — today only `u128`/`i128`.
-    ///
-    /// Separate from `width()` on purpose. `width()` still reports 128, because
-    /// the *constant reader* needs that number to compute `u128::MAX` and the
-    /// two's-complement pattern of a negative literal; refusing the width there
-    /// would turn a readable constant into `Other`. What must not happen is that a
-    /// 128-bit *local* reaches a width-taking constructor, and this predicate is
-    /// the one place that is decided. Descends into aggregates because a
-    /// `[u128; 4]` argument is bound field by field, and it is the leaf that
-    /// panics.
-    pub fn has_unrepresentable_leaf(&self) -> bool {
-        match self {
-            Ty::U128 | Ty::I128 => true,
-            Ty::Tuple(xs) => xs.iter().any(Ty::has_unrepresentable_leaf),
-            Ty::Array(inner, _) | Ty::Slice(inner) => inner.has_unrepresentable_leaf(),
-            Ty::Ref { to, .. } | Ty::Ptr(to) => to.has_unrepresentable_leaf(),
-            _ => false,
-        }
     }
 
     /// True for the signed integers, whose comparisons differ from the unsigned ones.

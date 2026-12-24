@@ -6,6 +6,7 @@ use verif::smt::{self, implies, truth};
 
 /// The facts of `prove` as formulas about `w`-bit words, with their name and arguments.
 fn formula(name: &str, w: u8, k: [u64; 2]) -> Verdict {
+    let k = k.map(u128::from);
     smt::with_fresh(|| {
         let (a, b) = (var(w), var(w));
         let (sum, ones) = (a + b, all_ones(w));

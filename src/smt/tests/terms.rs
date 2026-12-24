@@ -5,12 +5,12 @@ use crate::smt::*;
 #[test]
 fn a_literal_too_large_for_its_width_has_no_meaning() {
     with_fresh(|| {
-        for bad in [word(300, 8), word(1, 0), word(1, 65), word(1, 255)] {
+        for bad in [word(300, 8), word(1, 0), word(1, 129), word(1, 255)] {
             assert_eq!(prove(eq(bad, bad)), Verdict::Unknown);
             assert_eq!(why_unknown(), Some(Why::IllFormed));
         }
         assert!(is_ill_formed());
-        for w in [1, 8, 16, 64] {
+        for w in [1, 8, 16, 64, 65, 128] {
             assert_eq!(prove(eq(word(1, w), word(1, w))), Verdict::Valid);
         }
     });
@@ -46,7 +46,7 @@ fn a_handle_is_worth_nothing_after_a_reset() {
         and(x.eq_val(1), eq(x, var(8)))
     });
     // Whatever is where it was, the handle is not to it.
-    for filler in 0..48u64 {
+    for filler in 0..48 {
         with_fresh(|| {
             (0..filler).for_each(|j| _ = word(j, 8));
             for p in [saved, not(saved), or(saved, truth(true)), implies(saved, truth(true))] {
@@ -142,7 +142,7 @@ fn a_shared_term_is_visited_once() {
         let t = grow(x);
         assert_eq!(substitute_word(t, &[(x, y)]), grow(y));
         let want = (0..200u32).fold(7u32, |t, i| t.wrapping_mul(t).wrapping_add(i));
-        assert_eq!(evaluate(t, |_| Some(7)), Some(u64::from(want)));
+        assert_eq!(evaluate(t, |_| Some(7)), Some(u128::from(want)));
         assert!(depends_on(eq(t, y), x) && !depends_on(eq(t, x), y));
     });
 }
@@ -151,7 +151,7 @@ fn a_shared_term_is_visited_once() {
 fn a_long_chain_needs_no_stack() {
     with_fresh(|| {
         let x = var(8);
-        let t = (0..CAP as u64 / 5).fold(x, |t, i| bxor(add(t, x), word(i % 251 + 1, 8)));
+        let t = (0..CAP as u128 / 5).fold(x, |t, i| bxor(add(t, x), word(i % 251 + 1, 8)));
         assert!(term_count() > CAP / 5);
         assert!(evaluate(t, |_| Some(1)).is_some());
         assert_ne!(substitute_word(t, &[(x, var(8))]), t);

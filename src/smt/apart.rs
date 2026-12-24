@@ -6,7 +6,7 @@
 //! of no use would only lead the search astray.
 
 use crate::sat::Solver;
-use crate::smt::arena::Terms;
+use crate::smt::arena::{Terms, mask};
 use crate::smt::blast::Bits;
 use crate::smt::facts::{Apart, Fact, Wide};
 use crate::smt::gates::{Bit, FALSE, Gates, TRUE, WIDEST, constant};
@@ -34,9 +34,9 @@ pub(crate) struct Products {
 /// The numbers one of them has in an input.
 #[derive(Clone, Copy, Default)]
 struct Numbers {
-    a: u64,
-    b: u64,
-    out: u64,
+    a: u128,
+    b: u128,
+    out: u128,
     whole: bool,
     /// Whether it is what the operator gives.
     right: bool,
@@ -152,13 +152,13 @@ impl Products {
         &self,
         terms: &Terms,
         bits: &Bits,
-        points: &[(u64, u64)],
+        points: &[(u128, u128)],
         g: &mut Solver,
     ) {
         for i in 0..self.all() {
             let x = self.get(i, terms, bits);
             x.lengths(g);
-            let all = u64::MAX >> (64 - x.a.len());
+            let all = u128::MAX >> (WIDEST - x.a.len());
             points.iter().for_each(|&(p, q)| x.near((p & all, q & all), g));
             for j in 0..i {
                 let y = self.get(j, terms, bits);
@@ -174,18 +174,19 @@ impl Numbers {
     /// What one is in the input that the solver has.
     fn new(x: &Apart<'_>, solver: &Solver) -> Numbers {
         let number =
-            |x: &[Bit]| x.iter().rev().fold(0, |v, &b| v << 1 | u64::from(solver.is_set(b)));
+            |x: &[Bit]| x.iter().rev().fold(0, |v, &b| v << 1 | u128::from(solver.is_set(b)));
         let (a, b, out) = (number(x.a), number(x.b), number(x.out));
         let w = x.a.len() as u8;
         let whole = solver.is_set(x.whole);
-        let is_whole = x.op != Op::Mul || (u128::from(a) * u128::from(b)) >> w == 0;
+        let fits = |p: u128| p <= mask(w);
+        let is_whole = x.op != Op::Mul || a.checked_mul(b).is_some_and(fits);
         let right = apply(x.op, a, b, 0, w, w) == Some(out) && whole == is_whole;
         Numbers { a, b, out, whole, right }
     }
 
     /// The same one with these numbers in place of its bits.
     fn of<R>(&self, x: &Apart<'_>, f: impl FnOnce(&Apart<'_>) -> R) -> R {
-        let bits = |v: u64| -> Wide { core::array::from_fn(|i| constant(v >> i & 1 == 1)) };
+        let bits = |v: u128| -> Wide { core::array::from_fn(|i| constant(v >> i & 1 == 1)) };
         let (a, b, out) = (bits(self.a), bits(self.b), bits(self.out));
         let w = x.a.len();
         let whole = constant(self.whole);

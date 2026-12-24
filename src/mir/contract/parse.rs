@@ -531,9 +531,5 @@ impl Parser {
 }
 
 fn int_type(name: &str) -> Result<Int, String> {
-    let ty = Ty::parse(name);
-    if matches!(ty, Ty::U128 | Ty::I128) {
-        return Err(format!("`{name}` is wider than the 64-bit engine can hold"));
-    }
-    Int::of(&ty).ok_or_else(|| format!("a contract cannot use the type `{name}` here"))
+    Int::of(&Ty::parse(name)).ok_or_else(|| format!("a contract cannot use the type `{name}` here"))
 }

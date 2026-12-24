@@ -346,6 +346,7 @@ pub(super) fn compile_and_run(
     calls: impl Fn(usize) -> String,
 ) -> BTreeMap<usize, String> {
     let mut keep: BTreeSet<usize> = (0..functions.len()).collect();
+    let mut optimize: &[&str] = &[];
     let (src, exe) = (dir.join("run.rs"), dir.join("run"));
     loop {
         let mut text = head.to_string();
@@ -359,7 +360,9 @@ pub(super) fn compile_and_run(
         keep.iter().for_each(|i| text += &format!("    call{i}(); println!();\n"));
         std::fs::write(&src, text + "}\n").unwrap();
         let out = Command::new(rustc)
-            .args(["--edition", "2021", "-Cdebuginfo=0", "--error-format=short", "-o"])
+            .args(["--edition", "2021", "-Cdebuginfo=0", "--error-format=short"])
+            .args(optimize)
+            .arg("-o")
             .args([&exe, &src])
             .output()
             .unwrap();
@@ -368,6 +371,11 @@ pub(super) fn compile_and_run(
         }
         let before = keep.len();
         let errors = String::from_utf8_lossy(&out.stderr);
+        // LLVM fails on some sums of 128 bits when it does not optimize.
+        if errors.contains("LLVM ERROR") && optimize.is_empty() {
+            optimize = &["-Copt-level=1", "-Coverflow-checks=on", "-Cdebug-assertions=on"];
+            continue;
+        }
         for line in errors.lines().filter(|l| l.contains(": error")) {
             let at = line.split("run.rs:").nth(1).and_then(|r| r.split(':').next()?.parse().ok());
             let Some(at) = at.filter(|a: &usize| *a <= end) else { continue };

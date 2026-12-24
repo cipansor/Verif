@@ -563,7 +563,7 @@ impl Arithmetic<'_> {
         let mut v = self.unary()?;
         while self.t.text(self.at) == "as" {
             let int = Int::of(&Ty::parse(self.t.text(self.at + 1)))?;
-            v = int.wrap(v);
+            v = int.number(int.bits(v))?;
             self.at += 2;
         }
         Some(v)
@@ -601,8 +601,8 @@ impl Arithmetic<'_> {
         if let Some((ty, item)) = path.split_once("::") {
             if let Some(int) = Int::of(&Ty::parse(ty)) {
                 return match item {
-                    "MAX" => Some(int.max()),
-                    "MIN" => Some(int.min()),
+                    "MAX" => int.number(int.max()),
+                    "MIN" => int.number(int.min()),
                     "BITS" => Some(i128::from(int.width())),
                     _ => None,
                 };

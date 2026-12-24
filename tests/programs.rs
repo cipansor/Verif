@@ -31,9 +31,9 @@ impl Random {
 }
 
 /// What every variable is, by its index.
-type State = BTreeMap<u32, u64>;
+type State = BTreeMap<u32, u128>;
 
-fn number(v: Var, s: &State) -> u64 {
+fn number(v: Var, s: &State) -> u128 {
     smt::evaluate(v, |i| Some(s[&i])).expect("a number")
 }
 
@@ -70,7 +70,7 @@ fn run(s: &Stmt<'_>, at: &mut State, calls: Calls) -> Result<(), Stop> {
             at.insert(smt::index(*var), v);
         }
         Stmt::AssignMany { binds } => {
-            let values: Vec<u64> = binds.iter().map(|(_, e)| number(*e, at)).collect();
+            let values: Vec<u128> = binds.iter().map(|(_, e)| number(*e, at)).collect();
             at.extend(binds.iter().map(|(v, _)| smt::index(*v)).zip(values));
         }
         Stmt::Assume(p) => return if holds(*p, at) { Ok(()) } else { Err(Stop::Excluded) },
@@ -147,7 +147,7 @@ impl Maker {
     }
 
     fn constant(&mut self) -> Var {
-        word(self.r.below(1 << self.w) as u64, self.w)
+        word(self.r.below(1 << self.w) as u128, self.w)
     }
 
     fn expr(&mut self, depth: usize) -> Var {
@@ -211,7 +211,7 @@ impl Maker {
     fn count(&mut self, depth: usize) -> Stmt<'static> {
         self.loops += 1;
         let (i, end) = (self.var(), self.constant());
-        let step = word(1 + self.r.below(4) as u64 / 3, self.w);
+        let step = word(1 + self.r.below(4) as u128 / 3, self.w);
         let next = Stmt::Assign { var: i, expr: smt::add(i, step) };
         let more = match self.r.below(5) {
             0 | 1 => Stmt::Skip,
@@ -310,10 +310,10 @@ fn procedures(w: u8, [g, h, _]: [Var; 3]) -> Vec<Proc<'static>> {
 fn states(m: &mut Maker) -> Vec<State> {
     let w = u32::from(m.w);
     let mut all = Vec::new();
-    for bits in 0..1u64 << (3 * w) {
+    for bits in 0..1u128 << (3 * w) {
         let mask = (1 << w) - 1;
         let mut s: State = (0..3).map(|i| (i, bits >> (i * w) & mask)).collect();
-        s.extend((100..104).map(|i| (i, m.r.below(1 << w) as u64)));
+        s.extend((100..104).map(|i| (i, m.r.below(1 << w) as u128)));
         all.push(s);
     }
     all

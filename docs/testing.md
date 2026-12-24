@@ -14,7 +14,7 @@ sh scripts/gate.sh lint test   # some of them
 | `test` | every test, with `std` |
 | `small` | the unit tests without `std`, and the build for `thumbv7em-none-eabihf` |
 | `msrv` | every test again, with the oldest compiler that is supported |
-| `z3` | 3000 random formulas of 8 to 64 bits, answered by the engine and by z3 |
+| `z3` | 3000 random formulas of 8 to 128 bits, answered by the engine and by z3 |
 | `oracle` | the reader of the MIR against the compiler's own data |
 | `ferrocene` | the build for a target with the qualified compiler |
 
@@ -30,12 +30,12 @@ what the right answer is.
 **Rust says what a formula means.** `tests/formulas.rs` makes random formulas over every
 operation and evaluates each on every input with Rust's own arithmetic. The proofs, the
 models, the evaluator and the exported SMT-LIB text all have to agree with it. Formulas of up
-to 64 bits, where not every input can be tried, are compared with z3.
+to 128 bits, where not every input can be tried, are compared with z3.
 
 **Running a program says what it does.** `tests/programs.rs` does the same with programs, for
-the weakest preconditions. For Rust functions, four files in `tests/mir/` write programs at
+the weakest preconditions. For Rust functions, five files in `tests/mir/` write programs at
 random, compile and run them, and make a contract of what they returned: `random.rs` those with
-numbers, `chains.rs` those with iterators, `heaps.rs` those that move and free boxes, and
+bytes and what is made of them, `numbers.rs` those with integers of every width, `chains.rs` those with iterators, `heaps.rs` those that move and free boxes, and
 `cursors.rs` those that walk through memory with raw pointers. The true contract must not be
 refuted, and that it returns something else must not be proved. Neither may a program of
 `cursors.rs` that ends with something undefined. Most of what was wrong lately was found this way. The rest of `tests/mir/` has

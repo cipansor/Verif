@@ -6,33 +6,6 @@ use crate::mir::exec::{Value, binary, convert, overflow_pred};
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt;
 
-pub(super) fn mask(int: Int) -> u64 {
-    if int.width() == 64 { u64::MAX } else { (1 << int.width()) - 1 }
-}
-
-/// The bits a number is stored as.
-pub(super) fn pattern(k: i128, int: Int) -> u64 {
-    k as u64 & mask(int)
-}
-
-/// The number a bit pattern stands for.
-pub(super) fn number(bits: u64, int: Int) -> i128 {
-    let sign = 1u64 << (int.width() - 1);
-    if int.is_signed() && bits & sign != 0 {
-        i128::from(bits) - (1i128 << int.width())
-    } else {
-        i128::from(bits)
-    }
-}
-
-pub(super) fn fits(k: i128, int: Int) -> bool {
-    let w = u32::from(int.width());
-    match int.is_signed() {
-        true => (-(1i128 << (w - 1))..1i128 << (w - 1)).contains(&k),
-        false => (0..1i128 << w).contains(&k),
-    }
-}
-
 /// `literal as T` types the literal itself, through a sign and nothing else. Any
 /// other untyped expression under a cast is an `i32`.
 pub(super) fn takes_the_cast(e: &Expr) -> bool {
@@ -47,30 +20,29 @@ impl Eval<'_, '_> {
     pub(super) fn complement(&self, e: &Expr, k: Known) -> Result<Known, String> {
         match self.settled(&k) {
             Value::Bool(p) => Ok(Known { value: Value::Bool(smt::not(p)), ..k }),
-            Value::Word(v, int) if int != Int::Char => Ok(match k.exact {
-                Some(x) => Known::exact(number(pattern(!x, int), int), int),
-                None => {
-                    let ones = smt::all_ones(int.width());
-                    Known { value: Value::Word(smt::bxor(v, ones), int), ..k }
-                }
-            }),
+            Value::Word(v, int) if int != Int::Char => {
+                let ones = smt::all_ones(int.width());
+                Ok(Known { value: Value::Word(smt::bxor(v, ones), int), ..k })
+            }
             v => Err(self.not_a(e, &v, "a number")),
         }
     }
 
     pub(super) fn negate(&self, e: &Expr, k: Known) -> Result<Known, String> {
-        match (self.settled(&k), k.exact) {
-            (Value::Word(_, int), _) if !int.is_signed() => {
+        match self.settled(&k) {
+            Value::Word(_, int) if !int.is_signed() => {
                 Err(format!("cannot apply unary `-` to a `{}`", int.name()))
             }
-            (Value::Word(_, int), Some(x)) => in_range(-x, int),
-            (Value::Word(v, int), None) => {
-                let min = smt::eq_const(v, 1 << (int.width() - 1));
+            Value::Word(v, int) => {
+                let min = smt::eq_const(v, int.min());
+                if k.exact && smt::truth_of(min) != Some(false) {
+                    return Err(overflows(int));
+                }
                 let given = smt::and(k.given, smt::not(min));
                 let value = Value::Word(smt::sub(smt::word(0, int.width()), v), int);
                 Ok(Known { value, given, ..k })
             }
-            (v, _) => Err(self.not_a(e, &v, "a number")),
+            v => Err(self.not_a(e, &v, "a number")),
         }
     }
 
@@ -79,10 +51,7 @@ impl Eval<'_, '_> {
             Value::Word(_, from) if to == Int::Char && !matches!(from, Int::U8 | Int::Char) => {
                 Err(format!("only a `u8` can be cast to a `char`, not a `{}`", from.name()))
             }
-            Value::Word(v, from) => Ok(match k.exact {
-                Some(x) => Known::exact(number(pattern(x, to), to), to),
-                None => Known { value: Value::Word(convert(v, from, to), to), ..k },
-            }),
+            Value::Word(v, from) => Ok(Known { value: Value::Word(convert(v, from, to), to), ..k }),
             Value::Bool(p) if to != Int::Char => {
                 let w = to.width();
                 let v = smt::ite(p, smt::word(1, w), smt::word(0, w));
@@ -105,20 +74,16 @@ impl Eval<'_, '_> {
         if int == Int::Char || by == Int::Char {
             return Err("a `char` is not shifted, and nothing is by one".into());
         }
-        let Some(n) = b.exact else {
-            // Read without its sign, a negative number is too large already.
-            let below = smt::ult_const(n, u64::from(int.width()));
+        // Read without its sign, a negative number is too large already.
+        let below = smt::ult_const(n, int.width().into());
+        if !b.exact {
             self.need(below, format!("`{}` to be less than {}", show(eb), int.width()), !computed);
             let value = binary(op, &self.settled(&a), &self.settled(&b));
             let given = smt::and(a.given, b.given);
             return Ok(Known { given, ..Known::plain(value) });
-        };
-        if !(0..i128::from(int.width())).contains(&n) {
-            return Err(format!("a `{}` cannot be shifted by {n}", int.name()));
         }
-        if let Some(x) = a.exact {
-            let r = if op == BinOp::Shl { x << n } else { x >> n };
-            return Ok(Known::exact(number(pattern(r, int), int), int));
+        if smt::truth_of(below) != Some(true) {
+            return Err(format!("a `{}` cannot be shifted by {}", int.name(), show(eb)));
         }
         let value = binary(op, &self.settled(&a), &self.settled(&b));
         Ok(Known { value, ..a })
@@ -147,26 +112,22 @@ impl Eval<'_, '_> {
             return Err(format!("`{}` does not apply to a `char`", op.symbol()));
         }
         let divides = matches!(op, BinOp::Div | BinOp::Rem);
-        if divides && b.exact == Some(0) {
+        let (n, w) = (x.word().expect("a number"), int.width());
+        let zero = smt::eq_const(*d, 0);
+        if divides && b.exact && smt::truth_of(zero) != Some(false) {
             return Err("the clause divides by zero".into());
         }
-        if let (Some(p), Some(q)) = (a.exact, b.exact) {
-            if op == BinOp::Rem && q == -1 && !fits(-p, int) {
-                return Err(overflows(int));
-            }
-            return in_range(
-                match op {
-                    BinOp::Add => p + q,
-                    BinOp::Sub => p - q,
-                    BinOp::Mul => p.checked_mul(q).ok_or_else(|| overflows(int))?,
-                    BinOp::Div => p / q,
-                    BinOp::Rem => p % q,
-                    BinOp::BitAnd => p & q,
-                    BinOp::BitOr => p | q,
-                    _ => p ^ q,
-                },
-                int,
-            );
+        let least = smt::and(smt::eq_const(n, int.min()), smt::eq(*d, smt::all_ones(w)));
+        if a.exact && b.exact {
+            // rustc works it out, and refuses what does not fit.
+            let over = match op {
+                BinOp::Div | BinOp::Rem if int.is_signed() => least,
+                _ => overflow_pred(op, n, *d, int.is_signed()).unwrap_or(smt::truth(false)),
+            };
+            return match smt::truth_of(over) {
+                Some(false) => Ok(Known { value: binary(op, &x, &y), ..a }),
+                _ => Err(overflows(int)),
+            };
         }
         if divides {
             // Reading the operands again says whether the function computes them.
@@ -176,27 +137,22 @@ impl Eval<'_, '_> {
                 self.computed.replace(outer)
             };
             let entry = !reads(eb);
-            if b.exact.is_none() {
-                let nonzero = smt::not(smt::eq_const(*d, 0));
-                self.need(nonzero, format!("`{} != 0`", show(eb)), entry);
+            if !b.exact {
+                self.need(smt::not(zero), format!("`{} != 0`", show(eb)), entry);
             }
-            if int.is_signed() && b.exact.is_none_or(|k| k == -1) {
-                let (n, w) = (x.word().expect("a number"), int.width());
-                let min = smt::eq_const(n, 1 << (w - 1));
-                let over = smt::and(min, smt::eq(*d, smt::all_ones(w)));
+            if int.is_signed() && smt::truth_of(least) != Some(false) {
                 let what = format!("`{} / {}` not to overflow", show(ea), show(eb));
-                self.need(smt::not(over), what, entry && !reads(ea));
+                self.need(smt::not(least), what, entry && !reads(ea));
             }
         }
         let mut given = smt::and(a.given, b.given);
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
             // In Rust the clause would panic there, so it is not true, and not false.
-            let (x, y) = (x.word().expect("a number"), *d);
             let over =
-                overflow_pred(op, x, y, int.is_signed()).ok_or("the product is not followed")?;
+                overflow_pred(op, n, *d, int.is_signed()).ok_or("the product is not followed")?;
             given = smt::and(given, smt::not(over));
         }
-        Ok(Known { value: binary(op, &x, &y), exact: None, given, fields: false })
+        Ok(Known { value: binary(op, &x, &y), exact: false, given, fields: false })
     }
 }
 
@@ -211,10 +167,6 @@ pub(super) fn overflows(int: Int) -> String {
     format!("the arithmetic overflows `{}`", int.name())
 }
 
-pub(super) fn in_range(k: i128, int: Int) -> Result<Known, String> {
-    if fits(k, int) { Ok(Known::exact(k, int)) } else { Err(overflows(int)) }
-}
-
 /// A literal of a known type, with the sign written in front of it.
 pub(super) fn literal(k: u128, negative: bool, int: Int) -> Result<Known, String> {
     if int == Int::Char {
@@ -223,30 +175,22 @@ pub(super) fn literal(k: u128, negative: bool, int: Int) -> Result<Known, String
     if negative && !int.is_signed() {
         return Err(format!("cannot apply unary `-` to a `{}`", int.name()));
     }
-    let value = i128::try_from(k).ok().map(|k| if negative { -k } else { k });
-    match value.filter(|k| fits(*k, int)) {
-        Some(k) => Ok(Known::exact(k, int)),
-        None => {
-            let sign = if negative { "-" } else { "" };
-            Err(format!("the literal `{sign}{k}` is out of range for `{}`", int.name()))
-        }
+    let most = if negative { int.min() } else { int.max() };
+    if k > most {
+        let sign = if negative { "-" } else { "" };
+        return Err(format!("the literal `{sign}{k}` is out of range for `{}`", int.name()));
     }
+    let bits = if negative { k.wrapping_neg() & smt::mask(int.width()) } else { k };
+    Ok(Known::exact(bits, int))
 }
 
 /// `i8::MIN`, `u16::MAX`, `u32::BITS`.
-pub(super) fn type_constant(ty: &str, item: &str) -> Result<Option<Known>, String> {
-    let parsed = Ty::parse(ty);
-    if matches!(parsed, Ty::U128 | Ty::I128) {
-        return Err(format!("`{ty}` is wider than the 64-bit engine can hold"));
-    }
-    let Some(int) = Int::of(&parsed).filter(|i| *i != Int::Char) else { return Ok(None) };
-    let w = u32::from(int.width());
-    Ok(match (item, int.is_signed()) {
-        ("MIN", true) => Some(Known::exact(-(1i128 << (w - 1)), int)),
-        ("MAX", true) => Some(Known::exact((1i128 << (w - 1)) - 1, int)),
-        ("MIN", false) => Some(Known::exact(0, int)),
-        ("MAX", false) => Some(Known::exact((1i128 << w) - 1, int)),
-        ("BITS", _) => Some(Known::exact(i128::from(w), Int::U32)),
-        _ => None,
+pub(super) fn type_constant(ty: &str, item: &str) -> Option<Known> {
+    let int = Int::of(&Ty::parse(ty)).filter(|i| *i != Int::Char)?;
+    Some(match item {
+        "MIN" => Known::exact(int.min(), int),
+        "MAX" => Known::exact(int.max(), int),
+        "BITS" => Known::exact(int.width().into(), Int::U32),
+        _ => return None,
     })
 }

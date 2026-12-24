@@ -69,13 +69,13 @@ pub(crate) struct EnumValue {
 
 impl EnumValue {
     pub(crate) fn new(def: Rc<EnumDef>, variant: u32, fields: Vec<Value>) -> EnumValue {
-        let tag = smt::word(u64::from(variant), def.tag_width());
+        let tag = smt::word(variant.into(), def.tag_width());
         EnumValue { def, tag: Some(tag), payload: BTreeMap::from([(variant, fields)]) }
     }
 
     /// The condition under which the value is `variant`.
     pub(crate) fn is(&self, variant: u32) -> Option<Pred> {
-        self.tag.map(|t| smt::eq_const(t, u64::from(variant)))
+        self.tag.map(|t| smt::eq_const(t, variant.into()))
     }
 
     /// False when the tag is a known variant other than `variant`.
@@ -130,7 +130,7 @@ impl Index {
 
     pub(crate) fn word(self) -> Var {
         match self {
-            Index::At(k) => smt::word(k, 64),
+            Index::At(k) => smt::word(k.into(), 64),
             Index::Sym(v) => v,
         }
     }
@@ -479,7 +479,7 @@ impl Target {
         self.map(&mut |loc| match loc.cursor() {
             Some((of, c)) => {
                 let units = c.view.map_or(1, |v| u64::from(v.units()));
-                let at = smt::add(c.at, smt::word(k * units, 64));
+                let at = smt::add(c.at, smt::word((k * units).into(), 64));
                 Target::At(of.step(Step::Cursor(Cursor { at, ..c })))
             }
             None => Target::At(loc.clone()),
@@ -719,9 +719,9 @@ impl PartialEq for Lazy {
     }
 }
 
-/// The constant a word is, when it is one.
+/// The constant a word is, when it is one that a length or an index can be.
 pub(crate) fn constant(v: Var) -> Option<u64> {
-    smt::const_of(v)
+    smt::const_of(v)?.try_into().ok()
 }
 
 impl Value {
@@ -736,7 +736,7 @@ impl Value {
         Value::Record(Rc::new(def), parts)
     }
 
-    pub(crate) fn int(k: u64, ty: Int) -> Value {
+    pub(crate) fn int(k: u128, ty: Int) -> Value {
         Value::Word(smt::word(k, ty.width()), ty)
     }
 
@@ -752,7 +752,7 @@ impl Value {
 
     /// A sequence of exactly these elements.
     pub(crate) fn array(elem: Ty, parts: Vec<Value>) -> Value {
-        let len = smt::word(parts.len() as u64, 64);
+        let len = smt::word(parts.len() as u128, 64);
         let writes = parts.into_iter().enumerate().map(|(i, v)| (Index::At(i as u64), v));
         let contents = Rc::new(Contents::Base { rest: Rest::Nothing, writes: writes.collect() });
         Value::Seq(Seq { elem, len, growable: false, room: None, text: None, contents })
@@ -761,13 +761,13 @@ impl Value {
     /// `[value; n]`
     pub(crate) fn filled(elem: Ty, n: u64, value: Value) -> Value {
         let contents = Contents::Base { rest: Rest::Fill(Box::new(value)), writes: Vec::new() };
-        let (len, contents) = (smt::word(n, 64), Rc::new(contents));
+        let (len, contents) = (smt::word(n.into(), 64), Rc::new(contents));
         Value::Seq(Seq { elem, len, growable: false, room: None, text: None, contents })
     }
 
     /// The bytes of a literal. `text` keeps the literal for a message that quotes it.
     pub(crate) fn bytes(bytes: &[u8], text: Option<&str>) -> Value {
-        let parts = bytes.iter().map(|b| Value::int(u64::from(*b), Int::U8)).collect();
+        let parts = bytes.iter().map(|b| Value::int((*b).into(), Int::U8)).collect();
         match Value::array(Ty::U8, parts) {
             Value::Seq(s) => Value::Seq(Seq { text: text.map(Rc::from), ..s }),
             other => other,

@@ -58,7 +58,7 @@ struct Tested {
 type Test = Rc<dyn Fn(&Symbols<'_>, Var) -> Result<Tested, String>>;
 
 fn number(k: u64) -> Var {
-    smt::word(k, 64)
+    smt::word(k.into(), 64)
 }
 
 /// Whether an iterator gives an item for each of its positions.
@@ -83,6 +83,9 @@ impl Symbols<'_> {
             Iter::Elements { len, front, back, .. } => less(*len, smt::add(*front, *back)),
             Iter::Range(v) => {
                 let (start, end, int, last) = self.ends_of(v)?;
+                if int.width() > 64 {
+                    return None;
+                }
                 let some = compare(BinOp::Lt, start, end, int.is_signed());
                 let n = convert(smt::sub(end, start), int.with_sign(false), Int::Usize);
                 match last {
@@ -565,7 +568,7 @@ impl Machine<'_, '_> {
             Some(n) => n <= FEW * 4,
             None => {
                 st.absorb(self.cx);
-                let many = smt::and(st.path, smt::not(smt::ule_const(n, FEW)));
+                let many = smt::and(st.path, smt::not(smt::ule_const(n, FEW.into())));
                 self.is_dead(many)
             }
         }

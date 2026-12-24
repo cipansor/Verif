@@ -117,7 +117,7 @@ pub(super) fn pow_fold(x: Var, exp: Var, w: u8, signed: bool) -> Option<(Var, Pr
     //
     // The two paths must agree. The general fold computes `x^e` by binary
     // exponentiation over the exponent's bits, and the fast path is the same
-    // recurrence with the bits read from a `u64` -- so a mismatch would be a bug
+    // recurrence with the bits read from a number -- so a mismatch would be a bug
     // in this branch, which the differential test sweeps.
     if let Some(e) = smt::const_of(exp) {
         let e = e & 0xFFFF_FFFF;
@@ -160,7 +160,7 @@ pub(super) fn pow_fold(x: Var, exp: Var, w: u8, signed: bool) -> Option<(Var, Pr
             // gate is a test on the exponent's *bits*, which are unsigned, so
             // `uge_const` is the right order here and a signed compare would be
             // wrong for a top bit set.
-            let higher = smt::uge_const(exp, 1u64 << (k + 1));
+            let higher = smt::uge_const(exp, 1 << (k + 1));
             let (square, square_overflows) = mul_step(base, base, w, signed)?;
             base = smt::ite(higher, square, base);
             flag = smt::or(flag, smt::and(higher, square_overflows));
@@ -239,17 +239,11 @@ pub(super) fn bounds(w: u8, signed: bool) -> Option<(Var, Var)> {
 }
 
 /// `2^w - 1`, the unsigned maximum.
-fn max_value(w: u8) -> Option<u64> {
-    if w == 0 || w > 64 {
-        return None;
-    }
-    Some(if w == 64 { u64::MAX } else { (1u64 << w) - 1 })
+fn max_value(w: u8) -> Option<u128> {
+    (1..=128).contains(&w).then(|| smt::mask(w))
 }
 
 /// `-2^(w-1)`, the signed minimum, as its two's-complement bit pattern.
-pub(super) fn min_value(w: u8) -> Option<u64> {
-    if w == 0 || w > 64 {
-        return None;
-    }
-    Some(1u64 << (w - 1))
+pub(super) fn min_value(w: u8) -> Option<u128> {
+    (1..=128).contains(&w).then(|| 1 << (w - 1))
 }

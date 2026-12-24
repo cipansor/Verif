@@ -5904,70 +5904,60 @@ pub fn contract_precedence_mul_rem_left_assoc() -> u8 {
 }
 
 // ---------------------------------------------------------------------------
-// 128-bit types: wider than the engine, and refused as a whole function.
-//
-// The engine's words are 1..=64 bits, and every width-taking constructor
-// (`smt::var`, `truncate`, …) asserts that. A `u128`/`i128` argument, local,
-// return or *cast target* therefore has no width to model, and the function is
-// refused rather than half-modelled. The refusal is a `Skipped`, not a panic:
-// the guard runs before the argument seeding, the loop havoc and the contract
-// bindings, any of which would otherwise assert in whichever ran first and take
-// the whole run down with it. These entries pin that the *tool survives* a
-// 128-bit function and reports it, which is the property a crash would break.
+// 128-bit types: as an argument, as a result, as a local that a loop changes, and in the
+// contract alone.
 
 spec! {
     requires: true,
     ensures: ret == x,
 }
-/// A `u128` argument: refused, not panicked.
+/// A `u128` argument.
 pub fn wide_arg(x: u128) -> u128 {
     x
 }
 
 spec! {
     requires: true,
-    ensures: true,
+    ensures: ret <= 255 && ret as u8 == x,
 }
-/// A `u128` return with an ordinary argument: refused on the return type alone.
+/// A `u128` return with an ordinary argument.
 pub fn wide_return(x: u8) -> u128 {
     x as u128
 }
 
 spec! {
     requires: true,
-    invariant: x == 0,
-    ensures: ret == 0,
+    invariant: x == i as u128 && i <= 3,
+    ensures: ret == 3,
 }
-/// A `u128` *local* inside a loop: the loop havoc consults the type's width, so
-/// this is the path that would panic without the guard.
-pub fn wide_local_in_loop() -> u8 {
+/// A `u128` *local* inside a loop, which the loop leaves nothing known about but what the
+/// invariant says.
+pub fn wide_local_in_loop() -> u128 {
     let mut x: u128 = 0;
     let mut i = 0u8;
     while i < 3 {
         x = x + 1;
         i += 1;
     }
-    0
+    x
 }
 
 spec! {
     requires: true,
-    ensures: ret == x as u128,
+    ensures: ret as u128 == (x as u128) << 40,
 }
-/// A contract casting to `u128`, with no 128-bit local at all: the refusal has to
-/// come from the *parser*, since the function's own types are all 64-bit.
+/// A contract casting to `u128`, with no 128-bit local at all.
 pub fn wide_cast_in_contract(x: u8) -> u64 {
-    x as u64
+    (x as u64) << 40
 }
 
 spec! {
     requires: true,
-    ensures: ret == x as u64,
+    ensures: ret != 1 << 100,
 }
-/// A `u64` function next to the 128-bit ones, to show the guard does not spill:
-/// this one still verifies.
-pub fn narrow_64_still_works(x: u8) -> u64 {
-    x as u64
+/// The one argument that this is false of has a bit that no `u64` has.
+pub fn wide_arg_cannot_prove_this(x: u128) -> u128 {
+    x
 }
 
 // ---------------------------------------------------------------------------

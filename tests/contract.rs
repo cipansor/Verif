@@ -35,12 +35,12 @@ fn a_runtime_predicate_means_what_the_symbolic_one_does() {
     type Rust = fn(u64) -> Runtime;
     type Symbolic = fn(Var, u64) -> Pred;
     let pairs: [(Rust, Symbolic); 6] = [
-        (Runtime::Eq, |x, k| x.eq_val(k)),
-        (Runtime::Ne, |x, k| smt::not(x.eq_val(k))),
-        (Runtime::Lt, |x, k| x.lt_val(k)),
-        (Runtime::Le, |x, k| x.le_val(k)),
-        (Runtime::Gt, |x, k| x.gt_val(k)),
-        (Runtime::Ge, |x, k| x.ge_val(k)),
+        (Runtime::Eq, |x, k| x.eq_val(k.into())),
+        (Runtime::Ne, |x, k| smt::not(x.eq_val(k.into()))),
+        (Runtime::Lt, |x, k| x.lt_val(k.into())),
+        (Runtime::Le, |x, k| x.le_val(k.into())),
+        (Runtime::Gt, |x, k| x.gt_val(k.into())),
+        (Runtime::Ge, |x, k| x.ge_val(k.into())),
     ];
     smt::with_fresh(|| {
         let x = var(8);
@@ -48,7 +48,7 @@ fn a_runtime_predicate_means_what_the_symbolic_one_does() {
             for k in [0, 1, 100, 254, 255, 256, 1000] {
                 let p = symbolic(x, k);
                 for v in 0..256 {
-                    let got = smt::evaluate_pred(p, |_| Some(v));
+                    let got = smt::evaluate_pred(p, |_| Some(v.into()));
                     assert_eq!(got, Some(runtime(k).eval(v)), "{:?} of {v}", runtime(k));
                 }
             }

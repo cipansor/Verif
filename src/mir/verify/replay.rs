@@ -264,7 +264,9 @@ pub(super) fn scalar(ty: &Ty, shown: Option<&str>) -> Option<String> {
     let (any, ok): (_, fn(&str) -> bool) = match ty {
         Ty::Bool => ("false", |v| matches!(v, "true" | "false")),
         Ty::Char => ("'\\0'", |v| v.starts_with('\'')),
-        ty if ty.width().is_some_and(|w| w <= 64) => ("0", |v| v.parse::<i128>().is_ok()),
+        ty if ty.width().is_some() => {
+            ("0", |v| v.parse::<i128>().is_ok() || v.parse::<u128>().is_ok())
+        }
         _ => return None,
     };
     Some(shown.unwrap_or(any)).filter(|v| ok(v)).map(String::from)

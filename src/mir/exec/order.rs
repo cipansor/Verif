@@ -186,7 +186,7 @@ impl Symbols<'_> {
 
     /// Whether every index from a number on, up to a length, has a property.
     pub(crate) fn throughout(&self, from: u64, to: Var, p: Property) -> Result<Pred, String> {
-        self.all_in(smt::word(from, 64), to, p)
+        self.all_in(smt::word(from.into(), 64), to, p)
     }
 
     pub(crate) fn all_in(&self, from: Var, to: Var, p: Property) -> Result<Pred, String> {

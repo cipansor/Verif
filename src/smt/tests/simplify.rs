@@ -18,7 +18,7 @@ impl Random {
         let w = bits(vars[0]);
         if depth == 0 || self.below(4) == 0 {
             return match self.below(4) {
-                0 => word(self.below(1 << w), w),
+                0 => word(self.below(1 << w).into(), w),
                 _ => vars[self.below(vars.len() as u64) as usize],
             };
         }
@@ -71,10 +71,10 @@ fn a_smaller_question_has_the_same_answers() {
             if r.below(3) == 0 {
                 p = and(p, iff(flag.eq_val(1), r.fact(&vars, 1)));
             }
-            let holds = |of: &dyn Fn(u32) -> u64| evaluate_pred(p, |i| Some(of(i))).unwrap();
-            let all = 1u64 << 10;
-            let number = |k: u64| move |i: u32| k >> (3 * i) & if i == 3 { 1 } else { 7 };
-            let answers = (0..all).filter(|k| holds(&number(*k))).count() as u64;
+            let holds = |of: &dyn Fn(u32) -> u128| evaluate_pred(p, |i| Some(of(i))).unwrap();
+            let all = 1u128 << 10;
+            let number = |k: u128| move |i: u32| k >> (3 * i) & if i == 3 { 1 } else { 7 };
+            let answers = (0..all).filter(|k| holds(&number(*k))).count() as u128;
             // The arena is as it was, with this among its terms.
             let terms = term_count();
             let (found, input) = with_engine(|e| {
@@ -111,6 +111,6 @@ fn what_equations_say_is_used() {
         let Verdict::Counterexample(c) = wrong else { panic!("{wrong}") };
         let of = |i| c.value_of(i).unwrap();
         assert_eq!(of(1), of(2) + 1, "{c}");
-        assert_eq!(of(0), of(1).wrapping_mul(of(2)), "{c}");
+        assert_eq!(of(0), (of(1) * of(2)) & u128::from(u64::MAX), "{c}");
     });
 }

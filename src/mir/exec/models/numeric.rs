@@ -316,7 +316,7 @@ impl<'a> Machine<'_, 'a> {
                 self.panic_if(st, smt::eq_const(y, 0), format!("attempt to {verb} by zero"));
                 if int.is_signed() {
                     let w = int.width();
-                    let min = smt::eq_const(x, 1u64 << (w - 1));
+                    let min = smt::eq_const(x, 1 << (w - 1));
                     let minus_one = smt::eq(y, smt::all_ones(w));
                     let message = format!("attempt to {verb} with overflow");
                     self.panic_if(st, smt::and(min, minus_one), message);

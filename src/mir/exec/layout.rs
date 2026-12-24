@@ -71,8 +71,7 @@ fn applied(name: &str, args: &[Ty]) -> Ty {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct VariantDef {
     pub(crate) name: String,
-    /// The discriminant, as the bit pattern a 64-bit read of it gives.
-    pub(crate) discriminant: u64,
+    pub(crate) discriminant: i128,
     pub(crate) payload: Rc<RecordDef>,
 }
 
@@ -112,12 +111,12 @@ impl EnumDef {
         self.name.starts_with("std::")
     }
 
-    fn new(name: &str, args: &[Ty], variants: &[(&str, i64, Vec<Ty>)]) -> Rc<EnumDef> {
+    fn new(name: &str, args: &[Ty], variants: &[(&str, i128, Vec<Ty>)]) -> Rc<EnumDef> {
         let variants = variants
             .iter()
             .map(|(name, d, tys)| VariantDef {
                 name: name.to_string(),
-                discriminant: *d as u64,
+                discriminant: *d,
                 payload: Rc::new(RecordDef::tuple(tys.clone())),
             })
             .collect();
@@ -324,6 +323,8 @@ impl<'a> Layouts<'a> {
             }
         }
         match self.shape(ty) {
+            // On some machines with the high byte first it is aligned as half of it is.
+            Shape::Int(int) if int.width() > 64 && cfg!(target_endian = "big") => None,
             Shape::Int(int) => Some(u64::from(int.width() / 8)).map(|n| (n, n)),
             Shape::Bool => Some((1, 1)),
             Shape::Record(def) if def.name.is_empty() && def.fields.is_empty() => Some((0, 1)),
@@ -559,7 +560,7 @@ impl<'a> Layouts<'a> {
                 };
                 let variants = variants.into_iter().map(|(v, discriminant)| VariantDef {
                     name: v.name.clone(),
-                    discriminant: discriminant as u64,
+                    discriminant,
                     payload: Rc::new(RecordDef {
                         name: String::new(),
                         args: Vec::new(),

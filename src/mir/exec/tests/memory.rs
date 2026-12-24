@@ -47,7 +47,7 @@ impl Run<'_> {
                 let (at, k) = self.index(dice);
                 let new = dice.roll(256);
                 let place = self.at.step(Step::Elem(at));
-                let value = Value::int(new, Int::U8);
+                let value = Value::int(new.into(), Int::U8);
                 mem.write(&self.cx, &place, value, || Value::Unknown).expect("an element");
                 real[k] = new as u8;
             } else {
@@ -80,14 +80,14 @@ fn every_element_reads_back_what_was_written_last() {
             let at = Loc::slot(slot);
             let Value::Seq(seq) = mem.read(&cx, &at) else { panic!("a sequence") };
             let mut real = [0u8; 4].map(|_| dice.roll(256) as u8);
-            let mut given = vec![smt::eq_const(seq.len, LEN)];
+            let mut given = vec![smt::eq_const(seq.len, LEN.into())];
             for (k, v) in real.iter().enumerate() {
                 let e = cx.force(&cx.element(&seq, Index::At(k as u64)));
-                given.push(smt::eq_const(e.word().expect("a byte"), u64::from(*v)));
+                given.push(smt::eq_const(e.word().expect("a byte"), u128::from(*v)));
             }
             let indices: Vec<(Var, u64)> =
                 (0..3).map(|_| (cx.hidden(64), dice.roll(LEN))).collect();
-            given.extend(indices.iter().map(|(v, k)| smt::eq_const(*v, *k)));
+            given.extend(indices.iter().map(|(v, k)| smt::eq_const(*v, (*k).into())));
             let flags: Vec<(Pred, bool)> = (0..2)
                 .map(|_| {
                     let taken = dice.roll(2) == 1;
@@ -110,7 +110,7 @@ fn every_element_reads_back_what_was_written_last() {
                     let ask = |more| smt::prove_implies(smt::and(given, more), goal);
                     run.cx.decide(smt::and(given, smt::not(goal)), &ask, &|v| v.is_proved())
                 };
-                let verdict = prove(smt::eq_const(got, u64::from(real[k])));
+                let verdict = prove(smt::eq_const(got, u128::from(real[k])));
                 // A long chain of choices can be deeper than the engine walks.
                 match verdict {
                     smt::Verdict::Valid => decided += 1,
@@ -118,7 +118,7 @@ fn every_element_reads_back_what_was_written_last() {
                     other => panic!("round {round}, element {k}: {other}"),
                 }
                 // The facts must not contradict the inputs, or anything would follow.
-                let other = smt::eq_const(got, u64::from(real[k] ^ 1));
+                let other = smt::eq_const(got, u128::from(real[k] ^ 1));
                 assert_ne!(prove(other), smt::Verdict::Valid);
             }
         });

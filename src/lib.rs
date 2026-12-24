@@ -22,7 +22,7 @@
 //! | To prove something about | use |
 //! |---|---|
 //! | a Rust function, from its source and what `rustc` makes of it | `mir`, or `cargo verif` (both need `std`) |
-//! | a formula over words of up to 64 bits | [`smt`], with operators from [`sym`] |
+//! | a formula over words of up to 128 bits | [`smt`], with operators from [`sym`] |
 //! | a model of a program: assignments, loops, calls | [`wp`] |
 //! | the same with an array | [`mem`] and [`quant`] |
 //! | a function with few enough inputs to try them all | [`exhaustive`] |
@@ -49,7 +49,7 @@
 //!
 //! | Feature | |
 //! |---|---|
-//! | none | `core` only. The solver works in memory set aside once (`smt::MEMORY` bytes, 1.8 MB) and one thread can use it at a time. |
+//! | none | `core` only. The solver works in memory set aside once (`smt::MEMORY` bytes, 1.9 MB) and one thread can use it at a time. |
 //! | `std` | The `mir` module and `cargo verif`. Each thread has a solver of its own, with more room. |
 
 pub mod contract;

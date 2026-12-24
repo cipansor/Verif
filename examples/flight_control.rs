@@ -76,7 +76,7 @@ pub fn the_bound_is_refutable_at(width: u8) -> bool {
 fn prove_output_bound() -> Verdict {
     smt::with_fresh(|| {
         let raw = var(22);
-        let max = word(ADC_MAX as u64, 22);
+        let max = word(ADC_MAX.into(), 22);
         let clamped = ite(raw.gt(max), max, raw);
         // out = 1000 + clamped * 1000 / 4095. Integer division is not in the
         // symbolic vocabulary, so we prove the stronger, division-free bound
@@ -106,7 +106,7 @@ fn prove_rate_limit_bound() -> Verdict {
     smt::with_fresh(|| {
         let current = var(12);
         let target = var(12);
-        let limit = word(RATE_LIMIT as u64, 12);
+        let limit = word(RATE_LIMIT.into(), 12);
         let next = rate_limit_symbolic(current, target, limit);
         let delta = ite(next.ge(current), next - current, current - next);
         delta.le(limit).prove()
@@ -210,8 +210,8 @@ fn main() {
     // 3. A certificate, and what follows from it.
     let follows = smt::with_fresh(|| {
         let raw = var(16);
-        let clamped = ite(raw.gt_val(ADC_MAX as u64), word(ADC_MAX as u64, 16), raw);
-        let certificate = Certificate::discharge(clamped.le_val(ADC_MAX as u64))?;
+        let clamped = ite(raw.gt_val(ADC_MAX.into()), word(ADC_MAX.into(), 16), raw);
+        let certificate = Certificate::discharge(clamped.le_val(ADC_MAX.into()))?;
         certificate.weaken_to(clamped.lt_val(1 << 12))
     });
     println!("[kernel]    a clamped reading has 12 bits  : {}", follows.is_some());
@@ -222,7 +222,7 @@ fn main() {
     // 4. A deliberately false claim, to show the tools *do* refute.
     let bad = smt::with_fresh(|| {
         let raw = var(12);
-        raw.lt_val(ADC_MAX as u64).prove()
+        raw.lt_val(ADC_MAX.into()).prove()
     });
     match bad {
         Verdict::Counterexample(c) => {

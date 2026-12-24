@@ -1,7 +1,8 @@
 //! Calls: inlining, contracts, induction, and method resolution.
 
 use crate::support::{
-    outcome, pick, verify_all, verify_all_outcomes, verify_all_src, verify_realistic, verify_src,
+    outcome, pick, told_apart, verify_all, verify_all_outcomes, verify_all_src, verify_realistic,
+    verify_src,
 };
 use verif::mir::verify::FnOutcome;
 
@@ -183,25 +184,16 @@ fn a_callee_contract_is_never_assumed() {
     }
 }
 
-/// A callee's 128-bit local is invisible to the *root's* width guard, and the
-/// callee's body is executed by the inliner: `ryu`'s `mul_shift_all_64` calls
-/// `mul_shift_64`, whose `m as u128` panicked the whole run in `smt::truncate`.
-/// A panic is not a refusal, so the call is refused instead.
+/// What a function calls can compute in 128 bits where the function itself does not, as
+/// `ryu`'s `mul_shift_64` does.
 #[test]
-fn an_inlined_callee_with_a_128_bit_local_is_refused_not_panicked() {
-    let src = "\nfn wide(m: u64) -> u64 {\n    let b = m as u128 * 3;\n    b as u64\n}\n\
-               /// requires: true\n\
-               /// ensures: ret >= 1\n\
-               pub fn caller(m: u64) -> u64 { wide(m) + 1 }\n";
-    let Some(t) = verify_src("caller", src) else { return };
-    assert!(
-        matches!(&t, FnOutcome::Incomplete { .. }),
-        "an inlined 128-bit local is a refusal, not a crash and not a proof: {t}"
-    );
-    let detail = format!("{t}");
-    assert!(
-        detail.contains("64-bit engine") || detail.contains("wider than"),
-        "the refusal names the width: {detail}"
+fn an_inlined_callee_with_a_128_bit_local_is_followed() {
+    told_apart(
+        "fn wide(m: u64) -> u64 {\n    let b = m as u128 * 3;\n    (b >> 64) as u64\n}\n\
+         /// ensures: ret >= 1 && ret <= 3\n\
+         pub fn caller(m: u64) -> u64 { wide(m) + 1 }\n\
+         /// ensures: ret <= 2\n\
+         pub fn caller_cannot_prove_this(m: u64) -> u64 { wide(m) + 1 }\n",
     );
 }
 

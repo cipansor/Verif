@@ -1,7 +1,7 @@
 //! Names, fields and elements.
 
 use crate::mir::contract::ast::Expr;
-use crate::mir::contract::eval::number::{number, type_constant};
+use crate::mir::contract::eval::number::type_constant;
 use crate::mir::contract::eval::{Eval, Known, Term, show};
 use crate::mir::exec::{EnumValue, Index, Step, Value, constant};
 use crate::mir::parse::Int;
@@ -38,19 +38,16 @@ impl Eval<'_, '_> {
             return Ok(Known::plain(ret.clone()));
         }
         if let Some((ty, item)) = n.rsplit_once("::") {
-            if let Some(k) = type_constant(ty, item)? {
+            if let Some(k) = type_constant(ty, item) {
                 return Ok(k);
             }
         }
         if let Some(v) = self.s.consts.get(n) {
-            let exact = match v {
-                Value::Word(x, int) => constant(*x).map(|b| number(b, *int)),
-                _ => None,
-            };
+            let exact = v.word().is_some_and(|x| smt::const_of(x).is_some());
             return Ok(Known { exact, ..Known::plain(v.clone()) });
         }
         if let Some((def, k)) = self.variant(n)? {
-            let tag = smt::word(u64::from(k), def.tag_width());
+            let tag = smt::word(k.into(), def.tag_width());
             return Ok(Known::plain(Value::Tag(def, tag)));
         }
         Err(format!("unknown name `{n}`"))
@@ -68,7 +65,7 @@ impl Eval<'_, '_> {
                     .position(name)
                     .ok_or_else(|| format!("unknown field `{name}` of `{}`", show(e)))?;
                 let value = self.s.cx.part(&base, Step::Field(i as u32));
-                Ok(Known { value, exact: None, given: k.given, fields: false })
+                Ok(Known { value, exact: false, given: k.given, fields: false })
             }
             Value::Enum(x) => {
                 let i = x
@@ -89,7 +86,7 @@ impl Eval<'_, '_> {
                     false => parts.remove(0),
                 };
                 let given = smt::and(k.given, is);
-                Ok(Known { value, exact: None, given, fields: several })
+                Ok(Known { value, exact: false, given, fields: several })
             }
             Value::Unknown => Err(self.not_a(e, &Value::Unknown, "")),
             _ => Err(format!("unknown field `{name}`: `{}` has no fields", show(e))),
@@ -130,7 +127,7 @@ impl Eval<'_, '_> {
         self.computed.set(outer || self.computed.get());
         let given = smt::and(k.given, at.given);
         let value = self.s.cx.element(&seq, Index::of(at_word));
-        Ok(Known { value, exact: None, given, fields: false })
+        Ok(Known { value, exact: false, given, fields: false })
     }
 
     /// `s[a..b]`

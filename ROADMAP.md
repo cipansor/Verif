@@ -12,10 +12,9 @@ Each item says how to see that it is done.
 
 | | functions |
 | --- | --- |
-| proved to be free of panics | 489 |
-| an input that panics, for a function that says nothing of it | 248 |
-| not decided | 1624 |
-| not looked at | 37 |
+| proved to be free of panics | 491 |
+| an input that panics, for a function that says nothing of it | 260 |
+| not decided | 1647 |
 
 So a fifth of what such crates have is proved. Most of the rest needs the size of an array that is
 a parameter, a method of a type parameter, or a pointer that came from elsewhere. The reasons in the
@@ -33,8 +32,9 @@ everything is decided. The gap is in what can be read and not in what can be pro
    *Done when* `httparse`'s cursor and `fixedbitset`'s blocks are decided.
 3. **Methods of a type parameter without a contract.** `S::borrow()` of a private trait with one
    or two implementations: run each of them. *Done when* `heapless::Vec::push` is decided.
-4. **Integers of 128 bits.** The engine has words of 64. Two of them with a carry are enough for
-   sums and comparisons. *Done when* the `u128` rows of `byteorder` are decided.
+4. **Sums and quotients by constants, as numbers and not as bits.** That `s / 3600`, `s / 60 % 60`
+   and `s % 60` make `s` again, or the average of three, is linear arithmetic, which a search over
+   bits is bad at. *Done when* the examples of `docs/mir.md` that are not decided are.
 5. **`str::chars` and formatting.** A text as its characters, and `write!` into something that is
    only counted.
 6. **The value of a `static`** that cannot change, as that of a `const`.

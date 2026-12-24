@@ -14,22 +14,22 @@ const FACTORS: usize = 4;
 /// The factors of a product, the highest first. Unused ones are zero, which is no term.
 type Product = [Id; FACTORS];
 
-/// A sum of products, each with how often it is in the sum, wrapping at 64 bits.
+/// A sum of products, each with how often it is in the sum, wrapping at 128 bits.
 #[derive(Clone, Copy)]
 struct Sum {
-    of: [(Product, u64); MOST],
+    of: [(Product, u128); MOST],
     len: usize,
 }
 
 impl Sum {
-    fn of(product: Product, times: u64) -> Sum {
+    fn of(product: Product, times: u128) -> Sum {
         let mut of = [([0; FACTORS], 0); MOST];
         of[0] = (product, times);
         Sum { of, len: 1 }
     }
 
     /// Add a product to the sum. `None` when there is no room.
-    fn add(&mut self, product: Product, times: u64) -> Option<()> {
+    fn add(&mut self, product: Product, times: u128) -> Option<()> {
         match self.of[..self.len].iter_mut().find(|(p, _)| *p == product) {
             Some((_, n)) => *n = n.wrapping_add(times),
             None => {
@@ -40,7 +40,7 @@ impl Sum {
         Some(())
     }
 
-    fn plus(mut self, other: &Sum, times: u64) -> Option<Sum> {
+    fn plus(mut self, other: &Sum, times: u128) -> Option<Sum> {
         for (p, n) in &other.of[..other.len] {
             self.add(*p, n.wrapping_mul(times))?;
         }
@@ -80,19 +80,19 @@ impl Terms {
         match n.op {
             Op::Add | Op::Sub => {
                 let (a, b) = (self.written_out(n.a, all, left)?, self.written_out(n.b, all, left)?);
-                a.plus(&b, if n.op == Op::Add { 1 } else { u64::MAX })
+                a.plus(&b, if n.op == Op::Add { 1 } else { u128::MAX })
             }
             Op::Mul if all || self.value(n.b).is_some() => {
                 self.written_out(n.a, all, left)?.times(&self.written_out(n.b, all, left)?)
             }
             // `!x` is `-x - 1`.
             Op::Not => {
-                Sum::of([0; FACTORS], u64::MAX).plus(&self.written_out(n.a, all, left)?, u64::MAX)
+                Sum::of([0; FACTORS], u128::MAX).plus(&self.written_out(n.a, all, left)?, u128::MAX)
             }
             Op::Shl => match self.value(n.b) {
                 Some(k) => {
                     let none = Sum { len: 0, ..Sum::of([0; FACTORS], 0) };
-                    none.plus(&self.written_out(n.a, all, left)?, 1u64.checked_shl(k as u32)?)
+                    none.plus(&self.written_out(n.a, all, left)?, 1u128.checked_shl(k as u32)?)
                 }
                 None => Some(Sum::of([t, 0, 0, 0], 1)),
             },
@@ -109,7 +109,7 @@ impl Terms {
         }
         let mut left = 64;
         let a = self.written_out(a, true, &mut left)?;
-        let less = a.plus(&self.written_out(b, true, &mut left)?, u64::MAX)?;
+        let less = a.plus(&self.written_out(b, true, &mut left)?, u128::MAX)?;
         let mut rest = less.of[..less.len].iter().filter(|(_, n)| n & mask(width) != 0);
         match (rest.next(), rest.next()) {
             (None, _) => Some(true),
@@ -137,7 +137,7 @@ impl Terms {
         }
         plus.sort_unstable();
         less.sort_unstable();
-        let times = |t: &mut Terms, (x, n): (Id, u64)| {
+        let times = |t: &mut Terms, (x, n): (Id, u128)| {
             let n = t.number(n, width);
             t.binary(Op::Mul, x, n)
         };
@@ -160,7 +160,7 @@ impl Terms {
     fn difference(&self, a: Id, b: Id) -> Option<Sum> {
         let mut left = 64;
         let a = self.written_out(a, false, &mut left)?;
-        a.plus(&self.written_out(b, false, &mut left)?, u64::MAX)
+        a.plus(&self.written_out(b, false, &mut left)?, u128::MAX)
     }
 
     /// The same term, with a sum in it at the top written in the one way that every sum with
@@ -183,7 +183,7 @@ impl Terms {
                 let mut terms: std::vec::Vec<_> = sum.of[..sum.len].to_vec();
                 terms.sort_unstable();
                 // The first term is one of those on the left.
-                let negative = |n: u64| n & mask(w) > n.wrapping_neg() & mask(w);
+                let negative = |n: u128| n & mask(w) > n.wrapping_neg() & mask(w);
                 let turn = terms.iter().find(|(p, n)| *p != [0; FACTORS] && n & mask(w) != 0);
                 let turn = turn.is_some_and(|(_, n)| negative(*n));
                 for (p, n) in terms {
@@ -215,7 +215,7 @@ impl Terms {
             let mut rest = sum;
             rest.of[i].1 = 0;
             // `x + rest == 0`, or `rest - x == 0`.
-            let times = if n == 1 { u64::MAX } else { 1 };
+            let times = if n == 1 { u128::MAX } else { 1 };
             rest.of.iter_mut().for_each(|(_, n)| *n = n.wrapping_mul(times));
             out.push((x, self.sum_of(&rest, w)));
         }

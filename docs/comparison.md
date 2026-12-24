@@ -87,8 +87,7 @@ To run it again, install the tools and call `python3 tools/compare/run.py`.
 
 ## What the others do that `verif` does not
 
-**Kani** has floating point, 128-bit integers and most of the standard library, since it runs its
-code. `verif` has only what is [modelled](mir.md#the-standard-library). In `unsafe` code Kani
+**Kani** has floating point and most of the standard library, since it runs its code. `verif` has only what is [modelled](mir.md#the-standard-library). In `unsafe` code Kani
 follows any pointer through the bytes of memory. `verif` follows [those that a function makes of
 what it can see](mir.md#unsafe-code), and says `incomplete` for one that was a number, that came
 as an argument, or that goes through a `union`.

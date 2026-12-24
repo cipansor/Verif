@@ -15,7 +15,7 @@
 //! every property spelled out for each of them.
 
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Index, constant};
+use crate::mir::exec::value::Index;
 use crate::smt::{self, Pred, Var, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -59,28 +59,28 @@ impl Range {
     }
 
     /// The numbers in it, when both ends are known and there are at most `most`.
-    fn members(&self, from: u64, to: u64, most: u64) -> Option<Vec<Var>> {
+    fn members(&self, from: u128, to: u128, most: u64) -> Option<Vec<Var>> {
         let w = smt::bits(self.from);
-        let shift = 64 - u32::from(w);
-        let number = |k: u64| match self.signed {
-            true => i128::from(((k << shift) as i64) >> shift),
-            false => i128::from(k),
+        // With the sign the other way round they are in the order of their bits.
+        let sign = if self.signed { 1 << (w - 1) } else { 0 };
+        let (first, last) = (from ^ sign, to ^ sign);
+        let n = match self.closed && first <= last {
+            true => (last - first).checked_add(1)?,
+            false => last.saturating_sub(first),
         };
-        let (from, to) = (number(from), number(to) + i128::from(self.closed));
-        let mask = if w == 64 { u64::MAX } else { (1 << w) - 1 };
-        (to - from <= i128::from(most))
-            .then(|| (from..to).map(|k| smt::word(k as u64 & mask, w)).collect())
+        (n <= most.into())
+            .then(|| (0..n).map(|k| smt::word(from.wrapping_add(k) & smt::mask(w), w)).collect())
     }
 
     /// The numbers in a range between two constants.
     pub(crate) fn spelled_out(&self) -> Option<Vec<Var>> {
-        self.members(constant(self.from)?, constant(self.to)?, SPELLED_OUT)
+        self.members(smt::const_of(self.from)?, smt::const_of(self.to)?, SPELLED_OUT)
     }
 
     /// Whether at most this many are in it.
     fn at_most(&self, n: u64) -> Pred {
         let n = if self.closed { n - 1 } else { n };
-        smt::or(self.empty(), smt::ule_const(smt::sub(self.to, self.from), n))
+        smt::or(self.empty(), smt::ule_const(smt::sub(self.to, self.from), n.into()))
     }
 
     fn empty(&self) -> Pred {
@@ -510,14 +510,14 @@ impl<'a> Symbols<'a> {
         let lengths = self.lengths.borrow();
         let long = |v: &&Var| {
             let i = smt::index(**v);
-            about.binary_search(&i).is_ok() && smt::found(i).is_some_and(|n| n > SMALL)
+            about.binary_search(&i).is_ok() && smt::found(i).is_some_and(|n| n > SMALL.into())
         };
         if lengths.iter().find(long).is_none() {
             return answer;
         }
         for most in [SMALL, SMALL * 8] {
             let few = lengths.iter().filter(|v| about.contains(&smt::index(**v)));
-            let few = few.fold(known, |all, v| smt::and(all, smt::ule_const(*v, most)));
+            let few = few.fold(known, |all, v| smt::and(all, smt::ule_const(*v, most.into())));
             match ask(few) {
                 v if settled(&v) || v == Verdict::Unknown => {}
                 v => return v,
@@ -542,7 +542,7 @@ impl<'a> Symbols<'a> {
             small = smt::and(small, self.quantifiers.borrow().all[q].range.at_most(SMALL));
         }
         for s in &about.sums {
-            small = smt::and(small, smt::ule_const(self.terms(*s), SMALL));
+            small = smt::and(small, smt::ule_const(self.terms(*s), SMALL.into()));
         }
         // What is left when the sizes that were tried are not it.
         let mut left = known;
@@ -553,7 +553,7 @@ impl<'a> Symbols<'a> {
                 return Verdict::Unknown;
             }
             // Read now: a property can ask the engine something of its own.
-            let input: BTreeMap<u32, u64> = {
+            let input: BTreeMap<u32, u128> = {
                 let all = smt::variables(&[question.0, near.0]);
                 all.into_iter().filter_map(|i| Some((i, smt::found(i)?))).collect()
             };
@@ -590,7 +590,7 @@ impl<'a> Symbols<'a> {
         &self,
         question: Pred,
         known: Pred,
-        number: &dyn Fn(Var) -> Option<u64>,
+        number: &dyn Fn(Var) -> Option<u128>,
         most: u64,
     ) -> Option<(Pred, Pred)> {
         let mut done: BTreeSet<u32> = BTreeSet::new();
@@ -603,9 +603,13 @@ impl<'a> Symbols<'a> {
             for &id in m.sums.iter().filter(|s| !done.contains(s)) {
                 let terms = self.terms(id);
                 let (n, size, spelled) = match number(terms) {
-                    Some(n) if n > most * 2 => return None,
-                    Some(n) => (n, smt::eq_const(terms, n), self.spelled(id, n)?),
-                    None => (most, smt::ule_const(terms, most), self.spelled_up_to(id, most)?),
+                    Some(k) => {
+                        let n = u64::try_from(k).ok().filter(|n| *n <= most * 2)?;
+                        (n, smt::eq_const(terms, k), self.spelled(id, n)?)
+                    }
+                    None => {
+                        (most, smt::ule_const(terms, most.into()), self.spelled_up_to(id, most)?)
+                    }
                 };
                 left = left.checked_sub(n as usize)?;
                 sizes = smt::and(sizes, size);
@@ -621,7 +625,7 @@ impl<'a> Symbols<'a> {
                     }
                     _ => {
                         let w = smt::bits(from);
-                        let nth = |k| smt::add(from, smt::word(k, w));
+                        let nth = |k: u64| smt::add(from, smt::word(k.into(), w));
                         ((0..most).map(nth).collect(), q.range.at_most(most))
                     }
                 };

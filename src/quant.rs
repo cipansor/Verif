@@ -33,7 +33,7 @@ pub fn exists_range(lo: usize, hi: usize, p: impl Fn(usize) -> Pred) -> Pred {
 
 /// `k < bound`. An index too large for the width of `bound` is not below it.
 fn inside(k: usize, bound: Var) -> Pred {
-    let (k, w) = (k as u64, smt::bits(bound));
+    let (k, w) = (k as u128, smt::bits(bound));
     match w >= 64 || k >> w == 0 {
         true => smt::ult(smt::word(k, w), bound),
         false => smt::truth(false),
@@ -74,7 +74,7 @@ mod tests {
     fn a_quantifier_is_what_it_stands_for() {
         smt::with_fresh(|| {
             let v = [smt::var(8), smt::var(8), smt::var(8)];
-            let p = |k: usize| smt::ult_const(v[k], 5 + k as u64);
+            let p = |k: usize| smt::ult_const(v[k], 5 + k as u128);
             let all = smt::and(smt::and(p(0), p(1)), p(2));
             let any = smt::or(smt::or(p(0), p(1)), p(2));
             assert!(smt::prove_equiv(forall_range(0, 3, p), all).is_proved());
@@ -90,13 +90,13 @@ mod tests {
     #[test]
     fn an_index_is_below_the_bound_or_it_is_not() {
         smt::with_fresh(|| {
-            for w in [1, 2, 3, 64] {
+            for w in [1, 2, 3, 64, 128] {
                 let bound = smt::var(w);
                 for k in 0..10 {
-                    for n in 0..8u64 {
+                    for n in 0..8 {
                         let n = if w < 3 { n & ((1 << w) - 1) } else { n };
                         let got = smt::evaluate_pred(inside(k, bound), |_| Some(n));
-                        assert_eq!(got, Some((k as u64) < n), "{k} < {n} at {w} bits");
+                        assert_eq!(got, Some((k as u128) < n), "{k} < {n} at {w} bits");
                     }
                 }
             }

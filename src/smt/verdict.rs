@@ -9,7 +9,7 @@ use core::fmt;
 /// [`Cex::is_complete`] is false.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Cex {
-    assignments: [(u32, u8, u64); MAX_CEX],
+    assignments: [(u32, u8, u128); MAX_CEX],
     n: u8,
     total: u32,
 }
@@ -18,7 +18,7 @@ impl Cex {
     pub(crate) const EMPTY: Cex = Cex { assignments: [(0, 0, 0); MAX_CEX], n: 0, total: 0 };
 
     /// Add a variable, keeping them in the order of their index.
-    pub(crate) fn push(&mut self, var: u32, width: u8, value: u64) {
+    pub(crate) fn push(&mut self, var: u32, width: u8, value: u128) {
         self.total += 1;
         let n = self.n as usize;
         let at = self.assignments[..n].partition_point(|a| a.0 < var);
@@ -32,7 +32,7 @@ impl Cex {
     }
 
     /// The number a variable has, by its index.
-    pub fn value_of(&self, var: u32) -> Option<u64> {
+    pub fn value_of(&self, var: u32) -> Option<u128> {
         self.iter().find(|a| a.0 == var).map(|a| a.2)
     }
 
@@ -47,7 +47,7 @@ impl Cex {
     }
 
     /// Each variable's index, width and value.
-    pub fn iter(&self) -> impl Iterator<Item = (u32, u8, u64)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (u32, u8, u128)> + '_ {
         self.assignments[..self.len()].iter().copied()
     }
 

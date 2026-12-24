@@ -81,7 +81,7 @@ pub fn verify_body(
 mod tests {
     use super::*;
 
-    fn below(pre: u64, post: u64) -> Contract {
+    fn below(pre: u128, post: u128) -> Contract {
         let x = smt::var(8);
         ensures(requires(smt::ult_const(x, pre)), smt::ult_const(x, post))
     }

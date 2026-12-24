@@ -113,6 +113,14 @@ fn less<G: Gates>(g: &mut G, x: &[Bit], y: &[Bit]) -> (Wide, Bit) {
     (out, enough)
 }
 
+/// What is left of `x` when `y` is taken from it once, and whether that is less than `y`. So
+/// it is with the sum of two numbers that are both below what it is divided by.
+fn goes_once<G: Gates>(g: &mut G, x: &[Bit], y: &[Bit]) -> (Wide, Bit) {
+    let (left, enough) = less(g, x, y);
+    let short = below(g, &left[..x.len()], y);
+    (left, g.and(enough, short))
+}
+
 /// `x <= y`
 fn at_most<G: Gates>(g: &mut G, x: &[Bit], y: &[Bit]) -> Bit {
     below(g, y, x) ^ 1
@@ -171,6 +179,9 @@ impl<'a> Apart<'a> {
                 follows(g, [less ^ 1], some);
                 let most = at_most(g, out, a);
                 follows(g, [some_b], most);
+                let (_, once) = goes_once(g, a, b);
+                equal_where(g, [once], &out[1..], &zero[1..]);
+                follows(g, [once], out[0]);
             }
             _ => {
                 equal_where(g, [some_b ^ 1], out, a);
@@ -179,6 +190,8 @@ impl<'a> Apart<'a> {
                 let (most, rest) = (at_most(g, out, a), below(g, out, b));
                 follows(g, [TRUE], most);
                 follows(g, [some_b], rest);
+                let (left, once) = goes_once(g, a, b);
+                equal_where(g, [once], out, &left[..a.len()]);
             }
         }
     }
@@ -341,10 +354,10 @@ impl<'a> Apart<'a> {
 
     /// What is true of this one where its operands are, or are near, the numbers of an input
     /// that was none.
-    pub(crate) fn near<G: Gates>(&self, (x, y): (u64, u64), g: &mut G) {
+    pub(crate) fn near<G: Gates>(&self, (x, y): (u128, u128), g: &mut G) {
         let Apart { op, a, b, out, whole } = *self;
         let w = a.len();
-        let number = |v: u64| -> Wide { core::array::from_fn(|i| constant(v >> i & 1 == 1)) };
+        let number = |v: u128| -> Wide { core::array::from_fn(|i| constant(v >> i & 1 == 1)) };
         let (kx, ky) = (number(x), number(y));
         let (kx, ky) = (&kx[..w], &ky[..w]);
         let (at_x, at_y) = (equal(g, a, kx), equal(g, b, ky));
@@ -370,9 +383,9 @@ impl<'a> Apart<'a> {
         equal_where(g, [at_y], out, &row[..w]);
         multiply(g, b, kx, &mut row[..w]);
         equal_where(g, [at_x], out, &row[..w]);
-        let product = u128::from(x) * u128::from(y);
-        if product >> w == 0 {
-            let k = number(product as u64);
+        let whole_one = x.checked_mul(y).filter(|p| *p <= u128::MAX >> (WIDEST - w));
+        if let Some(product) = whole_one {
+            let k = number(product);
             let (a_less, b_less) = (at_most(g, a, kx), at_most(g, b, ky));
             let less = at_most(g, out, &k[..w]);
             follows(g, [a_less, b_less], less);

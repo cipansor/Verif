@@ -1,6 +1,8 @@
 //! Reading a contract: literals, widths, signs, precedence, casts.
 
-use crate::support::{assert_refuted, outcome, pick, verify_all_src, verify_realistic, verify_src};
+use crate::support::{
+    assert_refuted, outcome, pick, told_apart, verify_all_src, verify_realistic, verify_src,
+};
 use verif::mir::spec;
 use verif::mir::verify::FnOutcome;
 
@@ -380,49 +382,34 @@ fn contract_operators_and_their_precedence() {
     assert!(detail.contains("= 1"), "the witness should be `x == 1`, got: {detail}");
 }
 
-/// A `u128`/`i128` function must be *refused*, not panicked. The engine's words
-/// are 1..=64 bits and every width-taking constructor asserts that, so a 128-bit
-/// argument, return, local or cast target has no width to model. Before the
-/// guard, whichever of the argument seeding, the loop havoc or the contract
-/// bindings ran first hit that assertion and took the whole run down — a panic
-/// reports nothing, where a refusal reports the function. This pins the refusal
-/// on each path, and that a 64-bit neighbour still verifies.
+/// A 128-bit argument, result, local of a loop and cast in a contract are all followed.
 #[test]
-fn a_128_bit_function_is_refused_not_panicked() {
+fn a_128_bit_function_is_decided() {
     let Some(report) = verify_realistic(&[
         "wide_arg",
         "wide_return",
         "wide_local_in_loop",
         "wide_cast_in_contract",
-        "narrow_64_still_works",
+        "wide_arg_cannot_prove_this",
     ]) else {
         return;
     };
     for name in ["wide_arg", "wide_return", "wide_local_in_loop", "wide_cast_in_contract"] {
         let o = outcome(&report, name);
-        let FnOutcome::Skipped { reason } = o else {
-            panic!("`{name}` must be refused, got: {o}");
-        };
-        assert!(
-            reason.contains("64-bit") || reason.contains("wider"),
-            "`{name}` should say why, got: {reason}"
-        );
+        assert!(o.is_verified(), "`{name}` holds, got: {o}");
     }
-    // The guard must be about the function's own width, not a blanket refusal of
-    // anything mentioning 128 bits: a `u64` neighbour still verifies.
-    let o = outcome(&report, "narrow_64_still_works");
-    assert!(o.is_verified(), "a 64-bit function must still verify, got: {o}");
+    let o = outcome(&report, "wide_arg_cannot_prove_this");
+    let FnOutcome::Failed { detail, .. } = o else { panic!("one argument is wrong, got: {o}") };
+    assert!(detail.contains("x = 1267650600228229401496703205376"), "got: {detail}");
 }
 
-/// The contract parser must refuse a cast *to* a 128-bit type on its own, since a
-/// function whose own types are all 64-bit would otherwise reach `truncate` and
-/// panic there. Pinned in isolation so the refusal does not depend on the corpus.
+/// What a number is compared with has its type, also when only the contract is that wide.
 #[test]
-fn a_contract_cast_to_128_bits_is_refused() {
+fn a_contract_cannot_mix_128_bits_with_64() {
     let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == x as u128,\n}\npub fn f(x: u8) -> u64 { x as u64 }";
     let Some(o) = verify_src("f", src) else { return };
     let FnOutcome::Skipped { reason } = o else {
-        panic!("a cast to `u128` must be refused, got: {o}");
+        panic!("a `u64` is no `u128`, got: {o}");
     };
     assert!(reason.contains("u128"), "the refusal should name the type, got: {reason}");
 }
@@ -1420,25 +1407,14 @@ fn an_untyped_shift_that_needs_a_wider_operand_is_refused_but_a_fitting_shift_re
     }
 }
 
-/// A `u128`-suffixed literal is *refused*, not panicked.
-///
-/// The suffix records width 128, and the range check that guards the literal
-/// computes `1u128 << w`. At `w == 128` that shift panics in a debug build (it
-/// wraps to a wrong `max` in release, which then lets a 128-bit literal reach
-/// `smt::word` -- itself an assertion). The refusal has to come *before* the
-/// shift. The two literals here are both small, so the value is not the problem;
-/// the *type* is. This pins that the reader reports the function as skipped
-/// instead of taking the run down, which is what a panic does.
+/// A `u128` literal can be larger than any other, and what is computed with it is too.
 #[test]
-fn a_u128_suffix_literal_is_refused_not_panicked() {
-    let src = "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: 0u128 == 0u128,\n}\npub fn f(x: u8) -> u8 { x }";
-    let Some(o) = verify_src("f", src) else { return };
-    let FnOutcome::Skipped { reason } = o else {
-        panic!("a `u128`-suffixed literal must be refused, got: {o}");
-    };
-    assert!(
-        reason.contains("128") && reason.contains("64-bit"),
-        "the refusal should name the width and the engine limit, got: {reason}"
+fn a_u128_suffix_literal_is_as_wide_as_it_says() {
+    told_apart(
+        "spec! { ensures: x as u128 * 0x1_0000_0000_0000_0000u128 >> 64 == x as u128 }\n\
+         pub fn f(x: u8) -> u8 { x }\n\
+         spec! { ensures: (x as u128 * 18446744073709551616u128) as u64 == x as u64 }\n\
+         pub fn f_cannot_prove_this(x: u8) -> u8 { x }\n",
     );
 }
 

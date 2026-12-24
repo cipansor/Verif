@@ -58,7 +58,7 @@ mod tests {
     fn the_answers_are_right() {
         assert_eq!(limits_are_kept(), Verdict::Valid);
         let Verdict::Counterexample(c) = limits_are_restored() else { panic!() };
-        assert!(c.value_of(0).unwrap() > u64::from(MAX_COMMAND));
+        assert!(c.value_of(0).unwrap() > u128::from(MAX_COMMAND));
         assert_eq!(too_much(), Verdict::Unknown);
     }
 }

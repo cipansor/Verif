@@ -7,11 +7,11 @@ use crate::smt::gates::{Bit, FALSE, Gates, TRUE, circuit};
 use crate::smt::semantics::apply;
 use crate::smt::term::Op;
 
-fn number(bits: &[bool]) -> u64 {
-    bits.iter().enumerate().fold(0, |v, (i, b)| v | u64::from(*b) << i)
+fn number(bits: &[bool]) -> u128 {
+    bits.iter().enumerate().fold(0, |v, (i, b)| v | u128::from(*b) << i)
 }
 
-fn constant(v: u64, w: u8) -> Vec<Bit> {
+fn constant(v: u128, w: u8) -> Vec<Bit> {
     (0..w).map(|i| if v >> i & 1 == 1 { TRUE } else { FALSE }).collect()
 }
 
@@ -22,7 +22,7 @@ fn build<G: Gates>(g: &mut G, op: Op, of: [&[Bit]; 3], out: u8) -> Vec<Bit> {
 }
 
 /// The bit an edge of a diagram is when the inputs are the bits of a number.
-fn read(d: &Diagram, e: Bit, input: u64) -> bool {
+fn read(d: &Diagram, e: Bit, input: u128) -> bool {
     d.at(e, |var, bit| input >> (var * 8 + bit) & 1 == 1)
 }
 
@@ -43,8 +43,8 @@ fn a_diagram_of_an_operator_is_the_operator() {
             let (a, b): (Vec<Bit>, Vec<Bit>) = (word(&mut d, 0), word(&mut d, 1));
             let out = build(&mut *d, op, [&a, &b, &[]], width_of(op, w));
             assert!(!d.full);
-            for x in 0..1u64 << w {
-                for y in 0..1u64 << w {
+            for x in 0..1u128 << w {
+                for y in 0..1u128 << w {
                     let got: Vec<bool> = out.iter().map(|&e| read(&d, e, x | y << 8)).collect();
                     let want = apply(op, x, y, 0, w, width_of(op, w));
                     assert_eq!(Some(number(&got)), want, "{x} {op:?} {y} at {w} bits");
@@ -53,7 +53,7 @@ fn a_diagram_of_an_operator_is_the_operator() {
                 let k = constant(x, w);
                 let left = build(&mut *d, op, [&k, &b, &[]], width_of(op, w));
                 let right = build(&mut *d, op, [&a, &k, &[]], width_of(op, w));
-                for y in 0..1u64 << w {
+                for y in 0..1u128 << w {
                     let got = |e: &[Bit]| {
                         number(&e.iter().map(|&e| read(&d, e, y | y << 8)).collect::<Vec<_>>())
                     };
@@ -67,7 +67,7 @@ fn a_diagram_of_an_operator_is_the_operator() {
             d.reset();
             let a: Vec<Bit> = word(&mut d, 0);
             let out = build(&mut *d, op, [&a, &[], &[]], to);
-            for x in 0..1u64 << w {
+            for x in 0..1u128 << w {
                 let got: Vec<bool> = out.iter().map(|&e| read(&d, e, x)).collect();
                 assert_eq!(Some(number(&got)), apply(op, x, 0, 0, w, to), "{op:?} {x} {w}->{to}");
             }
@@ -81,14 +81,14 @@ fn the_clauses_of_an_operator_are_the_operator() {
     let mut s = Box::new(Solver::new());
     for w in 1..=3u8 {
         for op in BINARY {
-            for x in 0..1u64 << w {
-                for y in 0..1u64 << w {
+            for x in 0..1u128 << w {
+                for y in 0..1u128 << w {
                     // Which operand is a number to begin with.
                     for known in 0..4 {
                         let want = apply(op, x, y, 0, w, width_of(op, w)).unwrap();
                         let mut decide = |right: bool| {
                             s.reset();
-                            let word = |s: &mut Solver, v: u64, known: bool| {
+                            let word = |s: &mut Solver, v: u128, known: bool| {
                                 if known {
                                     return constant(v, w);
                                 }
@@ -137,7 +137,7 @@ fn a_diagram_of_a_choice_is_the_choice() {
         for g in edges {
             for h in edges {
                 let r = d.ite(f, g, h);
-                for i in 0..8u64 {
+                for i in 0..8u128 {
                     let input = (i & 1) | (i >> 1 & 1) << 8 | (i >> 2) << 16;
                     let at = |e| read(&d, e, input);
                     assert_eq!(at(r), if at(f) { at(g) } else { at(h) }, "ite {f} {g} {h}, {i}");

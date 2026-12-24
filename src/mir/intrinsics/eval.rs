@@ -20,7 +20,7 @@ use crate::smt::{self, Pred, Var};
 /// signed form and `signum` no unsigned one. Answering for a type without the method
 /// would be a definition of something that is not there.
 pub fn is_modelled(op: Intrinsic, w: u8, signed: bool) -> bool {
-    if w == 0 || w > 64 {
+    if w == 0 || w > 128 {
         return false;
     }
     match op {
@@ -69,7 +69,7 @@ pub fn is_modelled(op: Intrinsic, w: u8, signed: bool) -> bool {
 /// `y` is ignored by a method that takes no argument. `result_w` is the width of the
 /// number the method returns, which differs from `w` for the counts.
 pub fn eval(op: Intrinsic, x: Var, y: Var, w: u8, signed: bool, result_w: u8) -> Option<Outcome> {
-    if !is_modelled(op, w, signed) || result_w == 0 || result_w > 64 {
+    if !is_modelled(op, w, signed) || result_w == 0 || result_w > 128 {
         return None;
     }
     let fit = |v: Var| smt::truncate(v, result_w);
@@ -130,7 +130,7 @@ pub fn eval(op: Intrinsic, x: Var, y: Var, w: u8, signed: bool, result_w: u8) ->
             return report(family, smt::add(x, y), fails, Some(bound));
         }
         Intrinsic::Shift(family, dir) => {
-            let past = smt::uge_const(y, u64::from(w));
+            let past = smt::uge_const(y, w.into());
             return report(family, wrapping_shift(x, y, w, signed, dir), past, None);
         }
         Intrinsic::Pow(_) | Intrinsic::PowPanic

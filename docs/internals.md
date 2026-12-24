@@ -87,7 +87,7 @@ no difference, or the function is refused.
 
 ## Deciding a formula
 
-`src/smt/` answers whether a formula over words of 1 to 64 bits is true for every input.
+`src/smt/` answers whether a formula over words of 1 to 128 bits is true for every input.
 
 1. **While a term is made** a few rules apply. Constants are computed, `p && !p` is false, equal
    terms are one term. Most checks that a guard in the code makes superfluous end here, since

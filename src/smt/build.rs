@@ -8,24 +8,34 @@
 use crate::smt::arena::{Terms, mask};
 use crate::smt::limits::{MAX_SPINE, MAX_STEP_BITS};
 use crate::smt::semantics::{apply, signed};
-use crate::smt::term::{Id, Node, Op};
+use crate::smt::term::{FIRST, Id, NONE, Node, Op};
+
+/// How deep [`Terms::length`] looks.
+pub(crate) const LOOK: u32 = 6;
 
 impl Terms {
     /// The constant `v`.
-    pub(crate) fn number(&mut self, v: u64, width: u8) -> Id {
-        if !(1..=64).contains(&width) || v > mask(width) {
+    pub(crate) fn number(&mut self, v: u128, width: u8) -> Id {
+        if !(1..=128).contains(&width) || v > mask(width) {
             return self.ill();
         }
-        self.intern(Node { op: Op::Const, width, a: v as u32, b: (v >> 32) as u32, c: 0 })
+        let c = match v >> 64 {
+            0 => NONE,
+            above => self.number(above, 64),
+        };
+        if c != NONE && c < FIRST {
+            return c;
+        }
+        self.intern(Node { op: Op::Const, width, a: v as u32, b: (v >> 32) as u32, c })
     }
 
     /// The low bits of `v`.
-    fn low(&mut self, v: u64, width: u8) -> Id {
+    fn low(&mut self, v: u128, width: u8) -> Id {
         self.number(v & mask(width), width)
     }
 
     pub(crate) fn truth(&mut self, b: bool) -> Id {
-        self.number(u64::from(b), 1)
+        self.number(u128::from(b), 1)
     }
 
     /// Any operation, from its operands. The unused ones are ignored.
@@ -81,10 +91,12 @@ impl Terms {
         let y = if swap { x } else { y };
         let simpler = match op {
             Op::And | Op::Or | Op::Xor => self.bitwise(op, a, b, y, w),
-            Op::Add | Op::Sub | Op::Mul => self.arithmetic(op, a, b, y, w),
-            Op::UDiv | Op::URem => {
-                self.division(op, a, y, w).or_else(|| self.multiple(op, a, b, w))
+            Op::Add | Op::Sub | Op::Mul => {
+                self.arithmetic(op, a, b, y, w).or_else(|| self.in_fewer_bits(op, a, b, w))
             }
+            Op::UDiv | Op::URem => (self.division(op, a, y, w))
+                .or_else(|| self.multiple(op, a, b, w))
+                .or_else(|| self.in_fewer_bits(op, a, b, w)),
             Op::Shl | Op::LShr | Op::AShr => self.shift(op, a, y, w),
             Op::Eq => self.equality(a, b, y, w),
             Op::Ult => self.below(a, b, y, w),
@@ -103,11 +115,11 @@ impl Terms {
         not(a, b) || not(b, a)
     }
 
-    fn bitwise(&mut self, op: Op, a: Id, b: Id, y: Option<u64>, w: u8) -> Option<Id> {
+    fn bitwise(&mut self, op: Op, a: Id, b: Id, y: Option<u128>, w: u8) -> Option<Id> {
         let opposite = self.negates(a, b);
         if op == Op::Xor {
             if a == b || opposite {
-                return Some(self.low(if opposite { u64::MAX } else { 0 }, w));
+                return Some(self.low(if opposite { u128::MAX } else { 0 }, w));
             }
             // `!p ^ q` is `!(p ^ q)`, so that a negation is only ever on the outside.
             let bare = |t: &Self, x: Id| {
@@ -141,7 +153,7 @@ impl Terms {
         match op {
             Op::Xor => None,
             _ if a == b => Some(a),
-            _ if opposite => Some(self.low(if op == Op::Or { u64::MAX } else { 0 }, w)),
+            _ if opposite => Some(self.low(if op == Op::Or { u128::MAX } else { 0 }, w)),
             _ => self.through_spine(op, a, b, w),
         }
     }
@@ -173,7 +185,7 @@ impl Terms {
         let (n, m) = (self.spine(op, a, &mut left), self.spine(op, b, &mut right));
         let (left, right) = (&left[..n], &right[..m]);
         if left.iter().any(|&x| right.iter().any(|&y| self.negates(x, y))) {
-            return Some(self.low(if op == Op::Or { u64::MAX } else { 0 }, w));
+            return Some(self.low(if op == Op::Or { u128::MAX } else { 0 }, w));
         }
         if n == 1 && right.contains(&a) {
             return Some(b);
@@ -193,7 +205,7 @@ impl Terms {
         None
     }
 
-    fn arithmetic(&mut self, op: Op, a: Id, b: Id, y: Option<u64>, w: u8) -> Option<Id> {
+    fn arithmetic(&mut self, op: Op, a: Id, b: Id, y: Option<u128>, w: u8) -> Option<Id> {
         let (na, nb) = (self.node(a), self.node(b));
         match (op, y) {
             (Op::Add | Op::Sub, Some(0)) | (Op::Mul, Some(1)) => return Some(a),
@@ -203,7 +215,7 @@ impl Terms {
                 return Some(self.binary(Op::Add, a, less));
             }
             (Op::Mul, Some(y)) if y.is_power_of_two() => {
-                let k = self.low(u64::from(y.trailing_zeros()), w);
+                let k = self.low(u128::from(y.trailing_zeros()), w);
                 return Some(self.binary(Op::Shl, a, k));
             }
             // `(x + 1) + 2`, `(x * 3) * 5`
@@ -264,7 +276,7 @@ impl Terms {
         // It wrapped when the sum is less than what was added, or what it is taken from is.
         let step = self.number(step, v);
         let wrapped = self.binary(Op::Ult, if op == Op::Add { inner } else { n.a }, step);
-        let (by, zero) = (self.number(u64::from(v), w), self.number(0, w));
+        let (by, zero) = (self.number(u128::from(v), w), self.number(0, w));
         let lost = self.binary(Op::Shl, b, by);
         let lost = self.ite(wrapped, lost, zero);
         Some(self.binary(back, out, lost))
@@ -305,15 +317,15 @@ impl Terms {
         None
     }
 
-    fn division(&mut self, op: Op, a: Id, y: Option<u64>, w: u8) -> Option<Id> {
+    fn division(&mut self, op: Op, a: Id, y: Option<u128>, w: u8) -> Option<Id> {
         let y = y?;
         let quotient = op == Op::UDiv;
         Some(match y {
-            0 if quotient => self.low(u64::MAX, w),
+            0 if quotient => self.low(u128::MAX, w),
             0 => a,
             _ if !y.is_power_of_two() => return None,
             _ if quotient => {
-                let k = self.low(u64::from(y.trailing_zeros()), w);
+                let k = self.low(u128::from(y.trailing_zeros()), w);
                 self.binary(Op::LShr, a, k)
             }
             _ => {
@@ -321,6 +333,69 @@ impl Terms {
                 self.binary(Op::And, a, low)
             }
         })
+    }
+
+    /// A product or a quotient of more than 64 bits, in as many as it needs.
+    ///
+    /// The sum of two words that were made twice as wide has one bit more than they had, and
+    /// to divide it in 128 bits is several times the work of doing it in 65.
+    fn in_fewer_bits(&mut self, op: Op, a: Id, b: Id, w: u8) -> Option<Id> {
+        if w <= 64 {
+            return None;
+        }
+        let (x, y) = (self.length(a, LOOK), self.length(b, LOOK));
+        let v = match op {
+            Op::Mul => x.saturating_add(y),
+            Op::UDiv | Op::URem => x.max(y),
+            _ => return None,
+        };
+        if v >= w {
+            return None;
+        }
+        let v = v.max(64);
+        let (short_a, short_b) = (self.resize(a, v), self.resize(b, v));
+        let out = self.binary(op, short_a, short_b);
+        let out = self.resize(out, w);
+        if op != Op::UDiv {
+            return Some(out);
+        }
+        // By zero the quotient is as many ones as the width has.
+        let (zero, ones) = (self.number(0, w), self.low(u128::MAX, w));
+        let by_zero = self.binary(Op::Eq, b, zero);
+        Some(self.ite(by_zero, ones, out))
+    }
+
+    fn is_never_zero(&self, t: Id) -> bool {
+        self.value(t).is_some_and(|v| v != 0)
+    }
+
+    /// How many of the low bits of a term can be set, as far as that shows. `left` is how
+    /// deep to look.
+    pub(crate) fn length(&self, t: Id, left: u32) -> u8 {
+        let n = self.node(t);
+        if let Some(v) = self.value(t) {
+            return (128 - v.leading_zeros()) as u8;
+        }
+        let Some(left) = left.checked_sub(1) else { return n.width };
+        let of = |t: Id| self.length(t, left);
+        let most = match n.op {
+            Op::Resize => of(n.a),
+            Op::And => of(n.a).min(of(n.b)),
+            // By zero it is what was divided.
+            Op::URem if !self.is_never_zero(n.b) => of(n.a),
+            Op::URem => of(n.a).min(of(n.b)),
+            Op::UDiv if self.is_never_zero(n.b) => of(n.a),
+            Op::Or | Op::Xor => of(n.a).max(of(n.b)),
+            Op::Add => of(n.a).max(of(n.b)).saturating_add(1),
+            Op::Mul => of(n.a).saturating_add(of(n.b)),
+            Op::Ite => of(n.b).max(of(n.c)),
+            Op::LShr => match self.value(n.b) {
+                Some(k) => of(n.a).saturating_sub(k.min(128) as u8),
+                None => of(n.a),
+            },
+            _ => n.width,
+        };
+        most.min(n.width)
     }
 
     /// `a / b * b` divided by `b`, which leaves nothing. By zero too, where it is `0 / 0`.
@@ -336,13 +411,13 @@ impl Terms {
             .then(|| if op == Op::UDiv { quotient } else { self.low(0, w) })
     }
 
-    fn shift(&mut self, op: Op, a: Id, y: Option<u64>, w: u8) -> Option<Id> {
+    fn shift(&mut self, op: Op, a: Id, y: Option<u128>, w: u8) -> Option<Id> {
         let zero = self.value(a) == Some(0);
         if y == Some(0) || zero {
             return Some(a);
         }
         let y = y?;
-        let last = u64::from(w) - 1;
+        let last = u128::from(w) - 1;
         if y > last {
             return Some(match op {
                 Op::AShr => {
@@ -371,7 +446,7 @@ impl Terms {
     }
 
     /// `if p { 3 } else { 5 }`
-    fn choice(&self, t: Id) -> Option<(Id, u64, u64)> {
+    fn choice(&self, t: Id) -> Option<(Id, u128, u128)> {
         let n = self.node(t);
         let chosen = |t: &Self| Some((n.a, t.value(n.b)?, t.value(n.c)?));
         (n.op == Op::Ite).then(|| chosen(self)).flatten()
@@ -386,7 +461,7 @@ impl Terms {
         }
     }
 
-    fn equality(&mut self, a: Id, b: Id, y: Option<u64>, w: u8) -> Option<Id> {
+    fn equality(&mut self, a: Id, b: Id, y: Option<u128>, w: u8) -> Option<Id> {
         if a == b {
             return Some(self.truth(true));
         }
@@ -417,7 +492,7 @@ impl Terms {
         if let Some((x, by_sign)) = self.widened(a) {
             let v = self.width(x);
             let short = y & mask(v);
-            let back = if by_sign { signed(short, v) as u64 & mask(w) } else { short };
+            let back = if by_sign { signed(short, v) as u128 & mask(w) } else { short };
             if back != y {
                 return Some(self.truth(false));
             }
@@ -436,7 +511,7 @@ impl Terms {
         Some(self.binary(Op::Eq, na.a, undo))
     }
 
-    fn below(&mut self, a: Id, b: Id, y: Option<u64>, w: u8) -> Option<Id> {
+    fn below(&mut self, a: Id, b: Id, y: Option<u128>, w: u8) -> Option<Id> {
         if a == b {
             return Some(self.truth(false));
         }
@@ -514,11 +589,11 @@ impl Terms {
         }
     }
 
-    fn signed_below(&mut self, a: Id, b: Id, y: Option<u64>, w: u8) -> Option<Id> {
+    fn signed_below(&mut self, a: Id, b: Id, y: Option<u128>, w: u8) -> Option<Id> {
         if a == b {
             return Some(self.truth(false));
         }
-        let least = 1u64 << (w - 1);
+        let least = 1u128 << (w - 1);
         let x = self.value(a);
         // Against a constant at the edge, or zero: a test of the sign or of one value.
         match (x, y) {
@@ -560,13 +635,13 @@ impl Terms {
         };
         let v = self.width(t);
         let (lo, hi) = match by_sign {
-            true => (-(1i64 << (v - 1)), (1i64 << (v - 1)) - 1),
-            false => (0, mask(v) as i64),
+            true => (-(1i128 << (v - 1)), (1i128 << (v - 1)) - 1),
+            false => (0, mask(v) as i128),
         };
         if k < lo || k > hi {
             return Some(self.truth((k > hi) == below));
         }
-        let k = self.low(k as u64, v);
+        let k = self.low(k as u128, v);
         let op = if by_sign { Op::Slt } else { Op::Ult };
         Some(if below { self.binary(op, t, k) } else { self.binary(op, k, t) })
     }
@@ -620,7 +695,7 @@ impl Terms {
         if let Some(p) = Self::poison(&[a]) {
             return p;
         }
-        if !(1..=64).contains(&width) {
+        if !(1..=128).contains(&width) {
             return self.ill();
         }
         let n = self.node(a);
@@ -657,11 +732,11 @@ impl Terms {
         if width <= n.width {
             return self.resize(a, width);
         }
-        if width > 64 {
+        if width > 128 {
             return self.ill();
         }
         if let Some(v) = self.value(a) {
-            return self.low(signed(v, n.width) as u64, width);
+            return self.low(signed(v, n.width) as u128, width);
         }
         match n.op {
             Op::Extend => self.extend(n.a, width),

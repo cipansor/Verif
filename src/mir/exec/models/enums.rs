@@ -38,7 +38,7 @@ impl EnumValue {
 
 /// An enum of two variants, `good` where the condition holds.
 fn either(def: Rc<EnumDef>, s: &Sides, is_good: Pred, good: Vec<Value>, bad: Vec<Value>) -> Value {
-    let word = |k: u32| smt::word(u64::from(k), 1);
+    let word = |k: u32| smt::word(k.into(), 1);
     let tag = Some(smt::ite(is_good, word(s.good), word(s.bad)));
     Value::Enum(EnumValue { def, tag, payload: BTreeMap::from([(s.good, good), (s.bad, bad)]) })
 }

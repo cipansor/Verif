@@ -128,10 +128,10 @@ struct Writer {
 }
 
 /// One program: its body, how many loops it has, and whether it calls [`outside`].
-struct Program {
-    text: String,
-    loops: usize,
-    outside: bool,
+pub(crate) struct Program {
+    pub(crate) text: String,
+    pub(crate) loops: usize,
+    pub(crate) outside: bool,
 }
 
 impl Writer {
@@ -718,15 +718,19 @@ fn ensures(table: &Table) -> String {
 
 #[test]
 fn random_programs_do_what_the_verifier_says() {
+    sweep("programs", 120, Writer::program);
+}
+
+/// Write programs, one for each number, run them, and ask the verifier about them.
+pub(crate) fn sweep(name: &str, cases: u64, write: impl Fn(u64) -> Program) {
     let Some(rustc) = rustc() else {
         eprintln!("skipped: no compiler");
         return;
     };
     let var = |n: &str, or: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
-    let (seed, cases) = (var("VERIF_RANDOM_SEED", 1), var("VERIF_RANDOM_CASES", 120));
-    let programs: Vec<Program> =
-        (0..cases).map(|k| Writer::program(seed * 1_000_003 + k)).collect();
-    let dir = std::env::temp_dir().join(format!("verif-random-{}-{seed}", std::process::id()));
+    let (seed, cases) = (var("VERIF_RANDOM_SEED", 1), var("VERIF_RANDOM_CASES", cases));
+    let programs: Vec<Program> = (0..cases).map(|k| write(seed * 1_000_003 + k)).collect();
+    let dir = std::env::temp_dir().join(format!("verif-{name}-{}-{seed}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let tables = run(&rustc, &dir, &programs);
 

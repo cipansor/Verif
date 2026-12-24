@@ -60,6 +60,8 @@ pub(crate) mod term;
 mod tests;
 mod verdict;
 
+#[cfg(feature = "std")]
+pub(crate) use arena::mask;
 #[cfg(not(feature = "std"))]
 pub use engine::MEMORY;
 pub use engine::{

@@ -36,7 +36,7 @@ impl S {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Value {
     Bool(bool),
-    Bits(u64, u32),
+    Bits(u128, u32),
 }
 
 use Value::{Bits, Bool};
@@ -115,7 +115,7 @@ impl Script {
     }
 
     /// Whether everything asserted is true for one input.
-    pub fn holds(&self, input: &dyn Fn(&str) -> u64) -> bool {
+    pub fn holds(&self, input: &dyn Fn(&str) -> u128) -> bool {
         let mut known = HashMap::new();
         for (name, of, body) in &self.names {
             // Only what comes before it is known to a definition.
@@ -138,9 +138,9 @@ impl Script {
     }
 }
 
-fn bits(v: u64, w: u32) -> Value {
-    assert!((1..=64).contains(&w), "a width of {w}");
-    assert!(w == 64 || v >> w == 0, "{v} does not fit {w} bits");
+fn bits(v: u128, w: u32) -> Value {
+    assert!((1..=128).contains(&w), "a width of {w}");
+    assert!(w == 128 || v >> w == 0, "{v} does not fit {w} bits");
     Bits(v, w)
 }
 
@@ -174,7 +174,7 @@ fn value(s: &S, known: &HashMap<&str, Value>) -> Value {
                 bits(low(v >> n(3), n(2) - n(3) + 1), n(2) - n(3) + 1)
             }
             "zero_extend" => bits(v, w + n(2)),
-            "sign_extend" => bits(low(signed(v, w) as u64, w + n(2)), w + n(2)),
+            "sign_extend" => bits(low(signed(v, w) as u128, w + n(2)), w + n(2)),
             other => panic!("{other}"),
         };
     }
@@ -191,7 +191,7 @@ fn value(s: &S, known: &HashMap<&str, Value>) -> Value {
         (op, &[Bits(a, v), Bits(b, w)]) if v == w => {
             let (i, j) = (signed(a, w), signed(b, w));
             let shift =
-                |f: &dyn Fn(u32) -> u64, past| if b < u64::from(w) { f(b as u32) } else { past };
+                |f: &dyn Fn(u32) -> u128, past| if b < u128::from(w) { f(b as u32) } else { past };
             let r = match op {
                 "=" => return Bool(a == b),
                 "bvult" => return Bool(a < b),
@@ -204,11 +204,11 @@ fn value(s: &S, known: &HashMap<&str, Value>) -> Value {
                 "bvadd" => a.wrapping_add(b),
                 "bvsub" => a.wrapping_sub(b),
                 "bvmul" => a.wrapping_mul(b),
-                "bvudiv" => a.checked_div(b).unwrap_or(u64::MAX),
+                "bvudiv" => a.checked_div(b).unwrap_or(u128::MAX),
                 "bvurem" => a.checked_rem(b).unwrap_or(a),
                 "bvshl" => shift(&|k| a << k, 0),
                 "bvlshr" => shift(&|k| a >> k, 0),
-                "bvashr" => shift(&|k| (i >> k) as u64, (i >> 63) as u64),
+                "bvashr" => shift(&|k| (i >> k) as u128, (i >> 127) as u128),
                 other => panic!("{other} is no operator"),
             };
             Bits(low(r, w), w)
@@ -217,12 +217,12 @@ fn value(s: &S, known: &HashMap<&str, Value>) -> Value {
     }
 }
 
-fn low(v: u64, w: u32) -> u64 {
-    v & (u64::MAX >> (64 - w))
+fn low(v: u128, w: u32) -> u128 {
+    v & (u128::MAX >> (128 - w))
 }
 
-fn signed(v: u64, w: u32) -> i64 {
-    (v << (64 - w)) as i64 >> (64 - w)
+fn signed(v: u128, w: u32) -> i128 {
+    (v << (128 - w)) as i128 >> (128 - w)
 }
 
 /// What the reader is for: it does not take what a solver would not.

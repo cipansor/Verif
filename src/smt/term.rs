@@ -18,7 +18,7 @@ pub(crate) enum Op {
     Poison = 0,
     /// The input with the index `a`.
     Var,
-    /// The number `a + (b << 32)`.
+    /// The number `a + (b << 32)`, and above bit 64 that of the constant `c` when there is one.
     Const,
     Not,
     And,
@@ -90,7 +90,7 @@ impl Node {
 /// The ids below [`FIRST`] are no terms. An operation without a meaning gives one of them,
 /// so does every operation on one, and a query about one is not answered.
 pub(crate) const NONE: Id = 0;
-/// Operands of different widths, a number too large for its width, a width of 0 or 65, two
+/// Operands of different widths, a number too large for its width, a width of 0 or 129, two
 /// replacements for one variable.
 pub(crate) const ILL_FORMED: Id = 1;
 /// A handle from before the last reset, or from another thread.
@@ -134,7 +134,7 @@ impl fmt::Debug for Term {
     }
 }
 
-/// A symbolic number of 1 to 64 bits.
+/// A symbolic number of 1 to 128 bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Var(pub(crate) Term);
 

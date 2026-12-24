@@ -331,13 +331,14 @@ callee that never returns if its contract is to be believed.
 ## When it does not decide
 
 The engine decides words by their bits, and there are formulas that this is bad at: above all
-the product or the quotient of two unknown numbers of 32 or 64 bits, when something has to be
+the product or the quotient of two unknown numbers of 32 bits or more, when something has to be
 known about its value. Each function gets ten seconds (`VERIF_TIME_BUDGET_MS` changes that),
 and `incomplete` names the question that was not answered. What helps:
 
 - Say in `requires` how large the numbers are. A product of two `u32` below 4096 is easy.
 - Compute with a constant where there is one. Division and multiplication by a constant are
-  cheap at any width.
+  cheap at any width, but for how the quotients of one number by several constants belong
+  together: that `s / 3600`, `s / 60 % 60` and `s % 60` make `s` again is not decided.
 - Put the hard step in a function of its own, with a contract over fewer variables.
 - Give an invariant instead of a high `unwind`, and an iterator instead of a loop.
 
@@ -378,7 +379,7 @@ A function in the crate with one of these names is run, and is not taken for the
 
 ## What is not modelled
 
-`f32` and `f64`, `u128` and `i128`, what a raw pointer leads to that a function is given, a
+`f32` and `f64`, what a raw pointer leads to that a function is given, a
 pointer that is made of a number, `union`, atomics, threads,
 `async`, `HashMap` and the other collections, `Rc`, `RefCell`, files and time, formatting into a
 text that is then looked at, the value of a `static`, and inline assembly.

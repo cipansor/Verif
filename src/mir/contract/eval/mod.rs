@@ -8,8 +8,8 @@ mod range;
 mod shape;
 
 use crate::mir::contract::ast::{Expr, Pattern};
-use crate::mir::contract::eval::number::{literal, pattern, same_type, takes_the_cast};
-use crate::mir::exec::{Memory, Step, Symbols, Value, compare};
+use crate::mir::contract::eval::number::{literal, same_type, takes_the_cast};
+use crate::mir::exec::{Memory, Step, Symbols, Value, compare, constant};
 use crate::mir::parse::{BinOp, Int};
 use crate::smt::{self, Pred, Var};
 use std::cell::{Cell, RefCell};
@@ -122,8 +122,9 @@ enum Term {
 #[derive(Clone)]
 struct Known {
     value: Value,
-    /// The number itself, for an expression rustc evaluates while compiling.
-    exact: Option<i128>,
+    /// Whether it is a number that rustc works out while it compiles, and refuses where that
+    /// does not go well.
+    exact: bool,
     /// When the value exists at all: the variants whose payloads it goes through.
     given: Pred,
     /// True for the payload of a variant with several fields. As a value it is the
@@ -133,11 +134,18 @@ struct Known {
 
 impl Known {
     fn plain(value: Value) -> Known {
-        Known { value, exact: None, given: smt::truth(true), fields: false }
+        Known { value, exact: false, given: smt::truth(true), fields: false }
     }
 
-    fn exact(k: i128, int: Int) -> Known {
-        Known { exact: Some(k), ..Known::plain(Value::int(pattern(k, int), int)) }
+    /// The number with these bits.
+    fn exact(bits: u128, int: Int) -> Known {
+        Known { exact: true, ..Known::plain(Value::int(bits, int)) }
+    }
+
+    /// The number itself, for an expression rustc evaluates while compiling, when it is a
+    /// length or an index.
+    fn count(&self) -> Option<u64> {
+        self.exact.then(|| constant(self.value.word()?)).flatten()
     }
 
     fn truth(t: Truth) -> Known {
@@ -146,7 +154,7 @@ impl Known {
 
     /// Another value that exists when this one does.
     fn part(&self, value: Value) -> Known {
-        Known { value, exact: None, given: self.given, fields: false }
+        Known { value, exact: false, given: self.given, fields: false }
     }
 }
 
@@ -496,7 +504,7 @@ impl<'s, 'a> Eval<'s, 'a> {
                 Some(int) => literal(*k, false, int)?,
                 None => return Ok(Term::Free),
             },
-            Expr::Char(c) => Known::exact(i128::from(u32::from(*c)), Int::Char),
+            Expr::Char(c) => Known::exact(u32::from(*c).into(), Int::Char),
             Expr::Bool(b) => Known::plain(Value::Bool(smt::truth(*b))),
             Expr::Name(n) => self.name(n)?,
             Expr::Field(e, f) => self.field(e, f)?,
@@ -601,7 +609,7 @@ impl<'s, 'a> Eval<'s, 'a> {
     fn merged(&self, all: Vec<(Pred, Known)>) -> Result<Known, String> {
         let mut out: Option<Known> = None;
         for (when, k) in all.into_iter().rev() {
-            let k = Known { given: smt::and(when, k.given), exact: None, ..k };
+            let k = Known { given: smt::and(when, k.given), exact: false, ..k };
             let k = Known { value: self.settled(&k), fields: false, ..k };
             out = Some(match out {
                 None => k,

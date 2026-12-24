@@ -1,7 +1,7 @@
 //! Structs, enums, tuples and arrays: building them, comparing them and taking them apart.
 
 use crate::mir::contract::ast::{Expr, Pattern};
-use crate::mir::contract::eval::number::{in_range, same_type};
+use crate::mir::contract::eval::number::same_type;
 use crate::mir::contract::eval::{Bound, Eval, Known, Truth, is_true, show};
 use crate::mir::exec::{EnumDef, EnumValue, Index, RecordDef, Shape, Step, Value, compare};
 use crate::mir::parse::{BinOp, Int, Ty};
@@ -9,7 +9,7 @@ use crate::smt::{self, Pred};
 use std::rc::Rc;
 
 /// The longest array a clause can write out.
-const MAX_ARRAY: i128 = 4096;
+const MAX_ARRAY: u64 = 4096;
 
 impl Eval<'_, '_> {
     /// Whether an expression writes a value out part by part. Such a value has no type of
@@ -234,10 +234,9 @@ impl Eval<'_, '_> {
     }
 
     fn repeat(&self, x: Value, n: &Expr, elem: Ty) -> Result<Value, String> {
-        let n = self.known(n, Some(Int::Usize))?.exact.filter(|n| *n <= MAX_ARRAY);
+        let n = self.known(n, Some(Int::Usize))?.count().filter(|n| *n <= MAX_ARRAY);
         let n = n.ok_or("the length of an array has to be a small constant")?;
-        in_range(n, Int::Usize)?;
-        Ok(Value::filled(elem, n as u64, x))
+        Ok(Value::filled(elem, n, x))
     }
 
     /// The variant of an enum that a path names.

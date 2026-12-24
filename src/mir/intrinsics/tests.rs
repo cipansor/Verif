@@ -10,21 +10,21 @@ use crate::smt::{self, Var};
 /// What a call did, as bits.
 #[derive(Debug, PartialEq)]
 enum Did {
-    Value(u64),
-    Option(Option<u64>),
-    Pair(u64, bool),
+    Value(u128),
+    Option(Option<u128>),
+    Pair(u128, bool),
     Bool(bool),
     /// Panicked, and in a build without overflow checks would have returned this, when it
     /// is an overflow at all: a division by zero returns in no build.
-    Panic(Option<u64>),
+    Panic(Option<u128>),
 }
 
 /// A primitive number as the model sees it.
 trait Num: Copy {
     const WIDTH: u8;
     const SIGNED: bool;
-    fn bits(self) -> u64;
-    fn of(bits: u64) -> Self;
+    fn bits(self) -> u128;
+    fn of(bits: u128) -> Self;
 }
 
 macro_rules! num {
@@ -32,8 +32,8 @@ macro_rules! num {
         impl Num for $t {
             const WIDTH: u8 = $w;
             const SIGNED: bool = $s;
-            fn bits(self) -> u64 { self as $u as u64 }
-            fn of(bits: u64) -> Self { bits as $t }
+            fn bits(self) -> u128 { self as $u as u128 }
+            fn of(bits: u128) -> Self { bits as $t }
         }
         impl From<$t> for Did { fn from(v: $t) -> Did { Did::Value(v.bits()) } }
         impl From<Option<$t>> for Did {
@@ -44,7 +44,9 @@ macro_rules! num {
 }
 num! {
     u8 = u8, 8, false; u16 = u16, 16, false; u32 = u32, 32, false; u64 = u64, 64, false;
+    u128 = u128, 128, false;
     i8 = u8, 8, true; i16 = u16, 16, true; i32 = u32, 32, true; i64 = u64, 64, true;
+    i128 = u128, 128, true;
 }
 impl From<bool> for Did {
     fn from(v: bool) -> Did {
@@ -59,14 +61,20 @@ fn inputs<T: Num>() -> Vec<T> {
         return (0..256).map(T::of).collect();
     }
     let mut v = vec![0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210, 10, 99, 1000, 65_521];
+    v.extend([
+        0x0011_2233_4455_6677_8899_aabb_ccdd_eeff,
+        u128::MAX / 10,
+        10u128.pow(20),
+        10u128.pow(38),
+    ]);
     for k in 0..T::WIDTH {
         // Every power up to a byte, then those around a byte's edge.
-        if k <= 8 || k % 8 <= 1 || k % 8 == 7 {
-            let p = 1u64 << k;
+        if k <= 8 || (k % 8 <= 1 || k % 8 == 7) && (k <= 64 || k % 16 >= 7) {
+            let p = 1u128 << k;
             v.extend([p, p - 1, p + 1, p.wrapping_neg()]);
         }
     }
-    let mut v: Vec<u64> = v.into_iter().map(|b| T::of(b).bits()).collect();
+    let mut v: Vec<u128> = v.into_iter().map(|b| T::of(b).bits()).collect();
     v.sort_unstable();
     v.dedup();
     v.into_iter().map(T::of).collect()
@@ -151,7 +159,7 @@ macro_rules! unary {
 
 #[test]
 fn addition_and_subtraction() {
-    each!(u8 u16 u32 u64 i8 i16 i32 i64 => {
+    each!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 => {
         binary!(T; wrapping_add saturating_add checked_add overflowing_add
                    wrapping_sub saturating_sub checked_sub overflowing_sub);
     });
@@ -167,25 +175,25 @@ fn addition_of_the_other_signedness() {
                                        checked_add_unsigned overflowing_add_unsigned); }
         })*};
     }
-    mixed! { u8, i8; u16, i16; u32, i32; u64, i64; }
+    mixed! { u8, i8; u16, i16; u32, i32; u64, i64; u128, i128; }
 }
 
 #[test]
 fn multiplication() {
-    each!(u8 u16 u32 u64 i8 i16 i32 i64 => {
+    each!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 => {
         binary!(T; wrapping_mul saturating_mul checked_mul overflowing_mul);
     });
 }
 
 #[test]
 fn division() {
-    each!(u8 u16 u32 u64 i8 i16 i32 i64 => { binary!(T; checked_div checked_rem); });
+    each!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 => { binary!(T; checked_div checked_rem); });
 }
 
 /// The families that wrap or clamp still panic on a zero divisor, in every build.
 #[test]
 fn a_family_does_not_make_division_total() {
-    each!(u8 u16 u64 i8 i16 i64 => {
+    each!(u8 u16 u64 u128 i8 i16 i64 i128 => {
         let ys = inputs::<T>();
         panics::<T, T, T>("wrapping_div", &ys, |x, y| (y != 0).then(|| x.wrapping_div(y)), |_, _| None);
         panics::<T, T, T>("wrapping_rem", &ys, |x, y| (y != 0).then(|| x.wrapping_rem(y)), |_, _| None);
@@ -196,12 +204,12 @@ fn a_family_does_not_make_division_total() {
 /// `MIN / -1` overflows, and `/` panics on it even where overflow checks are off.
 #[test]
 fn euclidean_division() {
-    each!(u8 u16 u64 i8 i16 i64 => {
+    each!(u8 u16 u64 u128 i8 i16 i64 i128 => {
         let ys = inputs::<T>();
         panics::<T, T, T>("div_euclid", &ys, T::checked_div_euclid, |_, _| None);
         panics::<T, T, T>("rem_euclid", &ys, T::checked_rem_euclid, |_, _| None);
     });
-    each!(u8 u16 u64 => {
+    each!(u8 u16 u64 u128 => {
         let up = |x: T, y: T| (y != 0).then(|| x.div_ceil(y));
         panics::<T, T, T>("div_ceil", &inputs(), up, |_, _| None);
     });
@@ -209,18 +217,18 @@ fn euclidean_division() {
 
 #[test]
 fn negation_and_magnitude() {
-    each!(i8 i16 i32 i64 => {
+    each!(i8 i16 i32 i64 i128 => {
         unary!(T; wrapping_neg saturating_neg checked_neg overflowing_neg
                   wrapping_abs saturating_abs checked_abs overflowing_abs
                   unsigned_abs signum is_negative is_positive);
         panics::<T, u8, T>("abs", &[0], |x, _| x.checked_abs(), |x, _| Some(x.wrapping_abs()));
     });
-    each!(u8 u16 u32 u64 => { unary!(T; wrapping_neg checked_neg overflowing_neg); });
+    each!(u8 u16 u32 u64 u128 => { unary!(T; wrapping_neg checked_neg overflowing_neg); });
 }
 
 #[test]
 fn distance_and_midpoint() {
-    each!(u8 u16 u32 u64 i8 i16 i32 i64 => { binary!(T; abs_diff); });
+    each!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 => { binary!(T; abs_diff); });
     each!(u8 u16 u32 => { binary!(T; midpoint); });
     // `midpoint` of the signed types is newer than this crate's oldest compiler, so its
     // definition stands in: the exact sum, halved toward zero.
@@ -234,11 +242,11 @@ fn distance_and_midpoint() {
 /// too, and each documents what it is short for.
 #[test]
 fn methods_newer_than_the_oldest_compiler() {
-    each!(u8 u16 u32 u64 i8 i16 i32 i64 => {
+    each!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 => {
         let name = if T::SIGNED { "cast_unsigned" } else { "cast_signed" };
         agree::<T, u8>(name, &[0], T::WIDTH, |x, _| Did::Value(x.bits()));
     });
-    each!(u8 u16 u64 => {
+    each!(u8 u16 u64 u128 => {
         agree::<T, T>("is_multiple_of", &inputs(), T::WIDTH, |x, y| {
             Did::Bool(if y == 0 { x == 0 } else { x % y == 0 })
         });
@@ -248,8 +256,9 @@ fn methods_newer_than_the_oldest_compiler() {
 #[test]
 fn shifts_and_rotations() {
     // The amount is a `u32` whatever the receiver, and is not reduced by the caller.
-    let ns: Vec<u32> = (0..=70).chain([127, 128, 255, 256, 257, 1 << 31, u32::MAX]).collect();
-    each!(u8 u16 u32 u64 i8 i16 i32 i64 => {
+    let ns: Vec<u32> =
+        (0..=70).chain([126, 127, 128, 129, 255, 256, 257, 1 << 31, u32::MAX]).collect();
+    each!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 => {
         macro_rules! by {
             ($($m:ident)*) => {$(
                 agree::<T, u32>(stringify!($m), &ns, T::WIDTH, |x, n| x.$m(n).into());
@@ -262,7 +271,7 @@ fn shifts_and_rotations() {
 
 #[test]
 fn counts_and_byte_orders() {
-    each!(u8 u16 u32 u64 i8 i16 i32 i64 => {
+    each!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 => {
         unary!(u32; count_ones count_zeros leading_zeros leading_ones trailing_zeros
                     trailing_ones);
         unary!(T; reverse_bits swap_bytes to_be to_le);
@@ -275,7 +284,7 @@ fn counts_and_byte_orders() {
 
 #[test]
 fn logarithms() {
-    each!(u8 u16 u32 u64 i8 i16 i32 i64 => {
+    each!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 => {
         unary!(u32; checked_ilog2 checked_ilog10);
         panics::<T, u8, u32>("ilog2", &[0], |x, _| x.checked_ilog2(), |_, _| None);
         panics::<T, u8, u32>("ilog10", &[0], |x, _| x.checked_ilog10(), |_, _| None);
@@ -284,7 +293,7 @@ fn logarithms() {
 
 #[test]
 fn powers_of_two_and_multiples() {
-    each!(u8 u16 u32 u64 => {
+    each!(u8 u16 u32 u64 u128 => {
         unary!(T; is_power_of_two checked_next_power_of_two);
         let up = |x: T, _| x.checked_next_power_of_two();
         panics::<T, u8, T>("next_power_of_two", &[0], up, |_, _| Some(0));
@@ -312,7 +321,7 @@ fn ascii() {
                 let Some(Outcome::Bool(p)) = eval(op, c, c, 32, false, 32) else { panic!() };
                 for x in (0..0x300).chain([0x1_f600, 0x10_ffff]) {
                     let want = char::from_u32(x).expect("a code point").$m();
-                    let got = smt::evaluate_pred(p, |_| Some(u64::from(x)));
+                    let got = smt::evaluate_pred(p, |_| Some(u128::from(x)));
                     assert_eq!(got, Some(want), "char::{} of {x:#x}", stringify!($m));
                 }
             });
@@ -351,12 +360,12 @@ fn powers() {
 /// folds are separate code, so this compares each with Rust rather than with the other.
 #[test]
 fn a_constant_exponent_reaches_wider_bases() {
-    each!(u8 i8 u16 i16 u32 i32 u64 i64 => {
+    each!(u8 i8 u16 i16 u32 i32 u64 i64 u128 i128 => {
         for e in [0u32, 1, 2, 3, 4, 7, 8, 13, 31, 32, 255] {
             smt::with_fresh(|| {
                 let x = smt::var(T::WIDTH);
                 let op = classify("overflowing_pow").expect("a power");
-                let got = eval(op, x, smt::word(u64::from(e), 32), T::WIDTH, T::SIGNED, T::WIDTH);
+                let got = eval(op, x, smt::word(e.into(), 32), T::WIDTH, T::SIGNED, T::WIDTH);
                 let Some(Outcome::Tuple { value, overflowed }) = got else {
                     panic!("a constant exponent is modelled at {} bits", T::WIDTH)
                 };

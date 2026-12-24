@@ -55,6 +55,6 @@ pub(crate) mod until {
 /// The number a variable has in the input the last query found. `None` when the formula
 /// does not depend on it.
 #[cfg(feature = "std")]
-pub(crate) fn found(index: u32) -> Option<u64> {
+pub(crate) fn found(index: u32) -> Option<u128> {
     with_engine(|e| e.input(index))
 }

@@ -31,7 +31,7 @@ pub(crate) struct Sum {
     term: Term,
     signed: bool,
     /// No term is larger than this, or for signed ones farther from zero.
-    most: Option<u64>,
+    most: Option<u128>,
     /// The elements that a term is about, by the distance from its position.
     reads: Vec<(u32, Distance)>,
     /// Positions of a term that is not zero, and of one that is, where there are any.
@@ -94,8 +94,7 @@ impl Symbols<'_> {
         if let Some(s) = self.sums.borrow().same.get(&key) {
             return Ok((s.value, s.is_over()));
         }
-        let w = u32::from(width);
-        let within = |b: &u64| {
+        let within = |b: &u128| {
             let up = smt::word(*b, width);
             let holds = match signed {
                 true => {
@@ -105,9 +104,12 @@ impl Symbols<'_> {
             };
             smt::prove(holds) == Verdict::Valid
         };
-        let largest = if signed { (1u64 << (w - 1)) - 1 } else { u64::MAX >> (64 - w) };
-        let bounds = [1, 0x7f, 0xff, 0x7fff, 0xffff, 0x7fff_ffff, 0xffff_ffff];
-        let most = bounds.into_iter().filter(|b| *b <= largest).find(|b| within(b));
+        let largest = smt::mask(width) >> u32::from(signed);
+        // The largest of each width that was made wider, and how far the least is from zero.
+        let ends = [8, 16, 32, 64].map(smt::mask);
+        let ends = ends.into_iter().flat_map(|all| [all >> 1, (all >> 1) + 1, all]);
+        let mut bounds = std::iter::once(1).chain(ends).filter(|b| *b <= largest);
+        let most = bounds.find(|b| within(b));
         let s = Rc::new(Sum {
             value: self.hidden(width),
             over: self.hidden(1),
@@ -134,7 +136,7 @@ impl Symbols<'_> {
     ) -> Result<(Var, Pred), String> {
         let mut out = (smt::word(0, width), smt::truth(false));
         for k in 0..n {
-            out = plus(out, term(self, smt::word(k, 64))?, signed);
+            out = plus(out, term(self, smt::word(k.into(), 64))?, signed);
         }
         Ok(out)
     }
@@ -166,7 +168,7 @@ impl Symbols<'_> {
         let s = self.sums.borrow().all[&sum].clone();
         let made = |cx: &Self| {
             let mut out = (smt::word(0, smt::bits(s.value)), smt::truth(false));
-            for k in (0..most).map(|k| smt::word(k, 64)) {
+            for k in (0..most).map(|k| smt::word(k.into(), 64)) {
                 let there = smt::ult(k, s.n);
                 let (sum, over) = plus(out, (s.term)(cx, k).ok()?, s.signed);
                 out = (smt::ite(there, sum, out.0), smt::or(out.1, smt::and(there, over)));
@@ -240,15 +242,17 @@ impl Symbols<'_> {
         let nothing = smt::and(s.value.eq_val(0), smt::not(s.is_over()));
         let mut facts = vec![smt::implies(s.n.eq_val(0), nothing)];
         if let Some(b) = s.most {
-            let room = if s.signed { (1u64 << (w - 1)) - 1 } else { u64::MAX >> (64 - w) };
-            let most = smt::mul(s.n, smt::word(b, 64));
+            let room = smt::mask(w) >> u32::from(s.signed);
+            // As wide as the count and as what is added up.
+            let v = w.max(64);
+            let most = smt::mul(smt::truncate(s.n, v), smt::word(b, v));
             let below = match s.signed {
                 true => {
-                    let x = smt::sign_extend(s.value, 64);
-                    let least = smt::sub(smt::word(0, 64), most);
+                    let x = smt::sign_extend(s.value, v);
+                    let least = smt::sub(smt::word(0, v), most);
                     smt::and(smt::sle(x, most), smt::sle(least, x))
                 }
-                false => smt::ule(smt::truncate(s.value, 64), most),
+                false => smt::ule(smt::truncate(s.value, v), most),
             };
             let fits = smt::ule_const(s.n, room / b);
             facts.push(smt::implies(fits, smt::and(below, smt::not(s.is_over()))));
@@ -303,7 +307,7 @@ impl Symbols<'_> {
         let same = {
             let (long, short) = (long.clone(), short.clone());
             move |cx: &Symbols<'_>, at: Var| {
-                let x = (long.term)(cx, smt::add(at, smt::word(from, 64)))?;
+                let x = (long.term)(cx, smt::add(at, smt::word(from.into(), 64)))?;
                 Ok::<_, String>(smt::eq(x, (short.term)(cx, at)?))
             }
         };

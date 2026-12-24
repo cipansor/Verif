@@ -41,13 +41,6 @@ pub(super) fn check(
     if let Some(reason) = env.specs.unreadable() {
         return skip(reason);
     }
-    // The engine's words hold 64 bits. Refused here, before anything asks for one.
-    if let Some(ty) = f.first_unrepresentable_type() {
-        return skip(format!(
-            "`{}` is wider than the engine's 64-bit words, so the function is not modelled",
-            ty.label()
-        ));
-    }
     let claim = match env.claim(body) {
         Ok(claim) => claim,
         Err(reason) => return skip(reason),

@@ -49,7 +49,7 @@ pub struct Query<'a> {
 }
 
 /// Expressions are nested this deep and then get a name.
-const NESTED: u64 = 12;
+const NESTED: u128 = 12;
 
 /// How a term is written.
 #[derive(Clone, Copy)]
@@ -133,7 +133,7 @@ impl<'a> Query<'a> {
         }
         e.cone.collect(&e.terms, roots.map(|t| t.id()));
         // Above bit 32 how often a term is used, below it how deep it is written.
-        const USE: u64 = 1 << 32;
+        const USE: u128 = 1 << 32;
         e.cone.ids().iter().for_each(|&id| e.number[id as usize] = 0);
         for i in 0..e.cone.len() {
             let n = e.terms.node(e.cone.get(i));
@@ -208,9 +208,8 @@ impl Text {
 
     /// Write what a term is.
     fn inner(&self, out: &mut impl Write, n: &Node, place: Place) -> fmt::Result {
-        let number = u64::from(n.a) | u64::from(n.b) << 32;
         match place {
-            Place::Bool if n.op == Op::Const => write!(out, "{}", number == 1),
+            Place::Bool if n.op == Op::Const => write!(out, "{}", self.number(n)? == 1),
             Place::Bool if !is_truth(n) => {
                 write!(out, "(= ")?;
                 self.inner(out, n, Place::Word)?;
@@ -240,16 +239,21 @@ impl Text {
                 self.inner(out, n, Place::Bool)?;
                 write!(out, " (_ bv1 1) (_ bv0 1))")
             }
-            _ => self.word(out, n, number),
+            _ => self.word(out, n),
         }
     }
 
-    fn word(&self, out: &mut impl Write, n: &Node, number: u64) -> fmt::Result {
+    /// What a constant is.
+    fn number(&self, n: &Node) -> Result<u128, fmt::Error> {
+        self.read(|e| e.terms.number_of(n))?.ok_or(fmt::Error)
+    }
+
+    fn word(&self, out: &mut impl Write, n: &Node) -> fmt::Result {
         let two = |out: &mut _, name| self.call(out, name, [n.a, n.b], [Place::Word; 2]);
         match n.op {
             Op::Poison => Err(fmt::Error),
             Op::Var => write!(out, "{}", Name(n.a, n.width)),
-            Op::Const => write!(out, "(_ bv{number} {})", n.width),
+            Op::Const => write!(out, "(_ bv{} {})", self.number(n)?, n.width),
             Op::Not => self.call(out, "bvnot", [n.a], [Place::Word]),
             Op::And => two(out, "bvand"),
             Op::Or => two(out, "bvor"),

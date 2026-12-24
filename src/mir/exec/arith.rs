@@ -1,6 +1,6 @@
 //! Binary operations and their exact overflow predicates.
 
-use crate::mir::exec::value::{Value, constant};
+use crate::mir::exec::value::Value;
 use crate::mir::parse::{BinOp, Int};
 use crate::smt::{self, Pred, Var};
 
@@ -79,13 +79,13 @@ pub(crate) fn divide(x: Var, y: Var, int: Int) -> (Var, Var) {
 /// `x << n` or `x >> n`, with the amount reduced to the width, as the hardware and
 /// MIR both do. A larger amount is a panic the `assert` in front of this reports.
 fn shift(op: BinOp, x: Var, n: Var, int: Int) -> Var {
-    let mask = u64::from(int.width() - 1);
+    let mask = u128::from(int.width() - 1);
     let kind = match (op, int.is_signed()) {
         (BinOp::Shl, _) => smt::Shift::Left,
         (_, true) => smt::Shift::ArithmeticRight,
         (_, false) => smt::Shift::LogicalRight,
     };
-    match constant(n).map(|k| (k & mask) as u32) {
+    match smt::const_of(n).map(|k| (k & mask) as u32) {
         Some(k) => match kind {
             smt::Shift::Left => smt::shl(x, k),
             smt::Shift::LogicalRight => smt::lshr(x, k),
@@ -95,36 +95,10 @@ fn shift(op: BinOp, x: Var, n: Var, int: Int) -> Var {
     }
 }
 
-/// The signed range of a `w`-bit two's complement value, in `i128` so that the
-/// `w == 64` case fits without a special case.
-fn signed_range(w: u8) -> (i128, i128) {
-    let half = 1i128 << (w - 1);
-    (-half, half - 1)
-}
-
-/// Reinterpret a `w`-bit two's complement bit pattern as a signed value.
-fn as_signed(raw: u64, w: u8) -> i128 {
-    if w >= 64 {
-        (raw as i64) as i128
-    } else {
-        let r = raw as i128;
-        if r >= (1i128 << (w - 1)) { r - (1i128 << w) } else { r }
-    }
-}
-
-/// `a / b` rounded toward negative infinity, with `b > 0`.
-///
-/// Rust's `/` truncates toward zero, and the two differ exactly on the negative
-/// side, which is the side this whole computation lives on.
-pub(super) fn floor_div(a: i128, b: i128) -> i128 {
-    let q = a / b;
-    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
-}
-
-/// `a / b` rounded toward positive infinity, with `b > 0`.
-pub(super) fn ceil_div(a: i128, b: i128) -> i128 {
-    let q = a / b;
-    if a % b != 0 && (a < 0) == (b < 0) { q + 1 } else { q }
+/// How large a number is and whether it is negative, from its bits.
+fn magnitude_of(raw: u128, w: u8) -> (u128, bool) {
+    let negative = raw >> (w - 1) & 1 == 1;
+    (if negative { raw.wrapping_neg() & smt::mask(w) } else { raw }, negative)
 }
 
 /// Whether a signed `v * c` wraps at width `w`, for a constant `c`.
@@ -133,25 +107,25 @@ pub(super) fn ceil_div(a: i128, b: i128) -> i128 {
 /// between two bounds, and each is an end of the range divided by `c`. No product is
 /// built, which is what makes this work at 64 bits. Multiplying by minus one does
 /// overflow, at `MIN`.
-fn signed_mul_wraps_at(v: Var, c: i128, w: u8) -> Pred {
-    if c == 0 || c == 1 {
+fn signed_mul_wraps_at(v: Var, c: u128, w: u8) -> Pred {
+    let (size, negative) = magnitude_of(c, w);
+    if size == 0 {
         return smt::truth(false);
     }
-    let (mn, mx) = signed_range(w);
-    // Below zero the product falls as `v` grows, so the two ends change places.
-    let (lo, hi) = if c > 0 {
-        (ceil_div(mn, c), mx / c)
-    } else {
-        let d = -c;
-        (floor_div(mn, d) + 1, (1i128 << (w - 1)) / d)
+    // There is one number more below zero than above it, and by a negative factor the two
+    // ends change places.
+    let half = 1u128 << (w - 1);
+    let (below, above) = match negative {
+        false => (half / size, (half - 1) / size),
+        true => ((half - 1) / size, half / size),
     };
-    let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
     let mut wraps = smt::truth(false);
-    if lo > mn {
-        wraps = smt::or(wraps, smt::slt(v, smt::word((lo as u64) & mask, w)));
+    if below < half {
+        let least = smt::word(below.wrapping_neg() & smt::mask(w), w);
+        wraps = smt::or(wraps, smt::slt(v, least));
     }
-    if hi < mx {
-        wraps = smt::or(wraps, smt::sgt(v, smt::word((hi as u64) & mask, w)));
+    if above < half - 1 {
+        wraps = smt::or(wraps, smt::sgt(v, smt::word(above, w)));
     }
     wraps
 }
@@ -188,17 +162,18 @@ pub(crate) fn overflow_pred(op: BinOp, x: Var, y: Var, signed: bool) -> Option<P
 /// product of `2w` bits could not be held. It is also how a guard in a program asks it
 /// (`a > MAX / b`), so the two are one term.
 fn product_overflows(x: Var, y: Var, w: u8, signed: bool) -> Pred {
-    let max = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-    match (constant(x), constant(y)) {
+    let max = smt::mask(w);
+    match (smt::const_of(x), smt::const_of(y)) {
         (Some(a), Some(b)) if signed => {
-            let (mn, mx) = signed_range(w);
-            return smt::truth(!(mn..=mx).contains(&(as_signed(a, w) * as_signed(b, w))));
+            let ((a, m), (b, n)) = (magnitude_of(a, w), magnitude_of(b, w));
+            let most = (max >> 1) + u128::from(m != n);
+            return smt::truth(a.checked_mul(b).is_none_or(|p| p > most));
         }
-        (Some(a), Some(b)) => return smt::truth(u128::from(a) * u128::from(b) > u128::from(max)),
+        (Some(a), Some(b)) => return smt::truth(a.checked_mul(b).is_none_or(|p| p > max)),
         (Some(c), None) | (None, Some(c)) => {
-            let v = if constant(x).is_some() { y } else { x };
+            let v = if smt::const_of(x).is_some() { y } else { x };
             return match (signed, c) {
-                (true, _) => signed_mul_wraps_at(v, as_signed(c, w), w),
+                (true, _) => signed_mul_wraps_at(v, c, w),
                 (false, 0 | 1) => smt::truth(false),
                 (false, _) => smt::uge_const(v, max / c + 1),
             };
@@ -214,6 +189,6 @@ fn product_overflows(x: Var, y: Var, w: u8, signed: bool) -> Pred {
     // `MIN` negated wraps to its own bits, and those are its magnitude.
     let magnitude = |v: Var| smt::ite(smt::negative(v), smt::sub(zero, v), v);
     let same = smt::iff(smt::negative(x), smt::negative(y));
-    let limit = smt::ite(same, smt::word(max >> 1, w), smt::word(1u64 << (w - 1), w));
+    let limit = smt::ite(same, smt::word(max >> 1, w), smt::word(1 << (w - 1), w));
     smt::and(nonzero, smt::ult(smt::udiv(limit, magnitude(y)), magnitude(x)))
 }

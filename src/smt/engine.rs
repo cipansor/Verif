@@ -16,15 +16,15 @@ pub(crate) struct Engine {
     pub(super) diagram: Diagram,
     pub(super) solver: Solver,
     /// The number each term has in an evaluation, and whether it has one.
-    pub(crate) number: Table<u64, CAP>,
+    pub(crate) number: Table<u128, CAP>,
     pub(crate) known: Table<u8, CAP>,
     /// What each term becomes in a substitution.
     pub(super) image: Table<u32, CAP>,
     /// The input that a query is finding, by variable.
-    pub(super) model: Table<u64, MAX_VARS>,
+    pub(super) model: Table<u128, MAX_VARS>,
     /// The one the last query found: each variable the formula has, in order, with its number.
     #[cfg(feature = "std")]
-    pub(super) found: Vec<(u32, u64)>,
+    pub(super) found: Vec<(u32, u128)>,
     /// Why the last query was not answered.
     pub(super) why: Option<Why>,
 }

@@ -340,10 +340,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn constant(&mut self, c: &Const) -> Value {
         match c {
             Const::UInt(v, Some(ty)) => match Int::of(ty) {
-                Some(int) => {
-                    let mask = if int.width() == 64 { u64::MAX } else { (1 << int.width()) - 1 };
-                    Value::int(*v as u64 & mask, int)
-                }
+                Some(int) => Value::int(*v & smt::mask(int.width()), int),
                 None => Value::Unknown,
             },
             // rustc prints a type on every integer it emits.
@@ -569,16 +566,15 @@ impl<'a> Machine<'_, 'a> {
         let Value::Tag(def, tag) = v else { return v };
         let int = int.unwrap_or(Int::Isize);
         let w = int.width();
-        let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
-        let plain = def.variants.iter().enumerate().all(|(i, v)| v.discriminant == i as u64);
+        let plain = def.variants.iter().enumerate().all(|(i, v)| v.discriminant == i as i128);
         let word = if plain {
             smt::truncate(tag, w)
         } else {
             let mut all = def.variants.iter().enumerate().rev();
             let last = all.next().map_or(0, |(_, v)| v.discriminant);
-            all.fold(smt::word(last & mask, w), |rest, (i, v)| {
-                let is = smt::eq_const(tag, i as u64);
-                smt::ite(is, smt::word(v.discriminant & mask, w), rest)
+            all.fold(smt::word(int.bits(last), w), |rest, (i, v)| {
+                let is = smt::eq_const(tag, i as u128);
+                smt::ite(is, smt::word(int.bits(v.discriminant), w), rest)
             })
         };
         Value::Word(word, int)
@@ -687,5 +683,5 @@ pub(crate) fn convert(x: Var, from: Int, to: Int) -> Var {
 }
 
 pub(crate) fn usize_word(k: u64) -> Var {
-    smt::word(k, USIZE_WIDTH)
+    smt::word(k.into(), USIZE_WIDTH)
 }

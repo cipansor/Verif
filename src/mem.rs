@@ -38,7 +38,7 @@ pub struct Mem<'a> {
 /// If `out` is too short, or a width is out of range.
 pub fn declare(addr_width: u8, elem_width: u8, out: &mut [Var]) -> usize {
     assert!((1..=MAX_ADDR_WIDTH).contains(&addr_width), "an address of {addr_width} bits");
-    assert!((1..=64).contains(&elem_width), "a cell of {elem_width} bits");
+    assert!((1..=128).contains(&elem_width), "a cell of {elem_width} bits");
     let n = 1 << addr_width;
     assert!(out.len() >= n, "there is no room for {n} cells");
     out[..n].fill_with(|| smt::var(elem_width));
@@ -100,7 +100,7 @@ impl<'a> Mem<'a> {
         rest.iter()
             .enumerate()
             .rev()
-            .fold(*last, |other, (k, cell)| smt::ite(smt::eq_const(addr, k as u64), *cell, other))
+            .fold(*last, |other, (k, cell)| smt::ite(smt::eq_const(addr, k as u128), *cell, other))
     }
 
     /// Write to `out` what each cell becomes when `val` is stored at `addr`, and say how
@@ -116,7 +116,7 @@ impl<'a> Mem<'a> {
         let n = self.cells.len();
         assert!(out.len() >= n, "there is no room for {n} cells");
         for (k, (cell, slot)) in self.cells.iter().zip(out).enumerate() {
-            *slot = (*cell, smt::ite(smt::eq_const(addr, k as u64), val, *cell));
+            *slot = (*cell, smt::ite(smt::eq_const(addr, k as u128), val, *cell));
         }
         n
     }

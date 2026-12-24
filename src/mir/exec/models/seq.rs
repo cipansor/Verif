@@ -334,7 +334,7 @@ impl<'a> Machine<'_, 'a> {
         // The sum of the two is not too large for a number where each fits.
         let more = self.cx.force(&c.arg(1)).word()?;
         let all = smt::add(len, more);
-        let all = smt::ite(smt::ult(all, len), smt::word(u64::MAX, 64), all);
+        let all = smt::ite(smt::ult(all, len), smt::word(u64::MAX.into(), 64), all);
         // For as many again as there are, there is.
         let asked = smt::ite(smt::ult(len, more), all, usize_word(0));
         self.has_to_fit(&mut st, asked, &s.elem);

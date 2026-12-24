@@ -35,7 +35,7 @@ pub(crate) struct Symbols<'a> {
     /// the enum's variants, one index has one element. The path takes them up.
     facts: RefCell<Vec<Pred>>,
     /// Variables the precondition fixes to a constant.
-    pins: RefCell<BTreeMap<u32, u64>>,
+    pins: RefCell<BTreeMap<u32, u128>>,
     /// Set once inputs may no longer be named after a declared argument.
     next_named: Cell<u32>,
     /// The variables that are part of an element of an input, with the part.
@@ -173,7 +173,7 @@ impl<'a> Symbols<'a> {
         std::mem::take(&mut self.facts.borrow_mut())
     }
 
-    pub(crate) fn pin(&self, pins: &[(u32, u64)]) {
+    pub(crate) fn pin(&self, pins: &[(u32, u128)]) {
         self.pins.borrow_mut().extend(pins.iter().copied());
     }
 
@@ -185,7 +185,7 @@ impl<'a> Symbols<'a> {
     /// With it, whether a condition is false for that input.
     pub(crate) fn input(&self, asked: Option<Pred>) -> (String, bool) {
         // Anything else the engine is asked takes the input away.
-        let input: BTreeMap<u32, u64> =
+        let input: BTreeMap<u32, u128> =
             (0..self.next_named.get()).filter_map(|i| Some((i, smt::found(i)?))).collect();
         let fails = asked.and_then(|p| smt::evaluate_pred(p, |i| input.get(&i).copied()));
         let fails = fails == Some(false);
@@ -211,8 +211,8 @@ impl<'a> Symbols<'a> {
                     None => format!("{label} = {value}"),
                 },
                 Show::Int(int) if int.is_signed() => {
-                    let unused = 64 - u32::from(int.width());
-                    format!("{label} = {}", ((value << unused) as i64) >> unused)
+                    let unused = 128 - u32::from(int.width());
+                    format!("{label} = {}", ((value << unused) as i128) >> unused)
                 }
                 Show::Int(_) => format!("{label} = {value}"),
                 Show::Bool => format!("{label} = {}", value != 0),
@@ -236,7 +236,7 @@ impl<'a> Symbols<'a> {
 
     /// How the input the last query found calls a variable: with the number of each index
     /// in it. `None` for an element that this input does not have.
-    fn found_label(&self, var: u32, label: &str, input: &BTreeMap<u32, u64>) -> Option<String> {
+    fn found_label(&self, var: u32, label: &str, input: &BTreeMap<u32, u128>) -> Option<String> {
         let placed = self.placed.borrow().get(&var).cloned();
         let Some(Placed { place, .. }) = placed else { return Some(plain(label)) };
         let number = |v: Var| smt::evaluate(v, |i| Some(input.get(&i).copied().unwrap_or(0)));
@@ -310,8 +310,7 @@ impl<'a> Symbols<'a> {
         match self.pins.borrow().get(&smt::index(v)) {
             Some(k) => {
                 let w = smt::bits(v);
-                let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-                smt::word(k & mask, w)
+                smt::word(k & smt::mask(w), w)
             }
             None => v,
         }
@@ -403,7 +402,7 @@ impl<'a> Symbols<'a> {
                 Value::Enum(EnumValue { def, tag: Some(tag), payload })
             }
             Shape::Array(elem, n) => {
-                let len = smt::word(n, USIZE_WIDTH);
+                let len = smt::word(n.into(), USIZE_WIDTH);
                 self.sequence(elem, len, false, label, place.cloned(), alone)
             }
             Shape::Slice(elem) => self.sized(elem, false, label, place, alone),
@@ -442,8 +441,8 @@ impl<'a> Symbols<'a> {
     fn tag(&self, def: &Rc<EnumDef>, label: &str) -> Var {
         let w = def.tag_width();
         let tag = self.var(w, label, Show::Variant(def.clone()));
-        let n = def.variants.len() as u64;
-        if n > 0 && (w == 64 || n < 1 << w) {
+        let n = def.variants.len() as u128;
+        if n > 0 {
             self.assume(smt::ult_const(tag, n));
         }
         tag
@@ -466,7 +465,7 @@ impl<'a> Symbols<'a> {
         let len = self.place(len, place.map(|p| p.then("#len")));
         self.lengths.borrow_mut().push(len);
         match self.layouts.size(&elem) {
-            Some((n @ 1.., _)) => self.assume(smt::ule_const(len, i64::MAX as u64 / n)),
+            Some((n @ 1.., _)) => self.assume(smt::ule_const(len, (i64::MAX as u64 / n).into())),
             _ => {
                 self.unbounded.borrow_mut().extend(smt::variables(&[len.0]));
                 if let Some(most) = self.fitting.borrow().get(&ty_label(&elem)) {
@@ -481,8 +480,8 @@ impl<'a> Symbols<'a> {
     /// `isize::MAX` bytes. Of a type of an unknown size that is a number of its own.
     pub(crate) fn most_of(&self, elem: &Ty) -> Var {
         match self.layouts.size(elem) {
-            Some((0, _)) => return smt::word(u64::MAX, USIZE_WIDTH),
-            Some((n, _)) => return smt::word(i64::MAX as u64 / n, USIZE_WIDTH),
+            Some((0, _)) => return smt::word(u64::MAX.into(), USIZE_WIDTH),
+            Some((n, _)) => return smt::word((i64::MAX as u64 / n).into(), USIZE_WIDTH),
             None => {}
         }
         let name = ty_label(elem);
@@ -491,7 +490,7 @@ impl<'a> Symbols<'a> {
         }
         let most = self.hidden(USIZE_WIDTH);
         // No value takes more than 4 GiB, and what is there does fit.
-        self.assume(smt::ule(smt::word(i64::MAX as u64 >> 32, USIZE_WIDTH), most));
+        self.assume(smt::ule(smt::word(i64::MAX as u128 >> 32, USIZE_WIDTH), most));
         for origin in self.elements.borrow().iter().filter(|o| o.elem == *elem) {
             self.assume(smt::ule(origin.len, most));
         }
@@ -664,7 +663,7 @@ impl<'a> Symbols<'a> {
                 let last = self.origin_element(origin, Index::At(n - 1));
                 (0..n - 1).rev().fold(last, |rest, k| {
                     let v = self.origin_element(origin, Index::At(k));
-                    self.select(smt::eq_const(i, k), &v, &rest)
+                    self.select(smt::eq_const(i, k.into()), &v, &rest)
                 })
             }
             // Two indices that are equal would lead to two places here.
@@ -952,7 +951,7 @@ impl<'a> Symbols<'a> {
             Shape::Enum(def) => Value::Enum(EnumValue { def, tag: None, payload: BTreeMap::new() }),
             Shape::Array(elem, n) => Value::Seq(Seq {
                 elem,
-                len: smt::word(n, USIZE_WIDTH),
+                len: smt::word(n.into(), USIZE_WIDTH),
                 growable: false,
                 room: None,
                 text: None,

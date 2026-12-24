@@ -396,28 +396,6 @@ fn a_borrow_of_an_enum_payload_is_a_ref_not_a_cast() {
     assert_eq!(n, "<Self as range_shim::a::Custom>::into_iter::promoted[0]");
 }
 
-/// A 128-bit type is, or contains, one the engine cannot model, and the guard
-/// must see it through an aggregate: `[u128; 4]` is bound field by field, so
-/// the 128-bit *leaf* is what would reach a width assertion, not the array.
-#[test]
-fn an_unrepresentable_leaf_is_seen_through_an_aggregate() {
-    let wide = |t: &Ty| t.has_unrepresentable_leaf();
-    assert!(wide(&Ty::U128));
-    assert!(wide(&Ty::I128));
-    assert!(wide(&Ty::Array(Box::new(Ty::U128), 4)));
-    assert!(wide(&Ty::Tuple(vec![Ty::U8, Ty::I128])));
-    assert!(wide(&Ty::Ref { to: Box::new(Ty::U128), mutable: false }));
-    assert!(wide(&Ty::Slice(Box::new(Ty::U128))));
-    // The ordinary widths are modelled and must *not* trip the guard, or
-    // every function would be refused.
-    for t in [Ty::Bool, Ty::U8, Ty::U16, Ty::U32, Ty::U64, Ty::Usize, Ty::I64, Ty::Isize] {
-        assert!(!wide(&t), "{t:?} is modelled");
-    }
-    assert!(!wide(&Ty::Array(Box::new(Ty::U64), 8)));
-    assert!(!wide(&Ty::Tuple(vec![Ty::U8, Ty::I32])));
-    assert!(!wide(&Ty::Other("MyStruct".into())));
-}
-
 /// The shapes of an aggregate, each under its own variant.
 ///
 /// They write different things: an array's elements, a tuple's components, a struct's

@@ -22,6 +22,8 @@ const NAMES: &[(&str, &str)] = &[
     ("v", "i16"),
     ("u", "u32"),
     ("n", "usize"),
+    ("h", "u128"),
+    ("j", "i128"),
     ("c", "char"),
     ("p", "bool"),
     ("a", "[u8; 4]"),
@@ -89,7 +91,7 @@ fn meaning<R>(
 /// Read a clause once, and ask it about inputs. An input is given by the names a witness
 /// would use (`x`, `s.len()`, `a[1]`, and an enum's own name for its variant), and is
 /// zero where it is not given.
-fn read(text: &str, inputs: &[&[(&str, u64)]]) -> Result<Vec<Says>, String> {
+fn read(text: &str, inputs: &[&[(&str, u128)]]) -> Result<Vec<Says>, String> {
     meaning(text, |truth, needs, cx| {
         let labels: BTreeMap<u32, String> = cx.names().into_iter().collect();
         let facts = smt::all(&cx.take_facts());
@@ -98,7 +100,7 @@ fn read(text: &str, inputs: &[&[(&str, u64)]]) -> Result<Vec<Says>, String> {
             let mut indices = label.split('[').skip(1);
             indices.all(|i| i.starts_with(|c: char| c.is_ascii_digit()))
         };
-        let ask = |input: &&[(&str, u64)]| {
+        let ask = |input: &&[(&str, u128)]| {
             let of = |label: &str| input.iter().find(|(n, _)| *n == label).map_or(0, |(_, v)| *v);
             let env = |i: u32| labels.get(&i).filter(|l| is_fixed(l)).map(|l| of(l));
             // A clause about a whole slice is a question to the engine, with the input as
@@ -145,7 +147,7 @@ fn always(clauses: &[&str]) {
     }
 }
 
-fn says(text: &str, input: &[(&str, u64)]) -> Says {
+fn says(text: &str, input: &[(&str, u128)]) -> Says {
     read(text, &[input]).unwrap_or_else(|e| panic!("{e}"))[0]
 }
 
@@ -238,10 +240,8 @@ fn literals() {
         "'' == c",
         "'\\u{110000}' == c",
         "x == '0'",
-        // Wider than the engine, however small the value.
-        "0u128 == 0u128",
-        "x as u128 == 0",
-        "1i128 == 1",
+        // Two past `u128::MAX`.
+        "340282366920938463463374607431768211457 == h",
     ]);
 }
 
@@ -271,8 +271,26 @@ fn a_literal_has_the_type_it_meets_and_must_fit_it() {
         "-1i8 <= 0i8",
         "x == 128 && y == i8::MIN",
         "y == -128i8 && y == i8::MIN",
+        "u <= 4294967295",
+        "h <= 340282366920938463463374607431768211455",
+        "h <= 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff",
+        "j <= 170141183460469231731687303715884105727",
+        "j >= -170141183460469231731687303715884105728",
+        "j == i128::MIN && h == u128::MAX",
+        "x as u128 == 0",
     ]);
     refused(&[
+        "u <= 4294967296",
+        "n <= 18446744073709551616",
+        "h <= 340282366920938463463374607431768211456",
+        "j <= 170141183460469231731687303715884105728",
+        "j >= -170141183460469231731687303715884105729",
+        "h == -1",
+        "h <= u128::MAX + 1",
+        "j == i128::MIN - 1",
+        "j == -i128::MIN",
+        "h <= 1 << 128",
+        "h == u64::MAX",
         "x <= 256",
         "y <= 128",
         "y >= -129",
@@ -308,7 +326,7 @@ fn a_literal_has_the_type_it_meets_and_must_fit_it() {
 
 #[test]
 fn no_two_integer_types_meet() {
-    let ints = ["x", "y", "w", "v", "u", "n"];
+    let ints = ["x", "y", "w", "v", "u", "n", "h", "j"];
     for a in ints {
         for b in ints.iter().filter(|b| **b != a) {
             for op in ["==", "!=", "<", "<=", ">", ">="] {
@@ -499,7 +517,7 @@ impl Dice {
 
     /// An expression that is most often of the wanted type.
     fn int(&mut self, want: &str, depth: usize) -> String {
-        const INTS: [&str; 5] = ["u8", "i8", "u16", "i16", "u32"];
+        const INTS: [&str; 7] = ["u8", "i8", "u16", "i16", "u32", "u128", "i128"];
         let ty = if self.roll(25) == 0 { self.pick(&INTS) } else { want };
         if depth == 0 || self.roll(5) == 0 {
             let name = match ty {
@@ -507,7 +525,9 @@ impl Dice {
                 "i8" => "y",
                 "u16" => "w",
                 "i16" => "v",
-                _ => "u",
+                "u32" => "u",
+                "u128" => "h",
+                _ => "j",
             };
             return match self.roll(8) {
                 0..=3 => name.into(),
@@ -515,8 +535,20 @@ impl Dice {
                 5 => format!("{}{ty}", self.pick(&["0", "1", "5", "100", "128", "200"])),
                 _ => self
                     .pick(&[
-                        "0", "1", "2", "3", "7", "8", "63", "100", "127", "128", "200", "255",
+                        "0",
+                        "1",
+                        "2",
+                        "3",
+                        "7",
+                        "8",
+                        "63",
+                        "100",
+                        "127",
+                        "128",
+                        "200",
+                        "255",
                         "300",
+                        "18446744073709551616",
                     ])
                     .into(),
             };
@@ -649,7 +681,7 @@ impl Dice {
             }
             9 => format!("p == ({})", self.truth(depth - 1)),
             _ => {
-                let ty = self.pick(&["u8", "i8", "u16", "i16", "u32"]);
+                let ty = self.pick(&["u8", "i8", "u16", "i16", "u32", "u128", "i128"]);
                 let op = self.pick(&["==", "!=", "<", "<=", ">", ">="]);
                 format!("{} {op} {}", self.int(ty, depth.min(2)), self.int(ty, depth.min(2)))
             }
@@ -659,22 +691,27 @@ impl Dice {
 
 /// One input to the clauses. Rust and the reader both get it.
 struct Input {
-    /// `x`, `z`, `y`, `w`, `v`, `u`, `c`, `p`, `t.0`, `t.1`, `n`
-    plain: [u64; 11],
-    a: [u64; 4],
-    s: Vec<u64>,
-    o: Option<u64>,
+    /// Those of [`LABELS`].
+    plain: [u128; 13],
+    a: [u128; 4],
+    s: Vec<u128>,
+    o: Option<u128>,
 }
 
-const LABELS: [&str; 11] = ["x", "z", "y", "w", "v", "u", "c", "p", "t.0", "t.1", "n"];
+const LABELS: [&str; 13] = ["x", "z", "y", "w", "v", "u", "c", "p", "t.0", "t.1", "n", "h", "j"];
 
 impl Input {
     fn new(dice: &mut Dice) -> Input {
-        const EDGES: [u64; 9] = [0, 1, 2, 3, 7, 0x7f, 0x80, 0xff, 0x8000];
+        const EDGES: [u128; 9] = [0, 1, 2, 3, 7, 0x7f, 0x80, 0xff, 0x8000];
         let mut edge = || EDGES[dice.roll(9)];
         let plain = LABELS.map(|l| match l {
             "w" | "v" | "u" => edge(),
             "p" | "t.1" | "n" => edge() % 2,
+            // Every other one is far from zero.
+            "h" | "j" => match edge() {
+                k if k % 2 == 0 => k,
+                k => !(k << 120 | k >> 1),
+            },
             _ => edge() & 0xff,
         });
         let a = [0; 4].map(|_| edge() & 0xff);
@@ -684,23 +721,23 @@ impl Input {
     }
 
     fn rust(&self) -> String {
-        let [x, z, y, w, v, u, c, p, t0, t1, n] = self.plain;
+        let [x, z, y, w, v, u, c, p, t0, t1, n, h, j] = self.plain;
         let (a, s, o) = (self.a, &self.s, self.o);
         format!(
             "({x}, {z}, {y}u8 as i8, {w}, {v}u16 as i16, {u}, {c}u8 as char, {}, ({t0}, {}), {n}, \
-             {a:?}, &{s:?}, {o:?})",
+             {h}, {j}u128 as i128, {a:?}, &{s:?}, {o:?})",
             p == 1,
             t1 == 1
         )
     }
 
-    fn named(&self) -> Vec<(String, u64)> {
-        let mut out: Vec<(String, u64)> =
+    fn named(&self) -> Vec<(String, u128)> {
+        let mut out: Vec<(String, u128)> =
             LABELS.iter().zip(self.plain).map(|(l, v)| (l.to_string(), v)).collect();
         out.extend(self.a.iter().enumerate().map(|(i, v)| (format!("a[{i}]"), *v)));
-        out.push(("s.len()".into(), self.s.len() as u64));
+        out.push(("s.len()".into(), self.s.len() as u128));
         out.extend(self.s.iter().enumerate().map(|(i, v)| (format!("s[{i}]"), *v)));
-        out.push(("o".into(), u64::from(self.o.is_some())));
+        out.push(("o".into(), u128::from(self.o.is_some())));
         out.extend(self.o.map(|v| ("o.Some".to_string(), v)));
         out
     }
@@ -718,7 +755,8 @@ fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usiz
         return (usize::MAX, Vec::new());
     }
     const PARAMS: &str = "x: u8, z: u8, y: i8, w: u16, v: i16, u: u32, c: char, p: bool, \
-                          t: (u8, bool), n: usize, a: [u8; 4], s: &'static [u8], o: Option<u8>";
+                          t: (u8, bool), n: usize, h: u128, j: i128, \
+                          a: [u8; 4], s: &'static [u8], o: Option<u8>";
     let types: Vec<&str> = PARAMS.split(", ").collect();
     let types = types.join(", ").replace("t: ", "");
     let types: Vec<String> =
@@ -742,8 +780,8 @@ fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usiz
         src += "fn main() {
             std::panic::set_hook(Box::new(|_| ()));
             for f in CLAUSES {
-                for (x, z, y, w, v, u, c, p, t, n, a, s, o) in INPUTS {
-                    let r = std::panic::catch_unwind(|| f(x, z, y, w, v, u, c, p, t, n, a, s, o));
+                for (x, z, y, w, v, u, c, p, t, n, h, j, a, s, o) in INPUTS {
+                    let r = std::panic::catch_unwind(|| f(x, z, y, w, v, u, c, p, t, n, h, j, a, s, o));
                     print!(\"{}\", match r { Ok(true) => 't', Ok(false) => 'f', Err(_) => 'p' });
                 }
             }
@@ -787,10 +825,10 @@ fn compare_with_rustc(name: &str, clauses: &[String], inputs: &[Input]) -> (usiz
     let wrapped = run();
     std::fs::remove_dir_all(&dir).unwrap();
     let mut rust = checked.chars().zip(wrapped.chars());
-    let named: Vec<Vec<(String, u64)>> = inputs.iter().map(Input::named).collect();
-    let named: Vec<Vec<(&str, u64)>> =
+    let named: Vec<Vec<(String, u128)>> = inputs.iter().map(Input::named).collect();
+    let named: Vec<Vec<(&str, u128)>> =
         named.iter().map(|i| i.iter().map(|(n, v)| (&n[..], *v)).collect()).collect();
-    let named: Vec<&[(&str, u64)]> = named.iter().map(Vec::as_slice).collect();
+    let named: Vec<&[(&str, u128)]> = named.iter().map(Vec::as_slice).collect();
     let (mut wrong, mut both, mut lost) = (Vec::new(), 0, Vec::new());
     let (mut answers, mut unclear) = (0, 0);
     for (i, text) in clauses.iter().enumerate() {

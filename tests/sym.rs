@@ -51,9 +51,9 @@ fn an_operator_on_terms_is_the_one_on_numbers() {
         ];
         for m in NUMBERS {
             for n in NUMBERS {
-                let input = |v| Some(u64::from(if v == a.index() { m } else { n }));
+                let input = |v| Some(u128::from(if v == a.index() { m } else { n }));
                 for (i, (term, rust)) in words.iter().enumerate() {
-                    let want = u64::from(rust(m, n));
+                    let want = u128::from(rust(m, n));
                     assert_eq!(smt::evaluate(*term, input), Some(want), "word {i} of {m} and {n}");
                 }
                 for (i, (p, rust)) in conditions.iter().enumerate() {
