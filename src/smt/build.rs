@@ -50,7 +50,8 @@ impl Terms {
         if n.op == Op::Not {
             return n.a;
         }
-        if let (Op::Xor, Some(v)) = (n.op, self.value(n.b)) {
+        // A constant has a part of its number where an operation has an operand.
+        if let Some(v) = (n.op == Op::Xor).then(|| self.value(n.b)).flatten() {
             let v = self.low(!v, n.width);
             return self.binary(Op::Xor, n.a, v);
         }

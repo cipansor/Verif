@@ -189,8 +189,13 @@ fn the_widest_words_fold_as_rust_computes() {
     t.reset(1);
     let edge = [0, 1, 2, 3, 63, 64, 65, u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1, 1 << 32];
     for x in edge {
+        let a = t.number(x, 64);
+        for (op, want) in [(Op::Not, !x), (Op::Resize, x), (Op::Extend, x)] {
+            let made = t.operation(op, 64, a, 0, 0);
+            assert_eq!(t.value(made), Some(want), "{op:?} {x}");
+        }
         for y in edge {
-            let (a, b) = (t.number(x, 64), t.number(y, 64));
+            let (a, b) = (a, t.number(y, 64));
             let (i, j) = (x as i64, y as i64);
             let by = u32::try_from(y).unwrap_or(u32::MAX);
             let want = [
