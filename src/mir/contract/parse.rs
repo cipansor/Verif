@@ -2,7 +2,7 @@
 
 use crate::mir::contract::ast::{Arm, Expr, Pattern};
 use crate::mir::contract::lex::{Tok, tokens};
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Int, Num, Ty};
 
 /// The most tokens a clause may have. `x + x + ...` nests without a parenthesis, so its
 /// length is what bounds the depth of the tree.
@@ -197,7 +197,7 @@ impl Parser {
                 return Err("expected a type after `as`".into());
             };
             self.at += 1;
-            e = Expr::Cast(Box::new(e), int_type(&ty)?);
+            e = Expr::Cast(Box::new(e), number_type(&ty)?);
         }
         Ok(e)
     }
@@ -303,7 +303,15 @@ impl Parser {
         self.at += 1;
         match t {
             Tok::Num(k, None) => Ok(Expr::Int(k, None)),
-            Tok::Num(k, Some(s)) => Ok(Expr::Int(k, Some(int_type(&s)?))),
+            Tok::Num(k, Some(s)) => match number_type(&s)? {
+                Num::Int(int) => Ok(Expr::Int(k, Some(int))),
+                Num::Real(_) => unreachable!("it is another token"),
+            },
+            Tok::Float(x, None) => Ok(Expr::Float(x, None)),
+            Tok::Float(x, Some(s)) => match number_type(&s)? {
+                Num::Real(real) => Ok(Expr::Float(x, Some(real))),
+                Num::Int(_) => unreachable!("it is another token"),
+            },
             Tok::Char(c) => Ok(Expr::Char(c)),
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::Byte(b) => Ok(Expr::Int(b.into(), Some(Int::U8))),
@@ -530,6 +538,6 @@ impl Parser {
     }
 }
 
-fn int_type(name: &str) -> Result<Int, String> {
-    Int::of(&Ty::parse(name)).ok_or_else(|| format!("a contract cannot use the type `{name}` here"))
+fn number_type(name: &str) -> Result<Num, String> {
+    Num::of(&Ty::parse(name)).ok_or_else(|| format!("a contract cannot use the type `{name}` here"))
 }

@@ -1,8 +1,8 @@
 //! Turning a counterexample into a `#[test]`.
 
 use crate::mir::exec::layout::{EnumDef, Field, Layouts, Shape};
-use crate::mir::parse::Ty;
 use crate::mir::parse::path::{type_args, type_head};
+use crate::mir::parse::{Real, Ty};
 use crate::mir::spec::Specs;
 use crate::mir::spec::krate::{Owner, SourceFn, TraitId, TraitRef};
 use crate::mir::verify::report::{FileReport, FnOutcome};
@@ -147,7 +147,7 @@ impl Input<'_> {
         let cannot =
             || Err(format!("`{label}` is a `{}`, which cannot be written down", ty.label()));
         Ok(match self.layouts.shape(ty) {
-            Shape::Int(_) | Shape::Bool => {
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool => {
                 return scalar(ty, self.value(label)).map_or_else(cannot, Ok);
             }
             Shape::Record(def) if def.name.starts_with("std::") => return cannot(),
@@ -258,9 +258,21 @@ impl Input<'_> {
     }
 }
 
-/// An integer, `bool` or `char` as the report prints it, or what one that is not there was
+/// A number, `bool` or `char` as the report prints it, or what one that is not there was
 /// checked as. The literal has no suffix and takes the type of where it is written.
 pub(super) fn scalar(ty: &Ty, shown: Option<&str>) -> Option<String> {
+    if let Some(real) = Real::of(ty) {
+        let (name, shown) = (real.name(), shown.unwrap_or("0.0"));
+        return Some(match shown {
+            "inf" => format!("{name}::INFINITY"),
+            "-inf" => format!("{name}::NEG_INFINITY"),
+            "NaN" => format!("{name}::NAN"),
+            shown => match shown.strip_prefix("NaN (").and_then(|n| n.strip_suffix(')')) {
+                Some(bits) => format!("{name}::from_bits({bits})"),
+                None => real.literal(shown).map(|_| shown.to_string())?,
+            },
+        });
+    }
     let (any, ok): (_, fn(&str) -> bool) = match ty {
         Ty::Bool => ("false", |v| matches!(v, "true" | "false")),
         Ty::Char => ("'\\0'", |v| v.starts_with('\'')),

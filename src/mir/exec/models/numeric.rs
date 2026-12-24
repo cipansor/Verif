@@ -1,7 +1,8 @@
 //! Methods of the integers, `char` and `bool`.
 
-use crate::mir::exec::arith::{binary, overflow_pred};
+use crate::mir::exec::arith::overflow_pred;
 use crate::mir::exec::call::Returns;
+use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::layout::{EnumDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::{Model, StdCall};
@@ -9,7 +10,7 @@ use crate::mir::exec::rvalue::convert;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{EnumValue, Index, Value};
 use crate::mir::intrinsics::{self, Intrinsic, Outcome};
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Int, Num, Real, Ty};
 use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -60,7 +61,12 @@ impl<'a> Machine<'_, 'a> {
         };
         // A crate is checked only on a host whose byte order the target has.
         let big = order == "be" || order == "ne" && cfg!(target_endian = "big");
-        let int = Int::of(c.path.self_ty.as_ref()?)?;
+        // Those of a floating point number are those of `to_bits`.
+        let ty = Num::of(c.path.self_ty.as_ref()?)?;
+        let int = match ty {
+            Num::Int(int) => int,
+            Num::Real(real) => real.bits(),
+        };
         let w = int.width();
         let n = u64::from(w / 8);
         // The place of a byte in memory, by how much it counts.
@@ -72,11 +78,47 @@ impl<'a> Machine<'_, 'a> {
                 let byte = self.cx.force(&self.cx.element(&s, Index::At(place(k)))).word()?;
                 word = smt::bor(word, smt::shl(smt::truncate(byte, w), 8 * k as u32));
             }
-            return Some(Value::Word(word, int));
+            return Some(match ty {
+                Num::Int(_) => Value::Word(word, int),
+                Num::Real(real) => Value::Float(Float::of(word, real)),
+            });
         }
-        let (x, _) = self.number(st, &c.arg(0))?;
+        let x = match self.follow(st, &c.arg(0)) {
+            Value::Word(x, _) => x,
+            Value::Float(x) => self.cx.exact_bits(&x)?,
+            _ => return None,
+        };
         let byte = |k: u64| smt::truncate(smt::lshr(x, 8 * place(k) as u32), 8);
         Some(Value::array(Ty::U8, (0..n).map(|k| Value::Word(byte(k), Int::U8)).collect()))
+    }
+
+    /// `f32::sqrt` and the other inherent methods of floating point numbers.
+    pub(crate) fn float_method(&mut self, mut st: State, c: &StdCall<'_>, real: Real) -> Model {
+        if c.method().ends_with("e_bytes") {
+            let done = self.bytes_of(&st, c)?;
+            return Some(one(st, done));
+        }
+        let unknown = || Some(Err(c.refuse("of a value that is not known")));
+        let args: Vec<Value> = c.call.args.iter().map(|v| self.follow(&st, v)).collect();
+        let x = match (&args[..], c.method()) {
+            ([Value::Word(bits, _)], "from_bits") => {
+                return Some(one(st, Value::Float(Float::of(*bits, real))));
+            }
+            ([Value::Float(x), ..], _) => x,
+            _ => return unknown(),
+        };
+        if args[1..].contains(&Value::Unknown) {
+            return unknown();
+        }
+        let made = match self.cx.float_method(c.method(), x, &args[1..], self.chooses())? {
+            Ok(made) => made,
+            Err(why) => return Some(Err(why)),
+        };
+        if let Some(panics) = made.panics {
+            let what = format!("`{}::{}` with ends out of order", real.name(), c.method());
+            self.panic_if(&mut st, panics, what);
+        }
+        Some(one(st, made.value))
     }
 
     fn numeric(&mut self, st: &mut State, c: &StdCall<'_>, op: Intrinsic) -> Result<Value, Stuck> {
@@ -176,11 +218,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn ordering(&self, st: &State, a: &Value, b: &Value) -> Option<Value> {
         let less = self.order(st, a, b, BinOp::Lt)?;
         let equal = self.order(st, a, b, BinOp::Eq)?;
-        // The variants are `Less`, `Equal`, `Greater`, in that order.
-        let tag = smt::ite(equal, smt::word(1, 2), smt::word(2, 2));
-        let tag = Some(smt::ite(less, smt::word(0, 2), tag));
-        let payload = (0..3).map(|k| (k, Vec::new())).collect();
-        Some(Value::Enum(EnumValue { def: EnumDef::ordering(), tag, payload }))
+        Some(Value::ordering(less, equal))
     }
 
     /// `Ord`, `PartialOrd` and `PartialEq`.
@@ -202,6 +240,10 @@ impl<'a> Machine<'_, 'a> {
                 return Some(Ok(vec![(st, v)]));
             }
             "partial_cmp" => {
+                if let (Value::Float(x), y) = (self.follow(&st, &a), self.follow(&st, &b)) {
+                    let made = self.cx.float_method("partial_cmp", &x, &[y], self.chooses())?;
+                    return Some(made.and_then(|m| one(st, m.value)));
+                }
                 let v = self.ordering(&st, &a, &b)?;
                 let Shape::Enum(def) = self.cx.layouts.shape(&c.call.ret) else { return None };
                 return Some(Ok(vec![(st, Value::some(&def, smt::truth(true), v))]));
@@ -222,12 +264,20 @@ impl<'a> Machine<'_, 'a> {
 
     /// `u16::from(x)`, `x.into()` and the conversions that can fail.
     pub(crate) fn number_conversion(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let to = Real::of(&c.call.ret).filter(|_| matches!(c.method(), "from" | "into"));
         let (x, from) = match self.cx.force(&c.arg(0)) {
+            Value::Float(x) => {
+                let v = self.cx.resized(&x, to?, self.chooses());
+                return Some(one(st, Value::Float(v)));
+            }
             Value::Word(v, int) => (v, int),
             Value::Bool(p) => (smt::ite(p, smt::word(1, 8), smt::word(0, 8)), Int::U8),
             _ => return None,
         };
         let one = |st: State, v: Value| Some(Ok(vec![(st, v)]));
+        if let Some(to) = to {
+            return one(st, float::from_int(x, from, to));
+        }
         match c.method() {
             "from" | "into" => {
                 let to = Int::of(&c.call.ret)?;
@@ -286,7 +336,7 @@ impl<'a> Machine<'_, 'a> {
             }
             self.arithmetic_panics(&mut st, op, *x, *y, *t);
         }
-        let v = binary(op, &a, &b);
+        let v = self.cx.operate(op, &a, &b, self.chooses());
         if v == Value::Unknown {
             return None;
         }

@@ -1,6 +1,6 @@
 //! The IR a dump is read into: types, places, statements, terminators, functions.
 
-use crate::mir::parse::ty::{Int, Ty};
+use crate::mir::parse::ty::{Num, Real, Ty};
 use std::collections::BTreeMap;
 
 /// A local variable slot, `_0`, `_1`, …
@@ -50,6 +50,8 @@ pub enum Const {
     /// The suffix is not decoration: it is the only place the literal's width
     /// appears, and getting it wrong changes the formula.
     UInt(u128, Option<Ty>),
+    /// A floating point number, by its bits.
+    Float(u128, Real),
     Bool(bool),
     Unit,
     /// A string literal, as the dump prints it (`"zero"`). The contents are
@@ -525,7 +527,7 @@ impl MirFn {
             }
             let Stmt::Assign(dest, _) = s else { return left == 0 && looked };
             let plain = |t: &Ty| {
-                matches!(t, Ty::Bool | Ty::Ref { .. } | Ty::Ptr(_)) || Int::of(t).is_some()
+                matches!(t, Ty::Bool | Ty::Ref { .. } | Ty::Ptr(_)) || Num::of(t).is_some()
             };
             if !(dest.proj.is_empty() && self.ty_of(dest.local).is_some_and(plain)) {
                 return left == 0 && looked;

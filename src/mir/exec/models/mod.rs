@@ -13,6 +13,7 @@ mod open;
 mod ops;
 mod ptr;
 mod seq;
+mod sort;
 
 use crate::mir::exec::call::{Call, Returns};
 use crate::mir::exec::callee::CalleeName;
@@ -81,6 +82,10 @@ impl<'a> Machine<'_, 'a> {
                 // says it is one by printing the `impl` it stands in.
                 c.path.impl_in.as_deref()?;
                 self.numeric_method(st, &c)
+            }
+            Shape::Float(real) => {
+                c.path.impl_in.as_deref()?;
+                self.float_method(st, &c, real)
             }
             Shape::Slice(_) | Shape::Str | Shape::Vec(_) | Shape::String | Shape::Array(..) => {
                 self.seq_method(st, &c)

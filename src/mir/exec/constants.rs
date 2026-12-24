@@ -6,7 +6,7 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::{Region, State};
 use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
-use crate::mir::parse::path::{split_last, type_head};
+use crate::mir::parse::path::{split_last, std_path, type_head};
 use crate::mir::parse::{ConstItem, MirFn, Ty};
 use crate::smt;
 use std::collections::BTreeMap;
@@ -52,6 +52,9 @@ impl<'a> Machine<'_, 'a> {
             Ok(None) => {}
             Err(()) => return Value::Unknown,
         }
+        if let Some(v) = self.library_constant(name) {
+            return v;
+        }
         if let Some(v) = self.construct(name, Vec::new(), None) {
             return v;
         }
@@ -75,6 +78,12 @@ impl<'a> Machine<'_, 'a> {
             _ => return None,
         };
         Some(bytes.map_or(Value::Unknown, Value::usize))
+    }
+
+    /// `core::f32::<impl f32>::MAX` and `std::f64::consts::PI`.
+    pub(crate) fn library_constant(&self, name: &str) -> Option<Value> {
+        let (head, item) = name.rsplit_once("::")?;
+        std_path(head).and_then(|_| self.cx.float_constant(head, item))
     }
 
     /// The value a definition gives.

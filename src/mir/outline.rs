@@ -5,7 +5,7 @@
 //! The oracle needs a nightly compiler with its internals, and this crate must not, so the
 //! lines are all that they share. What the reader refuses is written as `?`.
 
-use crate::mir::parse::{Callee, Const, MirFn, Operand, Place, Proj, Rvalue, Stmt, Term, Ty};
+use crate::mir::parse::{Callee, Const, MirFn, Num, Operand, Place, Proj, Rvalue, Stmt, Term, Ty};
 use crate::mir::parse::{UnOp, parse_program};
 
 /// The outline of a function: its name without its path, and its lines.
@@ -93,7 +93,7 @@ fn type_text(ty: &Ty) -> String {
         Ty::Bool => "bool".into(),
         Ty::U128 => "u128".into(),
         Ty::I128 => "i128".into(),
-        word => crate::mir::parse::Int::of(word).map_or("_", |i| i.name()).into(),
+        number => Num::of(number).map_or("_", Num::name).into(),
     }
 }
 
@@ -124,6 +124,7 @@ fn operand(o: &Operand) -> String {
             let kept = 128 - ty.width().map_or(128, u32::from);
             format!("{}{}", n << kept >> kept, type_text(ty))
         }
+        Operand::Const(Const::Float(bits, real)) => format!("{bits:#x}{}", real.name()),
         Operand::Const(Const::Bool(b)) => format!("{b}"),
         Operand::Const(_) => "const".into(),
     }

@@ -107,7 +107,9 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
   `*xs == *old(xs)`.
 - **Variants** are taken apart with `match`, `matches!`, or a closure:
   `ret.is_some_and(|x| x < 10)`. `ret.Ok == 3` is short for a result that is `Ok(3)`.
-- **Literals** are Rust's: `0xFF_u8`, `'a'`, `b'a'`, `"text"`, `b"bytes"`.
+- **Literals** are Rust's: `0xFF_u8`, `1e-3_f64`, `'a'`, `b'a'`, `"text"`, `b"bytes"`.
+- **Orders**: `ret == a.cmp(&b)`, `a.cmp(&b).is_lt()`, of numbers and what the library makes of
+  them.
 - **`sum`, `count`, `min`, `max`, `position`** of an iterator are numbers as in Rust, with no
   bound on how many items there are: `ret == xs.iter().filter(|x| **x > t).count()`.
 - **Functions** of the crate that only compute something can be called, and so can the
@@ -308,6 +310,51 @@ can break, and what a value of a type may be, such as that a `bool` is 0 or 1. W
 pointer leads that a function is *given* is not known, and a clause cannot say it yet, so a
 function that reads through one is `incomplete`.
 
+## Floating point
+
+`f32` and `f64` are computed as Rust does, bit by bit and with every rounding, and a clause is
+about those numbers and not about the real ones:
+
+```rust
+pub struct Filter { pub mean: f32 }
+
+impl Filter {
+    /// requires: self.mean.abs() <= 1000.0 && x.abs() <= 1000.0
+    /// ensures: self.mean.abs() <= 1000.0
+    pub fn add(&mut self, x: f32) {
+        self.mean += 0.125 * (x - self.mean);
+    }
+}
+
+/// requires: raw <= 4095
+/// ensures: (-50.0..=150.0).contains(&ret)
+pub fn celsius(raw: u16) -> f32 {
+    f32::from(raw) * (200.0 / 4095.0) - 50.0
+}
+
+/// ensures: ret <= 4095
+pub fn duty(x: f32) -> u16 {
+    (x.clamp(0.0, 1.0) * 4095.0).round() as u16
+}
+```
+
+An argument can be a NaN or infinite. `x.clamp(0.0, 1.0)` is not between 0 and 1 for a NaN, so
+that needs `requires: !x.is_nan()`.
+
+Rust leaves two things open, and a proof holds whichever way they go. The one is the sign and the
+payload of a NaN that is computed, the other which zero `max`, `min` and `clamp` give of `0.0` and
+`-0.0`. A function whose result depends on one of them, by way of `to_bits` or
+`is_sign_negative`, has a counterexample or is `incomplete`.
+
+The operators, comparisons, `as`, `From`, `abs`, `signum`, `copysign`, `recip`, `sqrt`, `floor`,
+`ceil`, `trunc`, `round`, `round_ties_even`, `fract`, `rem_euclid`, `min`, `max`, `clamp`,
+`next_up`, `next_down`, `partial_cmp`, `total_cmp`, `is_nan` and its like, the conversions to and
+from bits and bytes, and the constants of `f32`, `f64` and `consts` are modelled. `mul_add` is
+not, nor is a function whose last digits Rust does not promise, such as `sin`, `exp` or `powi`.
+
+A sum of many numbers, or a claim that two ways to compute something agree to the last bit, can be
+too much for the engine. Limits in `requires` help here most of all.
+
 ## Reading a report
 
 | | |
@@ -355,23 +402,26 @@ included. A call to one that is not on this list is `incomplete`.
   and the other counts, `rotate_left`, `rotate_right`, `swap_bytes`, `reverse_bits`, the
   conversions to and from bytes and byte orders, `min`, `max`, `clamp`, `cmp`, `is_negative`,
   `is_positive`, `cast_signed`, `cast_unsigned`, `From`, `Into`, `TryFrom` and `TryInto`.
+- **`f32` and `f64`**: what is listed [above](#floating-point).
 - **`bool`, `u8` and `char`**: `then`, `then_some`, and the `is_ascii_…` and `to_ascii_…`
   methods.
+- **`Ordering`**: `is_lt` and its like, `reverse`, `then`, `then_with`.
 - **`Option` and `Result`**: `?`, `unwrap` and `expect` with their variants, `is_some` and the
   like, `map`, `map_err`, `map_or`, `and_then`, `or`, `or_else`, `xor`, `filter`, `ok`, `err`,
   `ok_or`, `take`, `replace`, `copied`, `cloned`, `as_ref`, `as_mut`, `as_deref`.
 - **Slices, arrays, `&str`, `Vec`, `String`**: `len`, `is_empty`, indexing with a number or a
   range, `get`, `first`, `last`, `split_at`, `split_first`, `split_last`, `swap`, `fill`,
   `contains`, `starts_with`, `ends_with`, `is_sorted`, `copy_from_slice`, `chunks`,
-  `chunks_exact`, `windows`, comparisons, and `sort` of up to eight elements; `new`,
+  `chunks_exact`, `windows`, comparisons, and `sort`, `sort_by`, `sort_by_key` and the unstable
+  ones of up to eight elements, `Reverse` in a key included; `new`,
   `with_capacity`, `vec![…]`, `push`, `pop`, `insert`, `remove`, `swap_remove`, `retain`,
   `truncate`, `clear`, `extend_from_slice`, `push_str`, `to_vec`, `as_bytes`.
 - **Iterators** over ranges and sequences: `for` loops, `next`, `next_back`, `rev`, `enumerate`,
   `zip`, `chain`, `skip`, `take`, `step_by`, `skip_while`, `take_while`, `map`, `filter`,
   `filter_map`, `copied`, `cloned`; `all`, `any`, `find`, `position`, `count`, `sum`, `min`,
   `max`, `min_by_key`, `max_by_key`, `last`, `collect` into a `Vec`; and where there are few
-  items `nth`, `product`, `fold`, `for_each`, and closures that write something. What `next` or a
-  search leaves is still there, through `by_ref` or `for x in &mut it` too.
+  items `nth`, `product`, `fold`, `min_by`, `max_by`, `for_each`, the `sum` of floating point
+  numbers, and closures that write something. What `next` or a search leaves is still there, through `by_ref` or `for x in &mut it` too.
 - **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::forget`,
   `mem::size_of` and `mem::align_of` of any type, as far as Rust says what they are, `cmp::min`, `cmp::max`, `Default`, `Clone`, and the arguments of a `panic!`.
 
@@ -379,13 +429,13 @@ A function in the crate with one of these names is run, and is not taken for the
 
 ## What is not modelled
 
-`f32` and `f64`, what a raw pointer leads to that a function is given, a
+What a raw pointer leads to that a function is given, a
 pointer that is made of a number, `union`, atomics, threads,
 `async`, `HashMap` and the other collections, `Rc`, `RefCell`, files and time, formatting into a
 text that is then looked at, the value of a `static`, and inline assembly.
 
-A function that never looks at such a value can still be checked: one that adds two `f32` and
-returns an index is checked for the index.
+A function that never looks at such a value can still be checked: one that counts something in an
+atomic and returns an index is checked for the index.
 
 References are assumed to be valid and apart from each other, as Rust demands. `unsafe` code
 that makes two of them to one place is not found out.

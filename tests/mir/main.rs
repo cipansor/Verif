@@ -49,6 +49,7 @@ mod cursors;
 mod driver;
 mod drops;
 mod enums;
+mod floats;
 mod found;
 mod guide;
 mod heaps;

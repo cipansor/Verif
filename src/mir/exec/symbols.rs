@@ -1,5 +1,6 @@
 //! Making symbolic values, reading parts of them, and merging two of them.
 
+use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, ty_label};
 use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
@@ -9,7 +10,7 @@ use crate::mir::exec::value::{
     Target, Value, constant,
 };
 use crate::mir::link::Linked;
-use crate::mir::parse::{Int, Ty, USIZE_WIDTH};
+use crate::mir::parse::{Int, Real, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var, Verdict};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,7 +48,7 @@ pub(crate) struct Symbols<'a> {
     /// What a contract that calls a function of the crate runs, and whether the build has
     /// its overflow checks on.
     pub(crate) code: Option<(&'a Linked<'a>, bool)>,
-    pub(super) answers: RefCell<Vec<Asked>>,
+    pub(super) answers: RefCell<Vec<Asked<'a>>>,
     /// The lengths that are inputs.
     pub(super) lengths: RefCell<Vec<Var>>,
     /// The lengths that nothing bounds: those of what may take no space.
@@ -75,6 +76,9 @@ pub(crate) struct Symbols<'a> {
     /// The places that are no other one: what a `&mut` that was given points at, and what a
     /// value owns that nothing else does.
     pub(super) alone: RefCell<BTreeSet<Slot>>,
+    /// Which NaN an operation gave, for each that gave any, once something asks. The first two
+    /// are `f32::NAN` and `f64::NAN`.
+    pub(super) nans: RefCell<Vec<Option<Var>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +102,7 @@ pub(crate) struct Placed {
 #[derive(Clone, Debug)]
 pub(crate) enum Show {
     Int(Int),
+    Real(Real),
     Bool,
     Variant(Rc<EnumDef>),
 }
@@ -142,6 +147,7 @@ impl<'a> Symbols<'a> {
             bases: RefCell::default(),
             exposed: RefCell::default(),
             alone: RefCell::default(),
+            nans: RefCell::new(vec![None; 2]),
         }
     }
 
@@ -215,6 +221,7 @@ impl<'a> Symbols<'a> {
                     format!("{label} = {}", ((value << unused) as i128) >> unused)
                 }
                 Show::Int(_) => format!("{label} = {value}"),
+                Show::Real(real) => format!("{label} = {}", float::shown(value, *real)),
                 Show::Bool => format!("{label} = {}", value != 0),
                 Show::Variant(def) => match def.variants.get(value as usize) {
                     Some(v) => format!("{label} is {}", v.name),
@@ -377,6 +384,10 @@ impl<'a> Symbols<'a> {
         match self.layouts.shape(ty) {
             Shape::Int(int) => {
                 self.word(self.place(self.var(int.width(), label, Show::Int(int)), at("")), int)
+            }
+            Shape::Float(real) => {
+                let v = self.place(self.var(real.width(), label, Show::Real(real)), at(""));
+                Value::Float(Float::of(v, real))
             }
             Shape::Bool => {
                 Value::Bool(self.place(self.var(1, label, Show::Bool), at("")).eq_val(1))
@@ -727,6 +738,9 @@ impl<'a> Symbols<'a> {
         };
         match (self.force(a), self.force(b)) {
             (Value::Word(x, t), Value::Word(y, u)) if t == u => Value::Word(smt::ite(c, x, y), t),
+            (Value::Float(x), Value::Float(y)) => {
+                Float::either(c, &x, &y).map_or(Value::Unknown, Value::Float)
+            }
             (Value::Bool(p), Value::Bool(q)) => {
                 Value::Bool(smt::or(smt::and(c, p), smt::and(smt::not(c), q)))
             }
@@ -895,6 +909,10 @@ impl<'a> Symbols<'a> {
         let again = |v: &Value, label: &str| self.havoc(v, label, whole);
         match v {
             Value::Word(_, int) => self.word(self.var(int.width(), label, Show::Int(*int)), *int),
+            Value::Float(Float { real, .. }) => {
+                let v = self.var(real.width(), label, Show::Real(*real));
+                Value::Float(Float::of(v, *real))
+            }
             Value::Bool(_) => Value::Bool(self.var(1, label, Show::Bool).eq_val(1)),
             Value::Record(def, fields) => {
                 let parts = fields.iter().zip(&def.fields).enumerate().map(|(i, (v, f))| {

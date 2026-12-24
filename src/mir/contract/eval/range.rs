@@ -1,11 +1,11 @@
 //! What a clause says of every number in a range, or of every element of a sequence.
 
 use crate::mir::contract::ast::{Expr, Pattern};
-use crate::mir::contract::eval::{Eval, Known, Scope, Term, Truth, is_true, show, single};
+use crate::mir::contract::eval::{Eval, Known, Scope, Term, Truth, USIZE, is_true, show, single};
 use crate::mir::exec::{
     EnumDef, Index, Memory, Number, Property, Range, Seq, Step, Symbols, Value, compare, constant,
 };
-use crate::mir::parse::{BinOp, Int};
+use crate::mir::parse::{BinOp, Int, Num};
 use crate::smt::{self, Pred, Var};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -293,7 +293,7 @@ impl Eval<'_, '_> {
         }
         let untyped = match base {
             Expr::Range(Some(a), Some(b), _) => {
-                matches!((self.term(a, None)?, self.term(b, None)?), (Term::Free, Term::Free))
+                matches!((self.term(a, None)?, self.term(b, None)?), (Term::Free(_), Term::Free(_)))
             }
             _ => false,
         };
@@ -314,7 +314,7 @@ impl Eval<'_, '_> {
     fn walk(&self, e: &Expr, free: Int) -> Result<Walk, String> {
         match e {
             Expr::Range(Some(a), Some(b), closed) => {
-                let (a, b) = self.same(a, b, Some(free))?.expect("a type was given");
+                let (a, b) = self.both(a, b, Some(Num::Int(free)))?;
                 let (Value::Word(from, int), Value::Word(to, _)) =
                     (self.settled(&a), self.settled(&b))
                 else {
@@ -343,7 +343,7 @@ impl Eval<'_, '_> {
         let mut walk = self.walk(of, free)?;
         let inner = walk.item.clone();
         let number = |e: &Expr| {
-            let k = self.known(e, Some(Int::Usize))?;
+            let k = self.known(e, USIZE)?;
             match self.settled(&k) {
                 Value::Word(v, Int::Usize) => Ok(v),
                 v => Err(self.not_a(e, &v, "a `usize`")),
@@ -414,7 +414,7 @@ impl Eval<'_, '_> {
     fn windows(&self, of: &Expr, args: &[Expr]) -> Result<Walk, String> {
         let (k, s) = self.sequence(of)?;
         let [n] = args else { return Err("`windows` takes one number".into()) };
-        let n = self.known(n, Some(Int::Usize))?;
+        let n = self.known(n, USIZE)?;
         let Some(n) = n.count().filter(|n| *n > 0) else {
             return Err("`windows` in a contract takes a constant other than zero".into());
         };

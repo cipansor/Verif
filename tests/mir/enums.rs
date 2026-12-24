@@ -1,8 +1,8 @@
 //! Enums, `Option`, `Result`, `?` and their tags.
 
 use crate::support::{
-    assert_refuted, outcome, pick, probe_opts, probe_opts_with_cfgs, told_apart, verdict,
-    verify_all_src, verify_realistic, verify_src, verify_src_with,
+    assert_refuted, none_is_proved, outcome, pick, probe_opts, probe_opts_with_cfgs, told_apart,
+    verdict, verify_all_src, verify_realistic, verify_src, verify_src_with,
 };
 use verif::mir::verify::FnOutcome;
 
@@ -1205,6 +1205,82 @@ pub fn one_of_them(e: E) -> bool {
     let seen = match e { E::A => 1u32, E::B => 2, E::C => 4 };
     seen.count_ones() == 1 && !(seen == 2 && matches!(e, E::A))
 }
+"#,
+    );
+}
+
+/// The methods of `Ordering`, in functions and in contracts. `then_with` calls its closure
+/// where the two are equal and nowhere else, and a method of the crate is not the library's.
+#[test]
+fn the_methods_of_an_order_say_what_it_is() {
+    told_apart(
+        r#"
+use std::cmp::Ordering;
+/// ensures: ret == (a < b)
+pub fn lt(a: u8, b: u8) -> bool { a.cmp(&b).is_lt() }
+/// ensures: ret == (a < b)
+pub fn lt_cannot_prove_this(a: u8, b: u8) -> bool { a.cmp(&b).is_le() }
+/// ensures: ret == ((a > b, a == b), (a != b, a <= b))
+pub fn others(a: u8, b: u8) -> ((bool, bool), (bool, bool)) {
+    let o = a.cmp(&b);
+    ((o.is_gt(), o.is_eq()), (o.is_ne(), o.is_le()))
+}
+/// ensures: ret == (a >= b)
+pub fn of_floats(a: f32, b: f32) -> bool { a.partial_cmp(&b).is_some_and(Ordering::is_ge) }
+/// ensures: ret == !(a < b)
+pub fn of_floats_cannot_prove_this(a: f32, b: f32) -> bool {
+    a.partial_cmp(&b).is_some_and(|o| o.is_ge())
+}
+/// ensures: ret == b.cmp(&a) && ret.is_lt() == (a > b)
+pub fn turned(a: i64, b: i64) -> Ordering { a.cmp(&b).reverse() }
+/// ensures: ret == a.cmp(&b)
+pub fn turned_cannot_prove_this(a: i64, b: i64) -> Ordering { a.cmp(&b).reverse() }
+/// ensures: ret == a.cmp(&b)
+pub fn then(a: (u8, i8), b: (u8, i8)) -> Ordering { a.0.cmp(&b.0).then(a.1.cmp(&b.1)) }
+/// ensures: ret == a.cmp(&b)
+pub fn then_with(a: (u8, i8), b: (u8, i8)) -> Ordering {
+    a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+}
+/// ensures: ret == a.cmp(&b)
+pub fn then_with_cannot_prove_this(a: (u8, i8), b: (u8, i8)) -> Ordering {
+    a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1))
+}
+/// requires: a != b
+pub fn no_call(a: u8, b: u8) -> Ordering { a.cmp(&b).then_with(|| panic!()) }
+/// requires: a != b || a == 3
+pub fn a_call_cannot_prove_this(a: u8, b: u8) -> Ordering { a.cmp(&b).then_with(|| panic!()) }
+/// ensures: ret == (a.cmp(&b) == Ordering::Less) && a.partial_cmp(&b) == Some(a.cmp(&b))
+pub fn in_a_contract(a: Option<i8>, b: Option<i8>) -> bool { a < b }
+/// ensures: ret == a.cmp(&3)
+pub fn with_a_number(a: i8) -> Ordering { a.cmp(&3) }
+/// ensures: ret == a.cmp(&3)
+pub fn with_a_number_cannot_prove_this(a: i8) -> Ordering { (a as u8).cmp(&3) }
+trait Backwards { fn is_lt(&self) -> bool; }
+struct Mine(Ordering);
+impl Backwards for Mine { fn is_lt(&self) -> bool { self.0.is_gt() } }
+/// ensures: ret == (a > b)
+pub fn a_name_of_the_crate(a: u8, b: u8) -> bool { Mine(a.cmp(&b)).is_lt() }
+/// ensures: ret == (a < b)
+pub fn a_name_of_the_crate_cannot_prove_this(a: u8, b: u8) -> bool { Mine(a.cmp(&b)).is_lt() }
+pub struct Flat(u8);
+impl Flat { pub fn cmp(&self, _: &Flat) -> bool { true } }
+/// ensures: ret == a.cmp(&b)
+pub fn a_cmp_of_the_crate(a: Flat, b: Flat) -> bool { a.0 == a.0 || b.0 == 1 }
+"#,
+    );
+    // A `cmp` that a type of the crate derives is not known in a contract, floats have none,
+    // and numbers of two types are not ordered.
+    none_is_proved(
+        r#"
+use std::cmp::Ordering;
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct K(u8, u8);
+/// ensures: ret == a.cmp(&b)
+pub fn derived(a: K, b: K) -> Ordering { b.cmp(&a) }
+/// ensures: ret == a.cmp(&b)
+pub fn no_total_order(a: f32, b: f32) -> Ordering { a.total_cmp(&b) }
+/// ensures: ret == a.cmp(&b)
+pub fn two_types(a: u8, b: u16) -> Ordering { u16::from(a).cmp(&b) }
 "#,
     );
 }

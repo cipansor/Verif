@@ -17,9 +17,6 @@ use std::rc::Rc;
 /// The longest appended text that is copied byte by byte.
 const MAX_COPIED: u64 = 64;
 
-/// The most elements that are sorted, by comparing each with each.
-const MAX_SORTED: u64 = 8;
-
 impl<'a> Machine<'_, 'a> {
     pub(crate) fn seq_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
@@ -103,30 +100,10 @@ impl<'a> Machine<'_, 'a> {
                 let it = Iter::Elements { of, len: count, front, back };
                 done(st, Value::Iter(Box::new(it)))
             }
-            "sort" | "sort_unstable" if matches!(shape, Shape::Slice(_) | Shape::Array(..)) => {
-                let Some(n) = constant(len).filter(|n| *n <= MAX_SORTED) else {
-                    return fail("of more elements than are followed");
-                };
-                let mut all: Vec<Value> =
-                    (0..n).map(|k| self.cx.element(&s, Index::At(k))).collect();
-                for end in (1..all.len()).rev() {
-                    for k in 0..end {
-                        let (a, b) = (all[k].clone(), all[k + 1].clone());
-                        // What is equal in this order is the same value.
-                        let swap = self.order(&st, &b, &a, BinOp::Lt)?;
-                        all[k] = self.cx.select(swap, &b, &a);
-                        all[k + 1] = self.cx.select(swap, &a, &b);
-                    }
-                }
-                let sorted = match Value::array(s.elem.clone(), all) {
-                    Value::Seq(new) => Value::Seq(Seq { contents: new.contents, text: None, ..s }),
-                    other => other,
-                };
-                let Value::Seq(sorted) = sorted else { return None };
-                match st.mem.refill(self.cx, &at, sorted) {
-                    Ok(()) => done(st, Value::unit()),
-                    Err(_) => fail("of a place that could not be followed"),
-                }
+            m if m.starts_with("sort")
+                && matches!(shape, Shape::Slice(_) | Shape::Array(..) | Shape::Vec(_)) =>
+            {
+                self.sort(st, c, (at, s))
             }
             "first" | "first_mut" | "last" | "last_mut" | "get" | "get_mut"
                 if !matches!(shape, Shape::Str | Shape::String) =>

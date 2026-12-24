@@ -70,7 +70,10 @@ impl<'m, 'a> Machine<'m, 'a> {
         clock: Option<TimeBudget>,
         overflow_checks: bool,
     ) -> Machine<'m, 'a> {
-        let report = MirReport { function: root.f.name.clone(), ..Default::default() };
+        let report = MirReport {
+            function: root.f.map(|f| f.name.clone()).unwrap_or_default(),
+            ..Default::default()
+        };
         Machine {
             env,
             cx,
@@ -91,6 +94,12 @@ impl<'m, 'a> Machine<'m, 'a> {
             active: Vec::new(),
             first_call: cx.calls_made(),
         }
+    }
+
+    /// Whether what Rust leaves open is chosen here. A formula cannot: it is asked about any
+    /// number of elements, each with a choice of its own.
+    pub(crate) fn chooses(&self) -> bool {
+        self.owed.is_none()
     }
 
     pub(crate) fn unknown(&mut self, why: impl Into<String>) {

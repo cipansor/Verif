@@ -123,6 +123,7 @@ impl Symbols<'_> {
             Value::Word(_, int) => Some((usize_word(1), Some(int.ty()))),
             Value::Unknown if !c.one => None,
             Value::Seq(s) if !c.one => Some((self.settled(s.len), Some(s.elem))),
+            Value::Float(f) => Some((usize_word(1), Some(f.real.ty()))),
             Value::Bool(_) => Some((usize_word(1), Some(Ty::Bool))),
             Value::Record(def, _) => Some((usize_word(1), Some(def.ty()))),
             Value::Enum(e) => Some((usize_word(1), Some(e.def.ty()))),
@@ -204,6 +205,7 @@ impl Symbols<'_> {
         let Some((of, c)) = loc.cursor() else {
             let align = match self.force(&mem.held(self, &loc)) {
                 Value::Word(_, int) => Some(u64::from(int.width() / 8)),
+                Value::Float(f) => Some(u64::from(f.real.width() / 8)),
                 Value::Bool(_) => Some(1),
                 Value::Ref(_) | Value::Ptr(_) | Value::Owned(..) | Value::Boxed(_) => Some(8),
                 _ => None,
@@ -354,6 +356,7 @@ impl Symbols<'_> {
         }
         let size = match self.force(&mem.held(self, loc)) {
             Value::Word(_, int) => u64::from(int.width() / 8),
+            Value::Float(f) => u64::from(f.real.width() / 8),
             Value::Bool(_) => 1,
             _ => return None,
         };
@@ -899,6 +902,7 @@ impl<'a> Machine<'_, 'a> {
             }
             Value::Word(_, int) if int.ty() == *to => Some(loc.clone()),
             Value::Word(_, int) => view(loc, &int.ty(), Cursor::single()),
+            Value::Float(f) => (f.real.ty() == *to).then(|| loc.clone()),
             Value::Bool(_) => (wanted == Shape::Bool).then(|| loc.clone()),
             Value::Record(have, _) => match &wanted {
                 Shape::Record(want) => (have == *want).then(|| loc.clone()),

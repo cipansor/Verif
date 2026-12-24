@@ -43,8 +43,10 @@ everything is decided. The gap is in what can be read and not in what can be pro
 8. **Two functions that call each other**, by induction with one `decreases` for both.
 9. **Atomics and interrupt handlers**, for firmware: a handler that can run between any two
    steps, for a `static` behind a critical section.
-10. **Floating point.** IEEE 754 in bits, first as "is never NaN and is in this range". The
-   largest of these, and the one that control software needs most.
+10. **More of floating point.** `mul_add`, which rounds once, the sum of any number of them, and
+    `sin` and the like as numbers in a range that holds on every platform.
+11. **More words in a contract**: the order that a struct of the crate derives, `then` of an
+    `Ordering`, and `u32::from_le_bytes`.
 
 ## Trust
 

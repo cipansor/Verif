@@ -2,7 +2,7 @@
 
 use crate::mir::parse::ir::Const;
 use crate::mir::parse::place::type_in_impl_path;
-use crate::mir::parse::ty::Ty;
+use crate::mir::parse::ty::{Real, Ty};
 use crate::smt::mask;
 
 /// Parse a Rust string literal exactly as the MIR has it.
@@ -235,6 +235,12 @@ pub(crate) fn parse_const(s: &str) -> Const {
     }
     if let Ok(v) = t.parse::<u128>() {
         return Const::UInt(v, None);
+    }
+    // `1.5f32`, `-0f64`, `1.0000000000000001E+300f64`: digits enough to read it back.
+    for real in [Real::F32, Real::F64] {
+        if let Some(bits) = t.strip_suffix(real.name()).and_then(|t| real.literal(t)) {
+            return Const::Float(bits, real);
+        }
     }
     // Associated constants. rustc prints these two ways: the long form
     // `core::num::<impl u16>::MAX`, and the short `i8::MIN` when the type is a

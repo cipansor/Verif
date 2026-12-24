@@ -85,6 +85,16 @@ not always say. `std` may ask the first iterator of a `zip` once more than it ha
 from the back it asks a longer one for items that nobody gets. What is not documented has to make
 no difference, or the function is refused.
 
+**A sort** of a few elements is not run, since how the library does it is not documented. What
+it leaves is one of the orders that the elements can be in, chosen by the comparisons, and those
+have to be an order: for a closure that is asked about any three elements. Where two are equal an
+unstable sort may leave either first, and so both are looked at.
+
+**A floating point number** is the word with its bits, and an operation a formula over them, in
+`src/float.rs`. What Rust leaves open is a variable: which NaN comes out of a calculation, and
+which zero of `max` of two. In a contract, or in a closure that is asked about every element,
+there is nobody to choose, so there a result that depends on it is refused.
+
 ## Deciding a formula
 
 `src/smt/` answers whether a formula over words of 1 to 128 bits is true for every input.
@@ -93,14 +103,17 @@ no difference, or the function is refused.
    terms are one term. Most checks that a guard in the code makes superfluous end here, since
    the guard and the check are the same term.
 2. **Before a search** the equations in the premise are used up: with `n == xs.len()` one of the
-   two is replaced. Sums of products are compared as polynomials.
-3. **Products and quotients are set aside.** Each is at first any number with a few properties,
+   two is replaced, and `x < 4` leaves two bits of `x`. Sums of products are compared as
+   polynomials.
+3. **Every input is tried** where up to sixteen bits are left and the formula is not too long.
+   Nothing about it can be hard then, not a division and not the rounding of a `f64`.
+4. **Products and quotients are set aside.** Each is at first any number with a few properties,
    such as being below the product of the bounds. An input that is found is computed, and where
    a product is wrong, a true fact that it breaks is added and the search goes on. Most proofs
    about code need that a product is one number, and not which.
-4. **A decision diagram** is made of the rest. It is one and the same for equal functions, so a
+5. **A decision diagram** is made of the rest. It is one and the same for equal functions, so a
    true formula ends as the constant. It is fast for sums, comparisons and masks.
-5. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
+6. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
    the same circuits, which are written once.
 
 Every table has a fixed size and every loop a bound. At the bound the answer is `Unknown`, and

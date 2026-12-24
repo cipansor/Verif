@@ -18,6 +18,7 @@ mod callee;
 mod cfg;
 mod constants;
 mod destructor;
+pub(crate) mod float;
 pub(crate) mod layout;
 mod loops;
 mod machine;

@@ -2,9 +2,10 @@
 
 use crate::mir::contract::ast::{Expr, Pattern};
 use crate::mir::contract::eval::number::same_type;
-use crate::mir::contract::eval::{Bound, Eval, Known, Truth, is_true, show};
+use crate::mir::contract::eval::{Bound, Eval, Known, Term, Truth, USIZE, is_true, show};
+use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::{EnumDef, EnumValue, Index, RecordDef, Shape, Step, Value, compare};
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Num, Ty};
 use crate::smt::{self, Pred};
 use std::rc::Rc;
 
@@ -72,9 +73,10 @@ impl Eval<'_, '_> {
                 let Some(first) = es.first() else {
                     return Err("the type of an empty array is not known here".into());
                 };
-                let typed = es.iter().find_map(|e| self.int_of(&self.term(e, None).ok()?));
+                let typed = es.iter().find_map(|e| self.num_of(&self.term(e, None).ok()?));
                 let like = match typed {
-                    Some(int) => Value::int(0, int),
+                    Some(Num::Int(int)) => Value::int(0, int),
+                    Some(Num::Real(real)) => Value::Float(Float::constant(0, real)),
                     None => part(first)?,
                 };
                 return self.array(es, &like, type_of(&like));
@@ -193,11 +195,15 @@ impl Eval<'_, '_> {
             (Expr::Str(t), Value::Seq(s)) if s.elem == Ty::U8 => {
                 Ok(Known::plain(Value::bytes(t.as_bytes(), Some(t))))
             }
-            (_, Value::Word(_, int)) if !self.builds(e) => {
-                let k = self.known(e, Some(*int))?;
-                match self.settled(&k) {
-                    Value::Word(_, have) => same_type(*int, have)?,
-                    x => return Err(self.not_a(e, &x, &format!("a `{}`", int.name()))),
+            (_, Value::Word(..) | Value::Float(_)) if !self.builds(e) => {
+                let num = self.num_of(&Term::Is(Known::plain(v.clone()))).expect("a number");
+                let k = self.known(e, Some(num))?;
+                match self.num_of(&Term::Is(k.clone())) {
+                    Some(have) => same_type(num, have)?,
+                    None => {
+                        let what = format!("a `{}`", num.name());
+                        return Err(self.not_a(e, &self.settled(&k), &what));
+                    }
                 };
                 Ok(k)
             }
@@ -234,7 +240,7 @@ impl Eval<'_, '_> {
     }
 
     fn repeat(&self, x: Value, n: &Expr, elem: Ty) -> Result<Value, String> {
-        let n = self.known(n, Some(Int::Usize))?.count().filter(|n| *n <= MAX_ARRAY);
+        let n = self.known(n, USIZE)?.count().filter(|n| *n <= MAX_ARRAY);
         let n = n.ok_or("the length of an array has to be a small constant")?;
         Ok(Value::filled(elem, n, x))
     }
@@ -277,8 +283,12 @@ impl Eval<'_, '_> {
         let differ = |x: &str, y: &str| Err(format!("a `{x}` and a `{y}` differ"));
         match (&a, &b) {
             (Value::Word(x, t), Value::Word(y, u)) => {
-                same_type(*t, *u)?;
+                same_type(Num::Int(*t), Num::Int(*u))?;
                 Ok(compare(BinOp::Eq, *x, *y, false))
+            }
+            (Value::Float(x), Value::Float(y)) => {
+                same_type(Num::Real(x.real), Num::Real(y.real))?;
+                Ok(float::compare(BinOp::Eq, x, y).expect("it is a comparison"))
             }
             (Value::Bool(p), Value::Bool(q)) => Ok(smt::iff(*p, *q)),
             (Value::Ptr(_), Value::Ptr(_)) => {
@@ -507,6 +517,7 @@ fn unnamed() -> Ty {
 fn type_of(v: &Value) -> Ty {
     match v {
         Value::Word(_, int) => int.ty(),
+        Value::Float(x) => x.real.ty(),
         Value::Bool(_) => Ty::Bool,
         Value::Record(def, _) if !def.name.is_empty() => Ty::Other(def.name.clone()),
         Value::Enum(x) => Ty::Other(x.def.name.clone()),

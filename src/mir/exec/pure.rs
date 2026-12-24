@@ -18,7 +18,7 @@ use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{Index, Loc, Target, Value};
 use crate::mir::parse::{MirFn, Ty};
 use crate::smt::{self, Pred};
-use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// What a function gives for some arguments.
 #[derive(Clone, Debug)]
@@ -30,9 +30,27 @@ pub(crate) struct Answer {
     fact: Pred,
 }
 
+/// What a formula runs.
+#[derive(Clone)]
+enum Code<'a> {
+    Body(&'a MirFn),
+    /// A function of the library, by its path.
+    Library(Rc<str>),
+}
+
+impl Code<'_> {
+    fn is(&self, other: &Code<'_>) -> bool {
+        match (self, other) {
+            (Code::Body(f), Code::Body(g)) => std::ptr::eq(*f, *g),
+            (Code::Library(f), Code::Library(g)) => f == g,
+            _ => false,
+        }
+    }
+}
+
 /// An answer, and what was asked.
-pub(super) struct Asked {
-    f: *const MirFn,
+pub(super) struct Asked<'a> {
+    code: Code<'a>,
     args: Vec<Value>,
     mem: Memory,
     through: bool,
@@ -94,7 +112,7 @@ impl<'a> Symbols<'a> {
         args: Vec<Value>,
         mem: &Memory,
     ) -> Result<Answer, String> {
-        self.answer(f, args, mem, true)
+        self.answer(Code::Body(f), args, mem, true)
             .map_err(|why| format!("`{}` cannot be used in a contract: {why}", short(&f.name)))
     }
 
@@ -110,7 +128,16 @@ impl<'a> Symbols<'a> {
             f = self.force(&mem.read_target(self, at));
         }
         let body = match &f {
-            Value::Fn(name) => self.function(name, None)?,
+            Value::Fn(name) => match self.function(name, None) {
+                Ok(f) => f,
+                Err(why) => {
+                    let (env, _) = self.code.ok_or("there is no code")?;
+                    let Resolved::Elsewhere = env.resolve(&self.layouts, name) else {
+                        return Err(why);
+                    };
+                    return self.answer(Code::Library(name.clone()), args, mem, false);
+                }
+            },
             Value::Closure(ty, _) => {
                 let (env, _) = self.code.ok_or("there is no code")?;
                 let body = env.closure_body(ty)?;
@@ -119,18 +146,18 @@ impl<'a> Symbols<'a> {
             }
             _ => return Err("a call through a value that is not known".into()),
         };
-        self.answer(body, args, mem, false)
+        self.answer(Code::Body(body), args, mem, false)
     }
 
     fn answer(
         &self,
-        f: &'a MirFn,
+        code: Code<'a>,
         args: Vec<Value>,
         mem: &Memory,
         through: bool,
     ) -> Result<Answer, String> {
         let known = self.answers.borrow().iter().find_map(|a| {
-            let same = std::ptr::eq(a.f, f) && a.args == args && a.through == through;
+            let same = a.code.is(&code) && a.args == args && a.through == through;
             let same = same && a.mem.is(mem);
             same.then(|| (a.answer.clone(), a.reads.clone()))
         });
@@ -142,7 +169,8 @@ impl<'a> Symbols<'a> {
             }
             None => {
                 let outer = self.take_facts();
-                let (answer, reads) = self.watch(|| self.run_anew(f, args.clone(), mem, through));
+                let (answer, reads) =
+                    self.watch(|| self.run_anew(&code, args.clone(), mem, through));
                 self.take_facts();
                 outer.into_iter().for_each(|p| self.assume(p));
                 let answer = answer?;
@@ -151,7 +179,7 @@ impl<'a> Symbols<'a> {
                     all.remove(0);
                 }
                 let mem = mem.clone();
-                all.push(Asked { f, args, mem, through, answer: answer.clone(), reads });
+                all.push(Asked { code, args, mem, through, answer: answer.clone(), reads });
                 answer
             }
         };
@@ -161,37 +189,37 @@ impl<'a> Symbols<'a> {
 
     fn run_anew(
         &self,
-        f: &'a MirFn,
-        args: Vec<Value>,
+        code: &Code<'a>,
+        mut args: Vec<Value>,
         mem: &Memory,
         through: bool,
     ) -> Result<Answer, String> {
         let (env, overflow_checks) = self.code.expect("it has the function");
-        let tys = self.parameters(f);
-        if tys.len() != args.len() {
-            return Err(format!("it takes {} values", tys.len()));
+        let mut f = None;
+        if let Code::Body(body) = *code {
+            let tys = self.parameters(body);
+            if tys.len() != args.len() {
+                return Err(format!("it takes {} values", tys.len()));
+            }
+            // A closure gets itself as `&mut` wherever it could write something.
+            if through && tys.iter().any(|t| matches!(t, Ty::Ref { mutable: true, .. })) {
+                return Err("it takes a `&mut`".into());
+            }
+            args = args.into_iter().zip(&tys).map(|(v, ty)| self.passed(v, ty, mem)).collect();
+            f = Some(body);
         }
-        // A closure gets itself as `&mut` wherever it could write something.
-        if through && tys.iter().any(|t| matches!(t, Ty::Ref { mutable: true, .. })) {
-            return Err("it takes a `&mut`".into());
-        }
-        let args = args.into_iter().zip(&tys).map(|(v, ty)| self.passed(v, ty, mem)).collect();
-        let root = Root {
-            f,
-            promises: Promises::default(),
-            args: BTreeMap::new(),
-            param_names: Vec::new(),
-            params: BTreeMap::new(),
-            consts: BTreeMap::new(),
-            entry: mem.clone(),
-            measure: None,
-        };
+        let root = Root::new(f, Promises::default(), mem.clone());
         let mut m = Machine::new(env, self, root, None, overflow_checks);
         m.block_budget = MAX_BLOCKS;
         m.exact = true;
         m.owed = Some(Vec::new());
         let st = State::new(smt::truth(true), mem.clone());
-        let returned = m.run_function(f, args, st, 0)?;
+        let returned = match code {
+            Code::Body(f) => m.run_function(f, args, st, 0)?,
+            Code::Library(name) => {
+                m.invoke(st, Value::Fn(name.clone()), args, Ty::Other("?".into()), 0)?
+            }
+        };
         if let Some(why) = m.report.unknown_paths.first() {
             return Err(why.why.clone());
         }

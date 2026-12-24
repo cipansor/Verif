@@ -2,15 +2,16 @@
 
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::{Eval, Known, show};
+use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::{Value, binary, convert, overflow_pred};
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Int, Num, Ty};
 use crate::smt;
 
 /// `literal as T` types the literal itself, through a sign and nothing else. Any
 /// other untyped expression under a cast is an `i32`.
 pub(super) fn takes_the_cast(e: &Expr) -> bool {
     match e {
-        Expr::Int(_, None) => true,
+        Expr::Int(_, None) | Expr::Float(_, None) => true,
         Expr::Neg(e) | Expr::Not(e) => takes_the_cast(e),
         _ => false,
     }
@@ -24,6 +25,7 @@ impl Eval<'_, '_> {
                 let ones = smt::all_ones(int.width());
                 Ok(Known { value: Value::Word(smt::bxor(v, ones), int), ..k })
             }
+            Value::Float(x) => Err(format!("`!` does not apply to an `{}`", x.real.name())),
             v => Err(self.not_a(e, &v, "a number")),
         }
     }
@@ -42,12 +44,28 @@ impl Eval<'_, '_> {
                 let value = Value::Word(smt::sub(smt::word(0, int.width()), v), int);
                 Ok(Known { value, given, ..k })
             }
+            Value::Float(x) => Ok(Known { value: Value::Float(x.negated()), ..k }),
             v => Err(self.not_a(e, &v, "a number")),
         }
     }
 
-    pub(super) fn cast(&self, e: &Expr, k: Known, to: Int) -> Result<Known, String> {
+    pub(super) fn cast(&self, e: &Expr, k: Known, to: Num) -> Result<Known, String> {
+        let to = match to {
+            Num::Int(to) => to,
+            Num::Real(to) => {
+                let value = match self.settled(&k) {
+                    Value::Word(v, from) if from != Int::Char => float::from_int(v, from, to),
+                    Value::Float(x) => Value::Float(self.s.cx.resized(&x, to, false)),
+                    Value::Word(..) | Value::Bool(_) => {
+                        return Err(format!("`{}` cannot be cast to an `{}`", show(e), to.name()));
+                    }
+                    v => return Err(self.not_a(e, &v, "a number")),
+                };
+                return Ok(Known { value, ..k });
+            }
+        };
         match self.settled(&k) {
+            Value::Float(x) if to != Int::Char => Ok(Known { value: float::to_int(&x, to), ..k }),
             Value::Word(_, from) if to == Int::Char && !matches!(from, Int::U8 | Int::Char) => {
                 Err(format!("only a `u8` can be cast to a `char`, not a `{}`", from.name()))
             }
@@ -103,6 +121,16 @@ impl Eval<'_, '_> {
             }
             return Ok(Known { given: smt::and(a.given, b.given), ..Known::plain(value) });
         }
+        if let (Value::Float(f), Value::Float(_)) = (&x, &y) {
+            if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) {
+                return Err(format!("`{}` does not apply to an `{}`", op.symbol(), f.real.name()));
+            }
+            let value = self.s.cx.operate(op, &x, &y, false);
+            if value == Value::Unknown {
+                return Err(format!("the sign of a zero that `{}` can be is open", show(eb)));
+            }
+            return Ok(Known { given: smt::and(a.given, b.given), ..Known::plain(value) });
+        }
         let (Value::Word(_, int), Value::Word(d, _)) = (&x, &y) else {
             let (e, v) = if matches!(x, Value::Word(..)) { (eb, &y) } else { (ea, &x) };
             return Err(self.not_a(e, v, "a number"));
@@ -133,7 +161,7 @@ impl Eval<'_, '_> {
             // Reading the operands again says whether the function computes them.
             let reads = |e: &Expr| {
                 let outer = self.computed.replace(false);
-                let _ = self.term(e, Some(int));
+                let _ = self.term(e, Some(Num::Int(int)));
                 self.computed.replace(outer)
             };
             let entry = !reads(eb);
@@ -156,19 +184,38 @@ impl Eval<'_, '_> {
     }
 }
 
-pub(super) fn same_type(a: Int, b: Int) -> Result<Int, String> {
+pub(super) fn same_type(a: Num, b: Num) -> Result<Num, String> {
     if a == b {
         return Ok(a);
     }
     Err(format!("a `{}` and a `{}` cannot be combined", a.name(), b.name()))
 }
 
+pub(super) fn same_int(a: Int, b: Int) -> Result<Int, String> {
+    same_type(Num::Int(a), Num::Int(b)).map(|_| a)
+}
+
 pub(super) fn overflows(int: Int) -> String {
     format!("the arithmetic overflows `{}`", int.name())
 }
 
+/// A literal with a point or an exponent, of a known type.
+pub(super) fn decimal(x: &str, num: Num) -> Result<Known, String> {
+    let Num::Real(real) = num else {
+        return Err(format!("the literal `{x}` is not a `{}`", num.name()));
+    };
+    let bits = real
+        .literal(x)
+        .ok_or_else(|| format!("the literal `{x}` is out of range for `{}`", real.name()))?;
+    Ok(Known::plain(Value::Float(Float::constant(bits, real))))
+}
+
 /// A literal of a known type, with the sign written in front of it.
-pub(super) fn literal(k: u128, negative: bool, int: Int) -> Result<Known, String> {
+pub(super) fn literal(k: u128, negative: bool, num: Num) -> Result<Known, String> {
+    let Num::Int(int) = num else {
+        let name = num.name();
+        return Err(format!("the literal `{k}` is an integer: as an `{name}` it is `{k}.0`"));
+    };
     if int == Int::Char {
         return Err("a number is not a `char`".into());
     }

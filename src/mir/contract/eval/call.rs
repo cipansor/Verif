@@ -86,7 +86,7 @@ impl<'a> Eval<'_, 'a> {
         let k = self.like(e, &self.s.cx.any(ty.referent(), ""))?;
         // A place stays one: the function gets the reference and not what it points at.
         match self.settled(&k) {
-            Value::Word(..) | Value::Bool(_) => Ok(k),
+            Value::Word(..) | Value::Float(_) | Value::Bool(_) => Ok(k),
             _ if self.builds(e) => Ok(k),
             _ => self.known(e, None),
         }

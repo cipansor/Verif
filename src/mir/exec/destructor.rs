@@ -74,7 +74,7 @@ impl<'a> Machine<'_, 'a> {
             return Ok(true);
         }
         match self.cx.layouts.shape(ty) {
-            Shape::Int(_) | Shape::Bool | Shape::Str | Shape::String => Ok(false),
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str | Shape::String => Ok(false),
             Shape::Pointer { .. } | Shape::Iter { .. } => Ok(false),
             Shape::Record(def) => any(def.fields.iter().map(|f| f.ty.clone()).collect(), seen),
             Shape::Enum(def) => {
@@ -242,7 +242,8 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn inert(&self, v: &Value) -> bool {
         let undeclared = |name: &str| self.needs_drop_of_its_own(name) == Ok(false);
         match self.cx.force(v) {
-            Value::Word(..) | Value::Bool(_) | Value::Ref(_) | Value::Fn(_) => true,
+            Value::Word(..) | Value::Float(_) | Value::Bool(_) => true,
+            Value::Ref(_) | Value::Fn(_) => true,
             Value::Record(def, vs) => undeclared(&def.name) && vs.iter().all(|v| self.inert(v)),
             Value::Enum(e) => {
                 undeclared(&e.def.name) && e.payload.values().flatten().all(|v| self.inert(v))

@@ -8,9 +8,9 @@ mod range;
 mod shape;
 
 use crate::mir::contract::ast::{Expr, Pattern};
-use crate::mir::contract::eval::number::{literal, same_type, takes_the_cast};
-use crate::mir::exec::{Memory, Step, Symbols, Value, compare, constant};
-use crate::mir::parse::{BinOp, Int};
+use crate::mir::contract::eval::number::{decimal, literal, same_type, takes_the_cast};
+use crate::mir::exec::{Memory, Step, Symbols, Value, compare, constant, float};
+use crate::mir::parse::{BinOp, Int, Num, Real};
 use crate::smt::{self, Pred, Var};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -114,8 +114,8 @@ pub(crate) struct Need {
 
 /// What an expression evaluates to.
 enum Term {
-    /// Only untyped literals, whose type the surroundings decide.
-    Free,
+    /// Only untyped literals, whose type the surroundings decide. Without any it is this one.
+    Free(Num),
     Is(Known),
 }
 
@@ -131,6 +131,9 @@ struct Known {
     /// first of them.
     fields: bool,
 }
+
+/// The type of an index.
+const USIZE: Option<Num> = Some(Num::Int(Int::Usize));
 
 impl Known {
     fn plain(value: Value) -> Known {
@@ -163,6 +166,7 @@ fn show(e: &Expr) -> String {
     match e {
         Expr::Name(n) => n.clone(),
         Expr::Int(k, _) => k.to_string(),
+        Expr::Float(x, _) => x.clone(),
         Expr::Field(e, f) => format!("{}.{f}", show(e)),
         Expr::Index(e, i) => format!("{}[{}]", show(e), show(i)),
         Expr::Old(e) => format!("old({})", show(e)),
@@ -344,7 +348,7 @@ impl<'s, 'a> Eval<'s, 'a> {
                     Value::Bool(p) => Ok(Truth::is(p).given(k.given)),
                     v => Err(self.not_a(e, &v, "a condition")),
                 },
-                Term::Free => Err("the clause is a number, not a condition".into()),
+                Term::Free(_) => Err("the clause is a number, not a condition".into()),
             },
         }
     }
@@ -364,7 +368,7 @@ impl<'s, 'a> Eval<'s, 'a> {
             _ if self.builds(e) => false,
             _ => match self.term(e, None)? {
                 Term::Is(k) => matches!(self.settled(&k), Value::Bool(_)),
-                Term::Free => false,
+                Term::Free(_) => false,
             },
         })
     }
@@ -386,17 +390,20 @@ impl<'s, 'a> Eval<'s, 'a> {
                 return Ok(if op == BinOp::Eq { same } else { same.not() });
             }
         }
-        let (a, b) = self.same(ea, eb, Some(Int::I32))?.expect("a type was given");
+        let (a, b) = self.both(ea, eb, None)?;
         let given = smt::and(a.given, b.given);
         let p = match (self.settled(&a), self.settled(&b)) {
             (Value::Word(x, t), Value::Word(y, _)) => compare(op, x, y, t.is_signed()),
+            (Value::Float(x), Value::Float(y)) => {
+                float::compare(op, &x, &y).expect("it is a comparison")
+            }
             (x @ Value::Ptr(_), y @ Value::Ptr(_)) => {
                 let p = self.s.cx.order(self.memory(), &x, &y, op);
                 p.ok_or_else(|| format!("`{}` has no order a contract can use", show(ea)))?
             }
             (x, y) => {
                 for (e, v) in [(ea, &x), (eb, &y)] {
-                    if matches!(v, Value::Unknown | Value::Word(..)) {
+                    if matches!(v, Value::Unknown | Value::Word(..) | Value::Float(_)) {
                         return Err(self.not_a(e, v, "a value of the other side's type"));
                     }
                 }
@@ -427,44 +434,55 @@ impl<'s, 'a> Eval<'s, 'a> {
         }
     }
 
-    /// Two operands of one type. `None` when both are untyped and `default` is too.
+    /// Two operands of one type, or what is the type of both where nothing says.
     fn same(
         &self,
         ea: &Expr,
         eb: &Expr,
-        default: Option<Int>,
-    ) -> Result<Option<(Known, Known)>, String> {
+        want: Option<Num>,
+    ) -> Result<Result<(Known, Known), Num>, String> {
         let (a, b) = (self.term(ea, None)?, self.term(eb, None)?);
-        let common = match (self.int_of(&a), self.int_of(&b)) {
+        let common = match (self.num_of(&a), self.num_of(&b)) {
             (Some(x), Some(y)) => Some(same_type(x, y)?),
-            (x, y) => x.or(y).or(default),
+            (x, y) => x.or(y).or(want),
         };
-        let settle = |t: Term, e: &Expr| match (t, common) {
-            (Term::Is(k), _) => Ok(Some(k)),
-            (Term::Free, Some(int)) => self.known(e, Some(int)).map(Some),
-            (Term::Free, None) => Ok(None),
+        if let (Term::Free(x), Term::Free(y), None) = (&a, &b, common) {
+            return same_type(*x, *y).map(Err);
+        }
+        let settle = |t: Term, e: &Expr| match t {
+            Term::Is(k) => Ok(k),
+            Term::Free(_) => self.known(e, common),
         };
-        Ok(settle(a, ea)?.zip(settle(b, eb)?))
+        Ok(Ok((settle(a, ea)?, settle(b, eb)?)))
     }
 
-    fn int_of(&self, t: &Term) -> Option<Int> {
+    /// Two operands of one type, which nothing else says.
+    fn both(&self, a: &Expr, b: &Expr, want: Option<Num>) -> Result<(Known, Known), String> {
+        match self.same(a, b, want)? {
+            Ok(both) => Ok(both),
+            Err(usual) => Ok(self.same(a, b, Some(usual))?.expect("a type was given")),
+        }
+    }
+
+    fn num_of(&self, t: &Term) -> Option<Num> {
         match t {
-            Term::Free => None,
+            Term::Free(_) => None,
             Term::Is(k) => match self.settled(k) {
-                Value::Word(_, int) => Some(int),
+                Value::Word(_, int) => Some(Num::Int(int)),
+                Value::Float(x) => Some(Num::Real(x.real)),
                 _ => None,
             },
         }
     }
 
-    /// An expression whose untyped literals are `int`s, or `i32`s when that is not
-    /// given either.
-    fn known(&self, e: &Expr, int: Option<Int>) -> Result<Known, String> {
-        match self.term(e, int)? {
+    /// An expression whose untyped literals are of a type, or of the one that Rust gives them
+    /// when that is not given either.
+    fn known(&self, e: &Expr, want: Option<Num>) -> Result<Known, String> {
+        match self.term(e, want)? {
             Term::Is(k) => Ok(k),
-            Term::Free => match self.term(e, Some(Int::I32))? {
+            Term::Free(usual) => match self.term(e, Some(usual))? {
                 Term::Is(k) => Ok(k),
-                Term::Free => unreachable!("a literal with a type is known"),
+                Term::Free(_) => unreachable!("a literal with a type is known"),
             },
         }
     }
@@ -497,12 +515,17 @@ impl<'s, 'a> Eval<'s, 'a> {
         }
     }
 
-    fn term(&self, e: &Expr, want: Option<Int>) -> Result<Term, String> {
+    fn term(&self, e: &Expr, want: Option<Num>) -> Result<Term, String> {
         let k = match e {
-            Expr::Int(k, Some(int)) => literal(*k, false, *int)?,
+            Expr::Int(k, Some(int)) => literal(*k, false, Num::Int(*int))?,
             Expr::Int(k, None) => match want {
-                Some(int) => literal(*k, false, int)?,
-                None => return Ok(Term::Free),
+                Some(num) => literal(*k, false, num)?,
+                None => return Ok(Term::Free(Num::Int(Int::I32))),
+            },
+            Expr::Float(x, Some(real)) => decimal(x, Num::Real(*real))?,
+            Expr::Float(x, None) => match want {
+                Some(num) => decimal(x, num)?,
+                None => return Ok(Term::Free(Num::Real(Real::F64))),
             },
             Expr::Char(c) => Known::exact(u32::from(*c).into(), Int::Char),
             Expr::Bool(b) => Known::plain(Value::Bool(smt::truth(*b))),
@@ -536,28 +559,31 @@ impl<'s, 'a> Eval<'s, 'a> {
             Expr::Method(_, m, _) if method::is_question(m) => Known::truth(self.truth(e)?),
             Expr::Method(e, m, args) => self.method(e, m, args)?,
             Expr::Neg(inner) => match (&**inner, want) {
-                (Expr::Int(_, None), None) => return Ok(Term::Free),
+                (Expr::Int(_, None), None) => return Ok(Term::Free(Num::Int(Int::I32))),
                 // The sign belongs to the literal: `-128i8` is in range.
-                (Expr::Int(k, given), _) => literal(*k, true, given.or(want).expect("matched"))?,
+                (Expr::Int(k, given), _) => {
+                    literal(*k, true, given.map(Num::Int).or(want).expect("matched"))?
+                }
                 _ => match self.term(inner, want)? {
-                    Term::Free => return Ok(Term::Free),
+                    Term::Free(usual) => return Ok(Term::Free(usual)),
                     Term::Is(k) => self.negate(inner, k)?,
                 },
             },
             Expr::Not(inner) => match self.term(inner, want)? {
-                Term::Free => return Ok(Term::Free),
+                Term::Free(usual) => return Ok(Term::Free(usual)),
                 Term::Is(k) => self.complement(inner, k)?,
             },
             Expr::Cast(inner, to) => {
                 let k = match self.term(inner, None)? {
                     Term::Is(k) => k,
-                    Term::Free => {
-                        let int = match (takes_the_cast(inner), *to) {
-                            (true, Int::Char) => Int::U8,
-                            (true, int) => int,
-                            (false, _) => Int::I32,
+                    Term::Free(usual) => {
+                        let num = match (takes_the_cast(inner), usual, *to) {
+                            (true, Num::Int(_), Num::Int(Int::Char)) => Num::Int(Int::U8),
+                            (true, Num::Int(_), Num::Int(_)) => *to,
+                            (true, Num::Real(_), Num::Real(_)) => *to,
+                            _ => usual,
                         };
-                        self.known(inner, Some(int))?
+                        self.known(inner, Some(num))?
                     }
                 };
                 self.cast(inner, k, *to)?
@@ -565,13 +591,16 @@ impl<'s, 'a> Eval<'s, 'a> {
             Expr::Binary(op, a, b) if op.is_comparison() => Known::truth(self.compare(*op, a, b)?),
             Expr::And(..) | Expr::Or(..) => Known::truth(self.truth(e)?),
             Expr::Binary(op @ (BinOp::Shl | BinOp::Shr), a, b) => {
-                let Term::Is(a) = self.term(a, want)? else { return Ok(Term::Free) };
+                let a = match self.term(a, want)? {
+                    Term::Is(a) => a,
+                    Term::Free(usual) => return Ok(Term::Free(usual)),
+                };
                 self.shift(*op, a, b)?
             }
-            Expr::Binary(op, a, b) => {
-                let Some((x, y)) = self.same(a, b, want)? else { return Ok(Term::Free) };
-                self.arithmetic(*op, (a, x), (b, y))?
-            }
+            Expr::Binary(op, a, b) => match self.same(a, b, want)? {
+                Ok((x, y)) => self.arithmetic(*op, (a, x), (b, y))?,
+                Err(usual) => return Ok(Term::Free(usual)),
+            },
             Expr::If(..) | Expr::Match(..) => return self.choice(e, want),
             Expr::Call(f, args) if !self.builds(e) => self.call(f, args)?,
             Expr::Str(_)
@@ -587,20 +616,24 @@ impl<'s, 'a> Eval<'s, 'a> {
     }
 
     /// The value of an `if` or a `match`.
-    fn choice(&self, e: &Expr, want: Option<Int>) -> Result<Term, String> {
-        let read = |want: Option<Int>| {
+    fn choice(&self, e: &Expr, want: Option<Num>) -> Result<Term, String> {
+        let read = |want: Option<Num>| {
             Ok::<_, String>(self.branches(e, |e| self.term(e, want))?.expect("it has branches").0)
         };
         let mut all = read(want)?;
-        if let (None, true) = (want, all.iter().any(|(_, t)| matches!(t, Term::Free))) {
-            let Some(int) = all.iter().find_map(|(_, t)| self.int_of(t)) else {
-                return Ok(Term::Free);
+        let free = all.iter().find_map(|(_, t)| match t {
+            Term::Free(usual) => Some(*usual),
+            Term::Is(_) => None,
+        });
+        if let (None, Some(usual)) = (want, free) {
+            let Some(num) = all.iter().find_map(|(_, t)| self.num_of(t)) else {
+                return Ok(Term::Free(usual));
             };
-            all = read(Some(int))?;
+            all = read(Some(num))?;
         }
         let known = |(when, t)| match t {
             Term::Is(k) => Ok((when, k)),
-            Term::Free => Err("the clause is not a value".to_string()),
+            Term::Free(_) => Err("the clause is not a value".to_string()),
         };
         self.merged(all.into_iter().map(known).collect::<Result<_, _>>()?).map(Term::Is)
     }
@@ -614,8 +647,9 @@ impl<'s, 'a> Eval<'s, 'a> {
             out = Some(match out {
                 None => k,
                 Some(rest) => {
-                    if let (Value::Word(_, a), Value::Word(_, b)) = (&k.value, &rest.value) {
-                        same_type(*a, *b)?;
+                    let num = |k: &Known| self.num_of(&Term::Is(k.clone()));
+                    if let (Some(a), Some(b)) = (num(&k), num(&rest)) {
+                        same_type(a, b)?;
                     }
                     let value = self.s.cx.select(when, &k.value, &rest.value);
                     if value == Value::Unknown {

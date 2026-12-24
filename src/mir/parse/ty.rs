@@ -34,6 +34,8 @@ pub enum Ty {
     /// counterexample that is not a valid `char` -- a lost proof, never a false
     /// one.
     Char,
+    F32,
+    F64,
     /// A tuple, e.g. `(u32, bool)` from an overflowing add.
     Tuple(Vec<Ty>),
     /// A fixed-size array, e.g. `[u32; 3]`.
@@ -197,6 +199,93 @@ impl Int {
     }
 }
 
+/// The types of floating point numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Real {
+    F32,
+    F64,
+}
+
+impl Real {
+    /// The floating point type `ty` is.
+    pub fn of(ty: &Ty) -> Option<Real> {
+        match ty {
+            Ty::F32 => Some(Real::F32),
+            Ty::F64 => Some(Real::F64),
+            _ => None,
+        }
+    }
+
+    /// The type itself.
+    pub fn ty(self) -> Ty {
+        match self {
+            Real::F32 => Ty::F32,
+            Real::F64 => Ty::F64,
+        }
+    }
+
+    pub fn width(self) -> u8 {
+        match self {
+            Real::F32 => 32,
+            Real::F64 => 64,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Real::F32 => "f32",
+            Real::F64 => "f64",
+        }
+    }
+
+    /// The integer type that `to_bits` gives.
+    pub(crate) fn bits(self) -> Int {
+        match self {
+            Real::F32 => Int::U32,
+            Real::F64 => Int::U64,
+        }
+    }
+
+    /// The bits of the number nearest to one that is written in decimal, as in the source and
+    /// in the dump. `None` for one that is too large.
+    pub(crate) fn literal(self, decimal: &str) -> Option<u128> {
+        let written = |c: char| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-');
+        if !decimal.chars().all(written) {
+            return None;
+        }
+        match self {
+            Real::F32 => {
+                let x = decimal.parse::<f32>().ok().filter(|x| x.is_finite())?;
+                Some(x.to_bits().into())
+            }
+            Real::F64 => {
+                let x = decimal.parse::<f64>().ok().filter(|x| x.is_finite())?;
+                Some(x.to_bits().into())
+            }
+        }
+    }
+}
+
+/// The types of numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Num {
+    Int(Int),
+    Real(Real),
+}
+
+impl Num {
+    pub(crate) fn of(ty: &Ty) -> Option<Num> {
+        Int::of(ty).map(Num::Int).or(Real::of(ty).map(Num::Real))
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Num::Int(int) => int.name(),
+            Num::Real(real) => real.name(),
+        }
+    }
+}
+
 /// The width `usize`/`isize` are modelled at, and so the width of a slice's
 /// length and its indices. This tool's own host target is 64-bit; a slice length
 /// is only ever compared against indices of the same width, so one constant keeps
@@ -270,6 +359,8 @@ impl Ty {
             "i64" => return Ty::I64,
             "i128" => return Ty::I128,
             "isize" => return Ty::Isize,
+            "f32" => return Ty::F32,
+            "f64" => return Ty::F64,
             "()" => return Ty::Unit,
             "!" => return Ty::Never,
             _ => {}
@@ -320,6 +411,8 @@ impl Ty {
             Ty::Bool => "bool".into(),
             Ty::U128 => "u128".into(),
             Ty::I128 => "i128".into(),
+            Ty::F32 => "f32".into(),
+            Ty::F64 => "f64".into(),
             Ty::Unit => "()".into(),
             Ty::Never => "!".into(),
             Ty::Ref { to, mutable: true } => format!("&mut {}", to.label()),

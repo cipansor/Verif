@@ -2,6 +2,7 @@
 
 use crate::mir::contract::{Clause, Measure, Need, Scope, Truth};
 use crate::mir::exec::budget::TimeBudget;
+use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{Layouts, Shape};
 use crate::mir::exec::loops::Loops;
 use crate::mir::exec::machine::{Machine, Stuck};
@@ -69,7 +70,8 @@ impl Promises {
 
 /// The function being verified.
 pub(crate) struct Root<'a> {
-    pub(crate) f: &'a MirFn,
+    /// `None` for a function of the library.
+    pub(crate) f: Option<&'a MirFn>,
     pub(crate) promises: Promises,
     /// The arguments as they were passed, under the contract's names for them.
     pub(crate) args: BTreeMap<String, Value>,
@@ -82,6 +84,21 @@ pub(crate) struct Root<'a> {
     pub(crate) entry: Memory,
     /// Its `decreases:` measure at entry.
     pub(crate) measure: Option<Measure>,
+}
+
+impl<'a> Root<'a> {
+    pub(crate) fn new(f: Option<&'a MirFn>, promises: Promises, entry: Memory) -> Root<'a> {
+        Root {
+            f,
+            promises,
+            args: BTreeMap::new(),
+            param_names: Vec::new(),
+            params: BTreeMap::new(),
+            consts: BTreeMap::new(),
+            entry,
+            measure: None,
+        }
+    }
 }
 
 /// What a clause is read against.
@@ -112,16 +129,7 @@ pub(crate) fn verify_fn(
     options: RunOptions,
 ) -> Result<MirReport, String> {
     let promises = claim.map(|c| Promises::read(c.contract)).transpose()?.unwrap_or_default();
-    let root = Root {
-        f,
-        args: BTreeMap::new(),
-        param_names: Vec::new(),
-        params: BTreeMap::new(),
-        consts: BTreeMap::new(),
-        entry: Memory::default(),
-        measure: None,
-        promises,
-    };
+    let root = Root::new(Some(f), promises, Memory::default());
     let first_free = f.arg_locals.iter().max().map_or(1, |l| l + 1);
     let mut cx = Symbols::new(Layouts::new(&env.specs.krate), first_free);
     cx.code = Some((env, options.overflow_checks));
@@ -131,13 +139,12 @@ pub(crate) fn verify_fn(
         cx.type_params = named.map(str::to_string).collect();
     }
     let mut m = Machine::new(env, &cx, root, options.clock, options.overflow_checks);
-    m.verify(claim)?;
+    m.verify(f, claim)?;
     Ok(m.report)
 }
 
 impl<'a> Machine<'_, 'a> {
-    fn verify(&mut self, claim: Option<&Claim<'_>>) -> Result<(), String> {
-        let f = self.root.f;
+    fn verify(&mut self, f: &'a MirFn, claim: Option<&Claim<'_>>) -> Result<(), String> {
         if self.out_of_budget() {
             return Ok(());
         }
@@ -160,6 +167,10 @@ impl<'a> Machine<'_, 'a> {
             let value = match self.cx.layouts.shape(&ty) {
                 Shape::Int(int) => {
                     self.cx.word(self.cx.argument(l, int.width(), &name, Show::Int(int)), int)
+                }
+                Shape::Float(real) => {
+                    let v = self.cx.argument(l, real.width(), &name, Show::Real(real));
+                    Value::Float(Float::of(v, real))
                 }
                 Shape::Bool => Value::Bool(self.cx.argument(l, 1, &name, Show::Bool).eq_val(1)),
                 _ => self.cx.any(&ty, &name),
@@ -438,7 +449,10 @@ impl<'a> Machine<'_, 'a> {
                 Ok(Some(c)) => {
                     out.insert(name.to_string(), self.defined(c));
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    let path = self.env.imported(scope, name);
+                    out.extend(path.and_then(|p| Some((name.into(), self.library_constant(&p)?))));
+                }
                 Err(()) => {
                     return Err(format!("the constant `{name}` could not be told from another"));
                 }

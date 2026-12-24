@@ -1,6 +1,7 @@
 //! What it takes for one value to equal another, or to come before it.
 
 use crate::mir::exec::arith::{binary, compare};
+use crate::mir::exec::layout::REVERSE;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::quantifier::{Property, Range, Relation};
 use crate::mir::exec::symbols::Symbols;
@@ -29,12 +30,12 @@ impl Symbols<'_> {
         let look = |v: &Value| self.follow(mem, &mem.opened(self, v.clone()));
         let (a, b) = (look(a), look(b));
         match (&a, &b) {
-            (Value::Word(..), Value::Word(..)) | (Value::Bool(_), Value::Bool(_)) => {
-                match binary(op, &a, &b) {
-                    Value::Bool(p) => Some(p),
-                    _ => None,
-                }
-            }
+            (Value::Word(..), Value::Word(..))
+            | (Value::Float(_), Value::Float(_))
+            | (Value::Bool(_), Value::Bool(_)) => match binary(op, &a, &b) {
+                Value::Bool(p) => Some(p),
+                _ => None,
+            },
             // The library's enums order by variant, then by what they hold.
             (Value::Enum(x), Value::Enum(y)) if x.def.is_std() && x.def.name == y.def.name => {
                 let (s, t) = (x.tag?, y.tag?);
@@ -126,6 +127,11 @@ impl Symbols<'_> {
                     _ => None,
                 }
             }
+            (Value::Record(d, xs), Value::Record(e, ys))
+                if d.name == REVERSE && e.name == REVERSE =>
+            {
+                self.order(mem, ys.first()?, xs.first()?, op)
+            }
             (Value::Record(d, xs), Value::Record(_, ys)) if d.name.is_empty() => {
                 let mut same = smt::truth(true);
                 for (x, y) in xs.iter().zip(ys) {
@@ -138,8 +144,12 @@ impl Symbols<'_> {
     }
 
     /// Whether the first of two equally long lists is less at the first place where they
-    /// differ.
+    /// differ. `None` with a floating point number among them: where one is NaN neither list
+    /// is less, and they are not equal either.
     fn first_less(&self, mem: &Memory, xs: &[Value], ys: &[Value]) -> Option<Pred> {
+        if xs.iter().any(|x| matches!(self.follow(mem, x), Value::Float(_))) {
+            return None;
+        }
         let mut less = smt::truth(false);
         for (x, y) in xs.iter().zip(ys).rev() {
             let same = self.order(mem, x, y, BinOp::Eq)?;

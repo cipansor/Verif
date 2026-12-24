@@ -5,6 +5,7 @@
 //! or the run is incomplete.
 
 use crate::mir::exec::destructor::FREED;
+use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
@@ -667,6 +668,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn zeroed(&self, ty: &Ty) -> Option<Value> {
         Some(match self.cx.layouts.shape(&self.cx.layouts.bare(ty)) {
             Shape::Int(int) => Value::int(0, int),
+            Shape::Float(real) => Value::Float(Float::constant(0, real)),
             Shape::Bool => Value::Bool(smt::truth(false)),
             Shape::Pointer { raw: true, .. } if matches!(ty, Ty::Ptr(_)) => {
                 Value::Ptr(self.cx.nowhere(usize_word(0)))
@@ -723,6 +725,7 @@ impl<'a> Machine<'_, 'a> {
             let v = st.mem.held(self.cx, loc);
             let fits = match (&v, self.cx.layouts.shape(held)) {
                 (Value::Word(_, have), Shape::Int(want)) => *have == want,
+                (Value::Float(have), Shape::Float(want)) => have.real == want,
                 (Value::Bool(_), Shape::Bool) => true,
                 (Value::Record(have, _), Shape::Record(want)) => **have == *want,
                 (Value::Enum(have), Shape::Enum(want)) => have.def == want,

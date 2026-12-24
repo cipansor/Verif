@@ -1,5 +1,6 @@
 //! Binary operations and their exact overflow predicates.
 
+use crate::mir::exec::float;
 use crate::mir::exec::value::Value;
 use crate::mir::parse::{BinOp, Int};
 use crate::smt::{self, Pred, Var};
@@ -14,6 +15,10 @@ use crate::smt::{self, Pred, Var};
 pub(crate) fn binary(op: BinOp, a: &Value, b: &Value) -> Value {
     let (x, y, int) = match (a, b) {
         (Value::Bool(p), Value::Bool(q)) => return binary_bool(op, *p, *q),
+        // What their arithmetic leaves open takes more than the operands to say.
+        (Value::Float(x), Value::Float(y)) if x.real == y.real => {
+            return float::compare(op, x, y).map_or(Value::Unknown, Value::Bool);
+        }
         (Value::Word(x, t), Value::Word(y, u))
             if t == u || matches!(op, BinOp::Shl | BinOp::Shr) =>
         {

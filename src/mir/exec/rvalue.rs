@@ -1,13 +1,16 @@
 //! Places, operands and the right-hand sides of assignments.
 
 use crate::mir::exec::arith::{binary, overflow_pred};
+use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::layout::{RecordDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::pointer::NOWHERE;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{EnumValue, Index, Loc, Owner, Seq, Slot, Step, Target, Value};
 use crate::mir::parse::path::{std_path, type_args, type_head};
-use crate::mir::parse::{BinOp, Const, Int, Operand, Place, Proj, Rvalue, Ty, USIZE_WIDTH, UnOp};
+use crate::mir::parse::{
+    BinOp, Const, Int, Operand, Place, Proj, Real, Rvalue, Ty, USIZE_WIDTH, UnOp,
+};
 use crate::smt::{self, Var, Verdict};
 use std::rc::Rc;
 
@@ -345,6 +348,7 @@ impl<'a> Machine<'_, 'a> {
             },
             // rustc prints a type on every integer it emits.
             Const::UInt(_, None) => Value::Unknown,
+            Const::Float(bits, real) => Value::Float(Float::constant(*bits, *real)),
             Const::Bool(b) => Value::Bool(smt::truth(*b)),
             Const::Unit => Value::unit(),
             Const::Str(s) => self.literal(Value::bytes(s.as_bytes(), Some(s))),
@@ -416,7 +420,8 @@ impl<'a> Machine<'_, 'a> {
                     let never = self.find(smt::and(st.path, *p)) == Verdict::Unsat;
                     return Ok(if never { Value::Bool(smt::truth(false)) } else { Value::Unknown });
                 }
-                binary(*op, &self.untagged(a, of_a), &self.untagged(b, of_b))
+                let (a, b) = (self.untagged(a, of_a), self.untagged(b, of_b));
+                self.cx.operate(*op, &a, &b, self.chooses())
             }
             Rvalue::CheckedBinary(op, a, b) => {
                 let (a, b) = (self.operand(frame, st, a), self.operand(frame, st, b));
@@ -437,6 +442,7 @@ impl<'a> Machine<'_, 'a> {
                 (UnOp::Neg, Value::Word(v, int)) => {
                     Value::Word(smt::sub(smt::word(0, int.width()), v), int)
                 }
+                (UnOp::Neg, Value::Float(x)) => Value::Float(x.negated()),
                 _ => Value::Unknown,
             },
             Rvalue::Cast(o, ty, kind) => {
@@ -609,12 +615,31 @@ impl<'a> Machine<'_, 'a> {
                     if same { Value::Word(x, int) } else { Value::Unknown }
                 }
                 Value::Word(x, from) => Value::Word(convert(x, from, int), int),
+                Value::Float(x) if kind == "FloatToInt" => float::to_int(&x, int),
+                Value::Float(x) if kind == "Transmute" => match self.cx.exact_bits(&x) {
+                    Some(bits) if x.real.width() == int.width() && int != Int::Char => {
+                        Value::Word(bits, int)
+                    }
+                    _ => Value::Unknown,
+                },
                 Value::Bool(p) if kind != "Transmute" => {
                     let w = int.width();
                     Value::Word(smt::ite(p, smt::word(1, w), smt::word(0, w)), int)
                 }
                 Value::Ref(at) | Value::Ptr(at) if int == Int::Usize => {
                     Value::usize(self.cx.address(&st.mem, &at))
+                }
+                _ => Value::Unknown,
+            };
+        }
+        if let Some(real) = Real::of(ty) {
+            return match v {
+                Value::Word(n, int) if kind == "IntToFloat" => float::from_int(n, int, real),
+                Value::Word(bits, int) if kind == "Transmute" && int.width() == real.width() => {
+                    Value::Float(Float::of(bits, real))
+                }
+                Value::Float(x) if kind == "FloatToFloat" || x.real == real => {
+                    Value::Float(self.cx.resized(&x, real, self.chooses()))
                 }
                 _ => Value::Unknown,
             };
@@ -649,6 +674,7 @@ impl<'a> Machine<'_, 'a> {
                 let sound = through_box || kind.contains("Unsize") || {
                     match (st.mem.read_target(self.cx, &at), self.cx.layouts.shape(to)) {
                         (Value::Word(_, have), Shape::Int(want)) => have == want,
+                        (Value::Float(have), Shape::Float(want)) => have.real == want,
                         (Value::Bool(_), Shape::Bool) => true,
                         (Value::Record(have, _), Shape::Record(want)) => have.name == want.name,
                         (Value::Seq(_), Shape::Slice(_) | Shape::Array(..) | Shape::Str) => true,

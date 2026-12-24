@@ -419,6 +419,15 @@ impl<'a> Linked<'a> {
         }
     }
 
+    /// The path of the item of another crate that a contract written in `scope` means by a
+    /// name.
+    pub(crate) fn imported(&self, scope: usize, name: &str) -> Option<String> {
+        match self.specs.krate.resolve(scope, name, Space::Values) {
+            Res::External(path) => Some(path),
+            _ => None,
+        }
+    }
+
     /// The constant a contract written in `scope` means by a path.
     pub(crate) fn contract_const(
         &self,

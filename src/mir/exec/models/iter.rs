@@ -6,6 +6,7 @@
 //! returned.
 
 use crate::mir::exec::arith::overflow_pred;
+use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
@@ -15,7 +16,7 @@ use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Elements, Iter, Seq, Step, Target, Value, constant};
 use crate::mir::parse::path::type_args;
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Int, Num, Real, Ty};
 use crate::smt::{self, Pred, Var, Verdict};
 
 /// The most items one consumer pulls.
@@ -221,7 +222,7 @@ impl<'a> Machine<'_, 'a> {
                 let ty = c.path.self_ty.as_ref().map(crate::mir::exec::layout::ty_label);
                 let args = ty.map(|t| type_args(&t)).unwrap_or_default();
                 let held = args.last().map(Ty::referent).cloned().unwrap_or(untyped());
-                if c.method() == "cloned" && Int::of(&held).is_none() && held != Ty::Bool {
+                if c.method() == "cloned" && Num::of(&held).is_none() && held != Ty::Bool {
                     return Ok(None);
                 }
                 Some(boxed(Iter::Copied(Box::new(it.clone()))))
@@ -303,6 +304,26 @@ impl<'a> Machine<'_, 'a> {
                     Ok(smt::truth(false))
                 })?;
                 Value::usize(n)
+            }
+            "sum" | "product" if Real::of(&c.call.ret).is_some() => {
+                let Some(real) = Real::of(&c.call.ret) else { return Ok(None) };
+                // The sum of nothing is `-0.0`, which changes no number that it is added to.
+                let (op, unit) = match c.method() {
+                    "sum" => (BinOp::Add, "-0.0"),
+                    _ => (BinOp::Mul, "1.0"),
+                };
+                let unit = real.literal(unit).expect("a number");
+                let mut acc = Value::Float(Float::constant(unit, real));
+                let name = c.name().to_string();
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    let next = m.cx.operate(op, &acc, &m.item(st, &p), m.chooses());
+                    if next == Value::Unknown {
+                        return Err(format!("`{name}` over items that are not known"));
+                    }
+                    acc = m.cx.select(p.some, &next, &acc);
+                    Ok(smt::truth(false))
+                })?;
+                acc
             }
             "sum" | "product" => {
                 let Some(int) = Int::of(&c.call.ret) else { return Ok(None) };
@@ -414,6 +435,34 @@ impl<'a> Machine<'_, 'a> {
                         m.cx.select(some, &v, &p.item)
                     };
                     best = m.replaced(some, p.some, next, &best);
+                    some = smt::or(some, p.some);
+                    Ok(smt::truth(false))
+                })?;
+                Value::some(&def, some, best)
+            }
+            "max_by" | "min_by" => {
+                let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
+                let mut some = smt::truth(false);
+                let mut best = Value::Unknown;
+                let (f, name) = (c.arg(1), c.name().to_string());
+                let largest = c.method() == "max_by";
+                self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
+                    m.discards(&p, &name)?;
+                    let both = smt::and(some, p.some);
+                    let mut better = p.some;
+                    if smt::truth_of(both) != Some(false) {
+                        let args = vec![m.borrowed(&best), m.borrowed(&p.item)];
+                        let asked = m.apply(st, both, &f, args, &untyped(), depth)?;
+                        let above = match m.cx.force(&asked) {
+                            Value::Enum(order) => order.is(2),
+                            _ => None,
+                        };
+                        let above = above.ok_or("a closure's result is not known")?;
+                        // The last of equal ones is the largest, and the first the smallest.
+                        let better_one = if largest { smt::not(above) } else { above };
+                        better = smt::and(p.some, smt::or(smt::not(some), better_one));
+                    }
+                    best = m.replaced(some, better, p.item.clone(), &best);
                     some = smt::or(some, p.some);
                     Ok(smt::truth(false))
                 })?;

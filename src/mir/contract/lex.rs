@@ -6,6 +6,9 @@ pub(super) enum Tok {
     Name(String),
     /// An integer literal and its type suffix.
     Num(u128, Option<String>),
+    /// A literal with a point, an exponent or the suffix of a floating point type: the number
+    /// as it is written, and the suffix.
+    Float(String, Option<String>),
     Char(char),
     Str(String),
     /// `b'a'`
@@ -20,6 +23,7 @@ impl std::fmt::Display for Tok {
         match self {
             Tok::Name(n) => write!(f, "{n}"),
             Tok::Num(k, suffix) => write!(f, "{k}{}", suffix.as_deref().unwrap_or("")),
+            Tok::Float(x, suffix) => write!(f, "{x}{}", suffix.as_deref().unwrap_or("")),
             Tok::Char(c) => write!(f, "{c:?}"),
             Tok::Str(s) => write!(f, "{s:?}"),
             Tok::Byte(b) => write!(f, "b'{}'", b.escape_ascii()),
@@ -54,6 +58,13 @@ pub(super) fn tokens(text: &str) -> Result<Vec<Tok>, String> {
         } else if rest.starts_with("/*") {
             rest = &rest[comment_end(rest).ok_or("a comment is not closed")?..];
         } else if c.is_ascii_digit() {
+            // `x.0.1` is a field of a field.
+            let field = out.last() == Some(&Tok::Op("."));
+            if let Some((float, end)) = float(rest).filter(|_| !field) {
+                out.push(float);
+                rest = &rest[end..];
+                continue;
+            }
             let end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
             out.push(number(&rest[..end])?);
             rest = &rest[end..];
@@ -119,6 +130,38 @@ fn comment_end(s: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The floating point literal at the start of `s`, such as `1.5`, `2e-3` or `1f32`, and its
+/// length.
+fn float(s: &str) -> Option<(Tok, usize)> {
+    let digits = |at: usize| {
+        let end = s[at..].find(|c: char| c != '_' && !c.is_ascii_digit());
+        end.map_or(s.len(), |end| at + end)
+    };
+    let mut end = digits(0);
+    let whole = end;
+    if let Some(after) = s[end..].strip_prefix('.') {
+        // `1..2` is a range, and `1.max(2)` calls a method.
+        match after.chars().next() {
+            Some(c) if c == '.' || is_name_start(c) => {}
+            _ => end = digits(end + 1),
+        }
+    }
+    if s[end..].starts_with(['e', 'E']) {
+        let sign = usize::from(s[end + 1..].starts_with(['+', '-']));
+        let from = end + 1 + sign;
+        let to = digits(from);
+        if s[from..to].contains(|c: char| c.is_ascii_digit()) {
+            end = to;
+        }
+    }
+    let name = s[end..].find(|c| !is_name(c)).unwrap_or(s.len() - end);
+    let suffix = Some(&s[end..end + name]).filter(|n| !n.is_empty());
+    let named = suffix.is_none_or(|n| matches!(n, "f32" | "f64"));
+    let is_one = named && (end > whole || suffix.is_some());
+    let text = s[..end].replace('_', "");
+    is_one.then(|| (Tok::Float(text, suffix.map(String::from)), end + name))
 }
 
 /// Read a literal such as `255`, `0xFF_u8` or `1_000`.

@@ -2,7 +2,7 @@
 
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::number::type_constant;
-use crate::mir::contract::eval::{Eval, Known, Term, show};
+use crate::mir::contract::eval::{Eval, Known, Term, USIZE, show};
 use crate::mir::exec::{EnumValue, Index, Step, Value, constant};
 use crate::mir::parse::Int;
 use crate::smt;
@@ -40,6 +40,10 @@ impl Eval<'_, '_> {
         if let Some((ty, item)) = n.rsplit_once("::") {
             if let Some(k) = type_constant(ty, item) {
                 return Ok(k);
+            }
+            // With or without the `std::` in front, which a `use` can give.
+            if let Some(v) = self.s.cx.float_constant(ty, item) {
+                return Ok(Known::plain(v));
             }
         }
         if let Some(v) = self.s.consts.get(n) {
@@ -103,11 +107,14 @@ impl Eval<'_, '_> {
             Value::Seq(s) => s,
             v => return Err(self.not_a(e, &v, "an array, a slice or a `Vec`")),
         };
-        let Term::Is(at) = self.term(i, Some(Int::Usize))? else { unreachable!("given a type") };
+        let Term::Is(at) = self.term(i, USIZE)? else { unreachable!("given a type") };
         let at_word = match self.settled(&at) {
             Value::Word(v, Int::Usize) => v,
             Value::Word(_, int) => {
                 return Err(format!("a subscript is a `usize`, not a `{}`", int.name()));
+            }
+            Value::Float(x) => {
+                return Err(format!("a subscript is a `usize`, not an `{}`", x.real.name()));
             }
             v => return Err(self.not_a(i, &v, "a number")),
         };

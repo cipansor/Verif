@@ -145,6 +145,14 @@ impl Lines<'_> {
             TyKind::RigidTy(RigidTy::Char) => (32, false),
             TyKind::RigidTy(RigidTy::Uint(u)) => (8 * u.num_bytes(), false),
             TyKind::RigidTy(RigidTy::Int(i)) => (8 * i.num_bytes(), true),
+            // By its bits, so that a decimal that was rounded the other way is seen.
+            TyKind::RigidTy(RigidTy::Float(_)) => match c.const_.kind() {
+                ConstantKind::Allocated(bytes) => {
+                    let bits = bytes.read_uint().expect("a number");
+                    return format!("{bits:#x}{}", type_text(ty));
+                }
+                _ => return "const".into(),
+            },
             _ => return "const".into(),
         };
         let all = u128::MAX >> (128 - bits);

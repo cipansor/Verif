@@ -46,8 +46,41 @@ fn either(def: Rc<EnumDef>, s: &Sides, is_good: Pred, good: Vec<Value>, bad: Vec
 impl<'a> Machine<'_, 'a> {
     pub(crate) fn enum_method(&mut self, st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
-        let sides = Sides::of(&*enum_def(self, ty)?)?;
+        let def = enum_def(self, ty)?;
+        if def.name == EnumDef::ordering().name {
+            return self.ordering_method(st, c);
+        }
+        let sides = Sides::of(&def)?;
         self.sided(st, c, &sides, ty).transpose()
+    }
+
+    /// The methods of `Ordering`.
+    fn ordering_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+        let unknown = || Some(Err(c.refuse("on an order that is not known")));
+        let Value::Enum(this) = self.follow(&st, &c.arg(0)) else { return unknown() };
+        let Some(equal) = this.is(1) else { return unknown() };
+        let v = match c.method() {
+            "then" | "then_with" => {
+                let next = match c.method() {
+                    "then" => Ok(c.arg(1)),
+                    _ => {
+                        let ret = c.call.ret.clone();
+                        self.apply(&mut st, equal, &c.arg(1), Vec::new(), &ret, c.call.depth)
+                    }
+                };
+                match next {
+                    Ok(next) if next != Value::Unknown => {
+                        self.cx.select(equal, &next, &Value::Enum(this))
+                    }
+                    // The closure was found not to be called, or never to return.
+                    Ok(_) if self.is_dead(smt::and(st.path, equal)) => Value::Enum(this),
+                    Ok(_) => return Some(Err(c.refuse("with an order that is not known"))),
+                    Err(why) => return Some(Err(why)),
+                }
+            }
+            method => this.asked_as_order(method)?,
+        };
+        Some(Ok(vec![(st, v)]))
     }
 
     /// `Ok(None)` for a method no arm answers.

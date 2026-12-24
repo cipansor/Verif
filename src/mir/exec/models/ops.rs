@@ -2,6 +2,7 @@
 
 use crate::mir::exec::call::Call;
 use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{Shape, ty_label, type_name};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::models::numeric::one;
@@ -79,7 +80,11 @@ impl<'a> Machine<'_, 'a> {
             }
             ("Drop", "drop") => None,
             ("Neg", "neg") => {
-                let Value::Word(x, int) = self.follow(&st, &c.arg(0)) else { return None };
+                let (x, int) = match self.follow(&st, &c.arg(0)) {
+                    Value::Word(x, int) => (x, int),
+                    Value::Float(x) => return Some(one(st, Value::Float(x.negated()))),
+                    _ => return None,
+                };
                 if !int.is_signed() {
                     return None;
                 }
@@ -160,6 +165,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn default_of(&self, ty: &Ty) -> Option<Value> {
         Some(match self.cx.layouts.shape(ty) {
             Shape::Int(int) => Value::int(0, int),
+            Shape::Float(real) => Value::Float(Float::constant(0, real)),
             Shape::Bool => Value::Bool(smt::truth(false)),
             Shape::Record(def) if def.name.is_empty() => {
                 let parts = def.fields.iter().map(|f| self.default_of(&f.ty));

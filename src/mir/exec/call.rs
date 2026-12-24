@@ -170,11 +170,11 @@ impl<'a> Machine<'_, 'a> {
         if self.root.promises.ensures.is_empty() {
             return None;
         }
+        let f = self.root.f?;
         match self.env.resolve(&self.cx.layouts, &c.name) {
-            Resolved::Body(i, b) if std::ptr::eq(self.env.instance(i, b.clone()), self.root.f) => {}
+            Resolved::Body(i, b) if std::ptr::eq(self.env.instance(i, b.clone()), f) => {}
             _ => return None,
         }
-        let f = self.root.f;
         if c.args.len() != f.arg_locals.len() {
             return Some(Err(format!("`{}` is called with too few arguments", c.name)));
         }

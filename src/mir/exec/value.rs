@@ -4,9 +4,10 @@
 //! and merging a value are each one recursion over that tree, so no part of an
 //! aggregate can be left behind by an operation that did not know about it.
 
+use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{EnumDef, RecordDef};
 use crate::mir::exec::memory::Memory;
-use crate::mir::parse::{Int, LocalIdx, Ty};
+use crate::mir::parse::{Int, LocalIdx, Num, Ty};
 use crate::smt::{self, Pred, Var};
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ pub(crate) enum Value {
     /// Nothing is known about it. Every operation on it is refused, never guessed.
     Unknown,
     Word(Var, Int),
+    Float(Float),
     Bool(Pred),
     Record(Rc<RecordDef>, Vec<Value>),
     Enum(EnumValue),
@@ -68,6 +70,22 @@ pub(crate) struct EnumValue {
 }
 
 impl EnumValue {
+    /// What a method of `Ordering` that takes nothing says of this one.
+    pub(crate) fn asked_as_order(&self, method: &str) -> Option<Value> {
+        // The variants are `Less`, `Equal`, `Greater`, in that order.
+        let (less, equal, greater) = (self.is(0)?, self.is(1)?, self.is(2)?);
+        Some(match method {
+            "is_lt" => Value::Bool(less),
+            "is_eq" => Value::Bool(equal),
+            "is_gt" => Value::Bool(greater),
+            "is_ge" => Value::Bool(smt::not(less)),
+            "is_ne" => Value::Bool(smt::not(equal)),
+            "is_le" => Value::Bool(smt::not(greater)),
+            "reverse" => Value::ordering(greater, equal),
+            _ => return None,
+        })
+    }
+
     pub(crate) fn new(def: Rc<EnumDef>, variant: u32, fields: Vec<Value>) -> EnumValue {
         let tag = smt::word(variant.into(), def.tag_width());
         EnumValue { def, tag: Some(tag), payload: BTreeMap::from([(variant, fields)]) }
@@ -112,7 +130,7 @@ impl Seq {
     /// Whether an element that was written owns something in a place of its own.
     pub(crate) fn owns(&self) -> bool {
         let plain = matches!(self.elem, Ty::Bool | Ty::Ref { .. } | Ty::Ptr(_));
-        !plain && Int::of(&self.elem).is_none() && self.contents.owns()
+        !plain && Num::of(&self.elem).is_none() && self.contents.owns()
     }
 }
 
@@ -748,6 +766,15 @@ impl Value {
         let tag = smt::ite(is_some, smt::word(1, 1), smt::word(0, 1));
         let payload = BTreeMap::from([(1, vec![payload]), (0, Vec::new())]);
         Value::Enum(EnumValue { def: def.clone(), tag: Some(tag), payload })
+    }
+
+    /// An `Ordering`: `Less` or `Equal` where these hold, and `Greater` elsewhere.
+    pub(crate) fn ordering(less: Pred, equal: Pred) -> Value {
+        // The variants are `Less`, `Equal`, `Greater`, in that order.
+        let tag = smt::ite(equal, smt::word(1, 2), smt::word(2, 2));
+        let tag = Some(smt::ite(less, smt::word(0, 2), tag));
+        let payload = (0..3).map(|k| (k, Vec::new())).collect();
+        Value::Enum(EnumValue { def: EnumDef::ordering(), tag, payload })
     }
 
     /// A sequence of exactly these elements.

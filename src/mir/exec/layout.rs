@@ -12,7 +12,7 @@
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
-use crate::mir::parse::{Int, Ty, split_top_level};
+use crate::mir::parse::{Int, Real, Ty, split_top_level};
 use crate::mir::spec::krate::{self, Crate, Generic, ImplDef, Item, Repr, Rules, TraitId};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -155,6 +155,7 @@ impl EnumDef {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
     Int(Int),
+    Float(Real),
     Bool,
     Record(Rc<RecordDef>),
     Enum(Rc<EnumDef>),
@@ -188,6 +189,8 @@ pub(crate) struct Layouts<'a> {
 }
 
 /// The library's types that rustc prints without a path.
+/// The library's struct whose order is the other way round.
+pub(crate) const REVERSE: &str = "std::cmp::Reverse";
 const PRELUDE: [&str; 5] = ["Box", "Option", "Result", "String", "Vec"];
 
 /// How deep one type's associated types may lead to another's.
@@ -282,6 +285,9 @@ impl<'a> Layouts<'a> {
         if let Some(int) = Int::of(ty) {
             return Shape::Int(int);
         }
+        if let Some(real) = Real::of(ty) {
+            return Shape::Float(real);
+        }
         match ty {
             Ty::Bool => Shape::Bool,
             Ty::Unit => Shape::Record(Rc::new(RecordDef::tuple(Vec::new()))),
@@ -310,11 +316,6 @@ impl<'a> Layouts<'a> {
             return Some((16, 16));
         }
         if let Ty::Other(name) = ty {
-            match name.as_str() {
-                "f32" => return Some((4, 4)),
-                "f64" => return Some((8, 8)),
-                _ => {}
-            }
             if self.is_library(name, "marker", &["PhantomData"]) {
                 return Some((0, 1));
             }
@@ -326,6 +327,7 @@ impl<'a> Layouts<'a> {
             // On some machines with the high byte first it is aligned as half of it is.
             Shape::Int(int) if int.width() > 64 && cfg!(target_endian = "big") => None,
             Shape::Int(int) => Some(u64::from(int.width() / 8)).map(|n| (n, n)),
+            Shape::Float(real) => Some(u64::from(real.width() / 8)).map(|n| (n, n)),
             Shape::Bool => Some((1, 1)),
             Shape::Record(def) if def.name.is_empty() && def.fields.is_empty() => Some((0, 1)),
             Shape::Array(elem, n) => {
@@ -628,6 +630,11 @@ impl<'a> Layouts<'a> {
             // One that is never null, which is for whoever makes it to see to.
             ("ptr::NonNull" | "NonNull", [t]) => {
                 Shape::Pointer { to: t.clone(), mutable: true, raw: true }
+            }
+            ("cmp::Reverse" | "Reverse", [t]) => {
+                let fields = vec![Field { name: None, ty: t.clone() }];
+                let name = REVERSE.to_string();
+                Shape::Record(Rc::new(RecordDef { name, args: args.to_vec(), fields }))
             }
             (path, args) => {
                 let (name, fields) = match (path.strip_prefix("ops::").unwrap_or(path), args) {

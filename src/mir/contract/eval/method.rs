@@ -1,12 +1,13 @@
 //! Methods a clause can call: those of the numbers, `Option`, `Result`, and of sequences.
 
 use crate::mir::contract::ast::Expr;
-use crate::mir::contract::eval::number::same_type;
+use crate::mir::contract::eval::number::{same_int, same_type};
 use crate::mir::contract::eval::range::iterates;
-use crate::mir::contract::eval::{Eval, Known, Term, Truth, show, single};
+use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show, single};
+use crate::mir::exec::float::Float;
 use crate::mir::exec::{EnumDef, EnumValue, Index, Seq, Step, Target, Value, compare, constant};
 use crate::mir::intrinsics::{self, BoolKind, Intrinsic, Outcome};
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Int, Num, Ty};
 use crate::smt;
 
 /// The methods whose answer is a [`Truth`]: they ask something of what a value holds.
@@ -90,7 +91,7 @@ impl Eval<'_, '_> {
         let outer = self.computed.replace(false);
         let k = match self.term(e, None)? {
             Term::Is(k) => k,
-            Term::Free => {
+            Term::Free(_) => {
                 return Err(format!("`{m}` needs a receiver whose type is written out"));
             }
         };
@@ -105,7 +106,13 @@ impl Eval<'_, '_> {
             {
                 Ok(k.part(v))
             }
+            // `f32` has a `partial_cmp` of its own, and no `cmp`.
+            v if matches!(m, "cmp" | "partial_cmp") && !matches!(v, Value::Float(_)) => {
+                let [other] = args else { return Err(refuse()) };
+                self.ordered(&k, &v, other, m)
+            }
             Value::Word(x, int) => self.of_number(e, m, args, &k, (x, int)),
+            Value::Float(x) => self.of_float(e, m, args, &k, &x),
             Value::Ptr(at) => self.of_pointer(e, m, args, &k, &at),
             Value::Seq(_) if m == "as_ptr" || m == "as_mut_ptr" => {
                 match self.s.cx.first_in(self.memory(), &k.value) {
@@ -123,6 +130,25 @@ impl Eval<'_, '_> {
         out
     }
 
+    /// `x.cmp(&y)` of what orders as the library does.
+    fn ordered(&self, k: &Known, x: &Value, y: &Expr, m: &str) -> Result<Known, String> {
+        let y = self.like(y, x)?;
+        let (cx, other) = (self.s.cx, self.settled(&y));
+        let is = |op| cx.order(self.memory(), x, &other, op);
+        let (Some(less), Some(equal)) = (is(BinOp::Lt), is(BinOp::Eq)) else {
+            return Err("only values of the library's types can be ordered here".into());
+        };
+        let order = Value::ordering(less, equal);
+        let value = match m {
+            "cmp" => order,
+            _ => {
+                let def = EnumDef::option(Ty::Other(EnumDef::ordering().name.clone()));
+                Value::some(&def, smt::truth(true), order)
+            }
+        };
+        Ok(Known { given: smt::and(k.given, y.given), ..Known::plain(value) })
+    }
+
     fn of_pointer(
         &self,
         e: &Expr,
@@ -136,7 +162,7 @@ impl Eval<'_, '_> {
             ("is_null", []) => Ok(k.part(Value::Bool(cx.is_null(self.memory(), at)))),
             ("cast_const" | "cast_mut" | "as_ptr", []) => Ok(k.part(Value::Ptr(at.clone()))),
             ("add" | "sub", [n]) => {
-                let by = self.known(n, Some(Int::Usize))?;
+                let by = self.known(n, USIZE)?;
                 let Value::Word(n, Int::Usize) = self.settled(&by) else {
                     return Err(self.no_method(e, m));
                 };
@@ -164,6 +190,30 @@ impl Eval<'_, '_> {
         }
     }
 
+    fn of_float(
+        &self,
+        e: &Expr,
+        m: &str,
+        args: &[Expr],
+        k: &Known,
+        x: &Float,
+    ) -> Result<Known, String> {
+        let mut given = k.given;
+        let mut values = Vec::new();
+        for a in args {
+            let a = self.like(a, &Value::Float(x.clone()))?;
+            given = smt::and(given, a.given);
+            values.push(self.settled(&a));
+        }
+        let made = self.s.cx.float_method(m, x, &values, false);
+        let made = made.ok_or_else(|| self.no_method(e, m))??;
+        if let Some(panics) = made.panics {
+            let what = format!("`{}` not to panic", show_call(e, m, args));
+            self.need(smt::not(panics), what, !self.computed.get());
+        }
+        Ok(Known { given, ..Known::plain(made.value) })
+    }
+
     fn of_number(
         &self,
         e: &Expr,
@@ -174,9 +224,9 @@ impl Eval<'_, '_> {
     ) -> Result<Known, String> {
         let refuse = || self.no_method(e, m);
         let number = |e: &Expr, int: Int| {
-            let k = self.known(e, Some(int))?;
+            let k = self.known(e, Some(Num::Int(int)))?;
             match self.settled(&k) {
-                Value::Word(v, other) => same_type(int, other).map(|_| (k, v)),
+                Value::Word(v, other) => same_int(int, other).map(|_| (k, v)),
                 v => Err(self.not_a(e, &v, "a number")),
             }
         };
@@ -293,7 +343,7 @@ impl Eval<'_, '_> {
                 ));
             }
             ("get", [i]) => {
-                let at = match self.known(i, Some(Int::Usize)) {
+                let at = match self.known(i, USIZE) {
                     Ok(at) => at,
                     Err(e) => return Some(Err(e)),
                 };
@@ -322,9 +372,14 @@ impl Eval<'_, '_> {
     ) -> Option<Result<Known, String>> {
         let ty = |v: &Value| match v {
             Value::Word(_, int) => int.ty(),
+            Value::Float(x) => x.real.ty(),
             Value::Bool(_) => Ty::Bool,
             _ => Ty::Other("_".into()),
         };
+        if x.def.name == EnumDef::ordering().name {
+            let asked = args.is_empty().then(|| x.asked_as_order(m))?;
+            return asked.map(|v| Ok(k.part(v)));
+        }
         // `Some` or `Ok`, unless the method says which.
         let i = match variant_of(m) {
             Some(v) => x.def.position(v)?,
@@ -339,8 +394,9 @@ impl Eval<'_, '_> {
         };
         let either = |a: Known, b: Known| {
             let (v, w) = (self.settled(&a), self.settled(&b));
-            if let (Value::Word(_, t), Value::Word(_, u)) = (&v, &w) {
-                same_type(*t, *u)?;
+            let num = |v: &Value| self.num_of(&Term::Is(Known::plain(v.clone())));
+            if let Some((t, u)) = num(&v).zip(num(&w)) {
+                same_type(t, u)?;
             }
             match self.s.cx.select(is, &v, &w) {
                 Value::Unknown => Err("the two values do not have one type".to_string()),
@@ -402,7 +458,7 @@ impl Eval<'_, '_> {
     ) -> Result<(smt::Var, smt::Var, smt::Pred), String> {
         let end = |e: Option<&Expr>, none: smt::Var| {
             let Some(e) = e else { return Ok((none, smt::truth(true))) };
-            let k = self.known(e, Some(Int::Usize))?;
+            let k = self.known(e, USIZE)?;
             match self.settled(&k) {
                 Value::Word(v, Int::Usize) => Ok((v, k.given)),
                 v => Err(self.not_a(e, &v, "a `usize`")),

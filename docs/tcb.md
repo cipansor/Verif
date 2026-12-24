@@ -67,9 +67,9 @@ expressions with Rust's types, and what `rustc` would reject in one is refused.
 ## What is refused
 
 A raw pointer that is made of a number or that a function is given, when something is read
-there, floating point, atomics and threads, a call without a body, contract or model, and targets whose pointers do not have 64
-bits. A function that needs one of these on some path is reported as incomplete with the
-reason. That is no proof, and `cargo verif` fails on it.
+there, atomics and threads, a call without a body, contract or model, and targets whose pointers
+do not have 64 bits. A function that needs one of these on some path is reported as incomplete
+with the reason. That is no proof, and `cargo verif` fails on it.
 
 ## What nobody checked
 

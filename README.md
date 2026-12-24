@@ -106,14 +106,14 @@ it is in what you ship.
 
 ## What it can read
 
-Integers up to 128 bits, `bool`, `char`, structs, enums, tuples, arrays, slices, `&str`, `Vec`,
+Integers up to 128 bits, `f32` and `f64` with every rounding, `bool`, `char`, structs, enums, tuples, arrays, slices, `&str`, `Vec`,
 `String`, `Box`, `Option` and `Result`; references to any of them; generics, traits, closures,
 iterators, `?`, loops and recursion; raw pointers into what a function can see, with
 `MaybeUninit` and `NonNull`; and the functions of the standard library that are used most with
 them. [The guide](docs/mir.md) has the contract language and the whole list.
 
-It does not read floating point, atomics, threads or maps. A function that needs one of them is reported as `incomplete`, with the line and the reason, and
-that is never counted as proved.
+It does not read atomics, threads or maps. A function that needs one of them is reported as
+`incomplete`, with the line and the reason, and that is never counted as proved.
 
 ## Next to other tools
 

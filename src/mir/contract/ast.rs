@@ -1,10 +1,12 @@
 //! What a contract clause is made of.
 
-use crate::mir::parse::{BinOp, Int};
+use crate::mir::parse::{BinOp, Int, Num, Real};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Expr {
     Int(u128, Option<Int>),
+    /// A floating point number as it is written, which its type rounds.
+    Float(String, Option<Real>),
     Char(char),
     Bool(bool),
     Str(String),
@@ -20,7 +22,7 @@ pub(crate) enum Expr {
     Old(Box<Expr>),
     Not(Box<Expr>),
     Neg(Box<Expr>),
-    Cast(Box<Expr>, Int),
+    Cast(Box<Expr>, Num),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -90,9 +92,8 @@ impl Pattern {
 impl Expr {
     fn children(&self) -> Vec<&Expr> {
         match self {
-            Expr::Int(..) | Expr::Char(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Name(_) => {
-                Vec::new()
-            }
+            Expr::Int(..) | Expr::Float(..) | Expr::Char(_) | Expr::Bool(_) => Vec::new(),
+            Expr::Str(_) | Expr::Name(_) => Vec::new(),
             Expr::Field(e, _) | Expr::Deref(e) | Expr::Old(e) => vec![e],
             Expr::Not(e) | Expr::Neg(e) | Expr::Cast(e, _) | Expr::Closure(_, e) => vec![e],
             Expr::Index(a, b)

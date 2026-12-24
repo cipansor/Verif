@@ -37,8 +37,8 @@ cargo run --release --features std --bin cargo-verif -- verif probe.rs --edition
 - What the MIR looks like depends on the compiler, so a change to `src/mir/` needs the tests on
   1.85, on stable and on nightly.
 - `VERIF_RANDOM_SEED=7 VERIF_RANDOM_CASES=500` sweeps the random programs (`random::`), numbers
-  (`numbers::`), chains of iterators (`chains::`), heaps (`heaps::`) and raw pointers
-  (`cursors::`) further than the suite does. Do that after a change to `src/mir/exec/` or `src/mir/contract/`; it has found more than
+  (`numbers::`), floating point (`floats::`), chains of iterators (`chains::`), heaps (`heaps::`)
+  and raw pointers (`cursors::`) further than the suite does. Do that after a change to `src/mir/exec/` or `src/mir/contract/`; it has found more than
   any review.
 - `VERIF_TIME_BUDGET_MS=0` takes the time limit away.
 

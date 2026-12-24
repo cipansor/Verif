@@ -4,7 +4,7 @@ use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
     Contents, EnumValue, Index, Loc, Owner, Seq, Slot, Step, Target, Value, constant,
 };
-use crate::mir::parse::{Int, Ty};
+use crate::mir::parse::{Num, Ty};
 use crate::smt::{self, Pred, Var};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -761,6 +761,7 @@ const MAX_BOXES: u64 = 64;
 fn settle(cx: &Symbols<'_>, v: Value) -> Value {
     match v {
         Value::Word(x, int) => Value::Word(cx.settled(x), int),
+        Value::Float(x) => Value::Float(x.settled(|v| cx.settled(v))),
         Value::Seq(s) => Value::Seq(Seq { len: cx.settled(s.len), ..s }),
         other => other,
     }
@@ -859,7 +860,7 @@ fn led(v: &Value, f: &mut dyn FnMut(&Loc) -> Loc) -> Value {
             Value::Enum(EnumValue { payload, ..e.clone() })
         }
         Value::Boxed(v) => Value::Boxed(Box::new(led(v, f))),
-        Value::Seq(s) if Int::of(&s.elem).is_none() => {
+        Value::Seq(s) if Num::of(&s.elem).is_none() => {
             let contents = s.contents.map(&mut |v| led(v, f));
             Value::Seq(Seq { contents, ..s.clone() })
         }
