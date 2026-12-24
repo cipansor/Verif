@@ -8,6 +8,7 @@ Part of the [`verif` README](../README.md).
 │   ├── lib.rs          what the crate is, and its modules
 │   ├── table.rs        fixed-size tables and the lock around the static arenas
 │   ├── smt/            terms, their simplification, decision diagrams, and the queries
+│   │   └── linear/     arithmetic with whole numbers, by the simplex method
 │   ├── sat/            the CNF and the CDCL solver that is asked when the diagrams get large
 │   ├── smtscript.rs    a query as SMT-LIB 2, for another solver
 │   ├── sym.rs          operators and methods on symbolic words

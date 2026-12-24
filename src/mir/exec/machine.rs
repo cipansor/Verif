@@ -2,7 +2,7 @@
 
 use crate::mir::contract::Truth;
 use crate::mir::exec::attempts::Mode;
-use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
+use crate::mir::exec::budget::{DEFAULT_UNWIND, ROUNDS_PER_BLOCK, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::loops::{LoopContract, LoopContracts, Loops};
 use crate::mir::exec::memory::Memory;
@@ -14,7 +14,7 @@ use crate::mir::exec::value::{Target, Value, constant};
 use crate::mir::link::Linked;
 use crate::mir::parse::{At, Block, Int, Len, MirFn, Rvalue, Stmt, Term};
 use crate::smt::{self, Pred, Verdict};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// What is said of a function whose paths are more than are followed.
@@ -38,7 +38,7 @@ pub(crate) struct Machine<'m, 'a> {
     /// Constants evaluated so far. `None` while one is being evaluated.
     pub(crate) constants: BTreeMap<String, Option<Value>>,
     /// The bodies whose fields are what the source says.
-    confirmed: std::collections::BTreeSet<*const MirFn>,
+    confirmed: BTreeSet<*const MirFn>,
     cfgs: BTreeMap<*const MirFn, Rc<Cfg>>,
     /// The contracts of the loops in the bodies called so far.
     pub(crate) called_loops: BTreeMap<*const MirFn, LoopContracts>,
@@ -47,6 +47,10 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) exact: bool,
     clock: Option<TimeBudget>,
     blocks_run: usize,
+    /// How many blocks the function has, with those of what it calls once for each call.
+    blocks: usize,
+    /// The calls that were counted: what was called, and where.
+    entered: BTreeSet<(*const MirFn, Option<At>)>,
     pub(crate) block_budget: usize,
     /// Set once a budget ran out. What was not explored is reported, not assumed.
     halted: bool,
@@ -101,6 +105,8 @@ impl<'m, 'a> Machine<'m, 'a> {
             exact: false,
             clock,
             blocks_run: 0,
+            blocks: root.f.map_or(0, |f| f.blocks.len()),
+            entered: BTreeSet::new(),
             block_budget: path_budget(root.promises.unwind),
             root,
             halted: false,
@@ -324,14 +330,18 @@ impl<'m, 'a> Machine<'m, 'a> {
         if let Some(c) = self.clock.filter(TimeBudget::expired) {
             self.unknown(c.reason(self.blocks_run));
             self.halted = true;
-        } else if self.blocks_run >= self.block_budget {
-            let ran = self.block_budget;
+        } else if self.blocks_run >= self.block_budget.max(self.blocks * self.rounds_per_block()) {
+            let ran = self.blocks_run;
             self.unknown(format!(
                 "{TOO_MANY_PATHS} after {ran} blocks; the remainder was not explored"
             ));
             self.halted = true;
         }
         self.halted
+    }
+
+    fn rounds_per_block(&self) -> usize {
+        ROUNDS_PER_BLOCK[usize::from(self.mode.cuts || self.mode.joins)]
     }
 
     /// Run a region until no path is left in it.
@@ -665,6 +675,9 @@ impl<'m, 'a> Machine<'m, 'a> {
             return Err(format!("`{}` is called with a different number of arguments", f.name));
         }
         self.confirm(f)?;
+        if self.entered.insert((std::ptr::from_ref(f), self.trace.last().copied())) {
+            self.blocks += f.blocks.len();
+        }
         let mut frame = self.frame(f, depth);
         let contracts = self.callee_loops(&frame)?;
         let names: BTreeMap<String, Value> = match contracts.is_empty() {

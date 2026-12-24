@@ -25,14 +25,14 @@ impl Engine {
     /// Whether `p` is true for every input.
     pub(super) fn prove(&mut self, p: Term, budget: &Budget) -> Verdict {
         let p = self.terms.open(p);
-        let found = self.search(p, false, budget);
+        let found = self.search(p, false, false, budget);
         self.verdict(found, [Verdict::Unsat, Verdict::Valid])
     }
 
     /// An input for which `p` is true.
     pub(super) fn find(&mut self, p: Term, budget: &Budget) -> Verdict {
         let p = self.terms.open(p);
-        let found = self.search(p, true, budget);
+        let found = self.search(p, true, false, budget);
         self.verdict(found, [Verdict::Valid, Verdict::Unsat])
     }
 
@@ -49,8 +49,9 @@ impl Engine {
         }
     }
 
-    /// Look for an input that makes `p` be `want`.
-    pub(super) fn search(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
+    /// Look for an input that makes `p` be `want`: any that is found `soon`, or one that a
+    /// person will read.
+    pub(super) fn search(&mut self, p: Id, want: bool, soon: bool, budget: &Budget) -> Found {
         if p < FIRST {
             return Found::Unknown(match p {
                 ILL_FORMED => Why::IllFormed,
@@ -64,14 +65,27 @@ impl Engine {
         if let Some(v) = self.terms.value(p) {
             return if (v == 1) == want { Found::All } else { Found::None };
         }
+        #[cfg(feature = "std")]
+        let mut arithmetic = self.arithmetic(p, want);
+        #[cfg(feature = "std")]
+        if arithmetic.is_wrong() {
+            return Found::None;
+        }
         self.cone.collect(&self.terms, [p].into_iter());
         if let Some(found) = self.by_diagram(p, want, EFFORT[0].0) {
             return self.checked(p, want, found);
         }
         #[cfg(feature = "std")]
+        if let Some(found) = self.by_arithmetic(p, want, &mut arithmetic, soon) {
+            return if found { Found::Some } else { Found::None };
+        }
+        #[cfg(feature = "std")]
         let found = self.search_smaller(p, want, budget, true);
         #[cfg(not(feature = "std"))]
-        let found = self.by_trying(p, want).unwrap_or_else(|| self.effort(p, want, budget));
+        let found = {
+            let _ = soon;
+            self.by_trying(p, want).unwrap_or_else(|| self.effort(p, want, budget))
+        };
         self.checked(p, want, found)
     }
 
@@ -259,7 +273,7 @@ impl Engine {
     }
 
     /// Clear the input of every variable the formula has.
-    fn no_input(&mut self) {
+    pub(super) fn no_input(&mut self) {
         for &id in self.cone.ids() {
             let n = self.terms.node(id);
             if n.op == Op::Var {

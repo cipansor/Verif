@@ -14,6 +14,8 @@ use std::vec::Vec;
 
 /// How many inputs are kept.
 const KEPT: usize = 8;
+/// How many of them are changed a little, where none is one for the next question.
+const CHANGED: usize = 2;
 
 /// What was asked in this arena, and inputs that were found.
 pub(super) struct Asked {
@@ -41,8 +43,8 @@ impl Engine {
         if let Some(answer) = self.asked.answers.get(&p) {
             return Some(*answer);
         }
-        let answer = self.is_answered_before(p) || {
-            match self.search(p, true, budget) {
+        let answer = self.is_answered_before(p) || self.is_nearby(p) || {
+            match self.search(p, true, true, budget) {
                 Found::All | Found::Some => {
                     self.keep_input();
                     true
@@ -65,20 +67,39 @@ impl Engine {
         }
         self.cone.collect(&self.terms, [p].into_iter());
         for i in 0..self.asked.inputs.len() {
-            let input = &self.asked.inputs[i];
-            for &id in self.cone.ids() {
-                let n = self.terms.node(id);
-                if n.op == Op::Var {
-                    let known = input.get(n.a as usize).copied().unwrap_or(0);
-                    self.model[n.a as usize] = known & mask(n.width);
-                }
-            }
+            self.take_input(i);
             if self.is_input(p, true) {
                 self.asked.inputs.swap(0, i);
                 return true;
             }
         }
         false
+    }
+
+    /// Whether one is after a few changes.
+    fn is_nearby(&mut self, p: Id) -> bool {
+        for i in 0..self.asked.inputs.len().min(CHANGED) {
+            self.take_input(i);
+            if self.is_input(p, true) || self.go_nearby(p, true) {
+                self.keep_input();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Give each variable of the question the number it has in an input that was kept. False
+    /// when there is none.
+    pub(super) fn take_input(&mut self, i: usize) -> bool {
+        let Some(input) = self.asked.inputs.get(i) else { return false };
+        for &id in self.cone.ids() {
+            let n = self.terms.node(id);
+            if n.op == Op::Var {
+                let known = input.get(n.a as usize).copied().unwrap_or(0);
+                self.model[n.a as usize] = known & mask(n.width);
+            }
+        }
+        true
     }
 
     #[cfg(test)]

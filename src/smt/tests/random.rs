@@ -2,10 +2,10 @@
 
 use crate::smt::*;
 
-pub(super) struct Random(pub(super) u64);
+pub(in crate::smt) struct Random(pub(in crate::smt) u64);
 
 impl Random {
-    pub(super) fn below(&mut self, n: u64) -> u64 {
+    pub(in crate::smt) fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;

@@ -65,3 +65,46 @@ fn an_input_is_used_again() {
         assert_eq!(inputs(), 2);
     });
 }
+
+/// Every input is zero, and each of these needs another one, that is seen from what is wrong.
+#[test]
+fn an_input_is_changed_into_one() {
+    with_fresh(|| {
+        let (x, y, z) = (var(32), var(32), var(64));
+        let k = |n: u128| word(n, 32);
+        let conditions = [
+            ("a sum", eq(add(x, k(1)), k(500))),
+            ("a difference", and(ugt_const(x, 9), eq(sub(x, y), k(3)))),
+            ("a product", eq(mul(x, k(24)), k(24 * 31))),
+            ("a quotient", eq(udiv(x, k(60)), k(77))),
+            ("what is left", and(ugt_const(x, 60), eq(urem(x, k(60)), k(59)))),
+            ("bits", and(eq(band(x, k(0xff00)), k(0x4200)), bit_set(x, 1))),
+            ("a shift", eq(lshr(x, 8), k(0x1234))),
+            ("a wider word", ugt_const(add(sign_extend(x, 64), z), 1 << 40)),
+            ("a narrower one", eq(truncate(z, 8), word(65, 8))),
+            ("either of two", or(ugt_const(x, 70), eq(k(3), k(4)))),
+            ("a choice", eq(ite(ult(x, y), k(3), k(4)), k(3))),
+            ("one after another", all(&[ult(x, y), ult(y, k(9)), ugt_const(x, 6)])),
+            ("with a sign", and(slt(x, y), negative(x))),
+        ];
+        for (what, p) in conditions {
+            with_engine(|e| {
+                let p = e.terms.open(p.0);
+                e.cone.collect(&e.terms, [p].into_iter());
+                e.no_input();
+                assert!(!e.is_input(p, true), "{what} is so with zeros");
+                assert!(e.go_nearby(p, true), "{what}");
+                assert!(e.is_input(p, true), "{what} is not so");
+            });
+        }
+        // And nothing is, for what cannot be.
+        for p in [and(ult(x, y), ult(y, x)), eq(mul(x, k(2)), k(7))] {
+            with_engine(|e| {
+                let p = e.terms.open(p.0);
+                e.cone.collect(&e.terms, [p].into_iter());
+                e.no_input();
+                assert!(!e.is_input(p, true) && !e.go_nearby(p, true));
+            });
+        }
+    });
+}

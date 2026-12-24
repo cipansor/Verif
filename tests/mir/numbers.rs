@@ -4,6 +4,60 @@ use crate::random::{self, Program};
 use crate::support::told_apart;
 use std::fmt::Write;
 
+/// What the quotients of one number have to do with each other, and with it.
+#[test]
+fn quotients_by_constants_belong_together() {
+    told_apart(
+        r#"
+spec! { ensures: ret.0 * 3600 + ret.1 * 60 + ret.2 == s && ret.1 < 60 && ret.2 < 60 }
+pub fn clock(s: u32) -> (u32, u32, u32) { (s / 3600, s / 60 % 60, s % 60) }
+
+spec! { ensures: ret.0 * 3600 + ret.1 * 60 + ret.2 == s && ret.1 < 59 }
+pub fn clock_cannot_prove_this(s: u32) -> (u32, u32, u32) { (s / 3600, s / 60 % 60, s % 60) }
+
+spec! { ensures: ret.0 * 86400 + ret.1 * 3600 + ret.2 * 60 + ret.3 == s }
+pub fn days(s: u64) -> (u64, u64, u64, u64) {
+    (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60)
+}
+
+spec! { ensures: ret.0 * 86400 + ret.1 * 3600 + ret.2 * 60 + ret.3 == s }
+pub fn days_cannot_prove_this(s: u64) -> (u64, u64, u64, u64) {
+    (s / 86400, s / 3600 % 24, s / 60 % 60, s % 61)
+}
+
+spec! { ensures: ret == x / 10 / 10 }
+pub fn hundreds(x: u64) -> u64 { x / 100 }
+
+spec! { ensures: ret == x / 10 / 9 }
+pub fn hundreds_cannot_prove_this(x: u64) -> u64 { x / 100 }
+
+spec! {
+    requires: a <= 100000 && b <= 100000 && c <= 100000,
+    ensures: ret * 3 <= a + b + c && a + b + c < ret * 3 + 3,
+}
+pub fn mean(a: u32, b: u32, c: u32) -> u32 { (a + b + c) / 3 }
+
+spec! {
+    requires: a <= 100000 && b <= 100000 && c <= 100000,
+    ensures: ret * 3 <= a + b + c && a + b + c < ret * 3 + 3,
+}
+pub fn mean_cannot_prove_this(a: u32, b: u32, c: u32) -> u32 { a / 3 + b / 3 + c / 3 }
+
+spec! { requires: x <= 4000000000, ensures: ret % 512 == 0 && ret >= x && ret - x < 512 }
+pub fn round_up(x: u32) -> u32 { (x + 511) / 512 * 512 }
+
+spec! { requires: x <= 4000000000, ensures: ret % 512 == 0 && ret >= x && ret - x < 512 }
+pub fn round_up_cannot_prove_this(x: u32) -> u32 { (x + 512) / 512 * 512 }
+
+spec! { requires: -40 <= c && c <= 125, ensures: -40 <= ret && ret <= 257 }
+pub fn fahrenheit(c: i32) -> i32 { c * 9 / 5 + 32 }
+
+spec! { requires: -40 <= c && c <= 125, ensures: -40 < ret && ret <= 257 }
+pub fn fahrenheit_cannot_prove_this(c: i32) -> i32 { c * 9 / 5 + 32 }
+"#,
+    );
+}
+
 #[test]
 fn a_product_of_two_words_is_whole_in_128_bits() {
     told_apart(

@@ -32,7 +32,7 @@ impl State {
     /// The state of whichever of two paths was taken, holding `mem`.
     pub(crate) fn either(a: State, b: State, mem: Memory) -> State {
         let known = a.known.intersection(&b.known).copied().collect();
-        State { path: smt::or(a.path, b.path), mem, known }
+        State { path: smt::either(a.path, b.path), mem, known }
     }
 
     /// Take up the facts the last step relied on. They hold on every path, so taking

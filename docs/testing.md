@@ -47,6 +47,11 @@ not be refuted, and that it returns something else must not be proved. Neither m
 way. The rest of `tests/mir/` has sources with contracts that are known to hold or not, and a
 counterexample is written as a `#[test]` and has to fail when it is run.
 
+**Long functions say what a proof costs.** `tests/mir/long.rs` writes functions with a hundred
+branches, loops, calls or elements in a row, each with a contract that holds and one that just
+does not. They have the ten seconds of any other function, so a step of the verifier whose time
+runs away from the size of the program is seen as a lost proof.
+
 **The compiler says what a function is.** `verif` reads the MIR as text, and the text is not a
 stable format. `tools/mir-oracle` links a nightly compiler, takes the same functions out of it
 as data, and compares every local, place, operand, number, operation and jump. The suite also

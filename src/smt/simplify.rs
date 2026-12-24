@@ -243,7 +243,7 @@ impl Engine {
 
 impl Terms {
     /// The conditions that all have to hold for one to.
-    fn conjuncts(&mut self, p: Id) -> Vec<Id> {
+    pub(super) fn conjuncts(&mut self, p: Id) -> Vec<Id> {
         let (mut out, mut seen, mut left) = (Vec::new(), BTreeSet::new(), std::vec![p]);
         while let Some(p) = left.pop() {
             if p < FIRST || !seen.insert(p) {
@@ -261,6 +261,68 @@ impl Terms {
             }
         }
         out
+    }
+
+    /// `p || q`, with what both have to have on the outside: `(a && b) || (a && c)` is
+    /// `a && (b || c)`, however deep `a` is in either.
+    pub(super) fn either(&mut self, p: Id, q: Id) -> Id {
+        if p < FIRST || q < FIRST || self.width(p) != 1 || self.width(q) != 1 {
+            return self.binary(Op::Or, p, q);
+        }
+        let shared: BTreeSet<Id> = self.leaves(p).intersection(&self.leaves(q)).copied().collect();
+        if shared.is_empty() {
+            return self.binary(Op::Or, p, q);
+        }
+        let (common, p) = self.divide(p, &shared);
+        let (_, q) = self.divide(q, &shared);
+        let either = self.binary(Op::Or, p, q);
+        self.binary(Op::And, common, either)
+    }
+
+    /// What is on the outside of nested `&&`s, as it stands.
+    fn leaves(&self, p: Id) -> BTreeSet<Id> {
+        let (mut out, mut seen, mut left) = (BTreeSet::new(), BTreeSet::new(), std::vec![p]);
+        while let Some(p) = left.pop() {
+            let n = self.node(p);
+            match n.op {
+                Op::And if seen.insert(p) => left.extend([n.a, n.b]),
+                Op::And => {}
+                _ => _ = out.insert(p),
+            }
+        }
+        out
+    }
+
+    /// What `p` has of some leaves, and what else it has.
+    fn divide(&mut self, p: Id, shared: &BTreeSet<Id>) -> (Id, Id) {
+        let mut done: BTreeMap<Id, (Id, Id)> = BTreeMap::new();
+        let mut left = std::vec![p];
+        while let Some(&p) = left.last() {
+            if done.contains_key(&p) {
+                left.pop();
+                continue;
+            }
+            let n = self.node(p);
+            if n.op != Op::And {
+                let one = self.number(1, 1);
+                let parts = if shared.contains(&p) { (p, one) } else { (one, p) };
+                done.insert(p, parts);
+                left.pop();
+                continue;
+            }
+            match (done.get(&n.a).copied(), done.get(&n.b).copied()) {
+                (Some((a, c)), Some((b, d))) => {
+                    let parts = (self.binary(Op::And, a, b), self.binary(Op::And, c, d));
+                    done.insert(p, parts);
+                    left.pop();
+                }
+                (a, b) => {
+                    left.extend(b.is_none().then_some(n.b));
+                    left.extend(a.is_none().then_some(n.a));
+                }
+            }
+        }
+        done[&p]
     }
 
     /// The facts, and the equations that two bounds make: `a <= b && b <= a`, and

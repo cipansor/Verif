@@ -14,9 +14,10 @@
 //! only after the search has been made again with every range cut down to a few indices and
 //! every property spelled out for each of them.
 
-use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::symbols::{Placed, Symbols};
 use crate::mir::exec::value::Index;
 use crate::smt::{self, Pred, Var, Verdict};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -279,22 +280,41 @@ impl<'a> Symbols<'a> {
     /// That equal indices have equal elements, for every two of these.
     fn agreement(&self, elements: &[u32]) -> Pred {
         let placed = self.placed.borrow();
-        let mut alike: BTreeMap<&str, Vec<_>> = BTreeMap::new();
-        for v in elements {
-            let p = &placed[v];
-            alike.entry(&p.place.shape).or_default().push(p);
-        }
+        // Of two whose indices are numbers it is known whether they are the same, and there can
+        // be hundreds of those: they are only looked up. Any other can be any.
+        let mut fixed: BTreeMap<(&str, Vec<u64>), &Placed> = BTreeMap::new();
+        let mut others: BTreeMap<&str, Vec<&Placed>> = BTreeMap::new();
         let mut all = smt::truth(true);
-        for group in alike.values() {
-            for (i, a) in group.iter().enumerate() {
-                for b in &group[..i] {
-                    let same = a.place.at.iter().zip(&b.place.at).map(|(x, y)| match (x, y) {
-                        (Index::At(x), Index::At(y)) => smt::truth(x == y),
-                        (x, y) => smt::eq(x.word(), y.word()),
-                    });
-                    let same = smt::all(&same.collect::<Vec<_>>());
-                    all = smt::and(all, smt::implies(same, smt::eq(a.var, b.var)));
+        let mut agree = |a: &Placed, b: &Placed| {
+            let mut same = smt::truth(true);
+            for (x, y) in a.place.at.iter().zip(&b.place.at) {
+                match (x, y) {
+                    (Index::At(x), Index::At(y)) if x == y => {}
+                    (Index::At(_), Index::At(_)) => return,
+                    (x, y) => same = smt::and(same, smt::eq(x.word(), y.word())),
                 }
+            }
+            all = smt::and(all, smt::implies(same, smt::eq(a.var, b.var)));
+        };
+        for p in elements.iter().map(|v| &placed[v]) {
+            let numbers = p.place.at.iter().map(|i| match i {
+                Index::At(k) => Some(*k),
+                Index::Sym(_) => None,
+            });
+            match numbers.collect::<Option<Vec<_>>>() {
+                Some(at) => match fixed.entry((&p.place.shape, at)) {
+                    Entry::Occupied(same) => agree(p, same.get()),
+                    Entry::Vacant(free) => _ = free.insert(p),
+                },
+                None => others.entry(&p.place.shape).or_default().push(p),
+            }
+        }
+        for (shape, group) in &others {
+            let first = (*shape, Vec::new());
+            let numbered = fixed.range(first..).take_while(|((s, _), _)| s == shape);
+            let numbered: Vec<&Placed> = numbered.map(|(_, p)| *p).collect();
+            for (i, a) in group.iter().enumerate() {
+                numbered.iter().chain(&group[..i]).for_each(|b| agree(a, b));
             }
         }
         all

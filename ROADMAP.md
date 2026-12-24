@@ -13,8 +13,8 @@ Each item says how to see that it is done.
 | | functions |
 | --- | --- |
 | proved to be free of panics | 528 |
-| an input that panics, for a function that says nothing of it | 266 |
-| not decided | 1604 |
+| an input that panics, for a function that says nothing of it | 267 |
+| not decided | 1603 |
 
 So a fifth of what such crates have is proved. Most of the rest needs a method of a type parameter,
 a pointer that came from elsewhere, or which elements of an array were written. The reasons in the
@@ -33,9 +33,10 @@ everything is decided. The gap is in what can be read and not in what can be pro
    what it has no reference to.
 3. **Methods of a type parameter without a contract.** `S::borrow()` of a private trait with one
    or two implementations: run each of them. *Done when* `heapless::Vec::push` is decided.
-4. **Sums and quotients by constants, as numbers and not as bits.** That `s / 3600`, `s / 60 % 60`
-   and `s % 60` make `s` again, or the average of three, is linear arithmetic, which a search over
-   bits is bad at. *Done when* the examples of `docs/mir.md` that are not decided are.
+4. **Time that grows with the length of a function, and no faster.** Each check reads the path that
+   leads to it from the start, so a function with twice as many checks in a row takes four times
+   as long. What was read of a path is to be kept for the next check on it. *Done when* the 512
+   branches in a row that take 6 seconds take one.
 5. **`str::chars` and formatting.** A text as its characters, and `write!` into something that is
    only counted.
 6. **The value of a `static`** that cannot change, as that of a `const`.

@@ -14,7 +14,7 @@ reports and the commands, can be wrong without making something false look prove
 | `src/mir/link/` | which body and which contract is which | what is not certain is refused, and `tests/mir/` has crates with equal names in all places |
 | `src/mir/contract/` | the meaning of a clause | clauses are evaluated and compared with what Rust computes for them, in `tests/mir/` |
 | `src/mir/exec/` | the meaning of the MIR and of the modelled functions | random programs and random chains of iterators are compiled and run, and what they returned must not be refuted, nor anything else proved; counterexamples are run as tests against the compiled function; and contracts that hold have a false twin, in the corpora of `examples/mir_targets/` and in the tests |
-| `src/smt/` | a simplification or a circuit | `tests/formulas.rs` tries random formulas on every input, and larger ones with z3 |
+| `src/smt/` | a simplification, a circuit, or what is said of a word as a number | `tests/formulas.rs` tries random formulas on every input, and larger ones with z3 |
 | `src/sat/` | "there is no solution" | `src/sat/tests.rs` compares it with trying every assignment |
 | `src/mir/verify/` | what is compiled, and with which options | `cargo verif` takes them from Cargo, and `tests/cargo/` has crates that depend on them |
 

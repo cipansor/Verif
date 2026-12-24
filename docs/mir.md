@@ -492,9 +492,9 @@ known about its value. Each function gets ten seconds (`VERIF_TIME_BUDGET_MS` ch
 and `incomplete` names the question that was not answered. What helps:
 
 - Say in `requires` how large the numbers are. A product of two `u32` below 4096 is easy.
-- Compute with a constant where there is one. Division and multiplication by a constant are
-  cheap at any width, but for how the quotients of one number by several constants belong
-  together: that `s / 3600`, `s / 60 % 60` and `s % 60` make `s` again is not decided.
+- Compute with a constant where there is one. Sums, comparisons, and products and quotients by
+  constants are decided as arithmetic at any width: that `s / 3600`, `s / 60 % 60` and `s % 60`
+  make `s` again takes no longer than that `i + 1 <= n`.
 - Put the hard step in a function of its own, with a contract over fewer variables.
 - Give an invariant instead of a high `unwind`, and an iterator instead of a loop.
 - For `steps`, say in the `invariant` how many there were by then. What was found out about a

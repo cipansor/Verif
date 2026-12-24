@@ -106,3 +106,45 @@ fn what_equations_say_is_used() {
         assert_eq!(of(0), (of(1) * of(2)) & u128::from(u64::MAX), "{c}");
     });
 }
+
+/// Of two paths what both have to have is on the outside, and it is the same condition.
+#[test]
+fn what_two_conditions_share_is_on_the_outside() {
+    let mut r = Random(0x6a09_e667_f3bc_c909);
+    for round in 0..2000 {
+        with_fresh(|| {
+            let vars = [var(3), var(3), var(3)];
+            let begun = and(r.fact(&vars, 1), not(or(r.fact(&vars, 1), r.fact(&vars, 1))));
+            let mut paths = [begun; 2];
+            // One can have on the outside what the other has inside of something.
+            let facts: [Pred; 4] = core::array::from_fn(|_| r.fact(&vars, 1));
+            for _ in 0..5 {
+                let p = facts[r.below(4) as usize];
+                let q = facts[r.below(4) as usize];
+                let path = &mut paths[r.below(2) as usize];
+                *path = match r.below(4) {
+                    0 => and(*path, not(or(p, q))),
+                    1 => and(*path, or(p, q)),
+                    _ => and(*path, p),
+                };
+            }
+            let [p, q] = paths;
+            let (either, same) = (either(p, q), or(p, q));
+            for k in 0..1u128 << 9 {
+                let number = |i: u32| Some(k >> (3 * i) & 7);
+                let of = |p: Pred| evaluate_pred(p, number).unwrap();
+                assert_eq!(of(either), of(same), "round {round}");
+            }
+        });
+    }
+    with_fresh(|| {
+        let [a, b, c, d] = core::array::from_fn(|_| var(1).eq_val(1));
+        let begun = and(and(a, b), c);
+        let paths = either(and(and(begun, d), not(a)), and(begun, not(d)));
+        // The one with `a && !a` cannot be taken.
+        assert_eq!(paths, and(begun, not(d)));
+        let e = var(1).eq_val(1);
+        let paths = either(and(begun, and(d, e)), and(begun, not(d)));
+        assert_eq!(paths, and(begun, or(and(d, e), not(d))));
+    });
+}

@@ -45,6 +45,10 @@ mod eval;
 mod facts;
 pub(crate) mod gates;
 mod limits;
+#[cfg(feature = "std")]
+mod linear;
+#[cfg(feature = "std")]
+mod nearby;
 mod ops;
 #[cfg(feature = "std")]
 mod pins;
@@ -80,7 +84,7 @@ pub use ops::{
     udiv, uge_const, ugt_const, ule, ule_const, ult, ult_const, urem, var, var_named, word, xor,
 };
 #[cfg(feature = "std")]
-pub(crate) use ops::{const_of, truth_of};
+pub(crate) use ops::{const_of, either, truth_of};
 #[cfg(feature = "std")]
 pub(crate) use pins::pinned_vars;
 pub use query::{find_model, prove, prove_equiv, prove_implies};

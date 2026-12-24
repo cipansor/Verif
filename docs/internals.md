@@ -125,21 +125,33 @@ there is nobody to choose, so there a result that depends on it is refused.
 2. **Before a search** the equations in the premise are used up: with `n == xs.len()` one of the
    two is replaced, and `x < 4` leaves two bits of `x`. Sums of products are compared as
    polynomials.
-3. **Every input is tried** where up to sixteen bits are left and the formula is not too long.
+3. **Arithmetic** is done with whole numbers (`linear/`). A word is a sum of numbers that are not
+   known, and where it can wrap, one of these says how often. What the premise says are sums that
+   are at most zero: `i < n` is `i - n + 1`. Each number has a room, from the least to the most,
+   which one such sum after another makes smaller. Then the simplex method takes them all
+   together, first for one case and then for the other where a number can be one of two. When
+   they contradict each other the sum of them that shows it is computed again, so no answer
+   depends on the search. When they do not, the point that was found is a guess at an input.
+4. **Every input is tried** where up to sixteen bits are left and the formula is not too long.
    Nothing about it can be hard then, not a division and not the rounding of a `f64`.
-4. **Products and quotients are set aside.** Each is at first any number with a few properties,
+5. **Products and quotients are set aside.** Each is at first any number with a few properties,
    such as being below the product of the bounds. An input that is found is computed, and where
    a product is wrong, a true fact that it breaks is added and the search goes on. Most proofs
    about code need that a product is one number, and not which.
-5. **A decision diagram** is made of the rest. It is one and the same for equal functions, so a
+6. **A decision diagram** is made of the rest. It is one and the same for equal functions, so a
    true formula ends as the constant. It is fast for sums, comparisons and masks.
-6. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
+7. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
    the same circuits, which are written once. Its first try is what these give for one input, all
    zeros, so that it begins with values that belong together.
 
 Most questions of the frontend are whether a path can be taken, and the next one is about the same
 path and a little more. The answers to those are kept, and an input that was found for one is
-tried on the next before anything is searched (`recall.rs`).
+tried on the next before anything is searched (`recall.rs`). Where it is none, the condition that
+fails is followed down to a variable, that is changed, and the formula is computed again, a few
+times over (`nearby.rs`). Of the paths of a long function hardly any needs more than that.
+
+What two paths have in common is kept on the outside when they go on as one: `p && (a || b)`, and
+not `(p && a) || (p && b)`. Else nothing would be known for certain after the first `if`.
 
 Every table has a fixed size and every loop a bound. At the bound the answer is `Unknown`, and
 never a guess. An input that is found is put into the formula with ordinary arithmetic before

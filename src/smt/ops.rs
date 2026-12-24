@@ -110,6 +110,13 @@ pub fn or(a: Pred, b: Pred) -> Pred {
     both(Op::Or, a, b)
 }
 
+/// `a || b`, with what both have to have on the outside. That says what is known whichever of
+/// two paths was taken, and what is not.
+#[cfg(feature = "std")]
+pub(crate) fn either(a: Pred, b: Pred) -> Pred {
+    Pred(make([a.0, b.0], |t, [a, b]| t.either(a, b)))
+}
+
 /// `a != b`, of truth values.
 pub fn xor(a: Pred, b: Pred) -> Pred {
     both(Op::Xor, a, b)

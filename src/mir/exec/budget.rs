@@ -20,8 +20,14 @@ pub const DEFAULT_INLINE_DEPTH: u32 = 8;
 ///
 /// The number is a count and not a time so that a verdict does not depend on the
 /// machine. Loops with an `invariant:` run once whatever they contain, so in practice
-/// only loops without one reach it.
+/// only loops without one reach it. A function that is longer than this may run each of
+/// its blocks [`ROUNDS_PER_BLOCK`] times.
 pub const DEFAULT_PATH_BUDGET: usize = 1024;
+
+/// How many blocks may be run for each that there is, in the function and in every call it
+/// makes: where each path is followed on its own, and where that did not do. A loop whose
+/// invariant is guessed is run a few times for that.
+pub(crate) const ROUNDS_PER_BLOCK: [usize; 2] = [2, 16];
 
 /// How long one function may be *explored* before the run gives up and reports
 /// `Incomplete`.
