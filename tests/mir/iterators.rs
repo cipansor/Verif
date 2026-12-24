@@ -734,3 +734,45 @@ pub fn another<S: Source>(s: &S, xs: &[u8], ys: &[u8]) -> Option<u8> {
 "#,
     );
 }
+
+/// An `Option` is an iterator of what is in it.
+#[test]
+fn what_is_in_an_option_is_an_item() {
+    told_apart(
+        r#"
+spec! { requires: true, ensures: ret == match x { Some(a) => a as u32 + 1, None => 1 } }
+pub fn chained(x: Option<u8>) -> u32 { [1u8].into_iter().chain(x).map(|a| a as u32).sum() }
+
+spec! { requires: true, ensures: ret == match x { Some(a) => a as u32 + 1, None => 1 } }
+pub fn borrowed(x: Option<u8>) -> u32 { [1u8].iter().chain(x.iter()).map(|a| *a as u32).sum() }
+
+spec! { requires: true, ensures: ret == match x { Some(a) => a as u32 + 1, None => 1 } }
+pub fn borrowed_cannot_prove_this(x: Option<u8>) -> u32 { [2u8].iter().chain(&x).map(|a| *a as u32).sum() }
+
+spec! { requires: true, ensures: ret == x.is_some() }
+pub fn looped(x: Option<u8>) -> bool { let mut n = false; for _ in x { n = true; } n }
+
+spec! { requires: true, ensures: ret == x.is_ok() as usize }
+pub fn of_a_result(x: Result<u8, u8>) -> usize { x.into_iter().count() }
+
+spec! { requires: true, ensures: ret.len() == if x.is_some() { 2 } else { 1 } }
+pub fn extended(x: Option<u8>) -> Vec<u8> { let mut v = vec![1]; v.extend(x); v }
+
+spec! { requires: true, ensures: ret.len() == 2 }
+pub fn extended_cannot_prove_this(x: Option<u8>) -> Vec<u8> { let mut v = vec![1]; v.extend(x); v }
+
+spec! { requires: true, ensures: ret == Some(x) }
+pub fn once(x: u8) -> Option<u8> { std::iter::once(x).next() }
+
+spec! { requires: true, ensures: ret == [1, 5, 5, 2] }
+pub fn repeated() -> Vec<u8> {
+    std::iter::once(1).chain(std::iter::repeat_n(5, 2)).chain(std::iter::once(2)).collect()
+}
+
+spec! { requires: true, ensures: ret == [1, 5, 2] }
+pub fn repeated_cannot_prove_this() -> Vec<u8> {
+    std::iter::once(1).chain(std::iter::repeat_n(5, 2)).chain(std::iter::once(2)).collect()
+}
+"#,
+    );
+}

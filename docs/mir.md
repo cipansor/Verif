@@ -412,19 +412,33 @@ included. A call to one that is not on this list is `incomplete`.
   `ok_or`, `take`, `replace`, `copied`, `cloned`, `as_ref`, `as_mut`, `as_deref`.
 - **Slices, arrays, `&str`, `Vec`, `String`**: `len`, `is_empty`, indexing with a number or a
   range, `get`, `first`, `last`, `split_at`, `split_first`, `split_last`, `swap`, `fill`,
-  `contains`, `starts_with`, `ends_with`, `is_sorted`, `copy_from_slice`, `chunks`,
-  `chunks_exact`, `windows`, comparisons, and `sort`, `sort_by`, `sort_by_key` and the unstable
+  `split_at_checked`, `first_chunk`, `last_chunk`, `split_first_chunk`, `split_last_chunk`,
+  `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `is_sorted`,
+  `binary_search` and `partition_point` of what is known to be in order, `copy_from_slice`,
+  `copy_within`, `swap_with_slice`, `reverse`, `rotate_left`, `rotate_right`, `chunks`,
+  `chunks_exact`, `windows`, `concat`, `join` and `repeat` of a few, comparisons, and `sort`, `sort_by`, `sort_by_key` and the unstable
   ones of up to eight elements, `Reverse` in a key included; `new`,
   `with_capacity`, `vec![…]`, `push`, `pop`, `insert`, `remove`, `swap_remove`, `retain`,
-  `truncate`, `clear`, `extend_from_slice`, `push_str`, `to_vec`, `as_bytes`.
+  `truncate`, `clear`, `resize`, `append`, `split_off`, `drain`, `extend`, `extend_from_slice`,
+  `push_str`, `to_vec`, `as_bytes`, `into_bytes`; `map`, `each_ref` and `array::from_fn`; and
+  `From`, `TryFrom`, `AsRef` and `Borrow` between all of these and a `Box` of one, as in
+  `s[4..8].try_into()`.
 - **Iterators** over ranges and sequences: `for` loops, `next`, `next_back`, `rev`, `enumerate`,
   `zip`, `chain`, `skip`, `take`, `step_by`, `skip_while`, `take_while`, `map`, `filter`,
   `filter_map`, `copied`, `cloned`; `all`, `any`, `find`, `position`, `count`, `sum`, `min`,
   `max`, `min_by_key`, `max_by_key`, `last`, `collect` into a `Vec`; and where there are few
   items `nth`, `product`, `fold`, `min_by`, `max_by`, `for_each`, the `sum` of floating point
-  numbers, and closures that write something. What `next` or a search leaves is still there, through `by_ref` or `for x in &mut it` too.
+  numbers, and closures that write something. An `Option` is one as well, and so are
+  `iter::once` and `iter::repeat_n`. What `next` or a search leaves is still there, through
+  `by_ref` or `for x in &mut it` too.
 - **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::forget`,
   `mem::size_of` and `mem::align_of` of any type, as far as Rust says what they are, `cmp::min`, `cmp::max`, `Default`, `Clone`, and the arguments of a `panic!`.
+
+An array of `N` elements, where `N` is a parameter of the function or its type, is a sequence of
+any length that Rust allows, and what is proved holds for each `N`.
+
+What a `Vec` has while a `Drain` of it is there is not known, and never is if that is forgotten:
+Rust says nothing of it either.
 
 A function in the crate with one of these names is run, and is not taken for the one here.
 

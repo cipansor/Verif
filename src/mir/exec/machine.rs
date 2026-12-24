@@ -49,6 +49,8 @@ pub(crate) struct Machine<'m, 'a> {
     /// The calls that it is in, and the number of the first one that it can have made.
     pub(crate) active: Vec<u32>,
     pub(crate) first_call: u32,
+    /// When a result came out that the library says nothing of, and which.
+    pub(crate) unsaid: Vec<(Pred, Stuck)>,
 }
 
 /// A path that cannot go on, with what stopped it. The report names it, and a report
@@ -93,6 +95,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             trace: Vec::new(),
             active: Vec::new(),
             first_call: cx.calls_made(),
+            unsaid: Vec::new(),
         }
     }
 
@@ -136,6 +139,12 @@ impl<'m, 'a> Machine<'m, 'a> {
         verdict: Verdict,
         no: Option<Pred>,
     ) {
+        if verdict == Verdict::Unknown {
+            if let Some((_, why)) = self.unsaid.last() {
+                let why = why.clone();
+                self.unknown(why);
+            }
+        }
         let input = match &verdict {
             // Only the last query's input is there to be read, and this is it.
             Verdict::Counterexample(c) => {
@@ -153,15 +162,41 @@ impl<'m, 'a> Machine<'m, 'a> {
     /// Whether `goal` is true wherever `path` is.
     pub(crate) fn prove(&self, path: Pred, goal: Pred) -> Verdict {
         let deadline = self.clock.map(|c| c.deadline());
-        let ask = |known| smt::until::prove_implies(smt::and(path, known), goal, deadline);
-        self.cx.decide(smt::and(path, smt::not(goal)), &ask, &|v| v.is_proved())
+        let ask = |path| {
+            let ask = |known| smt::until::prove_implies(smt::and(path, known), goal, deadline);
+            self.cx.decide(smt::and(path, smt::not(goal)), &ask, &|v| v.is_proved())
+        };
+        self.vouched(path, &ask, &|v| v.is_proved())
+    }
+
+    /// The answer to a question about `path`. One that is not `good` has to be so without what
+    /// the library leaves open: an input that fails only where a result means nothing need not
+    /// fail with the library that there is.
+    fn vouched(
+        &self,
+        path: Pred,
+        ask: &dyn Fn(Pred) -> Verdict,
+        good: &dyn Fn(&Verdict) -> bool,
+    ) -> Verdict {
+        let answer = ask(path);
+        if self.unsaid.is_empty() || good(&answer) || answer == Verdict::Unknown {
+            return answer;
+        }
+        let open: Vec<Pred> = self.unsaid.iter().map(|(when, _)| *when).collect();
+        match ask(smt::and(path, smt::not(smt::any(&open)))) {
+            answer if good(&answer) => Verdict::Unknown,
+            answer => answer,
+        }
     }
 
     /// An input that takes `path`.
     pub(crate) fn find(&self, path: Pred) -> Verdict {
         let deadline = self.clock.map(|c| c.deadline());
-        let ask = |known| smt::until::find_model(smt::and(path, known), deadline);
-        self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
+        let ask = |path| {
+            let ask = |known| smt::until::find_model(smt::and(path, known), deadline);
+            self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
+        };
+        self.vouched(path, &ask, &|v| *v == Verdict::Unsat)
     }
 
     /// Whether a path need not be followed, because no input takes it.

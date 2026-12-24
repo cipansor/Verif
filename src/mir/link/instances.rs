@@ -3,7 +3,7 @@
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::substitute_text;
 use crate::mir::parse::{
-    Block, Callee, Const, MirFn, Operand, Rvalue, Stmt, Term, Ty, parse_const, parse_rvalue,
+    Block, Callee, Const, Len, MirFn, Operand, Rvalue, Stmt, Term, Ty, parse_const, parse_rvalue,
 };
 use std::sync::OnceLock;
 
@@ -93,6 +93,15 @@ pub(super) fn fill(
         },
         c => c.clone(),
     };
+    let length = |n: &Len| match n {
+        Len::Param(name) => {
+            let bound = bindings.get(name).filter(|_| !unclear(name));
+            // What is not known has a name that nothing has.
+            let bound = bound.and_then(|t| Len::parse(&t.label()));
+            bound.unwrap_or_else(|| Len::Param(format!("?{name}")))
+        }
+        n => n.clone(),
+    };
     let operand = |o: &Operand| match o {
         Operand::Const(c) => Operand::Const(constant(c)),
         o => o.clone(),
@@ -105,10 +114,10 @@ pub(super) fn fill(
         Rvalue::Unary(op, a) => Rvalue::Unary(*op, operand(a)),
         Rvalue::Cast(a, t, kind) => Rvalue::Cast(operand(a), ty(t), kind.clone()),
         Rvalue::Array(os) => Rvalue::Array(operands(os)),
-        Rvalue::Repeat(a, n) => Rvalue::Repeat(operand(a), *n),
+        Rvalue::Repeat(a, n) => Rvalue::Repeat(operand(a), length(n)),
         Rvalue::Tuple(os) => Rvalue::Tuple(operands(os)),
         Rvalue::Adt(name, os) => Rvalue::Adt(text(name), operands(os)),
-        // `[const 0_u8; N]` can be read once `N` is a number.
+        // `[const 0_u8; { N + 1 }]` may be read once `N` is a number.
         Rvalue::Unknown(t) => parse_rvalue(&text(t)),
         r => r.clone(),
     };

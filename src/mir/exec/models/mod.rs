@@ -5,6 +5,7 @@
 //! answers by what the call names, never by the last word of its path alone: a
 //! crate's own `Vec` or `max` has a body, and that is what runs.
 
+mod convert;
 mod enums;
 mod fmt;
 mod iter;
@@ -12,7 +13,9 @@ mod numeric;
 mod open;
 mod ops;
 mod ptr;
+mod search;
 mod seq;
+mod slices;
 mod sort;
 
 use crate::mir::exec::call::{Call, Returns};
@@ -21,6 +24,7 @@ use crate::mir::exec::destructor::FREED;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
+use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Seq, Value};
 use crate::mir::parse::path::std_path;
@@ -119,6 +123,17 @@ impl<'a> Machine<'_, 'a> {
                 let runs = self.needs_drop(c.path.generics.first()?).ok()?;
                 Some(Value::Bool(smt::truth(runs)))
             }
+            ("iter", "once") => {
+                let elem = c.path.generics.first()?.clone();
+                let Value::Seq(s) = Value::array(elem, vec![c.arg(0)]) else { return None };
+                Some(Self::from_iter(Self::items_of(s, usize_word(1))))
+            }
+            ("iter" | "", "repeat_n") => {
+                let elem = c.path.generics.first()?.clone();
+                let Value::Word(n, Int::Usize) = self.cx.force(&c.arg(1)) else { return None };
+                let all = Seq::filled(elem.clone(), n, c.arg(0));
+                self.copies(&elem).then(|| Self::from_iter(Self::items_of(all, n)))
+            }
             ("mem" | "", "zeroed") => self.zeroed(c.path.generics.first()?),
             ("boxed", "box_assume_init_into_vec_unsafe") => {
                 let boxed = match self.follow(st, &c.arg(0)) {
@@ -185,6 +200,7 @@ impl<'a> Machine<'_, 'a> {
                 one(st, Value::unit())
             }
             ("convert", "identity") | ("hint", "black_box") => one(st, c.arg(0)),
+            ("array", "from_fn") => self.made_array(st, c),
             ("cmp", m @ ("min" | "max")) => {
                 let v = self.extreme(&st, &c.arg(0), &c.arg(1), m == "max");
                 Some(

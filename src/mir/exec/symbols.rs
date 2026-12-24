@@ -10,7 +10,7 @@ use crate::mir::exec::value::{
     Target, Value, constant,
 };
 use crate::mir::link::Linked;
-use crate::mir::parse::{Int, Real, Ty, USIZE_WIDTH};
+use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var, Verdict};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +18,9 @@ use std::rc::Rc;
 
 /// The longest array whose elements a symbolic subscript is compared against one by
 /// one. A longer one still answers, but as an element nothing else is known about.
+/// How far into a type the arrays of it are looked for.
+const MAX_TYPE_DEPTH: u32 = 8;
+
 const MAX_CHAIN: u64 = 16;
 
 /// Everything the symbolic inputs of one run share.
@@ -63,10 +66,14 @@ pub(crate) struct Symbols<'a> {
     pub(super) sizes: RefCell<BTreeMap<String, (Var, Var)>>,
     /// The type and const parameters of the function that is verified.
     pub(crate) type_params: BTreeSet<String>,
+    /// What the const parameters are that an array can be as long as.
+    pub(crate) counts: RefCell<BTreeMap<String, Var>>,
     /// Whether it matters which buffer the elements of a `Vec` are in.
     pub(crate) minds_buffers: bool,
     /// How many places on the heap have a name.
     pub(super) heaps: Cell<u32>,
+    /// Whether something was taken out of a `Vec` with `drain`.
+    pub(super) drains: Cell<bool>,
     /// The number that each address is which nothing is at.
     pub(super) nowheres: RefCell<Vec<Var>>,
     /// The number that the address of each place is, and which life of the place that is.
@@ -139,10 +146,12 @@ impl<'a> Symbols<'a> {
             fitting: RefCell::default(),
             sizes: RefCell::default(),
             type_params: BTreeSet::new(),
+            counts: RefCell::default(),
             minds_buffers: false,
             aligned: RefCell::default(),
             unaligned: RefCell::default(),
             heaps: Cell::new(0),
+            drains: Cell::new(false),
             nowheres: RefCell::default(),
             bases: RefCell::default(),
             exposed: RefCell::default(),
@@ -412,10 +421,10 @@ impl<'a> Symbols<'a> {
                 let tag = self.place(self.tag(&def, label), at("#"));
                 Value::Enum(EnumValue { def, tag: Some(tag), payload })
             }
-            Shape::Array(elem, n) => {
-                let len = smt::word(n.into(), USIZE_WIDTH);
-                self.sequence(elem, len, false, label, place.cloned(), alone)
-            }
+            Shape::Array(elem, len) => match self.array_len(&len) {
+                Some(n) => self.sequence(elem, n, false, label, place.cloned(), alone),
+                None => Value::Unknown,
+            },
             Shape::Slice(elem) => self.sized(elem, false, label, place, alone),
             Shape::Str => self.sized(Ty::U8, false, label, place, alone),
             Shape::Vec(elem) => self.sized(elem, true, label, place, alone),
@@ -475,14 +484,66 @@ impl<'a> Symbols<'a> {
         let len = self.var(USIZE_WIDTH, &format!("{label}.len()"), Show::Int(Int::Usize));
         let len = self.place(len, place.map(|p| p.then("#len")));
         self.lengths.borrow_mut().push(len);
-        match (i64::MAX as u64).checked_div(self.layouts.least_size(&elem)) {
-            Some(most) => self.assume(smt::ule_const(len, most.into())),
-            None => self.unbounded.borrow_mut().extend(smt::variables(&[len.0])),
+        if self.layouts.least_size(&elem) == 0 {
+            self.unbounded.borrow_mut().extend(smt::variables(&[len.0]));
         }
-        if let Some(most) = self.fitting.borrow().get(&ty_label(&elem)) {
-            self.assume(smt::ule(len, *most));
-        }
+        self.assume(self.fits(len, &elem));
         self.sequence(elem, len, growable, label, place.cloned(), alone)
+    }
+
+    /// The length of an array. `None` for one that nothing is known of.
+    pub(crate) fn array_len(&self, len: &Len) -> Option<Var> {
+        match len {
+            Len::Is(n) => Some(smt::word((*n).into(), USIZE_WIDTH)),
+            Len::Param(name) => self.counts.borrow().get(name).copied(),
+        }
+    }
+
+    /// Whether memory has room for so many of a type.
+    fn fits(&self, len: Var, elem: &Ty) -> Pred {
+        let most = (i64::MAX as u64).checked_div(self.layouts.least_size(elem));
+        let room = most.map_or(smt::truth(true), |most| smt::ule_const(len, most.into()));
+        match self.fitting.borrow().get(&ty_label(elem)) {
+            Some(most) => smt::and(room, smt::ule(len, *most)),
+            None => room,
+        }
+    }
+
+    /// What there being a value of a type says of the const parameters: memory has room for
+    /// each array that is in it.
+    ///
+    /// A type alone says nothing. `f::<{ usize::MAX }>(None)` is a call of an
+    /// `fn f<const N: usize>(x: Option<&[u8; N]>)`. So a reference is followed only where there
+    /// certainly is one, and `there` says whether that can be known: it is not for what a
+    /// function will return.
+    pub(crate) fn has_room(&self, ty: &Ty, there: bool) -> Pred {
+        let mut all = smt::truth(true);
+        if !self.counts.borrow().is_empty() {
+            self.room(ty, there, 0, &mut all);
+        }
+        all
+    }
+
+    fn room(&self, ty: &Ty, there: bool, depth: u32, all: &mut Pred) {
+        if depth > MAX_TYPE_DEPTH {
+            return;
+        }
+        let mut go = |ty: &Ty, there: bool| self.room(ty, there, depth + 1, all);
+        match self.layouts.shape(ty) {
+            Shape::Array(elem, len) => {
+                go(&elem, false);
+                if let (Len::Param(_), Some(n)) = (&len, self.array_len(&len)) {
+                    *all = smt::and(*all, self.fits(n, &elem));
+                }
+            }
+            Shape::Record(def) => def.fields.iter().for_each(|f| go(&f.ty, there)),
+            Shape::Enum(def) => {
+                let fields = def.variants.iter().flat_map(|v| &v.payload.fields);
+                fields.for_each(|f| go(&f.ty, false));
+            }
+            Shape::Pointer { to, raw: false, .. } | Shape::Box(to) if there => go(&to, true),
+            _ => {}
+        }
     }
 
     /// The most values of a type that fit into one allocation, which has at most
@@ -611,6 +672,9 @@ impl<'a> Symbols<'a> {
             Contents::From(by, inner) => {
                 let len = len.zip(constant(*by)).and_then(|(n, b)| n.checked_add(b));
                 self.content(elem, inner, at.plus(*by), len)
+            }
+            Contents::Back(last, inner) => {
+                self.content(elem, inner, Index::of(smt::sub(*last, at.word())), len)
             }
             Contents::Splice { from, len: n, inner, outer } => {
                 // No sequence is long enough for an index in front of it to be small here.
@@ -968,14 +1032,17 @@ impl<'a> Symbols<'a> {
                 Value::Record(def, parts)
             }
             Shape::Enum(def) => Value::Enum(EnumValue { def, tag: None, payload: BTreeMap::new() }),
-            Shape::Array(elem, n) => Value::Seq(Seq {
-                elem,
-                len: smt::word(n.into(), USIZE_WIDTH),
-                growable: false,
-                room: None,
-                text: None,
-                contents: Rc::new(Contents::Base { rest: Rest::Unknown, writes: Vec::new() }),
-            }),
+            Shape::Array(elem, len) => match self.array_len(&len) {
+                Some(len) => Value::Seq(Seq {
+                    elem,
+                    len,
+                    growable: false,
+                    room: None,
+                    text: None,
+                    contents: Rc::new(Contents::Base { rest: Rest::Unknown, writes: Vec::new() }),
+                }),
+                None => Value::Unknown,
+            },
             _ => Value::Unknown,
         }
     }

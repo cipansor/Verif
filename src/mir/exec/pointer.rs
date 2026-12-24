@@ -864,7 +864,7 @@ impl<'a> Machine<'_, 'a> {
                     return Some(loc.clone());
                 }
                 if let Shape::Array(x, n) = &wanted {
-                    let all = Step::Window(c.at, usize_word(*n));
+                    let all = Step::Window(c.at, self.cx.array_len(n)?);
                     return (self.cx.layouts.bare(x) == inside && !c.one).then(|| of.step(all));
                 }
                 if let Shape::Array(..) = self.cx.layouts.shape(&inside) {
@@ -886,7 +886,7 @@ impl<'a> Machine<'_, 'a> {
                     }
                     Shape::Str if inside == Ty::U8 => return Some(loc.clone()),
                     Shape::Array(x, n) if self.cx.layouts.bare(x) == inside => {
-                        let all = usize_word(*n);
+                        let all = self.cx.array_len(n)?;
                         return Some(match self.cx.settled(s.len) == all {
                             true => loc.clone(),
                             false => {

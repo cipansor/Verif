@@ -46,7 +46,7 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
-    fn word_of(&self, v: &Value) -> Option<Var> {
+    pub(super) fn word_of(&self, v: &Value) -> Option<Var> {
         Some(self.cx.settled(self.cx.force(v).word()?))
     }
 
@@ -679,7 +679,7 @@ impl<'a> Machine<'_, 'a> {
             }
             Shape::Array(elem, n) => {
                 let one = self.zeroed(&elem)?;
-                Value::Seq(Seq::filled(elem, usize_word(n), one))
+                Value::Seq(Seq::filled(elem, self.cx.array_len(&n)?, one))
             }
             _ => return None,
         })

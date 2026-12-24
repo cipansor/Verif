@@ -10,7 +10,7 @@ use crate::mir::parse::text::{
     code_chars, find_assign_eq, find_top_level_as, find_top_level_colon, has_top_level_space,
     split_field_name, split_top_level, take_until_close, unquote,
 };
-use crate::mir::parse::ty::Ty;
+use crate::mir::parse::ty::{Len, Ty};
 
 /// `rest` is what follows `assert(`.
 fn parse_assert(rest: &str) -> Option<Term> {
@@ -147,8 +147,7 @@ fn try_rvalue(t: &str) -> Option<Rvalue> {
         let inner = &t[1..t.len() - 1];
         let parts = split_top_level(inner, ';');
         if let [elem, count] = parts.as_slice() {
-            let n = count.trim().trim_end_matches("_usize").parse().ok()?;
-            return Some(Rvalue::Repeat(parse_operand(elem)?, n));
+            return Some(Rvalue::Repeat(parse_operand(elem)?, Len::parse(count)?));
         }
         return parse_operands(inner).map(Rvalue::Array);
     }

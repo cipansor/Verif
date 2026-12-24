@@ -341,7 +341,8 @@ impl Symbols<'_> {
                 let len = smt::ite(smt::ult(left, number(*size)), left, number(*size));
                 Value::Ref(of.step(Step::Window(from, len)))
             }
-            Elements::Owned(s) => match constant(at).zip(constant(s.len)) {
+            Elements::Owned(s) | Elements::Drained(s, _) => match constant(at).zip(constant(s.len))
+            {
                 Some((k, n)) if k >= n => Value::Unknown,
                 _ => self.element(s, Index::of(at)),
             },

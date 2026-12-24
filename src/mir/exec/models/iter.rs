@@ -14,7 +14,7 @@ use crate::mir::exec::models::seq::needs_length;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Elements, Iter, Seq, Step, Target, Value, constant};
+use crate::mir::exec::value::{Elements, EnumValue, Iter, Seq, Step, Target, Value, constant};
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{BinOp, Int, Num, Real, Ty};
 use crate::smt::{self, Pred, Var, Verdict};
@@ -49,10 +49,23 @@ fn untyped() -> Ty {
     Ty::Other("_".into())
 }
 
+/// Whether an iterator can be in this value.
+fn holds_iter(v: &Value) -> bool {
+    match v {
+        Value::Record(_, parts) | Value::Closure(_, parts) => parts.iter().any(holds_iter),
+        Value::Enum(e) => e.payload.values().flatten().any(holds_iter),
+        Value::Boxed(held) => holds_iter(held),
+        Value::Word(..) | Value::Bool(_) | Value::Float(_) | Value::Seq(_) => false,
+        // A reference to an item, and not to the iterator, which was moved.
+        Value::Ref(_) => false,
+        _ => true,
+    }
+}
+
 impl<'a> Machine<'_, 'a> {
     /// A `Range` or `RangeInclusive`, as an iterator over a type with a known step, or a
     /// `&mut` to an iterator, which is one itself.
-    fn as_iter(&self, v: Value) -> Option<Iter> {
+    pub(super) fn as_iter(&self, v: Value) -> Option<Iter> {
         match v {
             Value::Iter(it) => Some(*it),
             Value::Ref(place) => Some(Iter::At(place)),
@@ -67,7 +80,7 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
-    fn from_iter(it: Iter) -> Value {
+    pub(super) fn from_iter(it: Iter) -> Value {
         match it {
             Iter::Range(v) => v,
             it => Value::Iter(Box::new(it)),
@@ -150,6 +163,7 @@ impl<'a> Machine<'_, 'a> {
             return Some(Err(format!("`{}` on an iterator that is not known", c.name())));
         };
         let (mut again, all) = (st.clone(), it.clone());
+        let dropped = at.is_none() && self.cx.drains.get();
         let done = self.attempt(|m| m.iterate(st, c, at.clone(), it)).or_else(|(why, found)| {
             // Not one by one, so all of them at once.
             match self.consume(&mut again, c, &all, true)? {
@@ -160,7 +174,17 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
         });
-        done.transpose()
+        let done = done.map(|done| match done {
+            Some(mut ways) if dropped => {
+                // Anything but another iterator over it means that it is gone.
+                for (st, _) in ways.iter_mut().filter(|(_, v)| !holds_iter(v)) {
+                    self.end_drain(st, &all)?;
+                }
+                Ok(Some(ways))
+            }
+            done => Ok(done),
+        });
+        done.and_then(|done| done).transpose()
     }
 
     /// What a consumer returns, and what it leaves of the iterator.
@@ -180,7 +204,7 @@ impl<'a> Machine<'_, 'a> {
         Ok(vec![(st, v)])
     }
 
-    fn iter_over(&self, st: &State, this: Value) -> Option<Value> {
+    pub(super) fn iter_over(&self, st: &State, this: Value) -> Option<Value> {
         match this {
             Value::Iter(_) => Some(this),
             Value::Record(..) => self.as_iter(this).map(Self::from_iter),
@@ -190,14 +214,37 @@ impl<'a> Machine<'_, 'a> {
                     Some(Value::Iter(Box::new(Self::elements(at, len))))
                 }
                 Value::Ref(further) => self.iter_over(st, Value::Ref(further)),
+                Value::Enum(e) => self.held_in(&e, Some(&at)),
                 v => self.as_iter(v).map(|_| Value::Ref(at)),
             },
             Value::Seq(s) => {
                 let len = self.cx.settled(s.len);
                 Some(Value::Iter(Box::new(Self::items_of(s, len))))
             }
+            Value::Enum(e) => self.held_in(&e, None),
             _ => None,
         }
+    }
+
+    /// The items of an `Option` or a `Result`, of which there is one or none. A reference to
+    /// it, for one that is `at` a place.
+    pub(super) fn held_in(&self, e: &EnumValue, at: Option<&Target>) -> Option<Value> {
+        let good = match e.def.name.as_str() {
+            "std::option::Option" => 1,
+            "std::result::Result" => 0,
+            _ => return None,
+        };
+        let ty = e.def.variants[good as usize].payload.fields.first()?.ty.clone();
+        let (elem, item) = match at {
+            Some(at) => {
+                let part = at.step(Step::Payload(good)).step(Step::Field(0));
+                (Ty::Ref { mutable: false, to: Box::new(ty) }, Value::Ref(part))
+            }
+            None => (ty, e.payload.get(&good).and_then(|p| p.first()).cloned()?),
+        };
+        let len = smt::ite(e.is(good)?, usize_word(1), usize_word(0));
+        let Value::Seq(s) = Value::array(elem, vec![item]) else { return None };
+        Some(Self::from_iter(Self::items_of(Seq { len, ..s }, len)))
     }
 
     /// `Ok(None)` for a method no arm answers.
@@ -516,7 +563,7 @@ impl<'a> Machine<'_, 'a> {
     pub(super) fn gathered(
         &mut self,
         st: &mut State,
-        mut it: Iter,
+        it: Iter,
         elem: Ty,
         depth: u32,
         name: &str,
@@ -529,6 +576,18 @@ impl<'a> Machine<'_, 'a> {
                 None => self.unknown("whether as many items as there are fit into memory"),
             }
         }
+        self.all_of(st, it, elem, depth, name)
+    }
+
+    /// The items as a sequence, which there is room for.
+    pub(super) fn all_of(
+        &mut self,
+        st: &mut State,
+        mut it: Iter,
+        elem: Ty,
+        depth: u32,
+        name: &str,
+    ) -> Result<Value, Stuck> {
         if let Some(all) = self.collect_open(st, &it, &elem, name, false)? {
             return Ok(all);
         }
@@ -1212,7 +1271,9 @@ impl<'a> Machine<'_, 'a> {
     /// Refuse to throw away items whose destructors would run.
     pub(super) fn discards_all(&self, it: &Iter, name: &str) -> Result<(), Stuck> {
         match it {
-            Iter::Elements { of: Elements::Owned(s), .. } if self.needs_drop(&s.elem)? => {
+            Iter::Elements { of: Elements::Owned(s) | Elements::Drained(s, _), .. }
+                if self.needs_drop(&s.elem)? =>
+            {
                 Err(destroys(name))
             }
             // What is there is not looked at here.

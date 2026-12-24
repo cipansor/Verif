@@ -12,7 +12,7 @@
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
-use crate::mir::parse::{Int, Real, Ty, split_top_level};
+use crate::mir::parse::{Int, Len, Real, Ty, split_top_level};
 use crate::mir::spec::krate::{self, Crate, Generic, ImplDef, Item, Repr, Rules, TraitId};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,7 +159,7 @@ pub(crate) enum Shape {
     Bool,
     Record(Rc<RecordDef>),
     Enum(Rc<EnumDef>),
-    Array(Ty, u64),
+    Array(Ty, Len),
     Slice(Ty),
     Str,
     Vec(Ty),
@@ -304,7 +304,7 @@ impl<'a> Layouts<'a> {
             Ty::Bool => Shape::Bool,
             Ty::Unit => Shape::Record(Rc::new(RecordDef::tuple(Vec::new()))),
             Ty::Tuple(ts) => Shape::Record(Rc::new(RecordDef::tuple(ts.clone()))),
-            Ty::Array(elem, n) => Shape::Array((**elem).clone(), *n),
+            Ty::Array(elem, n) => Shape::Array((**elem).clone(), Len::Is(*n)),
             Ty::Slice(elem) => Shape::Slice((**elem).clone()),
             Ty::Ref { to, mutable } => {
                 Shape::Pointer { to: (**to).clone(), mutable: *mutable, raw: false }
@@ -342,7 +342,7 @@ impl<'a> Layouts<'a> {
             Shape::Float(real) => Some(u64::from(real.width() / 8)).map(|n| (n, n)),
             Shape::Bool => Some((1, 1)),
             Shape::Record(def) if def.name.is_empty() && def.fields.is_empty() => Some((0, 1)),
-            Shape::Array(elem, n) => {
+            Shape::Array(elem, Len::Is(n)) => {
                 let (size, align) = self.size(&elem)?;
                 Some((size.checked_mul(n)?, align))
             }
@@ -466,7 +466,10 @@ impl<'a> Layouts<'a> {
             }
             Shape::Array(elem, n) => {
                 let (size, align) = self.at_least(&elem);
-                (size.saturating_mul(n), align)
+                match n {
+                    Len::Is(n) => (size.saturating_mul(n), align),
+                    Len::Param(_) => (0, align),
+                }
             }
             // To what has a size, or with one word more.
             Shape::Pointer { .. } | Shape::Box(_) => (8, 8),
@@ -566,6 +569,15 @@ impl<'a> Layouts<'a> {
             return match self.projected(name) {
                 Some(ty) => self.shape(&ty),
                 None => opaque(),
+            };
+        }
+        if let Some(inner) = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+            return match split_top_level(inner, ';').as_slice() {
+                [elem, len] => match Len::parse(len) {
+                    Some(len) => Shape::Array(Ty::parse(elem), len),
+                    None => opaque(),
+                },
+                _ => opaque(),
             };
         }
         // Reading one is the only thing that is not the same, and a `MaybeUninit` is not read.

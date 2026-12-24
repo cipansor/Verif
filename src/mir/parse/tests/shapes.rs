@@ -3,7 +3,7 @@
 use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Proj, Rvalue, Stmt, Term};
 use crate::mir::parse::program::parse_program;
 use crate::mir::parse::statement::parse_rvalue;
-use crate::mir::parse::ty::Ty;
+use crate::mir::parse::ty::{Len, Ty};
 
 pub(crate) const DUMP: &str = r#"
 fn add(_1: u32, _2: u32) -> u32 {
@@ -404,7 +404,8 @@ fn a_borrow_of_an_enum_payload_is_a_ref_not_a_cast() {
 fn every_aggregate_spelling_is_told_apart() {
     let copy = |l| Operand::Copy(Place::new(l));
     assert_eq!(parse_rvalue("[copy _1, copy _2]"), Rvalue::Array(vec![copy(1), copy(2)]));
-    assert_eq!(parse_rvalue("[copy _1; 4]"), Rvalue::Repeat(copy(1), 4));
+    assert_eq!(parse_rvalue("[copy _1; 4]"), Rvalue::Repeat(copy(1), Len::Is(4)));
+    assert_eq!(parse_rvalue("[copy _1; N]"), Rvalue::Repeat(copy(1), Len::Param("N".into())));
     assert_eq!(parse_rvalue("(copy _1, copy _2)"), Rvalue::Tuple(vec![copy(1), copy(2)]));
     for (text, name) in [
         ("Config { lo: copy _1, hi: copy _2 }", "Config"),

@@ -4,6 +4,36 @@ use crate::mir::parse::path::substitute_text;
 use crate::mir::parse::text::split_top_level;
 use crate::smt::mask;
 
+/// How many elements an array has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Len {
+    Is(u64),
+    /// As many as a const parameter says, which is known by its name.
+    Param(String),
+}
+
+impl Len {
+    /// A length as the dump prints it: `4`, `4_usize` or `N`. `None` for a calculation.
+    pub(crate) fn parse(s: &str) -> Option<Len> {
+        let s = s.trim().trim_start_matches("const ");
+        if let Ok(n) = s.trim_end_matches("_usize").parse() {
+            return Some(Len::Is(n));
+        }
+        let name = s.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+        name.then(|| Len::Param(s.to_string()))
+    }
+}
+
+impl core::fmt::Display for Len {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Len::Is(n) => write!(f, "{n}"),
+            Len::Param(name) => f.write_str(name),
+        }
+    }
+}
+
 /// A bit-vector (or boolean) type, as far as this frontend models it.
 ///
 /// Anything not listed becomes [`Ty::Other`], and an operation on `Ty::Other`
@@ -38,7 +68,8 @@ pub enum Ty {
     F64,
     /// A tuple, e.g. `(u32, bool)` from an overflowing add.
     Tuple(Vec<Ty>),
-    /// A fixed-size array, e.g. `[u32; 3]`.
+    /// A fixed-size array, e.g. `[u32; 3]`. One whose length is a parameter, `[u32; N]`, is a
+    /// [`Ty::Other`], which is where a parameter is filled in.
     Array(Box<Ty>, u64),
     /// A slice, e.g. `[u32]` — the referent of a `&[u32]`. Its *length* is not
     /// part of the type (that is the whole point of a slice), so it is a symbolic

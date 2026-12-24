@@ -44,6 +44,17 @@ impl<'a> Machine<'_, 'a> {
                 return Some(one(st, v));
             }
             (Shape::Vec(_), "from_raw_parts") => return self.vec_of_parts(st, c),
+            (Shape::Array(..), "map") => return self.made_array(st, c),
+            // A `String` is its bytes.
+            (Shape::String, "into_bytes") => {
+                let v @ Value::Seq(_) = self.cx.force(&c.arg(0)) else { return None };
+                return Some(one(st, v));
+            }
+            (Shape::Vec(_), "into_boxed_slice") | (Shape::String, "into_boxed_str") => {
+                let Value::Seq(s) = self.cx.force(&c.arg(0)) else { return None };
+                let held = Value::Seq(Seq { growable: false, room: None, ..s });
+                return Some(one(st, Value::Boxed(Box::new(held))));
+            }
             _ => {}
         }
         let known = |m: &Self, st: &State| -> Option<(Target, Seq)> {
@@ -245,6 +256,21 @@ impl<'a> Machine<'_, 'a> {
             "reserve" | "reserve_exact" | "shrink_to_fit" if s.growable => {
                 self.reserve(st, c, at, s)
             }
+            "append" | "split_off" | "resize" | "drain" if matches!(shape, Shape::Vec(_)) => {
+                self.vec_method(st, c, (at, s, len))
+            }
+            "concat" | "join" | "repeat" if !matches!(shape, Shape::Vec(_) | Shape::String) => {
+                self.joined(st, c, s, len)
+            }
+            "strip_prefix" | "strip_suffix" => self.stripped(st, c, (at, s, len)),
+            "binary_search" | "binary_search_by" | "binary_search_by_key" | "partition_point"
+                if !matches!(shape, Shape::Str | Shape::String) =>
+            {
+                self.search(st, c, s, len)
+            }
+            _ if matches!(shape, Shape::Slice(_) | Shape::Array(..)) => {
+                self.slice_method(st, c, (at, s, len))
+            }
             _ => None,
         }
     }
@@ -312,14 +338,8 @@ impl<'a> Machine<'_, 'a> {
             let moved = st.mem.may_move(self.cx, &at, Seq { room, ..s });
             return Some(moved.map(|()| vec![(st, Value::unit())]).map_err(|_| lost()));
         }
-        // The sum of the two is not too large for a number where each fits.
         let more = self.cx.force(&c.arg(1)).word()?;
-        let all = smt::add(len, more);
-        let all = smt::ite(smt::ult(all, len), smt::word(u64::MAX.into(), 64), all);
-        // For as many again as there are, there is.
-        let asked = smt::ite(smt::ult(len, more), all, usize_word(0));
-        self.has_to_fit(&mut st, asked, &s.elem);
-        st.assume(smt::ule(all, self.cx.most_of(&s.elem)));
+        let all = self.room_for_more(&mut st, len, more, &s.elem);
         let mut out = Vec::new();
         for (mut st, s, stays) in self.buffers(st, &at, s, all) {
             if !stays && st.mem.write_target(self.cx, &at, Value::Seq(s)).is_err() {
@@ -330,13 +350,22 @@ impl<'a> Machine<'_, 'a> {
         Some(Ok(out))
     }
 
-    fn grow(&mut self, st: State, c: &StdCall<'_>, at: Target, s: Seq, len: Var) -> Model {
+    pub(super) fn grow(
+        &mut self,
+        st: State,
+        c: &StdCall<'_>,
+        at: Target,
+        s: Seq,
+        len: Var,
+    ) -> Model {
         let more = match c.method() {
             "push" | "insert" => usize_word(1),
-            "push_str" | "extend_from_slice" => match self.follow(&st, &c.arg(1)) {
-                Value::Seq(more) => more.len,
-                _ => return Some(Err(c.refuse("of a text that is not known"))),
-            },
+            "push_str" | "extend_from_slice" | "extend" | "append" => {
+                match self.follow(&st, &c.arg(1)) {
+                    Value::Seq(more) => more.len,
+                    _ => return Some(Err(c.refuse("of a text that is not known"))),
+                }
+            }
             _ => return self.changed(st, c, at, s, true),
         };
         let mut out = Vec::new();
@@ -475,7 +504,8 @@ impl<'a> Machine<'_, 'a> {
                 let Value::Seq(more) = self.follow(&st, &c.arg(1)) else {
                     return Some(Err(c.refuse("of a text that is not known")));
                 };
-                if !self.copies(&s.elem) {
+                // The other two get the elements themselves.
+                if matches!(c.method(), "push_str" | "extend_from_slice") && !self.copies(&s.elem) {
                     return None;
                 }
                 let extra = self.cx.settled(more.len);
@@ -547,15 +577,7 @@ impl<'a> Machine<'_, 'a> {
             // would have to be read to rule out.
             Value::Record(def, ends) if def.is_std() && !text => {
                 let (from, to) = self.ends(&def, &ends, len)?;
-                let inclusive = def.name.ends_with("Inclusive");
-                if inclusive {
-                    let wraps = smt::eq_const(to, 0);
-                    self.panic_if(&mut st, wraps, "attempt to index slice up to maximum usize");
-                }
-                let backwards = smt::ult(to, from);
-                self.panic_if(&mut st, backwards, "slice index starts past where it ends");
-                let past = smt::ult(len, to);
-                self.panic_if(&mut st, past, "range end index out of range for slice");
+                self.cut(&mut st, def.name.ends_with("Inclusive"), (from, to), len);
                 let window = Step::Window(from, smt::sub(to, from));
                 Some(one(st, Value::Ref(at.step(window))))
             }

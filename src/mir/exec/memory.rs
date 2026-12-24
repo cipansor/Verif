@@ -882,6 +882,10 @@ pub(crate) fn set_element(c: &mut Contents, at: Index, value: Value) {
             set_element(Rc::make_mut(b), at, value);
         }
         Contents::From(by, inner) => set_element(Rc::make_mut(inner), at.plus(*by), value),
+        Contents::Back(last, inner) => {
+            let at = Index::of(smt::sub(*last, at.word()));
+            set_element(Rc::make_mut(inner), at, value);
+        }
         // Only one of the two is read at any index.
         Contents::Splice { from, inner, outer, .. } => {
             set_element(Rc::make_mut(inner), at.minus(*from), value.clone());

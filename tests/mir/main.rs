@@ -40,6 +40,7 @@
 // drift: the same bytes are both verified and executed.
 #[path = "../../examples/mir_targets/actuator.rs"]
 mod actuator;
+mod arrays;
 mod calls;
 mod chains;
 mod consts;
@@ -70,4 +71,5 @@ mod sequences;
 mod support;
 mod traits;
 mod unsafe_code;
+mod vecs;
 mod verdicts;

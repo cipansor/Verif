@@ -12,12 +12,12 @@ Each item says how to see that it is done.
 
 | | functions |
 | --- | --- |
-| proved to be free of panics | 491 |
-| an input that panics, for a function that says nothing of it | 260 |
-| not decided | 1647 |
+| proved to be free of panics | 510 |
+| an input that panics, for a function that says nothing of it | 266 |
+| not decided | 1622 |
 
-So a fifth of what such crates have is proved. Most of the rest needs the size of an array that is
-a parameter, a method of a type parameter, or a pointer that came from elsewhere. The reasons in the
+So a fifth of what such crates have is proved. Most of the rest needs a method of a type parameter,
+a pointer that came from elsewhere, or which elements of an array were written. The reasons in the
 reports decide the order below.
 
 On the 30 functions of [the comparison](docs/comparison.md), which have only what is modelled,
@@ -25,11 +25,12 @@ everything is decided. The gap is in what can be read and not in what can be pro
 
 ## Reach
 
-1. **Arrays whose length is a parameter.** `[T; CAP]` of any `CAP`, which is a slice of unknown
-   length that is all there. *Done when* the `push`, `pop` and `insert` of `arrayvec` are decided.
-2. **What a raw pointer leads to that a function is given.** A clause that says so, such as
-   `valid(p, n)`, which the caller has to show, and a struct whose invariant says it of a field.
-   *Done when* `httparse`'s cursor and `fixedbitset`'s blocks are decided.
+1. **What a raw pointer leads to that a function is given**, and which elements of a
+   `[MaybeUninit<T>; CAP]` were written. A clause that says so, such as `valid(p, n)`, which the
+   caller has to show, and a struct whose invariant says it of a field. *Done when* `httparse`'s
+   cursor, `fixedbitset`'s blocks and the `push`, `pop` and `insert` of `arrayvec` are decided.
+2. **Dropping a value of a type parameter**, which can run anything. What it cannot do is change
+   what it has no reference to.
 3. **Methods of a type parameter without a contract.** `S::borrow()` of a private trait with one
    or two implementations: run each of them. *Done when* `heapless::Vec::push` is decided.
 4. **Sums and quotients by constants, as numbers and not as bits.** That `s / 3600`, `s / 60 % 60`
@@ -38,8 +39,8 @@ everything is decided. The gap is in what can be read and not in what can be pro
 5. **`str::chars` and formatting.** A text as its characters, and `write!` into something that is
    only counted.
 6. **The value of a `static`** that cannot change, as that of a `const`.
-7. **Sorting any number of elements**, and `binary_search`: the result is in order and has the
-   same elements. Today `sort` is followed for up to eight.
+7. **Sorting any number of elements**: the result is in order and has the same elements. Today
+   `sort` is followed for up to eight.
 8. **Two functions that call each other**, by induction with one `decreases` for both.
 9. **Atomics and interrupt handlers**, for firmware: a handler that can run between any two
    steps, for a `static` behind a critical section.
@@ -72,7 +73,7 @@ everything is decided. The gap is in what can be read and not in what can be pro
 
 - **Proofs with lemmas and ghost code.** Verus, Creusot, Coq and Lean do that. What can be stated
   here is decided without help or not at all.
-- **Threads in general**, and a logic for the ownership of memory. Item 8 has the part that
+- **Threads in general**, and a logic for the ownership of memory. Item 9 has the part that
   firmware needs.
 - **Qualification.** [What is there](docs/qualification.md) helps whoever wants to begin, and the
   rest is not something that a project can do for itself.

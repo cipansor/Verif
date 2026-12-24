@@ -7,8 +7,8 @@
 use crate::mir::exec::layout::{EnumDef, Field, RecordDef, Shape, ty_label};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::parse::Ty;
 use crate::mir::parse::path::{type_args, type_head};
+use crate::mir::parse::{Len, Ty};
 use crate::mir::spec::krate::Repr;
 use crate::smt::{self, Var};
 
@@ -25,7 +25,17 @@ impl Symbols<'_> {
         }
         let shape = self.layouts.shape(ty);
         match &shape {
-            Shape::Array(elem, n) => {
+            // There is no type of more bytes than memory can have.
+            Shape::Array(elem, Len::Param(_)) => {
+                let (size, align) = self.layouts.size(elem)?;
+                let Shape::Array(_, len) = &shape else { unreachable!("it is one") };
+                let n = self.array_len(len)?;
+                if let Some(most) = (i64::MAX as u64).checked_div(size) {
+                    self.assume(smt::ule_const(n, most.into()));
+                }
+                return Some((smt::mul(n, usize_word(size)), usize_word(align)));
+            }
+            Shape::Array(elem, Len::Is(n)) => {
                 let (size, align) = self.size_of(elem)?;
                 if let Some(most) = (i64::MAX as u64).checked_div(*n) {
                     self.assume(smt::ule(size, usize_word(most)));

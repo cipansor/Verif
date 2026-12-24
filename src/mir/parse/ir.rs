@@ -1,6 +1,6 @@
 //! The IR a dump is read into: types, places, statements, terminators, functions.
 
-use crate::mir::parse::ty::{Num, Real, Ty};
+use crate::mir::parse::ty::{Len, Num, Real, Ty};
 use std::collections::BTreeMap;
 
 /// A local variable slot, `_0`, `_1`, …
@@ -185,7 +185,7 @@ pub enum Rvalue {
     /// `[a, b, c]`
     Array(Vec<Operand>),
     /// `[a; 4]`
-    Repeat(Operand, u64),
+    Repeat(Operand, Len),
     /// `(a, b)`, `(a,)` or `()`
     Tuple(Vec<Operand>),
     /// A struct, enum variant or closure built from its fields, by printed path:

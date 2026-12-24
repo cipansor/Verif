@@ -8,7 +8,7 @@
 use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::{Frame, State};
-use crate::mir::exec::value::{Index, Step, Target, Value, constant};
+use crate::mir::exec::value::{Index, Iter, Step, Target, Value, constant};
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Place, Ty};
@@ -20,10 +20,17 @@ const MAX_DROPPED: u64 = 16;
 
 /// The standard library's types that own nothing but their arguments. Dropping one
 /// drops those and does nothing else.
-const TRANSPARENT: [&str; 19] = [
+const TRANSPARENT: [&str; 25] = [
     "slice::Iter",
     "slice::IterMut",
     "array::IntoIter",
+    // What it was made of is out of the `Vec` by then.
+    "vec::Drain",
+    "array::TryFromSliceError",
+    "option::IntoIter",
+    "result::IntoIter",
+    "iter::Once",
+    "iter::RepeatN",
     "iter::Copied",
     "iter::Cloned",
     "iter::Enumerate",
@@ -104,10 +111,12 @@ impl<'a> Machine<'_, 'a> {
                 // The dump leaves the module out when nothing shares the name.
                 let known = |t: &str| t == path || t.rsplit("::").next() == Some(path);
                 TRANSPARENT.iter().any(|t| known(t)).then(|| {
+                    let mut args = type_args(name);
                     // `array::IntoIter<u8, 2>`: the length is not a type.
-                    let args = type_args(name).into_iter();
-                    args.filter(|t| !matches!(t, Ty::Other(n) if n.parse::<u64>().is_ok()))
-                        .collect()
+                    if path == "array::IntoIter" || path == "IntoIter" {
+                        args.truncate(1);
+                    }
+                    args
                 })
             }
             _ => None,
@@ -140,12 +149,58 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         if !ty_label(&ty).starts_with(CLOSURE) && !self.needs_drop(&ty)? {
+            let mut st = st;
+            if self.cx.drains.get() {
+                if let Some(at) = self.locate(frame, &st, place) {
+                    let v = st.mem.read_target(self.cx, &at);
+                    self.end_drains(&mut st, &ty, &v)?;
+                }
+            }
             return Ok(vec![st]);
         }
         let at = self
             .locate(frame, &st, place)
             .ok_or_else(|| format!("drop of `{}` is not modelled", ty_label(&ty)))?;
         self.drop_value(st, &at, &ty, frame.depth)
+    }
+
+    /// Every `Vec` that something in this value was draining is what is left of it, now that
+    /// the value is dropped. One that is not found here stays unknown.
+    fn end_drains(&self, st: &mut State, ty: &Ty, v: &Value) -> Result<(), Stuck> {
+        if !self.cx.drains.get() || self.cx.layouts.wrapped(ty).is_some() {
+            return Ok(());
+        }
+        match (self.cx.force(v), self.cx.layouts.shape(ty)) {
+            (Value::Iter(it), _) => self.end_drain(st, &it),
+            (Value::Record(_, parts), Shape::Record(def)) => {
+                let mut parts = parts.iter().zip(&def.fields);
+                parts.try_for_each(|(v, f)| self.end_drains(st, &f.ty, v))
+            }
+            (Value::Enum(e), Shape::Enum(def)) => {
+                let tag = e.tag.and_then(|t| constant(self.cx.settled(t)));
+                let Some(tag) = tag.map(|t| t as u32) else { return Ok(()) };
+                let (Some(parts), Some(variant)) =
+                    (e.payload.get(&tag), def.variants.get(tag as usize))
+                else {
+                    return Ok(());
+                };
+                let mut parts = parts.iter().zip(&variant.payload.fields);
+                parts.try_for_each(|(v, f)| self.end_drains(st, &f.ty, v))
+            }
+            (Value::Boxed(held), Shape::Box(to)) => self.end_drains(st, &to, &held),
+            _ => Ok(()),
+        }
+    }
+
+    /// The same for an iterator that is dropped, or that a consumer went through.
+    pub(crate) fn end_drain(&self, st: &mut State, it: &Iter) -> Result<(), Stuck> {
+        let mut all = Vec::new();
+        it.each_drained(&mut |left| all.push(left.clone()));
+        for left in all {
+            let put = st.mem.write_target(self.cx, &left.at, left.rest.clone());
+            put.map_err(|_| "`Vec::drain` on a receiver that could not be followed".to_string())?;
+        }
+        Ok(())
     }
 
     /// What a value that was dropped owned is not there any more.
@@ -282,6 +337,8 @@ impl<'a> Machine<'_, 'a> {
         depth: u32,
     ) -> Result<Vec<State>, Stuck> {
         if !self.needs_drop(ty)? {
+            let mut st = st;
+            self.end_drains(&mut st, ty, &value)?;
             return Ok(vec![st]);
         }
         let at = Target::At(crate::mir::exec::value::Loc::slot(self.cx.outside(value)));

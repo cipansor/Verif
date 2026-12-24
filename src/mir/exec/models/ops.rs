@@ -38,6 +38,12 @@ impl<'a> Machine<'_, 'a> {
                 self.seq_method(st, c)
             }
             ("From" | "Into" | "TryFrom" | "TryInto", _) => self.conversion(st, c),
+            // `impl<T> Borrow<T> for T`, and there can be no other.
+            ("Borrow" | "BorrowMut", _) if c.path.trait_args.first() == c.path.self_ty.as_ref() => {
+                Some(one(st, c.arg(0)))
+            }
+            ("AsRef" | "AsMut" | "Borrow" | "BorrowMut", _) => self.as_sequence(st, c),
+            ("Extend", "extend") => self.extend(st, c),
             ("Default", "default") => {
                 let v = self.default_of(&c.call.ret)?;
                 Some(one(st, v))
@@ -139,12 +145,8 @@ impl<'a> Machine<'_, 'a> {
             let v = self.raw(&mut st, at);
             return Some(one(st, v));
         }
-        // `String::from("..")` copies the text.
-        if let (Shape::String, "from" | "into") = (self.cx.layouts.shape(&c.call.ret), c.method()) {
-            let Value::Ref(at) = arg else { return None };
-            let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
-            let v = self.cx.vec(s);
-            return Some(one(st, v));
+        if let Some(done) = self.sequence_conversion(st.clone(), c) {
+            return Some(done);
         }
         // `Box::from(x)`, `Some(x)` from `x`.
         if let ("from" | "into", Shape::Enum(def)) =
@@ -176,7 +178,7 @@ impl<'a> Machine<'_, 'a> {
             }
             Shape::Array(elem, n) => {
                 let one = self.default_of(&elem)?;
-                Value::Seq(Seq::filled(elem, usize_word(n), one))
+                Value::Seq(Seq::filled(elem, self.cx.array_len(&n)?, one))
             }
             Shape::Vec(elem) => self.empty(elem),
             Shape::String => self.empty(Ty::U8),

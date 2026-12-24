@@ -2,7 +2,7 @@
 
 use crate::mir::exec::layout::{EnumDef, Field, Layouts, Shape};
 use crate::mir::parse::path::{type_args, type_head};
-use crate::mir::parse::{Real, Ty};
+use crate::mir::parse::{Len, Real, Ty};
 use crate::mir::spec::Specs;
 use crate::mir::spec::krate::{Owner, SourceFn, TraitId, TraitRef};
 use crate::mir::verify::report::{FileReport, FnOutcome};
@@ -167,7 +167,7 @@ impl Input<'_> {
                 }
             }
             Shape::Enum(def) => self.variant(&def, label)?,
-            Shape::Array(elem, n) => format!("[{}]", self.elements(&elem, n, label)?),
+            Shape::Array(elem, Len::Is(n)) => format!("[{}]", self.elements(&elem, n, label)?),
             Shape::Vec(elem) => format!("vec![{}]", self.elements(&elem, self.len(label)?, label)?),
             Shape::String => format!("String::from({})", self.text(label)?),
             Shape::Box(to) => format!("Box::new({})", self.write(&to, label)?),
@@ -186,7 +186,7 @@ impl Input<'_> {
                     _ => format!("{mark}{}", self.write(&to, label)?),
                 }
             }
-            Shape::Slice(_) | Shape::Str | Shape::Opaque(_) => return cannot(),
+            Shape::Slice(_) | Shape::Str | Shape::Array(..) | Shape::Opaque(_) => return cannot(),
         })
     }
 

@@ -177,6 +177,9 @@ impl<'a> Machine<'_, 'a> {
         let at = self.locate(frame, st, dest).ok_or_else(lost)?;
         self.note_written(st, &at, usize_word(1));
         let ty = frame.f.ty_of(dest.local);
+        if let (Some(ty), true) = (ty, dest.proj.is_empty()) {
+            st.assume(self.cx.has_room(ty, true));
+        }
         let written = match &at {
             Target::At(loc) => st
                 .mem
@@ -465,7 +468,8 @@ impl<'a> Machine<'_, 'a> {
                     Some(Shape::Array(elem, _)) => elem,
                     _ => Ty::Other("_".into()),
                 };
-                Value::Seq(Seq::filled(elem, usize_word(*n), self.operand(frame, st, o)))
+                let n = self.cx.array_len(n).ok_or("an array of an unknown length")?;
+                Value::Seq(Seq::filled(elem, n, self.operand(frame, st, o)))
             }
             Rvalue::Tuple(ops) => Value::tuple(self.operands(frame, st, ops)),
             // An older compiler's `vec![..]`: a box around memory that is not written yet.

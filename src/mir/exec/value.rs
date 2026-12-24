@@ -179,6 +179,8 @@ pub(crate) enum Contents {
     Either(Pred, Rc<Contents>, Rc<Contents>),
     /// The elements of another sequence, from this one on.
     From(Var, Rc<Contents>),
+    /// Those of another one the other way round, from this one down to the first.
+    Back(Var, Rc<Contents>),
     /// The elements of `outer`, with `len` of them, from `from` on, taken from `inner`.
     Splice { from: Var, len: Var, inner: Rc<Contents>, outer: Rc<Contents> },
 }
@@ -190,7 +192,7 @@ impl Contents {
                 writes.iter().any(|(_, v)| v.owns()) || matches!(rest, Rest::Fill(v) if v.owns())
             }
             Contents::Either(_, a, b) => a.owns() || b.owns(),
-            Contents::From(_, c) => c.owns(),
+            Contents::From(_, c) | Contents::Back(_, c) => c.owns(),
             Contents::Splice { inner, outer, .. } => inner.owns() || outer.owns(),
         }
     }
@@ -204,7 +206,7 @@ impl Contents {
                     && writes.iter().all(|(_, v)| *v != Value::Unknown)
             }
             Contents::Either(_, a, b) => a.is_known() && b.is_known(),
-            Contents::From(_, c) => c.is_known(),
+            Contents::From(_, c) | Contents::Back(_, c) => c.is_known(),
             Contents::Splice { inner, outer, .. } => inner.is_known() && outer.is_known(),
         }
     }
@@ -228,6 +230,7 @@ impl Contents {
             },
             Contents::Either(c, a, b) => Contents::Either(*c, a.map(f), b.map(f)),
             Contents::From(by, c) => Contents::From(*by, c.map(f)),
+            Contents::Back(last, c) => Contents::Back(*last, c.map(f)),
             Contents::Splice { from, len, inner, outer } => Contents::Splice {
                 from: *from,
                 len: *len,
@@ -651,6 +654,16 @@ impl Iter {
         }
     }
 
+    /// What has to be put back once it is dropped.
+    pub(crate) fn each_drained(&self, f: &mut dyn FnMut(&Rc<Left>)) {
+        if let Iter::Elements { of: Elements::Drained(_, left), .. } = self {
+            f(left);
+        }
+        for i in self.clone().asks_mut().into_iter().flatten() {
+            i.each_drained(f);
+        }
+    }
+
     /// Each place that its items are at, or that one of those that it asks is at.
     pub(crate) fn each_target(&self, f: &mut dyn FnMut(&Target)) {
         match self {
@@ -658,6 +671,7 @@ impl Iter {
                 of: Elements::Borrowed(at) | Elements::Parts { of: at, .. }, ..
             }
             | Iter::At(at) => f(at),
+            Iter::Elements { of: Elements::Drained(_, left), .. } => f(&left.at),
             _ => {
                 for i in self.clone().asks_mut().into_iter().flatten() {
                     i.each_target(f);
@@ -693,9 +707,19 @@ pub(crate) enum Elements {
     Borrowed(Target),
     /// An owned array: an item is the element.
     Owned(Seq),
+    /// The same for what is taken out of a `Vec`, which is not known until this is dropped.
+    Drained(Seq, Rc<Left>),
     /// The parts of a borrowed sequence of `all` elements: an item is a slice of up to
     /// `size` of them, which starts `step` after the one before.
     Parts { of: Target, all: Var, size: u64, step: u64 },
+}
+
+/// What a `Drain` leaves in its `Vec` when it is dropped. Rust says nothing of a `Vec` whose
+/// `Drain` never is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Left {
+    pub(crate) at: Target,
+    pub(crate) rest: Value,
 }
 
 /// An input whose value is made the first time something reads it.

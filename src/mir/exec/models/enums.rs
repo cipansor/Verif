@@ -176,6 +176,12 @@ impl<'a> Machine<'_, 'a> {
                 };
                 either(def, s, is_good, vec![v], if s.good == 0 { vec![bad] } else { vec![] })
             }
+            "iter" | "iter_mut" => {
+                let Some(it) = place.and_then(|at| self.held_in(&e, Some(&at))) else {
+                    return Ok(None);
+                };
+                it
+            }
             "as_ref" | "as_mut" | "as_deref" => {
                 let (Some(at), Some(def)) = (place, result.clone()) else { return Ok(None) };
                 let part = |k: u32| at.step(Step::Payload(k)).step(Step::Field(0));

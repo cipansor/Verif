@@ -12,7 +12,7 @@ use crate::mir::exec::state::{Frame, Region, State};
 use crate::mir::exec::symbols::{Show, Symbols};
 use crate::mir::exec::value::{Loc, Slot, Value};
 use crate::mir::link::{Claim, Linked};
-use crate::mir::parse::{MirFn, Ty};
+use crate::mir::parse::{Int, MirFn, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::{Generic, ScopeId};
 use crate::smt::{self, Pred, Verdict};
@@ -201,8 +201,15 @@ impl<'a> Machine<'_, 'a> {
                 false => self.cx.any(ty, name),
                 true => Value::Unknown,
             };
+            if let Value::Word(n, Int::Usize) = self.cx.force(&value) {
+                self.cx.counts.borrow_mut().insert(name.to_string(), n);
+            }
             self.root.params.insert(name.to_string(), value);
         }
+        // The type of what is returned has a size too, and that is known before it is.
+        let types = locals.iter().filter_map(|(l, _)| f.ty_of(*l)).map(|t| (t, true));
+        let room = types.chain([(&f.ret_ty, false)]).map(|(t, there)| self.cx.has_room(t, there));
+        let room = room.fold(smt::truth(true), smt::and);
         let promises = self.root.promises.clone();
         let clauses: Vec<&Clause> = promises.clauses().collect();
         let known: BTreeSet<String> = self
@@ -223,7 +230,7 @@ impl<'a> Machine<'_, 'a> {
         // The precondition. A subscript or a division in it has to be meaningful
         // wherever the precondition itself holds.
         let mem = Memory::default();
-        let mut st = State::new(smt::truth(true), mem.clone());
+        let mut st = State::new(room, mem.clone());
         let pre = self.at_entry(&promises.requires, None);
         let (pre, mut needs) = pre.map_err(|e| format!("unreadable `requires`: {e}"))?;
         st.assume(pre.yes);
