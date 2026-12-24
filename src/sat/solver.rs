@@ -1,6 +1,7 @@
 //! The clauses, and what follows from an assignment.
 
 use crate::sat::heap::Heap;
+use crate::sat::watch::{Pair, Watches, pair};
 use crate::sat::{GATES, Lit, VARS, WORDS, var};
 use crate::table::{Table, constructor};
 
@@ -8,12 +9,10 @@ use crate::table::{Table, constructor};
 pub(super) type Clause = usize;
 
 /// A clause is these words and then its literals. The first two literals are watched: when
-/// one becomes false the clause is looked at. All clauses that watch a literal are on one
-/// list, linked through the clauses themselves.
+/// one becomes false the clause is looked at.
 pub(super) const SIZE: usize = 0;
-pub(super) const NEXT: usize = 1;
-pub(super) const RANK: usize = 3;
-pub(super) const LITS: usize = 4;
+pub(super) const RANK: usize = 1;
+pub(super) const LITS: usize = 2;
 
 /// In the size of a clause: it was learnt, and it was used since the last clean-up.
 pub(super) const LEARNT: u32 = 1 << 31;
@@ -28,8 +27,7 @@ pub(super) const NO: u8 = 2;
 pub(crate) struct Solver {
     pub(super) words: Table<u32, WORDS>,
     pub(super) used: usize,
-    /// The first clause that watches a literal, doubled, plus which of its two watches.
-    pub(super) watch: Table<u32, { 2 * VARS }>,
+    watches: Watches,
     pub(super) value: Table<u8, { 2 * VARS }>,
     pub(super) vars: usize,
 
@@ -97,7 +95,7 @@ impl Budget {
 impl Default for Budget {
     fn default() -> Budget {
         Budget {
-            visits: if cfg!(feature = "std") { 200_000_000 } else { 20_000_000 },
+            visits: if cfg!(feature = "std") { 500_000_000 } else { 20_000_000 },
             #[cfg(feature = "std")]
             deadline: None,
         }
@@ -110,7 +108,7 @@ impl Solver {
             Solver {
                 words: Table::new(0),
                 used: 0,
-                watch: Table::new(0),
+                watches: Watches::new(),
                 value: Table::new(OPEN),
                 vars: 0,
                 trail: Table::new(0),
@@ -141,7 +139,7 @@ impl Solver {
     /// Start over with no clauses, and only the constant.
     pub(crate) fn reset(&mut self) {
         let n = self.vars;
-        self.watch[..2 * n].fill(0);
+        self.watches.clear(2 * n);
         self.value[..2 * n].fill(OPEN);
         self.phase[..n].fill(0);
         self.reason[..n].fill(0);
@@ -232,21 +230,35 @@ impl Solver {
         if end > WORDS {
             return None;
         }
-        self.used = end;
         self.words[c + SIZE] = len as u32 | flags;
         self.words[c + RANK] = rank;
         self.words[c + LITS..end].copy_from_slice(&self.learnt[..len]);
-        self.link(c);
+        let [(a, x), (b, y)] = watched_by(&self.words[..], c);
+        if !self.watches.push(a, x) {
+            return None;
+        }
+        if !self.watches.push(b, y) {
+            self.watches.cut(a, self.watches.len(a) - 1);
+            return None;
+        }
+        self.used = end;
         Some(c)
     }
 
-    /// Put a clause on the lists of its first two literals.
-    pub(super) fn link(&mut self, c: Clause) {
-        for k in 0..2 {
-            let l = self.words[c + LITS + k] as usize;
-            self.words[c + NEXT + k] = self.watch[l];
-            self.watch[l] = (2 * c + k) as u32;
-        }
+    /// Put the lists of all clauses side by side again.
+    pub(super) fn lay_out(&mut self) {
+        let (words, used) = (&self.words, self.used);
+        self.full |= !self.watches.lay_out(2 * self.vars, |put| {
+            let mut c = 1;
+            while c < used {
+                watched_by(&words[..], c).into_iter().for_each(|(l, pair)| put(l, pair));
+                c += LITS + (words[c + SIZE] & LENGTH) as usize;
+            }
+        });
+    }
+
+    pub(super) fn is_scattered(&self) -> bool {
+        self.watches.is_scattered()
     }
 
     pub(super) fn length(&self, c: Clause) -> usize {
@@ -269,40 +281,58 @@ impl Solver {
         while self.head < self.trail_len {
             let falsified = self.trail[self.head] ^ 1;
             self.head += 1;
-            // The word that has the link to the clause that is looked at.
-            let mut from = None;
-            let mut link = self.watch[falsified as usize];
-            while link != 0 {
+            let from = self.watches.from(falsified);
+            let end = from + self.watches.len(falsified);
+            // Those that go on watching it move up to the first of those that do not.
+            let mut kept = from;
+            let mut conflict = None;
+            let mut i = from;
+            while i < end {
                 self.visits += 1;
-                let (c, k) = (link as usize / 2, link as usize % 2);
-                let next = self.words[c + NEXT + k];
-                let other = self.words[c + LITS + 1 - k];
-                if self.value[other as usize] != YES {
-                    let end = c + LITS + self.length(c);
-                    let free =
-                        (c + LITS + 2..end).find(|&i| self.value[self.words[i] as usize] != NO);
+                let (clause, beside) = self.watches.at(i);
+                i += 1;
+                if self.value[beside as usize] == YES {
+                    self.watches.put(kept, pair(clause, beside));
+                    kept += 1;
+                    continue;
+                }
+                let c = clause / 2;
+                let mut other = beside;
+                if clause & 1 == 0 {
+                    let k = usize::from(self.words[c + LITS] != falsified);
+                    other = self.words[c + LITS + 1 - k];
+                    let last = c + LITS + self.length(c);
+                    let is_free = |i: &usize| self.value[self.words[*i] as usize] != NO;
+                    let free = match self.value[other as usize] {
+                        YES => None,
+                        _ => (c + LITS + 2..last).find(is_free),
+                    };
                     if let Some(i) = free {
                         // Watch that one from now on.
                         let l = self.words[i];
                         self.words[i] = falsified;
                         self.words[c + LITS + k] = l;
-                        self.words[c + NEXT + k] = self.watch[l as usize];
-                        self.watch[l as usize] = link;
-                        match from {
-                            None => self.watch[falsified as usize] = next,
-                            Some(word) => self.words[word] = next,
-                        }
-                        link = next;
+                        // Without the room for it no answer counts but that there is none.
+                        self.full |= !self.watches.push(l, pair(clause, other));
                         continue;
                     }
-                    if self.value[other as usize] == NO {
-                        self.head = self.trail_len;
-                        return Some(c);
-                    }
-                    self.assign(other, c);
                 }
-                from = Some(c + NEXT + k);
-                link = next;
+                self.watches.put(kept, pair(clause, other));
+                kept += 1;
+                match self.value[other as usize] {
+                    YES => {}
+                    NO => {
+                        conflict = Some(c);
+                        break;
+                    }
+                    _ => self.assign(other, c),
+                }
+            }
+            self.watches.shift(i, end, kept);
+            self.watches.cut(falsified, kept + end - i - from);
+            if conflict.is_some() {
+                self.head = self.trail_len;
+                return conflict;
             }
         }
         None
@@ -326,4 +356,11 @@ impl Solver {
         self.head = keep;
         self.levels = level;
     }
+}
+
+/// The two literals that watch a clause, each with what is on its list for it.
+fn watched_by(words: &[u32], c: Clause) -> [(Lit, Pair); 2] {
+    let [a, b] = [words[c + LITS], words[c + LITS + 1]];
+    let clause = 2 * c + usize::from(words[c + SIZE] & LENGTH == 2);
+    [(a, pair(clause, b)), (b, pair(clause, a))]
 }

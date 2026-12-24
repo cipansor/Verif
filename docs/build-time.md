@@ -11,7 +11,7 @@ nothing, so in the first three ways the crate that you ship has nothing of the p
 | [`cargo verif`](#cargo-verif) | you, or CI | nothing |
 | [`verif-wrap`](#verif-wrap) | `cargo build` | nothing |
 | [`build.rs`](#buildrs) | `cargo build`, for everybody who builds the crate | a build dependency |
-| [on the target](#on-the-target) | your program, while it runs | a dependency, 31 KB of code and 1.8 MB of memory |
+| [on the target](#on-the-target) | your program, while it runs | a dependency, 71 KB of code and 2.0 MB of memory |
 
 ## `cargo verif`
 
@@ -71,7 +71,9 @@ library.
 ## On the target
 
 The engine needs no `std`, no allocator and no other program, so it can run in firmware.
-`examples/bare_metal.rs` is that, and it is built for `thumbv7em-none-eabihf` by the gate.
+`examples/bare_metal.rs` is that, and it is built for `thumbv7em-none-eabihf` by the gate. A
+program for that target with the function below and nothing else has 71 KB of code and 2.0 MB of
+memory set aside, with `opt-level = "s"`, `lto = true` and `codegen-units = 1`.
 
 ```rust
 use verif::prelude::*;

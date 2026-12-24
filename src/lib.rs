@@ -50,7 +50,7 @@
 //!
 //! | Feature | |
 //! |---|---|
-//! | none | `core` only. The solver works in memory set aside once (`smt::MEMORY` bytes, 1.9 MB) and one thread can use it at a time. |
+//! | none | `core` only. The solver works in memory set aside once (`smt::MEMORY` bytes, 2.0 MB) and one thread can use it at a time. |
 //! | `std` | The `mir` module and `cargo verif`. Each thread has a solver of its own, with more room. |
 
 pub mod contract;

@@ -1,6 +1,7 @@
 //! The solver against every assignment of small formulas, and its clean-up.
 
-use crate::sat::{Answer, Budget, Lit, Solver};
+use crate::sat::watch::{Watches, pair};
+use crate::sat::{Answer, Budget, Lit, PAIRS, Solver};
 use crate::smt::gates::Gates;
 
 /// A repeatable stream of numbers.
@@ -75,6 +76,67 @@ fn it_survives_dropping_what_it_learnt() {
     load(&mut s, (holes + 1) * holes, &clauses);
     assert_eq!(s.solve(&Budget::default()), Answer::Satisfiable);
     assert!(clauses.iter().all(|c| c.iter().any(|&l| s.is_set(l))));
+}
+
+/// The lists of the literals against as many arrays, while they grow, are cut and are laid out.
+#[test]
+fn a_list_has_what_was_put_on_it() {
+    const LISTS: usize = 12;
+    const MOST: usize = 40;
+    let mut r = Random(0x2545_f491_4f6c_dd1d);
+    let mut lists = Watches::new();
+    let mut other = [[(0, 0); MOST]; LISTS];
+    let mut len = [0; LISTS];
+    let mut laid_out = 0;
+    for step in 0..60_000 {
+        let l = r.below(LISTS as u32);
+        let i = l as usize;
+        if len[i] < MOST && r.below(4) > 0 {
+            let new = (step % 1000, r.below(1000));
+            assert!(lists.push(l, pair(new.0, new.1)));
+            other[i][len[i]] = new;
+            len[i] += 1;
+        } else {
+            len[i] = r.below(len[i] as u32 + 1) as usize;
+            lists.cut(l, len[i]);
+        }
+        if lists.is_scattered() || r.below(500) == 0 {
+            laid_out += 1;
+            assert!(lists.lay_out(LISTS, |put| {
+                for (l, (other, len)) in other.iter().zip(len).enumerate() {
+                    other[..len].iter().for_each(|p| put(l as Lit, pair(p.0, p.1)));
+                }
+            }));
+        }
+        assert_eq!(lists.len(l), len[i]);
+        for (k, want) in other[i][..len[i]].iter().enumerate() {
+            assert_eq!(lists.at(lists.from(l) + k), *want);
+        }
+    }
+    assert!(laid_out > 50, "{laid_out}");
+}
+
+/// Without room for a list there is no answer, and not a wrong one.
+#[test]
+fn there_is_no_answer_without_room_for_the_lists() {
+    let mut s = Solver::new();
+    s.reset();
+    let (a, b) = (s.fresh(), s.fresh());
+    s.add(&[a, b]);
+    let mut n = 1;
+    while !s.is_full() {
+        // The same one again and again, which is satisfied by each of the two.
+        s.add(&[a, b]);
+        n += 1;
+        assert!(n <= PAIRS, "it was never full");
+    }
+    assert_eq!(s.solve(&Budget::default()), Answer::GaveUp);
+    s.reset();
+    let (a, b) = (s.fresh(), s.fresh());
+    for m in 0..4 {
+        s.add(&[a ^ (m & 1), b ^ (m >> 1)]);
+    }
+    assert_eq!(s.solve(&Budget::default()), Answer::Unsatisfiable);
 }
 
 #[test]

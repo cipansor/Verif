@@ -10,8 +10,13 @@ const PRECIOUS: u32 = 2;
 /// Clauses are dropped after this many conflicts, and a little later each time.
 const FIRST_CLEANING: u64 = 2000;
 const LATER_BY: u64 = 500;
-/// The search starts over no more often than this.
+/// The search starts over no more often than this, and no less often than that.
 const SHORTEST_RUN: u64 = 50;
+const LONGEST_RUN: u64 = 1000;
+/// After this many conflicts, and as many more each time, all variables are tried with the
+/// other value first. A search that goes through one combination after another where there is
+/// nothing to find gets out of there, and comes back later if it has to.
+const TURN_ABOUT: u64 = 300;
 
 /// How much worse than all learnt clauses the last ones have to be for it to start over.
 /// Of the values tried on 140 queries of the frontend, this one needs the fewest conflicts.
@@ -30,6 +35,7 @@ impl Solver {
         let mut checked = 0;
         let (mut conflicts, mut since) = (0u64, 0u64);
         let (mut cleaning, mut between) = (FIRST_CLEANING, FIRST_CLEANING);
+        let (mut turning, mut before_turning) = (TURN_ABOUT, TURN_ABOUT);
         // How many decisions the learnt clauses are about, lately and all along. When the
         // recent ones are worse, the search is in a bad part.
         let (mut lately, mut overall) = (0f32, 0f32);
@@ -56,7 +62,7 @@ impl Solver {
                 self.heap.decay();
                 continue;
             }
-            if self.visits > budget.visits {
+            if self.visits > budget.visits || self.is_full() {
                 return Answer::GaveUp;
             }
             #[cfg(feature = "std")]
@@ -66,15 +72,25 @@ impl Solver {
                     return Answer::OutOfTime;
                 }
             }
-            if since >= SHORTEST_RUN && lately > WORSE * overall {
+            // Where all of them are bad for long enough the last ones are no worse than the rest.
+            let is_bad = since >= SHORTEST_RUN && lately > WORSE * overall;
+            let is_turn = conflicts >= turning;
+            if is_bad || since >= LONGEST_RUN || is_turn {
                 since = 0;
                 lately = overall;
                 self.backtrack(0);
+            }
+            if is_turn {
+                before_turning += TURN_ABOUT;
+                turning = conflicts + before_turning;
+                self.phase[..self.vars].iter_mut().for_each(|p| *p ^= 1);
             }
             if conflicts >= cleaning {
                 between += LATER_BY;
                 cleaning = conflicts + between;
                 self.clean();
+            } else if self.is_scattered() {
+                self.lay_out();
             }
             let next = loop {
                 match self.heap.pop() {
@@ -265,11 +281,6 @@ impl Solver {
             c = end;
         }
         self.used = to;
-        self.watch[..2 * self.vars].fill(0);
-        let mut c = 1;
-        while c < self.used {
-            self.link(c);
-            c += LITS + self.length(c);
-        }
+        self.lay_out();
     }
 }

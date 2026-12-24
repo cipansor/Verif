@@ -144,7 +144,12 @@ there is nobody to choose, so there a result that depends on it is refused.
    true formula ends as the constant. It is fast for sums, comparisons and masks.
 7. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
    the same circuits, which are written once. Its first try is what these give for one input, all
-   zeros, so that it begins with values that belong together.
+   zeros, so that it begins with values that belong together. The clauses that a literal watches
+   are side by side in memory, each with another of its literals: where that one is true the
+   clause need not be read. It starts over when what it learns gets worse, and after a
+   while when it does not get better, and now and then it tries the other value of everything
+   first. Where products are set aside, that way and the one with all circuits take turns, each
+   four times as long as the last: which of the two ends is not known before.
 
 Most questions of the frontend are whether a path can be taken, and the next one is about the same
 path and a little more. The answers to those are kept, and an input that was found for one is

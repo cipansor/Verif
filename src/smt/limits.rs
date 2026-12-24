@@ -33,8 +33,8 @@ pub(crate) const MAX_NODES: usize = 1 << 13;
 #[cfg(feature = "std")]
 pub(crate) const MAX_NODES: usize = 1 << 16;
 
-/// How a query is decided: how many nodes the diagram may visit, and then which part of its
-/// budget the solver may use, for each round until one of the two has an answer.
+/// How many nodes the diagram may visit, for the first round of a query and for the second. In
+/// between it is the turn of the solver.
 ///
 /// A diagram that has not come together soon is most often of a function whose diagram is
 /// large, such as a product, and the solver is better there. Where the solver is stuck, on
@@ -43,9 +43,18 @@ pub(crate) const MAX_NODES: usize = 1 << 16;
 ///
 /// Without `std` the solver is small, so there the diagram gets the longer try at once.
 #[cfg(not(feature = "std"))]
-pub(crate) const EFFORT: [(u32, u64); 1] = [(1 << 17, 1)];
+pub(crate) const DIAGRAMS: [u32; 1] = [1 << 17];
 #[cfg(feature = "std")]
-pub(crate) const EFFORT: [(u32, u64); 2] = [(1 << 13, 50), (1 << 18, 1)];
+pub(crate) const DIAGRAMS: [u32; 2] = [1 << 13, 1 << 18];
+
+/// How many clauses the solver looks at in its first turn, and how many times that in each
+/// after it. Where products are set aside there are two ways to search, and which of them ends
+/// is not known before: neither may use up what the other needs.
+#[cfg(not(feature = "std"))]
+pub(crate) const FIRST_TURN: u64 = 10_000_000;
+#[cfg(feature = "std")]
+pub(crate) const FIRST_TURN: u64 = 2_000_000;
+pub(crate) const LONGER: u64 = 4;
 
 /// The most bits of the input that are tried one after another, and how many terms may be
 /// computed for that in all.

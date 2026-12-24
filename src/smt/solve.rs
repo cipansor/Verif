@@ -5,7 +5,7 @@ use crate::smt::apart::Products;
 use crate::smt::blast::Bits;
 use crate::smt::engine::{Engine, Why};
 use crate::smt::gates::{FALSE, TRUE};
-use crate::smt::limits::{EFFORT, MAX_TRIED, MOST_TRIED};
+use crate::smt::limits::{DIAGRAMS, FIRST_TURN, LONGER, MAX_TRIED, MOST_TRIED};
 use crate::smt::term::{FIRST, FULL, ILL_FORMED, Id, Op, Term};
 use crate::smt::verdict::{Cex, Verdict};
 
@@ -72,7 +72,7 @@ impl Engine {
             return Found::None;
         }
         self.cone.collect(&self.terms, [p].into_iter());
-        if let Some(found) = self.by_diagram(p, want, EFFORT[0].0) {
+        if let Some(found) = self.by_diagram(p, want, DIAGRAMS[0]) {
             return self.checked(p, want, found);
         }
         #[cfg(feature = "std")]
@@ -184,28 +184,40 @@ impl Engine {
 
     /// Put both engines on a question that is not a constant, for longer and longer.
     fn effort(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
-        let mut found = Found::Unknown(Why::GaveUp);
         let apart = Bits::sets_apart(&self.terms, &self.cone);
-        for (steps, part) in EFFORT {
-            if let Some(by_diagram) = self.by_diagram(p, want, steps) {
-                return by_diagram;
-            }
-            let budget = budget.with(budget.visits / part / 2);
-            if apart {
-                found = self.set_apart(p, want, &budget);
-                if !matches!(found, Found::Unknown(Why::GaveUp)) {
-                    break;
+        let ways = 1 + u64::from(apart);
+        let (mut left, mut turn) = (budget.visits, FIRST_TURN);
+        for round in 0.. {
+            if let Some(&steps) = DIAGRAMS.get(round) {
+                if let Some(found) = self.by_diagram(p, want, steps) {
+                    return found;
                 }
             }
-            found = match self.circuits(p, want, None) {
+            let is_last = match apart {
+                true => left / ways < 2 * turn,
+                false => round + 1 >= DIAGRAMS.len(),
+            };
+            if is_last {
+                turn = left / ways;
+            }
+            let budget = budget.with(turn);
+            if apart {
+                let found = self.set_apart(p, want, &budget);
+                if !matches!(found, Found::Unknown(Why::GaveUp)) {
+                    return found;
+                }
+            }
+            let found = match self.circuits(p, want, None) {
                 true => self.by_search(&budget),
                 false => Found::Unknown(Why::GaveUp),
             };
-            if !matches!(found, Found::Unknown(Why::GaveUp)) {
-                break;
+            if is_last || !matches!(found, Found::Unknown(Why::GaveUp)) {
+                return found;
             }
+            left -= ways * turn;
+            turn *= LONGER;
         }
-        found
+        unreachable!("the last turn has an end")
     }
 
     /// An answer about `p`, unless it is an input that is none.

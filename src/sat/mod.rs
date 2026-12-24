@@ -10,6 +10,7 @@ mod search;
 mod solver;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 pub(crate) use solver::{Answer, Budget, Solver};
 
@@ -24,9 +25,15 @@ pub(crate) const VARS: usize = 1 << 19;
 
 /// The words of all clauses, the learnt ones included.
 #[cfg(not(feature = "std"))]
-pub(crate) const WORDS: usize = 1 << 16;
+pub(crate) const WORDS: usize = 3 << 14;
 #[cfg(feature = "std")]
 pub(crate) const WORDS: usize = 1 << 24;
+
+/// How often clauses can be watched. Each is by two literals, and a list has some to spare.
+#[cfg(not(feature = "std"))]
+pub(crate) const PAIRS: usize = 3 << 13;
+#[cfg(feature = "std")]
+pub(crate) const PAIRS: usize = 1 << 23;
 
 /// How many gates are looked for before another of the same kind is made.
 #[cfg(not(feature = "std"))]

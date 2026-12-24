@@ -41,6 +41,24 @@ pub fn angle_cannot_prove_this(x: f32) -> f32 { x.rem_euclid(360.0) }
     );
 }
 
+/// Three roundings one after another, which only the solver can follow. It needs a few seconds.
+#[test]
+fn the_middle_of_two_numbers_is_between_them() {
+    told_apart(
+        "spec! {
+    requires: -1.0e6 <= a && a <= b && b <= 1.0e6,
+    ensures: a <= ret && ret <= b,
+}
+pub fn middle(a: f32, b: f32) -> f32 { a + (b - a) * 0.5 }
+spec! {
+    requires: -1.0e6 <= a && a <= b && b <= 1.0e6,
+    ensures: a <= ret && ret < b,
+}
+pub fn middle_cannot_prove_this(a: f32, b: f32) -> f32 { a + (b - a) * 0.5 }
+",
+    );
+}
+
 #[test]
 fn nan_is_no_number() {
     told_apart(
