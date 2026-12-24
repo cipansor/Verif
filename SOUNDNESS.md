@@ -171,6 +171,7 @@ programs that were wrong for one reason.
 | 129 | The address of a field of a `#[repr(packed)]` struct was taken to be aligned as the type of the field is | false proof | `what_is_in_a_packed_struct_is_not_aligned` (`tests/mir/pointers.rs`) | `e27c7fb` | 2026-12-24 |
 | 130 | In an enum of `i16` with a variant that is -1 and one that is 255, the first one was run through the arm of the other one as well | false refutation | `an_arm_is_for_one_discriminant` (`tests/mir/enums.rs`) | `cdbd808` | 2026-12-24 |
 | 131 | A slice of a struct with a reference in it could have `usize::MAX` elements, so `words.len() + 1` was said to overflow | false refutation | `a_slice_has_no_more_elements_than_memory_has_room_for` (`tests/mir/sequences.rs`) | `a07a46f` | 2026-12-24 |
+| 132 | A type parameter with the name of a type of the crate, as in `fn f<Item: Limit>()` beside a `struct Item`, was taken for that type | false proof | `a_type_parameter_is_not_the_type_with_its_name` (`tests/mir/found.rs`) | `0c77049` | 2026-12-24 |
 
 ## What this says about a proof
 
