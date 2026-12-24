@@ -15,6 +15,8 @@ pub(crate) struct Cfg {
     loops: BTreeMap<usize, BTreeSet<usize>>,
     /// The headers, outermost and earliest first.
     order: Vec<usize>,
+    /// The headers of the loops that each block is in, in that order.
+    around: BTreeMap<usize, Vec<usize>>,
     /// A number for each block, less than those of the blocks that it goes to. The way back
     /// to a header is the exception.
     rank: BTreeMap<usize, usize>,
@@ -72,8 +74,12 @@ impl Cfg {
                 }
             }
         }
-        let order = order.into_iter().filter(|b| loops.contains_key(b)).collect();
-        Cfg { loops, order, rank }
+        let order: Vec<usize> = order.into_iter().filter(|b| loops.contains_key(b)).collect();
+        let mut around: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for h in &order {
+            loops[h].iter().for_each(|b| around.entry(*b).or_default().push(*h));
+        }
+        Cfg { loops, order, around, rank }
     }
 
     pub(crate) fn is_header(&self, block: usize) -> bool {
@@ -95,7 +101,7 @@ impl Cfg {
     /// of the same loops, at the same block.
     pub(crate) fn turn(&self, block: usize, trips: &BTreeMap<usize, u32>) -> Vec<usize> {
         let rank = |b: &usize| self.rank.get(b).copied().unwrap_or(usize::MAX);
-        let around = self.order.iter().filter(|h| self.contains(**h, block));
+        let around = self.around.get(&block).into_iter().flatten();
         let mut turn: Vec<usize> =
             around.flat_map(|h| [rank(h), trips.get(h).map_or(0, |n| *n as usize)]).collect();
         turn.push(rank(&block));
