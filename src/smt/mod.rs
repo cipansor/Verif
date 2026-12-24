@@ -56,6 +56,8 @@ mod polynomial;
 mod query;
 #[cfg(feature = "std")]
 mod recall;
+#[cfg(feature = "std")]
+mod rooms;
 mod semantics;
 #[cfg(feature = "std")]
 mod simplify;
@@ -64,6 +66,8 @@ mod subst;
 pub(crate) mod term;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "std")]
+mod usual;
 mod verdict;
 
 pub(crate) use arena::mask;
@@ -92,4 +96,6 @@ pub use query::{find_model, prove, prove_equiv, prove_implies};
 pub(crate) use query::{found, until};
 pub use subst::{substitute, substitute_word};
 pub use term::{Pred, Var};
+#[cfg(feature = "std")]
+pub(crate) use usual::usually;
 pub use verdict::{Cex, Verdict};

@@ -42,6 +42,12 @@ pub(crate) struct Terms {
     b: Table<u32, CAP>,
     c: Table<u32, CAP>,
     pub(crate) len: usize,
+    /// From where to where each can be. It takes more memory than a small machine has to spare.
+    #[cfg(feature = "std")]
+    pub(super) rooms: Table<(u128, u128), CAP>,
+    /// The same where what most questions say is true.
+    #[cfg(feature = "std")]
+    pub(super) usual: crate::smt::usual::Usual,
     /// Which term is in a bucket of the hash table, under the reset it was put there in.
     /// One from an earlier reset is an empty bucket, so a reset has nothing to clear.
     bucket: Table<u64, BUCKETS>,
@@ -78,6 +84,10 @@ impl Terms {
                 b: Table::new(0),
                 c: Table::new(0),
                 len: 0,
+                #[cfg(feature = "std")]
+                rooms: Table::new((0, 0)),
+                #[cfg(feature = "std")]
+                usual: crate::smt::usual::Usual::default(),
                 bucket: Table::new(0),
                 stamp: 0,
                 era: 0,
@@ -98,6 +108,10 @@ impl Terms {
         if self.stamp == 0 {
             self.bucket.fill(0);
             self.stamp = 1;
+        }
+        #[cfg(feature = "std")]
+        {
+            self.usual = crate::smt::usual::Usual::default();
         }
         // What is no term reads as one bit wide.
         self.head[..FIRST as usize].fill(1 << 8);
@@ -183,6 +197,7 @@ impl Terms {
             self.bucket[i] = 0;
             self.len = id;
         }
+        self.usual.forget(from);
     }
 
     /// The term with this node, made if there is none.
@@ -203,6 +218,10 @@ impl Terms {
             return FULL;
         }
         let id = self.len;
+        #[cfg(feature = "std")]
+        {
+            self.rooms[id] = self.room_of(&n, &|x| self.room(x));
+        }
         self.len += 1;
         self.head[id] = u32::from(n.op as u8) | u32::from(n.width) << 8;
         self.a[id] = n.a;

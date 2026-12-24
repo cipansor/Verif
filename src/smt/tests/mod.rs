@@ -14,6 +14,8 @@ mod rules;
 #[cfg(feature = "std")]
 mod simplify;
 mod terms;
+#[cfg(feature = "std")]
+mod usual;
 
 use crate::smt::term::Op;
 

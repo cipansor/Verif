@@ -66,6 +66,10 @@ impl Engine {
             return if (v == 1) == want { Found::All } else { Found::None };
         }
         #[cfg(feature = "std")]
+        if self.terms.is_ruled_out(p, want) {
+            return Found::None;
+        }
+        #[cfg(feature = "std")]
         let mut arithmetic = self.arithmetic(p, want);
         #[cfg(feature = "std")]
         if arithmetic.is_wrong() {

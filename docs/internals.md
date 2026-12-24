@@ -121,11 +121,18 @@ there is nobody to choose, so there a result that depends on it is refused.
 
 1. **While a term is made** a few rules apply. Constants are computed, `p && !p` is false, equal
    terms are one term. Most checks that a guard in the code makes superfluous end here, since
-   the guard and the check are the same term.
-2. **Before a search** the equations in the premise are used up: with `n == xs.len()` one of the
+   the guard and the check are the same term. With `std` a term also knows from where to where it
+   can be, from what its operands can be (`rooms.rs`): a counter that was counted up 500 times is
+   at most 500, and nobody has to go through the 500 additions to see that it fits.
+2. **What single terms can be**, where all that the question says is true, is looked at next
+   (`usual.rs`). What the function requires is in every question about it, so what each term can be
+   under that is computed once and kept. What else is said adds to it, the last first, about the
+   terms that it says it of. Most checks of a long function end here, and one near its end takes no
+   longer than one at its beginning.
+3. **Before a search** the equations in the premise are used up: with `n == xs.len()` one of the
    two is replaced, and `x < 4` leaves two bits of `x`. Sums of products are compared as
    polynomials.
-3. **Arithmetic** is done with whole numbers (`linear/`). A word is a sum of numbers that are not
+4. **Arithmetic** is done with whole numbers (`linear/`). A word is a sum of numbers that are not
    known, and where it can wrap, one of these says how often. What the premise says are sums that
    are at most zero: `i < n` is `i - n + 1`. Each number has a room, from the least to the most,
    which one such sum after another makes smaller. A product of sums is the sum of the products,
@@ -134,15 +141,15 @@ there is nobody to choose, so there a result that depends on it is refused.
    together, first for one case and then for the other where a number can be one of two. When
    they contradict each other the sum of them that shows it is computed again, so no answer
    depends on the search. When they do not, the point that was found is a guess at an input.
-4. **Every input is tried** where up to sixteen bits are left and the formula is not too long.
+5. **Every input is tried** where up to sixteen bits are left and the formula is not too long.
    Nothing about it can be hard then, not a division and not the rounding of a `f64`.
-5. **Products and quotients are set aside.** Each is at first any number with a few properties,
+6. **Products and quotients are set aside.** Each is at first any number with a few properties,
    such as being below the product of the bounds. An input that is found is computed, and where
    a product is wrong, a true fact that it breaks is added and the search goes on. Most proofs
    about code need that a product is one number, and not which.
-6. **A decision diagram** is made of the rest. It is one and the same for equal functions, so a
+7. **A decision diagram** is made of the rest. It is one and the same for equal functions, so a
    true formula ends as the constant. It is fast for sums, comparisons and masks.
-7. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
+8. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
    the same circuits, which are written once. Its first try is what these give for one input, all
    zeros, so that it begins with values that belong together. The clauses that a literal watches
    are side by side in memory, each with another of its literals: where that one is true the
@@ -153,7 +160,8 @@ there is nobody to choose, so there a result that depends on it is refused.
 
 Most questions of the frontend are whether a path can be taken, and the next one is about the same
 path and a little more. The answers to those are kept, and an input that was found for one is
-tried on the next before anything is searched (`recall.rs`). Where it is none, the condition that
+tried on the next before anything is searched (`recall.rs`). What a term is for one input stays the
+same, so only what is new in the question is computed. Where it is none, the condition that
 fails is followed down to a variable, that is changed, and the formula is computed again, a few
 times over (`nearby.rs`). Of the paths of a long function hardly any needs more than that.
 

@@ -67,6 +67,12 @@ impl Known {
         let longest = want.iter().map(|v| 128 - v.leading_zeros()).max().unwrap_or(0);
         let length = u32::from(self.terms.length(made, LOOK));
         assert!(longest <= length, "{op:?} of {parts:?} has {longest} bits, and not {length}");
+        #[cfg(feature = "std")]
+        {
+            let (least, most) = self.terms.room(made);
+            let is_in = |v: &u128| (least..=most).contains(v);
+            assert!(want.iter().all(is_in), "{op:?} of {parts:?} is not in {least}..={most}");
+        }
         made
     }
 

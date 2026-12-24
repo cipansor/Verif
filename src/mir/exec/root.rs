@@ -281,6 +281,7 @@ impl<'a> Machine<'_, 'a> {
         st.absorb(self.cx);
 
         self.cx.pin(&smt::pinned_vars(st.path));
+        smt::usually(st.path);
 
         for need in needs {
             if self.out_of_budget() {

@@ -33,10 +33,11 @@ everything is decided. The gap is in what can be read and not in what can be pro
    what it has no reference to.
 3. **Methods of a type parameter without a contract.** `S::borrow()` of a private trait with one
    or two implementations: run each of them. *Done when* `heapless::Vec::push` is decided.
-4. **Time that grows with the length of a function, and no faster.** Each check reads the path that
-   leads to it from the start, so a function with twice as many checks in a row takes four times
-   as long. What was read of a path is to be kept for the next check on it. *Done when* the 512
-   branches in a row that take 6 seconds take one.
+4. **Time that grows with the length of a function, and no faster.** That is so of checks in a row,
+   which mostly follow from what the function requires and what was tested last. Where a question
+   needs arithmetic with more than that, the path that leads to it is still read from the start,
+   and a loop brings many of those: 64 loops in a row take 0.4 seconds, and 128 of them 1.5. *Done
+   when* twice as many take twice as long.
 5. **`str::chars` and formatting.** A text as its characters, and `write!` into something that is
    only counted.
 6. **The value of a `static`** that cannot change, as that of a `const`.

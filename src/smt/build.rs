@@ -89,6 +89,10 @@ impl Terms {
         let swap = op.commutes() && (x.is_some() || (y.is_none() && b < a));
         let (a, b) = if swap { (b, a) } else { (a, b) };
         let y = if swap { x } else { y };
+        #[cfg(feature = "std")]
+        if let Some(always) = self.is_always(op, (a, b), &|x| self.room(x)) {
+            return self.truth(always);
+        }
         let simpler = match op {
             Op::And | Op::Or | Op::Xor => self.bitwise(op, a, b, y, w),
             Op::Add | Op::Sub | Op::Mul => {

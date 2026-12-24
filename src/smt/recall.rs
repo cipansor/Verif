@@ -5,8 +5,9 @@
 //! through the formula, so it does not matter where it is from.
 
 use crate::sat::Budget;
-use crate::smt::arena::mask;
+use crate::smt::arena::{Terms, mask};
 use crate::smt::engine::{Engine, Why};
+use crate::smt::semantics::apply;
 use crate::smt::solve::Found;
 use crate::smt::term::{FIRST, Id, Op, Term};
 use std::collections::{BTreeMap, VecDeque};
@@ -21,8 +22,55 @@ const CHANGED: usize = 2;
 pub(super) struct Asked {
     /// Whether there is an input, by the question.
     answers: BTreeMap<Id, bool>,
-    /// The number of each variable, by its index. The one that helped last is the first.
-    inputs: VecDeque<Vec<u128>>,
+    /// The one that helped last is the first.
+    inputs: VecDeque<Input>,
+}
+
+/// An input, and what terms are for it. A term is the same for it whenever it is asked about,
+/// so what the last question was about need not be computed for the next.
+struct Input {
+    /// The number of each variable, by its index. One that is not here is zero.
+    numbers: Vec<u128>,
+    /// The number of each term, by its id, once it was computed.
+    terms: Vec<Option<u128>>,
+}
+
+impl Input {
+    fn number(&self, index: u32, width: u8) -> u128 {
+        self.numbers.get(index as usize).copied().unwrap_or(0) & mask(width)
+    }
+
+    /// What a term is for this input.
+    fn value(&mut self, terms: &Terms, id: Id) -> Option<u128> {
+        if self.terms.len() <= id as usize {
+            self.terms.resize(id as usize + 1, None);
+        }
+        let mut left = std::vec![id];
+        while let Some(&id) = left.last() {
+            if self.terms[id as usize].is_some() {
+                left.pop();
+                continue;
+            }
+            let n = terms.node(id);
+            let before = left.len();
+            left.extend(n.operands().filter(|x| self.terms[*x as usize].is_none()));
+            if left.len() > before {
+                continue;
+            }
+            let of = |x: Id| self.terms[x as usize].unwrap_or(0);
+            let number = match n.op {
+                Op::Var => self.number(n.a, n.width),
+                Op::Const => terms.number_of(&n)?,
+                _ => {
+                    let y = if n.op.arity() > 1 { of(n.b) } else { 0 };
+                    let z = if n.op.arity() > 2 { of(n.c) } else { 0 };
+                    apply(n.op, of(n.a), y, z, terms.width(n.a), n.width)?
+                }
+            };
+            self.terms[id as usize] = Some(number);
+        }
+        self.terms[id as usize]
+    }
 }
 
 impl Asked {
@@ -43,7 +91,8 @@ impl Engine {
         if let Some(answer) = self.asked.answers.get(&p) {
             return Some(*answer);
         }
-        let answer = self.is_answered_before(p) || self.is_nearby(p) || {
+        let is_known = self.is_answered_before(p) || self.is_nearby(p);
+        let answer = is_known || {
             match self.search(p, true, true, budget) {
                 Found::All | Found::Some => {
                     self.keep_input();
@@ -65,19 +114,17 @@ impl Engine {
         if self.terms.width(p) != 1 {
             return false;
         }
-        self.cone.collect(&self.terms, [p].into_iter());
-        for i in 0..self.asked.inputs.len() {
-            self.take_input(i);
-            if self.is_input(p, true) {
-                self.asked.inputs.swap(0, i);
-                return true;
-            }
-        }
-        false
+        let mut inputs = self.asked.inputs.iter_mut();
+        let Some(i) = inputs.position(|input| input.value(&self.terms, p) == Some(1)) else {
+            return false;
+        };
+        self.asked.inputs.swap(0, i);
+        true
     }
 
     /// Whether one is after a few changes.
     fn is_nearby(&mut self, p: Id) -> bool {
+        self.cone.collect(&self.terms, [p].into_iter());
         for i in 0..self.asked.inputs.len().min(CHANGED) {
             self.take_input(i);
             if self.is_input(p, true) || self.go_nearby(p, true) {
@@ -95,8 +142,7 @@ impl Engine {
         for &id in self.cone.ids() {
             let n = self.terms.node(id);
             if n.op == Op::Var {
-                let known = input.get(n.a as usize).copied().unwrap_or(0);
-                self.model[n.a as usize] = known & mask(n.width);
+                self.model[n.a as usize] = input.number(n.a, n.width);
             }
         }
         true
@@ -110,18 +156,19 @@ impl Engine {
     /// Keep the input that was found. Of the variables that it does not have, those of the one
     /// before are as good as any.
     fn keep_input(&mut self) {
-        let mut input = self.asked.inputs.front().cloned().unwrap_or_default();
+        let last = self.asked.inputs.front();
+        let mut numbers = last.map_or(Vec::new(), |input| input.numbers.clone());
         for &id in self.cone.ids() {
             let n = self.terms.node(id);
             if n.op == Op::Var {
                 let index = n.a as usize;
-                if input.len() <= index {
-                    input.resize(index + 1, 0);
+                if numbers.len() <= index {
+                    numbers.resize(index + 1, 0);
                 }
-                input[index] = self.model[index];
+                numbers[index] = self.model[index];
             }
         }
         self.asked.inputs.truncate(KEPT - 1);
-        self.asked.inputs.push_front(input);
+        self.asked.inputs.push_front(Input { numbers, terms: Vec::new() });
     }
 }
