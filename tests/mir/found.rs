@@ -496,3 +496,66 @@ im!(u32);
 "#,
     );
 }
+
+/// The dump prints the parameter of `fn f<Item>()` and the `Item` of the crate alike.
+#[test]
+fn a_type_parameter_is_not_the_type_with_its_name() {
+    let source = r#"
+pub trait Limit { const K: u32; fn limit() -> u32; }
+#[derive(Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct Item { pub a: u64, pub b: u64 }
+impl Limit for Item { const K: u32 = 7; fn limit() -> u32 { 7 } }
+pub struct Other;
+impl Limit for Other { const K: u32 = 9; fn limit() -> u32 { 9 } }
+/// ensures: ret == 7
+pub fn a_method<PARAM: Limit>() -> u32 { PARAM::limit() }
+/// ensures: ret == 7
+pub fn a_constant<PARAM: Limit>() -> u32 { PARAM::K }
+/// ensures: ret == 16
+pub fn a_size<PARAM>() -> usize { core::mem::size_of::<PARAM>() }
+/// requires: xs.len() > 0
+/// ensures: ret > xs.len()
+pub fn a_length<PARAM>(xs: &[PARAM]) -> usize { xs.len() + 1 }
+/// ensures: ret
+pub fn itself<PARAM: PartialEq>(x: PARAM) -> bool { x == x }
+pub struct Wrap<PARAM> { pub is: PARAM }
+impl<PARAM: Limit> Wrap<PARAM> {
+    pub const K: u32 = crate::Item::K * 10 + PARAM::K;
+    /// ensures: ret == 77
+    pub fn both(&self) -> u32 { crate::Item::limit() * 10 + PARAM::limit() }
+}
+/// ensures: ret == 99
+pub fn a_call(x: &Wrap<Other>) -> u32 { x.both() }
+/// ensures: ret == 99
+pub fn a_constant_of_a_block() -> u32 { Wrap::<Other>::K }
+"#;
+    for name in ["Item", "Q"] {
+        none_is_proved(&source.replace("PARAM", name));
+    }
+    // Names that the library has without a path.
+    for name in ["Ordering", "String", "u8", "PhantomData"] {
+        none_is_proved(&format!(
+            "#[allow(non_camel_case_types)]\n\
+             /// requires: true\n\
+             /// ensures: ret > 0\n\
+             pub fn f<{name}>(xs: &[{name}]) -> usize {{ xs.len() + 1 }}\n"
+        ));
+    }
+    // Nothing is lost for one with a name of its own.
+    told_apart(
+        r#"
+pub trait Limit { fn limit() -> u32; }
+pub struct Item;
+impl Limit for Item { fn limit() -> u32 { 7 } }
+pub struct Other;
+impl Limit for Other { fn limit() -> u32 { 9 } }
+pub struct Wrap<Q>(pub Q);
+impl<Q: Limit> Wrap<Q> { fn both(&self) -> u32 { crate::Item::limit() * 10 + Q::limit() } }
+/// ensures: ret == 79
+pub fn a_call(x: &Wrap<Other>) -> u32 { x.both() }
+/// ensures: ret == 99
+pub fn a_call_cannot_prove_this(x: &Wrap<Other>) -> u32 { x.both() }
+"#,
+    );
+}

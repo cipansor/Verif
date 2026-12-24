@@ -96,18 +96,19 @@ pub(crate) enum Resolved {
     Elsewhere,
 }
 
-/// A body a call may run. `None` in place of the bindings when the body has parameters
-/// and which argument is whose could not be told.
-type Hit = (usize, Option<Bindings>);
+/// A body a call may run, with what its parameters are bound to, or why that is not known.
+type Hit = (usize, Result<Bindings, &'static str>);
+
+const NOT_TOLD_APART: &str = "has parameters whose arguments could not be told apart";
+const AMBIGUOUS: &str = "has a type parameter with the name of a type, and the MIR does not say \
+                         which of the two is meant";
 
 impl Resolved {
     fn only(hits: Vec<Hit>) -> Option<Resolved> {
         let mut hits = hits.into_iter();
         Some(match (hits.next()?, hits.next()) {
-            ((i, Some(b)), None) => Resolved::Body(i, b),
-            ((_, None), None) => {
-                Resolved::Unsure("has parameters whose arguments could not be told apart")
-            }
+            ((i, Ok(bound)), None) => Resolved::Body(i, bound),
+            ((_, Err(why)), None) => Resolved::Unsure(why),
             _ => Resolved::Unsure("names more than one function of this crate"),
         })
     }
@@ -132,7 +133,7 @@ impl<'a> Linked<'a> {
         // A free function prints one name at its definition and at its uses. Two
         // functions declared in two blocks of one body can print the same one.
         let free = |name: &str, args: &[Ty]| -> Option<Resolved> {
-            let hits = self.printed(name).iter().map(|&i| (i, self.generics(i, args)));
+            let hits = self.printed(name).iter().map(|&i| (i, self.generics(layouts, i, args)));
             Resolved::only(hits.collect())
         };
         if let Some(found) = free(name, &[]) {
@@ -154,11 +155,19 @@ impl<'a> Linked<'a> {
     }
 
     /// What a body's own parameters are bound to by a call's arguments for them.
-    fn generics(&self, body: usize, args: &[Ty]) -> Option<Bindings> {
+    fn generics(
+        &self,
+        layouts: &Layouts<'_>,
+        body: usize,
+        args: &[Ty],
+    ) -> Result<Bindings, &'static str> {
         let Some(f) = self.source(body) else {
             // Without the source there are no names to bind the arguments to.
-            return args.is_empty().then(Bindings::new);
+            return args.is_empty().then(Bindings::new).ok_or(NOT_TOLD_APART);
         };
+        if self.params(body).iter().any(|p| layouts.is_ambiguous(p)) {
+            return Err(AMBIGUOUS);
+        }
         let mut bound: Bindings =
             f.generics.iter().map(|p| p.name.clone()).zip(args.iter().cloned()).collect();
         // An `impl Tr` argument is a parameter with no name, given after the named ones.
@@ -168,15 +177,15 @@ impl<'a> Linked<'a> {
             mir.arg_locals.iter().filter_map(|l| Some(mir.ty_of(*l)?.label())).collect();
         let unnamed: Vec<&str> = types.iter().flat_map(|t| impl_types(t)).collect();
         if args.len() != f.generics.len() + unnamed.len() {
-            return None;
+            return Err(NOT_TOLD_APART);
         }
         for (name, ty) in unnamed.iter().zip(&args[f.generics.len()..]) {
             // Two arguments written alike are two types under one name.
             if bound.insert(name.to_string(), ty.clone()).is_some_and(|other| other != *ty) {
-                return None;
+                return Err(NOT_TOLD_APART);
             }
         }
-        Some(bound)
+        Ok(bound)
     }
 
     /// The methods an `impl` of this crate defines that the call may name.
@@ -187,7 +196,7 @@ impl<'a> Linked<'a> {
                 let name = &self.prog.fns[i].name;
                 // A closure or a function inside the method has a longer name.
                 if self.block(i) == Some(block) && split_last(name).1 == call.method {
-                    let own = self.generics(i, &call.generics);
+                    let own = self.generics(layouts, i, &call.generics);
                     out.push((i, own.map(|own| bound.clone().into_iter().chain(own).collect())));
                 }
             }
@@ -210,7 +219,7 @@ impl<'a> Linked<'a> {
                 continue;
             }
             if let Some(i) = self.body(s) {
-                let own = self.generics(i, &call.generics);
+                let own = self.generics(layouts, i, &call.generics);
                 hits.push((
                     i,
                     own.map(|own| own.into_iter().chain(self.of_trait(t, call)).collect()),
@@ -303,7 +312,7 @@ impl<'a> Linked<'a> {
             return Ok(None);
         }
         match (blocks.len(), self.methods(layouts, &call).pop()) {
-            (1, Some((i, Some(bound)))) => Ok(Some((i, bound))),
+            (1, Some((i, Ok(bound)))) => Ok(Some((i, bound))),
             // An `impl Drop` the source has and the dump does not is one a macro or a
             // `#[cfg]` changed.
             _ => Err("its destructor could not be told from another's".into()),
@@ -331,7 +340,7 @@ impl<'a> Linked<'a> {
         };
         if let Some(i) = hit {
             // Known to the source, so what the dump defines under a like name is another.
-            return self.definition(i, Bindings::new()).map(Some);
+            return self.definition(layouts, i, Bindings::new()).map(Some);
         }
         if let Some(item) = self.loose_const(name) {
             return Ok(Some(Definition { item, bindings: Bindings::new(), consts: Vec::new() }));
@@ -344,8 +353,16 @@ impl<'a> Linked<'a> {
     }
 
     /// The dump's definition of a constant of the source. `Err` when it has none.
-    fn definition(&self, id: usize, bindings: Bindings) -> Result<Definition<'a>, ()> {
+    fn definition(
+        &self,
+        layouts: &Layouts<'_>,
+        id: usize,
+        bindings: Bindings,
+    ) -> Result<Definition<'a>, ()> {
         let krate = &self.specs.krate;
+        if krate.params(krate.consts[id].scope).any(|p| layouts.is_ambiguous(p)) {
+            return Err(());
+        }
         let item = self.const_item(id).ok_or(())?;
         Ok(Definition { item, bindings, consts: krate.const_params(krate.consts[id].scope) })
     }
@@ -375,7 +392,7 @@ impl<'a> Linked<'a> {
         }
         match (hits.len(), hits.pop()) {
             (0, _) => Ok(None),
-            (1, Some((i, bound))) => self.definition(i, bound).map(Some),
+            (1, Some((i, bound))) => self.definition(layouts, i, bound).map(Some),
             _ => Err(()),
         }
     }
@@ -438,7 +455,7 @@ impl<'a> Linked<'a> {
         let krate = &self.specs.krate;
         match krate.resolve(scope, path, Space::Values) {
             Res::Item(Item::Const(i)) => {
-                return self.definition(i, Bindings::new()).map(Some);
+                return self.definition(layouts, i, Bindings::new()).map(Some);
             }
             Res::Item(_) => return Ok(None),
             _ => {}

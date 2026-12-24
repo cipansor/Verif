@@ -434,6 +434,9 @@ pointer that is made of a number, `union`, atomics, threads,
 `async`, `HashMap` and the other collections, `Rc`, `RefCell`, files and time, formatting into a
 text that is then looked at, the value of a `static`, and inline assembly.
 
+A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,
+is not checked: the MIR has one name for both.
+
 A function that never looks at such a value can still be checked: one that counts something in an
 atomic and returns an index is checked for the index.
 

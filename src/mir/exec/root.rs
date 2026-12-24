@@ -135,8 +135,14 @@ pub(crate) fn verify_fn(
     cx.code = Some((env, options.overflow_checks));
     cx.minds_buffers = env.minds_buffers;
     if let Some(body) = env.number(f) {
-        let named = env.params(body).into_iter().filter(|p| !cx.layouts.declares(p));
-        cx.type_params = named.map(str::to_string).collect();
+        let params = env.params(body);
+        if let Some(p) = params.iter().find(|p| cx.layouts.is_ambiguous(p)) {
+            return Err(format!(
+                "its type parameter `{p}` has the name of a type, and the MIR does not say which \
+                 of the two is meant; another name for the parameter is all that it needs"
+            ));
+        }
+        cx.type_params = params.into_iter().map(str::to_string).collect();
     }
     let mut m = Machine::new(env, &cx, root, options.clock, options.overflow_checks);
     m.verify(f, claim)?;

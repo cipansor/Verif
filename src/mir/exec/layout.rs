@@ -238,6 +238,18 @@ impl<'a> Layouts<'a> {
         !matches!(self.declared(path), Ok(None))
     }
 
+    /// Whether a type parameter of this name could be taken for a type.
+    ///
+    /// The dump prints the parameter of `fn f<Item>()` and the `Item` that the crate declares in
+    /// one way, so what is said of `Item` in that body can be about either. The library's types
+    /// that are known without a path are no different.
+    pub(crate) fn is_ambiguous(&self, param: &str) -> bool {
+        let ty = Ty::parse(param);
+        self.declares(param)
+            || !matches!(self.shape(&ty), Shape::Opaque(_))
+            || self.size(&ty).is_some()
+    }
+
     /// What is said of how a type is laid out. `None` for one that the crate does not declare.
     pub(crate) fn repr(&self, def: &str) -> Option<Repr> {
         match self.declared(def) {
