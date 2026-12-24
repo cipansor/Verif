@@ -1,6 +1,6 @@
 //! Slices, `Vec`, `String`, `Box` and iterators.
 
-use crate::support::{assert_refuted, outcome, rustc, verify_realistic, verify_src};
+use crate::support::{assert_refuted, outcome, rustc, told_apart, verify_realistic, verify_src};
 use verif::mir::verify::FnOutcome;
 
 /// `slice::last` -- a fresh element for a slice, the exact element for an array.
@@ -2269,5 +2269,59 @@ fn a_replaced_slice_field_has_no_stale_length() {
     assert!(
         !matches!(bad, FnOutcome::Verified { .. }),
         "the replacement branch returns 0, so `ret == 3` must not be proved, got {bad}"
+    );
+}
+
+/// A slice has at most `isize::MAX` bytes. Where the compiler puts the fields of a struct is up
+/// to it, but each takes its room, so that says how many there can be. A type parameter, and a
+/// struct of nothing else, may take none.
+#[test]
+fn a_slice_has_no_more_elements_than_memory_has_room_for() {
+    told_apart(
+        r#"
+pub struct Word<'a> { pub text: &'a str, pub wide: bool }
+/// requires: true
+pub fn one_more(words: &[Word<'_>]) -> usize { words.len() + 1 }
+/// ensures: ret <= isize::MAX as usize / 24
+pub fn few(words: &[Word<'_>]) -> usize { words.len() }
+/// ensures: ret <= isize::MAX as usize / 25
+pub fn few_cannot_prove_this(words: &[Word<'_>]) -> usize { words.len() }
+/// ensures: ret < usize::MAX
+pub fn counted(words: &[Word<'_>]) -> usize { words.iter().filter(|w| w.wide).count() }
+/// requires: true
+pub fn any_type_cannot_prove_this<A>(xs: &[A]) -> usize { xs.len() + 1 }
+pub struct Held<A> { pub is: A }
+/// requires: true
+pub fn held_cannot_prove_this<A>(xs: &[Held<A>]) -> usize { xs.len() + 1 }
+pub struct Mark;
+/// requires: true
+pub fn marks_cannot_prove_this(xs: &[Mark]) -> usize { xs.len() + 1 }
+pub enum Tree { Leaf(u8), Node(Box<Tree>, Vec<Tree>) }
+/// ensures: ret <= isize::MAX as usize / 32
+pub fn trees(xs: &[Tree]) -> usize { xs.len() }
+/// ensures: ret <= isize::MAX as usize / 33
+pub fn trees_cannot_prove_this(xs: &[Tree]) -> usize { xs.len() }
+#[repr(packed)]
+pub struct Tight(pub u8, pub [&'static u8; 2]);
+/// ensures: ret <= isize::MAX as usize / 17
+pub fn tight(xs: &[Tight]) -> usize { xs.len() }
+/// ensures: ret <= isize::MAX as usize / 18
+pub fn tight_cannot_prove_this(xs: &[Tight]) -> usize { xs.len() }
+#[repr(align(64))]
+pub struct Far<A>(pub A, pub u8);
+/// ensures: ret <= isize::MAX as usize / 64
+pub fn far<A>(xs: &[Far<A>]) -> usize { xs.len() }
+/// ensures: ret <= isize::MAX as usize / 65
+pub fn far_cannot_prove_this<A>(xs: &[Far<A>]) -> usize { xs.len() }
+pub enum Never {}
+pub enum Odd { A(Never, ()), B }
+/// requires: true
+pub fn odd_cannot_prove_this(xs: &[Odd]) -> usize { xs.len() + 1 }
+pub enum Two { A, B }
+/// requires: true
+pub fn two(xs: &[[Two; 3]]) -> usize { xs.len() + 1 }
+/// requires: true
+pub fn none_of_two_cannot_prove_this(xs: &[[Two; 0]]) -> usize { xs.len() + 1 }
+"#,
     );
 }

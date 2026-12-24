@@ -188,9 +188,9 @@ pub(crate) struct Layouts<'a> {
     memo: RefCell<BTreeMap<String, Shape>>,
 }
 
-/// The library's types that rustc prints without a path.
 /// The library's struct whose order is the other way round.
 pub(crate) const REVERSE: &str = "std::cmp::Reverse";
+/// The library's types that rustc prints without a path.
 const PRELUDE: [&str; 5] = ["Box", "Option", "Result", "String", "Vec"];
 
 /// How deep one type's associated types may lead to another's.
@@ -424,22 +424,51 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// How many bytes a value of this type takes at least.
+    pub(crate) fn least_size(&self, ty: &Ty) -> u64 {
+        self.at_least(ty).0
+    }
+
+    /// The least that the size and the alignment of a type can be. Where the compiler puts the
+    /// fields is up to it, but there is room for each, and each is where its type asks for.
+    fn at_least(&self, ty: &Ty) -> (u64, u64) {
+        if let Some(known) = self.size(ty) {
+            return known;
+        }
+        let all = |fields: &[Field], repr: Repr| {
+            let (mut size, mut align) = (0u64, repr.align.unwrap_or(1));
+            for f in fields {
+                let (n, a) = self.at_least(&f.ty);
+                size = size.saturating_add(n);
+                align = align.max(a.min(repr.packed.unwrap_or(a)));
+            }
+            (size, align)
+        };
+        let (size, align) = match self.shape(ty) {
+            Shape::Record(def) => all(&def.fields, self.repr(&def.name).unwrap_or_default()),
+            Shape::Enum(def) => {
+                let repr = self.repr(&def.name).unwrap_or_default();
+                let tag = u64::from(def.is_fieldless() && def.variants.len() > 1);
+                let each = def.variants.iter().map(|v| all(&v.payload.fields, repr));
+                each.fold((tag, 1), |(n, a), (m, b)| (n.max(m), a.max(b)))
+            }
+            Shape::Array(elem, n) => {
+                let (size, align) = self.at_least(&elem);
+                (size.saturating_mul(n), align)
+            }
+            // To what has a size, or with one word more.
+            Shape::Pointer { .. } | Shape::Box(_) => (8, 8),
+            // A pointer, a length and a capacity.
+            Shape::Vec(_) | Shape::String => (24, 8),
+            Shape::Slice(_) | Shape::Str | Shape::Opaque(_) => (0, 1),
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Iter { .. } => (1, 1),
+        };
+        (size.checked_next_multiple_of(align).unwrap_or(size), align)
+    }
+
     /// Whether a value of this type certainly takes some space.
     pub(crate) fn takes_space(&self, ty: &Ty) -> bool {
-        if let Some((size, _)) = self.size(ty) {
-            return size > 0;
-        }
-        match self.shape(ty) {
-            Shape::Record(def) => def.fields.iter().any(|f| self.takes_space(&f.ty)),
-            Shape::Enum(def) => {
-                let mut fields = def.variants.iter().flat_map(|v| &v.payload.fields);
-                fields.any(|f| self.takes_space(&f.ty))
-                    || (def.is_fieldless() && def.variants.len() > 1)
-            }
-            Shape::Array(elem, n) => n > 0 && self.takes_space(&elem),
-            Shape::Slice(_) | Shape::Str | Shape::Opaque(_) => false,
-            _ => true,
-        }
+        self.least_size(ty) > 0
     }
 
     /// Whether every type a value of `ty` is made of passes.

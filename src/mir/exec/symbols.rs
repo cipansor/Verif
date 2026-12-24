@@ -462,8 +462,8 @@ impl<'a> Symbols<'a> {
     /// A sequence of any length Rust allows: no allocation is larger than
     /// `isize::MAX` bytes.
     ///
-    /// Of a type whose size is not known it may be longer, since the type may take no space
-    /// at all; but then nothing can multiply its length by its size either.
+    /// Of a type parameter it may be longer, since the type may take no space at all; but then
+    /// nothing can multiply its length by its size either.
     fn sized(
         &self,
         elem: Ty,
@@ -475,14 +475,12 @@ impl<'a> Symbols<'a> {
         let len = self.var(USIZE_WIDTH, &format!("{label}.len()"), Show::Int(Int::Usize));
         let len = self.place(len, place.map(|p| p.then("#len")));
         self.lengths.borrow_mut().push(len);
-        match self.layouts.size(&elem) {
-            Some((n @ 1.., _)) => self.assume(smt::ule_const(len, (i64::MAX as u64 / n).into())),
-            _ => {
-                self.unbounded.borrow_mut().extend(smt::variables(&[len.0]));
-                if let Some(most) = self.fitting.borrow().get(&ty_label(&elem)) {
-                    self.assume(smt::ule(len, *most));
-                }
-            }
+        match (i64::MAX as u64).checked_div(self.layouts.least_size(&elem)) {
+            Some(most) => self.assume(smt::ule_const(len, most.into())),
+            None => self.unbounded.borrow_mut().extend(smt::variables(&[len.0])),
+        }
+        if let Some(most) = self.fitting.borrow().get(&ty_label(&elem)) {
+            self.assume(smt::ule(len, *most));
         }
         self.sequence(elem, len, growable, label, place.cloned(), alone)
     }
@@ -502,6 +500,9 @@ impl<'a> Symbols<'a> {
         let most = self.hidden(USIZE_WIDTH);
         // No value takes more than 4 GiB, and what is there does fit.
         self.assume(smt::ule(smt::word(i64::MAX as u128 >> 32, USIZE_WIDTH), most));
+        if let Some(n) = (i64::MAX as u64).checked_div(self.layouts.least_size(elem)) {
+            self.assume(smt::ule_const(most, n.max(i64::MAX as u64 >> 32).into()));
+        }
         for origin in self.elements.borrow().iter().filter(|o| o.elem == *elem) {
             self.assume(smt::ule(origin.len, most));
         }
