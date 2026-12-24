@@ -655,3 +655,82 @@ pub fn halves_cannot_prove_this(xs: &[u8]) -> Option<u8> {
 "#,
     );
 }
+
+/// A round of a loop moves an iterator on, or puts another one in its place. Then the items
+/// that are left are not those of the first one.
+#[test]
+fn a_loop_can_put_another_iterator_there() {
+    told_apart(
+        r#"
+pub struct Reader<'a> { it: std::slice::Iter<'a, u8>, n: u32 }
+
+spec! { requires: xs.iter().all(|x| *x == 1), ensures: ret.is_none_or(|x| x == 1) }
+pub fn moved_on(xs: &[u8], n: usize) -> Option<u8> {
+    let mut r = Reader { it: xs.iter(), n: 0 };
+    let mut i = 0;
+    spec! { invariant: true }
+    while i < n { r.it.next(); r.n = 4; i += 1; }
+    r.it.next().copied()
+}
+spec! { requires: xs.iter().all(|x| *x == 1), ensures: ret.is_none_or(|x| x == 2) }
+pub fn moved_on_cannot_prove_this(xs: &[u8], n: usize) -> Option<u8> {
+    let mut r = Reader { it: xs.iter(), n: 0 };
+    let mut i = 0;
+    spec! { invariant: true }
+    while i < n { r.it.next(); r.n = 4; i += 1; }
+    r.it.next().copied()
+}
+"#,
+    );
+    none_is_proved(
+        r#"
+pub struct Reader<'a> { it: std::slice::Iter<'a, u8>, n: u32 }
+
+spec! { requires: xs.iter().all(|x| *x == 1), ensures: ret.is_none_or(|x| x == 1) }
+pub fn another(xs: &[u8], ys: &[u8], n: usize) -> Option<u8> {
+    let mut it = xs.iter();
+    let mut i = 0;
+    spec! { invariant: true }
+    while i < n { it = ys.iter(); i += 1; }
+    it.next().copied()
+}
+spec! { requires: xs.iter().all(|x| *x == 1), ensures: ret.is_none_or(|x| x == 1) }
+pub fn swapped(xs: &[u8], ys: &[u8], n: usize) -> Option<u8> {
+    let mut it = xs.iter().copied().enumerate();
+    let mut other = ys.iter().copied().enumerate();
+    let mut i = 0;
+    spec! { invariant: true }
+    while i < n { std::mem::swap(&mut it, &mut other); i += 1; }
+    it.next().map(|x| x.1)
+}
+spec! { requires: xs.iter().all(|x| *x == 1), ensures: ret.is_none_or(|x| x == 1) }
+pub fn in_a_field(xs: &[u8], ys: &[u8], n: usize) -> Option<u8> {
+    let mut r = Reader { it: xs.iter(), n: 0 };
+    let mut i = 0;
+    spec! { invariant: true }
+    while i < n { r = Reader { it: ys.iter(), n: 1 }; i += 1; }
+    r.it.next().copied()
+}
+"#,
+    );
+}
+
+/// Nor is it the same one after a call that only a contract is known of.
+#[test]
+fn a_callee_can_put_another_iterator_there() {
+    none_is_proved(
+        r#"
+pub trait Source {
+    /// ensures: true
+    fn refill<'a>(&self, it: &mut std::slice::Iter<'a, u8>, ys: &'a [u8]);
+}
+/// requires: xs.iter().all(|x| *x == 1)
+/// ensures: ret.is_none_or(|x| x == 1)
+pub fn another<S: Source>(s: &S, xs: &[u8], ys: &[u8]) -> Option<u8> {
+    let mut it = xs.iter();
+    s.refill(&mut it, ys);
+    it.next().copied()
+}
+"#,
+    );
+}

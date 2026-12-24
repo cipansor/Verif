@@ -350,7 +350,13 @@ impl<'a> Machine<'_, 'a> {
         let entry = st.mem.clone();
         for (param, at) in &written {
             let old = st.mem.read_target(self.cx, at);
-            let any = self.cx.havoc(&old, param);
+            // The callee can put another value there. Only a slice keeps its length.
+            let any = match params.iter().find(|(name, _)| name == param) {
+                Some((_, Ty::Ref { to, .. })) if !matches!(**to, Ty::Slice(_)) => {
+                    self.cx.given(to, param)
+                }
+                _ => self.cx.havoc(&old, param, false),
+            };
             st.mem
                 .write_target(self.cx, at, any)
                 .map_err(|_| format!("call to `{name}`: `{param}` could not be followed"))?;

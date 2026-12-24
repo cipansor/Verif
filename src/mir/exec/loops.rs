@@ -237,6 +237,8 @@ impl<'a> Machine<'_, 'a> {
         self.invariant_holds(kind, frame, contract, start, before.clone())?;
 
         let mut changed = self.assigned_in(frame, header, &before);
+        // Those that are another value afterwards, and not only the same one changed.
+        let mut replaced: Vec<Loc> = Vec::new();
         let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
         for _ in 0..MAX_ROUNDS {
             self.report.obligations.truncate(marks.0);
@@ -249,7 +251,7 @@ impl<'a> Machine<'_, 'a> {
                     Some((name, _)) if frame.call == 0 => name.clone(),
                     _ => self.place_name(frame, loc),
                 };
-                let any = self.cx.havoc(&now, &label);
+                let any = self.cx.havoc(&now, &label, replaced.contains(loc));
                 if head.mem.write(self.cx, loc, any, || Value::Unknown).is_err() {
                     return Err(format!("`{label}` changes in the loop and cannot be followed"));
                 }
@@ -277,6 +279,13 @@ impl<'a> Machine<'_, 'a> {
                 for loc in st.mem.changes_since(self.cx, &head.mem) {
                     if !changed.iter().any(|p| covers(p, &loc)) {
                         add(&mut changed, whole_elements(loc));
+                        settled = false;
+                    }
+                }
+                for loc in &changed {
+                    let (any, now) = (head.mem.read(self.cx, loc), st.mem.read(self.cx, loc));
+                    if !replaced.contains(loc) && !self.cx.stands_for(&any, &now) {
+                        replaced.push(loc.clone());
                         settled = false;
                     }
                 }

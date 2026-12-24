@@ -723,7 +723,7 @@ impl<'a> Symbols<'a> {
                 self.assume(smt::ule(back, smt::sub(*len, front)));
                 Iter::Elements { of: of.clone(), len: *len, front, back }
             }
-            Iter::Range(v) => Iter::Range(self.havoc(v, label)),
+            Iter::Range(v) => Iter::Range(self.havoc(v, label, false)),
             // Where it is does not change, and what is there is a place of its own.
             Iter::At(place) => Iter::At(place.clone()),
             Iter::Copied(x) => Iter::Copied(inner(x)?),
@@ -744,16 +744,56 @@ impl<'a> Symbols<'a> {
         Some((x.is(1)?, held.cloned().unwrap_or(Value::Unknown)))
     }
 
-    /// An arbitrary value of the type this one has, keeping what a write to it cannot
-    /// change: an array's or a slice's length, an enum's list of variants.
-    pub(crate) fn havoc(&self, v: &Value, label: &str) -> Value {
+    /// Whether a value is one of those that an arbitrary one stands for. What
+    /// [`Symbols::havoc`] kept has to be the same in both.
+    pub(crate) fn stands_for(&self, any: &Value, now: &Value) -> bool {
+        match (any, self.force(now)) {
+            (Value::Record(_, any), Value::Record(_, now)) => {
+                any.len() == now.len() && any.iter().zip(&now).all(|(a, n)| self.stands_for(a, n))
+            }
+            (Value::Record(_, any), _) => any.iter().all(|a| self.stands_for(a, &Value::Unknown)),
+            (Value::Boxed(any), Value::Boxed(now)) => self.stands_for(any, &now),
+            (Value::Boxed(any), _) => self.stands_for(any, &Value::Unknown),
+            (Value::Seq(any), _) if any.growable => true,
+            (Value::Seq(any), Value::Seq(now)) => self.settled(any.len) == self.settled(now.len),
+            (Value::Seq(_), _) => false,
+            (Value::Iter(any), Value::Iter(now)) => self.moved_from(any, &now),
+            (Value::Iter(_), _) => false,
+            // Any number, any variant with anything in it, or nothing at all.
+            _ => true,
+        }
+    }
+
+    /// Whether an iterator is another one after some items.
+    fn moved_from(&self, any: &Iter, now: &Iter) -> bool {
+        match (any, now) {
+            (Iter::Elements { of, len, .. }, Iter::Elements { of: other, len: n, .. }) => {
+                of == other && len == n
+            }
+            (Iter::Range(any), Iter::Range(now)) => self.stands_for(any, now),
+            (Iter::At(place), Iter::At(now)) => place == now,
+            (Iter::Copied(x), Iter::Copied(y)) | (Iter::Rev(x), Iter::Rev(y)) => {
+                self.moved_from(x, y)
+            }
+            (Iter::Enumerate(x, _), Iter::Enumerate(y, _)) => self.moved_from(x, y),
+            (Iter::Map(x, f), Iter::Map(y, g)) => f == g && self.moved_from(x, y),
+            _ => false,
+        }
+    }
+
+    /// An arbitrary value of the type this one has, keeping what a write to a part of it
+    /// cannot change: a length that is not that of a `Vec`, an enum's list of variants,
+    /// what an iterator goes over. Where the whole value may be another one, `whole`, that
+    /// is not known either.
+    pub(crate) fn havoc(&self, v: &Value, label: &str, whole: bool) -> Value {
+        let again = |v: &Value, label: &str| self.havoc(v, label, whole);
         match v {
             Value::Word(_, int) => self.word(self.var(int.width(), label, Show::Int(*int)), *int),
             Value::Bool(_) => Value::Bool(self.var(1, label, Show::Bool).eq_val(1)),
             Value::Record(def, fields) => {
                 let parts = fields.iter().zip(&def.fields).enumerate().map(|(i, (v, f))| {
                     let name = f.name.clone().unwrap_or_else(|| i.to_string());
-                    self.havoc(v, &format!("{label}.{name}"))
+                    again(v, &format!("{label}.{name}"))
                 });
                 Value::Record(def.clone(), parts.collect())
             }
@@ -767,9 +807,11 @@ impl<'a> Symbols<'a> {
                 Value::Enum(EnumValue { def: e.def.clone(), tag, payload })
             }
             Value::Seq(s) if s.growable => self.sized(s.elem.clone(), true, label, None, false),
+            Value::Seq(_) if whole => Value::Unknown,
             Value::Seq(s) => self.sequence(s.elem.clone(), s.len, false, label, None, false),
-            Value::Boxed(v) => Value::Boxed(Box::new(self.havoc(v, label))),
+            Value::Boxed(v) => Value::Boxed(Box::new(again(v, label))),
             Value::Lazy(l) => self.given(&l.ty, label),
+            Value::Iter(_) if whole => Value::Unknown,
             Value::Iter(it) => match self.havoc_iter(it, label) {
                 Some(it) => Value::Iter(Box::new(it)),
                 None => Value::Unknown,
