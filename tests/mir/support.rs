@@ -325,7 +325,7 @@ pub(crate) fn none_is_proved(source: &str) {
         return;
     }
     let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
-    let report = files.verify("f.rs", &probe_opts());
+    let report = files.verify("f.rs", &MirOptions { jobs: 4, ..probe_opts() });
     for (name, o) in &report.outcomes {
         assert!(!o.is_verified(), "`{name}` does not hold: {o}");
     }

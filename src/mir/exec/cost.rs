@@ -1,0 +1,811 @@
+//! How many steps a call of the library is counted as.
+//!
+//! One for each element that it goes over, those that it might not get to included: `contains`
+//! can stop at the first, and is counted as if it went to the last. What takes a time that does
+//! not depend on its input is counted as nothing. A function that is not listed here takes a
+//! time that is not known, and no bound holds of it.
+
+use crate::mir::exec::call::Call;
+use crate::mir::exec::callee::{CalleeName, Resolved};
+use crate::mir::exec::cfg::{Cfg, successors};
+use crate::mir::exec::layout::{Shape, ty_label, type_name};
+use crate::mir::exec::machine::Machine;
+use crate::mir::exec::models::{Model, StdCall};
+use crate::mir::exec::state::{Frame, State};
+use crate::mir::exec::steps::{narrow, number, plus, times};
+use crate::mir::exec::value::{Iter, Target, Value, constant};
+use crate::mir::parse::path::{std_path, type_args};
+use crate::mir::parse::{Callee, Len, MirFn, Place, Rvalue, Stmt, Term, Ty};
+use crate::smt::{self, Var};
+use std::collections::BTreeMap;
+
+/// A search by halves asks this often at most, for the longest slice there is.
+const HALVES: u64 = 64;
+
+/// The most elements of a slice that is sorted.
+const MAX_SORTED: u64 = 64;
+
+/// How deep functions that an iterator calls are looked into, and types that are dropped.
+const MAX_DEPTH: u32 = 8;
+
+/// The most blocks of a function that an iterator calls.
+const MAX_BLOCKS: usize = 512;
+
+/// What a call takes.
+#[derive(Clone, Debug, PartialEq)]
+enum Work {
+    /// The same for every input.
+    Nothing,
+    /// What the functions take that it calls, and they are counted while they run.
+    Calls,
+    /// So many steps.
+    Is(Var),
+    /// What an iterator goes over while it looks for the next item, and what it calls.
+    Next(Iter),
+}
+
+/// What dropping a value of a type takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Glue {
+    Nothing,
+    /// The same for every value.
+    Constant,
+    Long,
+}
+
+impl<'a> Machine<'_, 'a> {
+    /// [`Machine::model`], and what it takes.
+    pub(crate) fn counted_model(&mut self, st: State, call: &Call) -> Model {
+        if self.counting(&st).is_none() {
+            return self.model(st, call);
+        }
+        let c = StdCall { call, path: CalleeName::parse(&call.name) };
+        let work = self.work(&st, &c);
+        // The closures that are called once are run, and counted there. The others were
+        // counted with the call, and not all of their runs are seen.
+        let runs = matches!(work, Some(Work::Calls | Work::Nothing) | None);
+        self.quiet += u32::from(!runs);
+        let done = self.model(st.clone(), call);
+        self.quiet -= u32::from(!runs);
+        let done = done?.map(|mut ways| {
+            for (now, _) in &mut ways {
+                match &work {
+                    Some(Work::Nothing | Work::Calls) => {}
+                    Some(Work::Is(n)) => self.takes(now, *n),
+                    Some(Work::Next(it)) => {
+                        let n = self.next_takes(&st, now, it, &c.arg(0));
+                        self.takes_or_not_known(now, n, call);
+                    }
+                    None => self.takes_or_not_known(now, None, call),
+                }
+            }
+            ways
+        });
+        Some(done)
+    }
+
+    fn takes_or_not_known(&mut self, st: &mut State, n: Option<Var>, call: &Call) {
+        match n {
+            Some(n) => self.takes(st, n),
+            None => {
+                let why = format!("how many steps `{}` takes is not known", call.name);
+                self.takes_unknown(st, why);
+            }
+        }
+    }
+
+    fn work(&self, st: &State, c: &StdCall<'_>) -> Option<Work> {
+        if let Some(tr) = &c.path.trait_path {
+            let name = tr.rsplit("::").next()?;
+            return match c.path.is_std_trait(self.env, name) {
+                true => self.trait_work(st, c, name),
+                false => None,
+            };
+        }
+        let module = std_path(&c.path.qualifier).unwrap_or(&c.path.qualifier);
+        match (module, c.method()) {
+            ("vec" | "", "from_elem" | "from_elem_global") => {
+                let each = self.clone_takes(c.path.generics.first()?)?;
+                return Some(Work::Is(times(c.arg(1).word()?, each + 1)));
+            }
+            ("mem", "drop") => {
+                let ty = c.path.generics.first()?;
+                return self.drop_work(&c.arg(0), ty, 0).map(Work::Is);
+            }
+            (
+                "mem" | "",
+                "size_of" | "align_of" | "needs_drop" | "zeroed" | "forget" | "replace" | "take"
+                | "swap",
+            )
+            | ("iter" | "", "once" | "repeat_n")
+            | ("convert", "identity")
+            | ("hint", "black_box")
+            | ("alloc", "exchange_malloc")
+            | ("boxed", _) => return Some(Work::Nothing),
+            ("cmp", "min" | "max") => {
+                return self.is_plain(&c.call.ret, 0).then_some(Work::Nothing);
+            }
+            ("array", "from_fn") => {
+                let Shape::Array(_, n) = self.cx.layouts.shape(&c.call.ret) else { return None };
+                return self.for_each_of(st, self.cx.array_len(&n)?, Some(&c.arg(0)));
+            }
+            (m, "copy" | "copy_nonoverlapping") if m == "ptr" || m == "intrinsics" => {
+                return Some(Work::Is(c.arg(2).word()?));
+            }
+            ("ptr", m) => return (!moves_many(m)).then_some(Work::Nothing),
+            (
+                "slice" | "str",
+                "from_raw_parts" | "from_raw_parts_mut" | "from_ref" | "from_mut",
+            ) => {
+                return Some(Work::Nothing);
+            }
+            ("str", "from_utf8_unchecked" | "from_utf8_unchecked_mut") => {
+                return Some(Work::Nothing);
+            }
+            _ => {}
+        }
+        if type_name(&c.call.ret).is_some_and(|t| t.contains("fmt::") && t.contains("Argument")) {
+            return Some(Work::Nothing);
+        }
+        let ty = c.path.self_ty.as_ref()?;
+        if self.cx.layouts.wrapped(ty).is_some() {
+            return (!moves_many(c.method())).then_some(Work::Nothing);
+        }
+        match self.cx.layouts.shape(ty) {
+            Shape::Pointer { raw: true, .. } => match c.method() {
+                "copy_from" | "copy_from_nonoverlapping" | "copy_to" | "copy_to_nonoverlapping" => {
+                    Some(Work::Is(c.arg(2).word()?))
+                }
+                m => (!moves_many(m)).then_some(Work::Nothing),
+            },
+            Shape::Int(_) | Shape::Bool | Shape::Float(_) => {
+                c.path.impl_in.as_deref()?;
+                // `then(f)`.
+                Some(if c.method() == "then" { Work::Calls } else { Work::Nothing })
+            }
+            Shape::Slice(elem) | Shape::Vec(elem) => self.seq_work(st, c, &elem),
+            Shape::Array(elem, n) if c.method() == "map" => {
+                self.is_plain(&elem, 0).then_some(())?;
+                self.for_each_of(st, self.cx.array_len(&n)?, Some(&c.arg(1)))
+            }
+            Shape::Array(elem, _) => self.seq_work(st, c, &elem),
+            Shape::Str | Shape::String => self.seq_work(st, c, &Ty::U8),
+            Shape::Box(_) => Some(Work::Nothing),
+            Shape::Enum(def) if def.is_std() => match c.method() {
+                "cloned" => {
+                    let held = type_args(&ty_label(ty));
+                    self.is_plain(held.first()?.referent(), 0).then_some(Work::Nothing)
+                }
+                // What is given up is dropped by the function itself.
+                "is_some" | "is_none" | "is_ok" | "is_err" | "as_ref" | "as_mut" | "as_deref"
+                | "iter" | "iter_mut" | "take" | "replace" | "unwrap" | "expect" | "map"
+                | "and_then" | "unwrap_unchecked" => Some(Work::Calls),
+                _ => (self.glue(ty, 0) != Glue::Long).then_some(Work::Calls),
+            },
+            Shape::Record(def) if def.is_std() => {
+                self.is_plain(&def.fields.first()?.ty, 0).then_some(Work::Nothing)
+            }
+            _ => None,
+        }
+    }
+
+    fn trait_work(&self, st: &State, c: &StdCall<'_>, name: &str) -> Option<Work> {
+        let ty = c.path.self_ty.as_ref()?;
+        let held = ty.referent();
+        let long = |ty: &Ty| {
+            use Shape::{Array, Slice, Str, String, Vec};
+            matches!(
+                self.cx.layouts.shape(ty),
+                Vec(_) | Slice(_) | Str | String | Array(_, Len::Param(_))
+            )
+        };
+        match (name, c.method()) {
+            ("Ord" | "PartialOrd" | "PartialEq", _) => {
+                if self.is_plain(held, 0) {
+                    return Some(Work::Nothing);
+                }
+                let (a, b) = (self.len_of(st, &c.arg(0))?, self.len_of(st, &c.arg(1))?);
+                let elem = self.element(held)?;
+                let less = smt::ite(smt::ult(a, b), a, b);
+                self.is_plain(&elem, 0).then_some(Work::Is(less))
+            }
+            ("ToOwned" | "ToString", _) if long(held) => {
+                self.each_clone(self.len_of(st, &c.arg(0))?, &self.element(held)?)
+            }
+            ("Clone", "clone") if long(held) => {
+                self.each_clone(self.len_of(st, &c.arg(0))?, &self.element(held)?)
+            }
+            ("Clone" | "ToOwned", "clone" | "to_owned") => {
+                let of_iter = matches!(self.follow(st, &c.arg(0)), Value::Iter(_));
+                (of_iter || self.is_plain(held, 0)).then_some(Work::Nothing)
+            }
+            ("From" | "Into" | "TryFrom" | "TryInto", _) => {
+                let (from, to) = match c.method() {
+                    "from" | "try_from" => (c.path.trait_args.first()?, ty),
+                    "into" => (ty, &c.call.ret),
+                    _ => (ty, c.path.trait_args.first()?),
+                };
+                match (self.element(to), from) {
+                    // What is owned is taken as it is, but for the room it has too much.
+                    (Some(elem), Ty::Ref { to: held, .. }) if long(held) => {
+                        self.each_clone(self.len_of(st, &c.arg(0))?, &elem)
+                    }
+                    (Some(_), from) if long(from) => Some(Work::Is(self.len_of(st, &c.arg(0))?)),
+                    // One that the crate has is run.
+                    _ => Some(Work::Calls),
+                }
+            }
+            ("Extend", "extend") => {
+                let from = self.iter_over(st, self.cx.force(&c.arg(1)))?;
+                self.each_item(st, &self.as_iter(from)?)
+            }
+            ("Add" | "AddAssign", _) if matches!(self.cx.layouts.shape(ty), Shape::String) => {
+                Some(Work::Is(self.len_of(st, &c.arg(1))?))
+            }
+            (
+                "AsRef" | "AsMut" | "Borrow" | "BorrowMut" | "Deref" | "DerefMut" | "Index"
+                | "IndexMut" | "Default" | "Try" | "Neg" | "Not",
+                _,
+            ) => Some(Work::Nothing),
+            ("FromResidual", _) => Some(Work::Calls),
+            ("Fn" | "FnMut" | "FnOnce", _) => Some(Work::Calls),
+            ("IntoIterator" | "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator", _) => {
+                self.iterator_work(st, c)
+            }
+            ("Drop", _) => None,
+            _ => self.is_plain(held, 0).then_some(Work::Nothing),
+        }
+    }
+
+    fn iterator_work(&self, st: &State, c: &StdCall<'_>) -> Option<Work> {
+        let this = self.cx.force(&c.arg(0));
+        let it = |m: &Self| match this.clone() {
+            Value::Ref(at) => match m.follow(st, &Value::Ref(at.clone())) {
+                Value::Iter(it) => Some(*it),
+                v => m.as_iter(v),
+            },
+            v => m.as_iter(v),
+        };
+        match c.method() {
+            "into_iter" | "copied" | "enumerate" | "rev" | "map" | "filter" | "filter_map"
+            | "zip" | "chain" | "by_ref" | "skip" | "take" | "step_by" | "skip_while"
+            | "take_while" | "len" | "is_empty" | "size_hint" => Some(Work::Nothing),
+            "cloned" => {
+                let args = type_args(&ty_label(c.path.self_ty.as_ref()?));
+                self.is_plain(args.last()?.referent(), 0).then_some(Work::Nothing)
+            }
+            "next" | "next_back" => Some(Work::Next(it(self)?)),
+            "nth" => {
+                let each = 1 + self.closures_take(st, &it(self)?)?;
+                Some(Work::Is(times(plus(c.arg(1).word()?, number(1)), each)))
+            }
+            "all" | "any" | "count" | "find" | "fold" | "for_each" | "last" | "max" | "min"
+            | "max_by" | "max_by_key" | "min_by" | "min_by_key" | "position" | "product"
+            | "sum" | "collect" => {
+                let it = it(self)?;
+                let plain = !matches!(c.method(), "max" | "min") || {
+                    let ty = type_args(&ty_label(&c.call.ret)).first().cloned();
+                    ty.is_some_and(|t| self.is_plain(&t, 0))
+                };
+                let own = match c.method() {
+                    "count" | "last" | "max" | "min" | "product" | "sum" | "collect" => 0,
+                    "fold" => self.one_call(st, &c.arg(2))?,
+                    // Each is compared once, and has its key made once.
+                    _ => self.one_call(st, &c.arg(1))?,
+                };
+                let each = 1 + own + self.closures_take(st, &it)?;
+                let n = narrow(self.positions_left(st, &it)?);
+                plain.then(|| Work::Is(times(n, each)))
+            }
+            _ => None,
+        }
+    }
+
+    /// One step for each item of an iterator, and what its closures take.
+    fn each_item(&self, st: &State, it: &Iter) -> Option<Work> {
+        let each = 1 + self.closures_take(st, it)?;
+        Some(Work::Is(times(narrow(self.positions_left(st, it)?), each)))
+    }
+
+    /// What it took to get the next item.
+    fn next_takes(&self, before: &State, now: &State, it: &Iter, at: &Value) -> Option<Var> {
+        let each = self.closures_take(before, it)?;
+        if !looks_for(before, it, self) {
+            return Some(number(each));
+        }
+        let first = self.positions_left(before, it)?;
+        let left = match self.follow(now, at) {
+            Value::Iter(it) => self.positions_left(now, &it),
+            v => self.as_iter(v).and_then(|it| self.positions_left(now, &it)),
+        };
+        let over = left.map_or(first, |left| smt::sub(first, left));
+        Some(times(narrow(over), each + 1))
+    }
+
+    fn seq_work(&self, st: &State, c: &StdCall<'_>, elem: &Ty) -> Option<Work> {
+        let len = |i: usize| self.len_of(st, &c.arg(i));
+        let plain = self.is_plain(elem, 0);
+        let glue = self.glue(elem, 0);
+        // What it takes to drop some of the elements.
+        let dropped = |n: Option<Var>| match glue {
+            Glue::Nothing => Some(Work::Nothing),
+            Glue::Constant => Some(Work::Is(n?)),
+            Glue::Long => None,
+        };
+        let from = |i: usize| {
+            let (n, at) = (len(0)?, c.arg(i).word()?);
+            Some(Work::Is(smt::ite(smt::ule(at, n), smt::sub(n, at), number(0))))
+        };
+        match c.method() {
+            "new"
+            | "new_uninit"
+            | "with_capacity"
+            | "len"
+            | "is_empty"
+            | "iter"
+            | "iter_mut"
+            | "as_slice"
+            | "as_mut_slice"
+            | "as_str"
+            | "as_bytes"
+            | "as_ref"
+            | "as_ptr"
+            | "as_mut_ptr"
+            | "as_ptr_range"
+            | "as_mut_ptr_range"
+            | "capacity"
+            | "first"
+            | "first_mut"
+            | "last"
+            | "last_mut"
+            | "get"
+            | "get_mut"
+            | "get_unchecked"
+            | "get_unchecked_mut"
+            | "split_at"
+            | "split_at_mut"
+            | "split_at_checked"
+            | "split_at_mut_checked"
+            | "split_first"
+            | "split_first_mut"
+            | "split_last"
+            | "split_last_mut"
+            | "first_chunk"
+            | "first_chunk_mut"
+            | "last_chunk"
+            | "last_chunk_mut"
+            | "split_first_chunk"
+            | "split_first_chunk_mut"
+            | "split_last_chunk"
+            | "split_last_chunk_mut"
+            | "chunks"
+            | "chunks_mut"
+            | "chunks_exact"
+            | "chunks_exact_mut"
+            | "windows"
+            | "bytes"
+            | "push"
+            | "pop"
+            | "swap"
+            | "swap_remove"
+            | "into_bytes"
+            | "into_vec"
+            | "from_raw_parts"
+            | "set_len"
+            | "leak"
+            | "each_ref"
+            | "each_mut" => Some(Work::Nothing),
+            "reserve" | "reserve_exact" | "shrink_to_fit" | "into_boxed_slice"
+            | "into_boxed_str" | "reverse" | "rotate_left" | "rotate_right" | "copy_within"
+            | "swap_with_slice" => Some(Work::Is(len(0)?)),
+            "contains" | "is_sorted" if plain => Some(Work::Is(len(0)?)),
+            "starts_with" | "ends_with" | "strip_prefix" | "strip_suffix" if plain => {
+                Some(Work::Is(len(1)?))
+            }
+            "to_vec" | "to_owned" | "to_string" => self.each_clone(len(0)?, elem),
+            "extend_from_slice" | "push_str" => self.each_clone(len(1)?, elem),
+            "fill" | "copy_from_slice" | "clone_from_slice" if plain => Some(Work::Is(len(0)?)),
+            "append" => Some(Work::Is(len(1)?)),
+            "repeat" if plain => {
+                let n = c.arg(1).word()?;
+                let all = smt::mul(smt::truncate(len(0)?, 128), smt::truncate(n, 128));
+                Some(Work::Is(narrow(all)))
+            }
+            "insert" | "remove" => from(1),
+            "split_off" => from(1),
+            // Those behind it are moved to where it begins, and what is not asked for is
+            // dropped.
+            "drain" if glue != Glue::Long => Some(Work::Is(len(0)?)),
+            "clear" | "truncate" => dropped(len(0)),
+            "resize" if plain => {
+                let (now, then) = (len(0)?, c.arg(1).word()?);
+                Some(Work::Is(smt::ite(smt::ult(now, then), smt::sub(then, now), number(0))))
+            }
+            // Only of so few elements that the order of each two is asked for.
+            m if m.starts_with("sort") => {
+                let n = constant(len(0)?).filter(|n| *n <= MAX_SORTED)?;
+                let each = match m {
+                    "sort" | "sort_unstable" => {
+                        plain.then_some(0).or_else(|| self.compare_takes(elem))?
+                    }
+                    _ => 2 * self.one_call(st, &c.arg(1))?,
+                };
+                Some(Work::Is(number(n * n * (each + 1))))
+            }
+            "retain" if glue != Glue::Long => self.for_each_of(st, len(0)?, Some(&c.arg(1))),
+            "binary_search" if plain => Some(Work::Is(number(HALVES))),
+            "binary_search_by" | "binary_search_by_key" | "partition_point" => {
+                let f = c.arg(if c.method() == "binary_search_by_key" { 2 } else { 1 });
+                Some(Work::Is(number(HALVES * (1 + self.one_call(st, &f)?))))
+            }
+            _ => None,
+        }
+    }
+
+    /// One step for each of so many, and what `f` takes, which is called with each.
+    fn for_each_of(&self, st: &State, n: Var, f: Option<&Value>) -> Option<Work> {
+        let one = f.map_or(Some(0), |f| self.one_call(st, f))?;
+        Some(Work::Is(times(n, one + 1)))
+    }
+
+    fn each_clone(&self, n: Var, elem: &Ty) -> Option<Work> {
+        Some(Work::Is(times(n, self.clone_takes(elem)? + 1)))
+    }
+
+    /// The most that cloning a value of this type takes.
+    fn clone_takes(&self, ty: &Ty) -> Option<u64> {
+        if self.is_plain(ty, 0) {
+            return Some(0);
+        }
+        self.one_named(&format!("<{} as std::clone::Clone>::clone", ty_label(ty)), 0)
+    }
+
+    /// The most that a comparison of two values of this type takes.
+    fn compare_takes(&self, ty: &Ty) -> Option<u64> {
+        self.one_named(&format!("<{} as std::cmp::Ord>::cmp", ty_label(ty)), 0)
+    }
+
+    /// How many elements a sequence has, behind whatever it stands behind.
+    fn len_of(&self, st: &State, v: &Value) -> Option<Var> {
+        match self.follow(st, v) {
+            Value::Seq(s) => Some(self.cx.settled(s.len)),
+            Value::Boxed(held) => self.len_of(st, &held),
+            _ => None,
+        }
+    }
+
+    /// The type of the elements of a sequence, behind whatever it stands behind.
+    fn element(&self, ty: &Ty) -> Option<Ty> {
+        match self.cx.layouts.shape(ty.referent()) {
+            Shape::Vec(t) | Shape::Slice(t) | Shape::Array(t, _) => Some(t),
+            Shape::Str | Shape::String => Some(Ty::U8),
+            Shape::Box(t) => self.element(&t),
+            _ => None,
+        }
+    }
+
+    /// Whether the size of all that a value of this type leads to is fixed by the type, and
+    /// the library compares and copies it.
+    fn is_plain(&self, ty: &Ty, depth: u32) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        match self.cx.layouts.shape(ty) {
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Pointer { raw: true, .. } => {
+                true
+            }
+            Shape::Pointer { to, .. } => self.is_plain(&to, depth + 1),
+            Shape::Array(t, Len::Is(_)) => self.is_plain(&t, depth + 1),
+            Shape::Record(def) if def.name.is_empty() || def.is_std() => {
+                def.fields.iter().all(|f| self.is_plain(&f.ty, depth + 1))
+            }
+            Shape::Enum(def) if def.is_std() => {
+                let mut held = def.variants.iter().flat_map(|v| &v.payload.fields);
+                held.all(|f| self.is_plain(&f.ty, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
+    /// How many positions an iterator has left at most, in 128 bits: each item that it gives
+    /// takes one or more of them.
+    pub(crate) fn positions_left(&self, st: &State, it: &Iter) -> Option<Var> {
+        let wide = |v: Var| smt::truncate(v, 128);
+        let less = |a: Var, b: Var| smt::ite(smt::ult(a, b), a, b);
+        Some(match it {
+            Iter::Elements { len, front, back, .. } => {
+                wide(smt::sub(smt::sub(*len, *front), *back))
+            }
+            Iter::Range(v) => self.numbers_left(v)?,
+            Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
+                Value::Iter(it) => self.positions_left(st, &it)?,
+                v => self.numbers_left(&v)?,
+            },
+            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => {
+                self.positions_left(st, i)?
+            }
+            Iter::Filter(i, _) | Iter::FilterMap(i, _) | Iter::Skip(i, _) => {
+                self.positions_left(st, i)?
+            }
+            Iter::StepBy(i, ..) | Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => {
+                self.positions_left(st, i)?
+            }
+            Iter::Kept(i, _) | Iter::Front(i, _) | Iter::Past(i, _) => {
+                self.positions_left(st, i)?
+            }
+            Iter::Take(i, n) => match self.positions_left(st, i) {
+                // Behind a filter it can go over more of them than it gives.
+                Some(left) if looks_for(st, i, self) => left,
+                Some(left) => less(left, wide(*n)),
+                None => wide(*n),
+            },
+            Iter::Zip(a, b) => match (self.positions_left(st, a), self.positions_left(st, b)) {
+                (Some(a), Some(b)) => less(a, b),
+                (a, b) => a.or(b)?,
+            },
+            Iter::Chain(a, b) => smt::add(self.positions_left(st, a)?, self.positions_left(st, b)?),
+            Iter::Queue(items) => smt::word(items.len() as u128, 128),
+            Iter::Lost => return None,
+        })
+    }
+
+    fn numbers_left(&self, v: &Value) -> Option<Var> {
+        use crate::mir::exec::compare;
+        use crate::mir::parse::BinOp;
+        let (start, end, int, last) = self.cx.ends_of(v)?;
+        if int.width() > 64 {
+            return None;
+        }
+        let wide = |v: Var| match int.is_signed() {
+            true => smt::sign_extend(v, 128),
+            false => smt::truncate(v, 128),
+        };
+        let less = |op| compare(op, start, end, int.is_signed());
+        let n = smt::sub(wide(end), wide(start));
+        let (some, n) = match last {
+            None => (less(BinOp::Lt), n),
+            Some(to_come) => (smt::and(to_come, less(BinOp::Le)), smt::add(n, smt::word(1, 128))),
+        };
+        Some(smt::ite(some, n, smt::word(0, 128)))
+    }
+
+    /// What one position takes in the closures of an iterator.
+    fn closures_take(&self, st: &State, it: &Iter) -> Option<u64> {
+        Some(match it {
+            Iter::Elements { .. } | Iter::Range(_) | Iter::Queue(_) | Iter::Lost => 0,
+            Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
+                Value::Iter(it) => self.closures_take(st, &it)?,
+                _ => 0,
+            },
+            Iter::Map(i, f)
+            | Iter::Filter(i, f)
+            | Iter::FilterMap(i, f)
+            | Iter::TakeWhile(i, f, _)
+            | Iter::SkipWhile(i, f) => self.closures_take(st, i)? + self.one_call(st, f)?,
+            Iter::Copied(i)
+            | Iter::Enumerate(i, _)
+            | Iter::Rev(i)
+            | Iter::Skip(i, _)
+            | Iter::Take(i, _)
+            | Iter::StepBy(i, ..)
+            | Iter::Front(i, _)
+            | Iter::Past(i, _) => self.closures_take(st, i)?,
+            // The closure that left some out is not here any more.
+            Iter::Kept(..) => return None,
+            Iter::Zip(a, b) | Iter::Chain(a, b) => {
+                self.closures_take(st, a)? + self.closures_take(st, b)?
+            }
+        })
+    }
+
+    /// The most steps that one call of a function value takes. `None` where that depends on
+    /// more than the function.
+    fn one_call(&self, st: &State, f: &Value) -> Option<u64> {
+        match self.follow(st, f) {
+            Value::Fn(name) => self.one_named(&name, 0),
+            Value::Closure(ty, _) => self.one_body(self.env.closure_body(&ty).ok()?, 0),
+            _ => None,
+        }
+    }
+
+    fn one_named(&self, name: &str, depth: u32) -> Option<u64> {
+        match self.env.resolve(&self.cx.layouts, name) {
+            Resolved::Body(i, bound) => self.one_body(self.env.instance(i, bound), depth + 1),
+            Resolved::Unsure(_) => None,
+            Resolved::Elsewhere => {
+                let call = Call {
+                    name: name.to_string(),
+                    args: Vec::new(),
+                    ret: Ty::Other("_".into()),
+                    depth: 0,
+                };
+                let path = CalleeName::parse(name);
+                let nowhere = State::new(smt::truth(true), Default::default());
+                match self.work(&nowhere, &StdCall { call: &call, path })? {
+                    Work::Nothing => Some(0),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// The most steps on a way through a function with no loop, and one for its call.
+    fn one_body(&self, f: &MirFn, depth: u32) -> Option<u64> {
+        let blocks: BTreeMap<usize, _> = f.blocks.iter().map(|b| (b.id, b)).collect();
+        if depth > MAX_DEPTH || blocks.len() > MAX_BLOCKS || !Cfg::new(f).headers().is_empty() {
+            return None;
+        }
+        let mut done: BTreeMap<usize, u64> = BTreeMap::new();
+        let mut open = vec![f.blocks.first()?.id];
+        while let Some(&at) = open.last() {
+            let block = blocks.get(&at)?;
+            let next = successors(&block.term);
+            let ahead: Vec<usize> =
+                next.iter().copied().filter(|b| !done.contains_key(b)).collect();
+            if !ahead.is_empty() {
+                // With a loop that heads no block it would never end.
+                if open.len() > blocks.len() {
+                    return None;
+                }
+                open.push(ahead[0]);
+                continue;
+            }
+            open.pop();
+            let own = self.one_block(f, block, depth)?;
+            let rest = next.iter().map(|b| done[b]).max().unwrap_or(0);
+            done.insert(at, own.checked_add(rest)?);
+        }
+        done.get(&f.blocks.first()?.id)?.checked_add(1).filter(|n| *n < 1 << 32)
+    }
+
+    fn one_block(&self, f: &MirFn, b: &crate::mir::parse::Block, depth: u32) -> Option<u64> {
+        for s in &b.stmts {
+            if matches!(s, Stmt::Assign(_, Rvalue::Repeat(_, Len::Param(_)))) {
+                return None;
+            }
+        }
+        match &b.term {
+            Term::Call { diverges: true, .. } => Some(0),
+            Term::Call { callee: Callee::Name(name), .. } => self.one_named(name, depth),
+            Term::Call { .. } => None,
+            Term::Drop { place, .. } => {
+                let ty = f.ty_of(place.local).filter(|_| place.proj.is_empty())?;
+                (self.glue(ty, 0) != Glue::Long).then_some(0)
+            }
+            _ => Some(0),
+        }
+    }
+
+    /// What is dropped at a place takes its time too.
+    pub(crate) fn drop_takes(&mut self, frame: &Frame<'a>, st: &mut State, place: &Place) {
+        let Some(ty) = self.place_ty(frame, place) else { return };
+        let v = self.read_place(frame, st, place);
+        match self.drop_work(&v, &ty, 0) {
+            Some(n) => self.takes(st, n),
+            None => {
+                let why = format!("how many steps the drop of a `{}` takes is not known", {
+                    ty_label(&ty)
+                });
+                self.takes_unknown(st, why);
+            }
+        }
+    }
+
+    /// The steps that dropping a value takes, but for those of the crate's own `drop`, which
+    /// is run.
+    fn drop_work(&self, v: &Value, ty: &Ty, depth: u32) -> Option<Var> {
+        if self.glue(ty, 0) != Glue::Long {
+            return Some(number(0));
+        }
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let all = |parts: &[Value], tys: &[Ty]| {
+            let mut sum = number(0);
+            for (v, ty) in parts.iter().zip(tys) {
+                sum = plus(sum, self.drop_work(v, ty, depth + 1)?);
+            }
+            Some(sum)
+        };
+        match (self.cx.layouts.shape(ty), self.cx.force(v)) {
+            (Shape::Vec(t) | Shape::Slice(t) | Shape::Array(t, _), Value::Seq(s)) => {
+                (self.glue(&t, 0) != Glue::Long).then(|| self.cx.settled(s.len))
+            }
+            (Shape::Box(t), Value::Boxed(held)) => self.drop_work(&held, &t, depth + 1),
+            (Shape::Record(def), Value::Record(_, parts)) => {
+                let tys: Vec<Ty> = def.fields.iter().map(|f| f.ty.clone()).collect();
+                all(&parts, &tys)
+            }
+            (Shape::Enum(def), Value::Enum(e)) => {
+                let mut sum = number(0);
+                for (k, variant) in def.variants.iter().enumerate() {
+                    let tys: Vec<Ty> =
+                        variant.payload.fields.iter().map(|f| f.ty.clone()).collect();
+                    if tys.iter().all(|t| self.glue(t, 0) != Glue::Long) {
+                        continue;
+                    }
+                    let n = all(e.payload.get(&(k as u32))?, &tys)?;
+                    sum = smt::ite(e.is(k as u32)?, n, sum);
+                }
+                Some(sum)
+            }
+            (_, Value::Closure(_, held)) => held.iter().all(|v| self.inert(v)).then(|| number(0)),
+            (_, Value::Iter(it)) => {
+                let mut held = type_args(&ty_label(ty));
+                held.retain(|t| self.glue(t, 0) != Glue::Nothing);
+                match (held.is_empty(), &*it) {
+                    (true, _) => Some(number(0)),
+                    (false, Iter::Elements { len, front, back, .. }) => {
+                        let left = smt::sub(smt::sub(*len, *front), *back);
+                        held.iter().all(|t| self.glue(t, 0) != Glue::Long).then_some(left)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn glue(&self, ty: &Ty, depth: u32) -> Glue {
+        if self.cx.layouts.wrapped(ty).is_some() {
+            return Glue::Nothing;
+        }
+        if depth > MAX_DEPTH {
+            return Glue::Long;
+        }
+        let of = |t: &Ty| self.glue(t, depth + 1);
+        let own = |name: &str| match self.needs_drop_of_its_own(name) {
+            Ok(false) => Glue::Nothing,
+            _ => Glue::Long,
+        };
+        match self.cx.layouts.shape(ty) {
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str => Glue::Nothing,
+            Shape::Pointer { .. } | Shape::Iter { .. } => Glue::Nothing,
+            Shape::String => Glue::Constant,
+            Shape::Vec(t) => match of(&t) {
+                Glue::Nothing => Glue::Constant,
+                _ => Glue::Long,
+            },
+            Shape::Slice(t) | Shape::Array(t, Len::Param(_)) => match of(&t) {
+                Glue::Nothing => Glue::Nothing,
+                _ => Glue::Long,
+            },
+            Shape::Array(t, Len::Is(_)) => of(&t),
+            Shape::Box(t) => of(&t).max(Glue::Constant),
+            Shape::Record(def) => {
+                let own = if def.name.is_empty() { Glue::Nothing } else { own(&def.name) };
+                def.fields.iter().map(|f| of(&f.ty)).fold(own, Glue::max)
+            }
+            Shape::Enum(def) => {
+                let held = def.variants.iter().flat_map(|v| &v.payload.fields);
+                held.map(|f| of(&f.ty)).fold(own(&def.name), Glue::max)
+            }
+            Shape::Opaque(_) => Glue::Long,
+        }
+    }
+}
+
+/// Whether what an iterator goes over for the next item depends on what is there.
+fn looks_for(st: &State, it: &Iter, m: &Machine<'_, '_>) -> bool {
+    match it {
+        Iter::Filter(..) | Iter::FilterMap(..) | Iter::SkipWhile(..) | Iter::Skip(..) => true,
+        Iter::Kept(..) | Iter::Past(..) | Iter::Queue(_) | Iter::Lost => true,
+        Iter::At(at) => match m.follow(st, &Value::Ref(Target::clone(at))) {
+            Value::Iter(it) => looks_for(st, &it, m),
+            _ => false,
+        },
+        Iter::Elements { .. } | Iter::Range(_) => false,
+        Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => {
+            looks_for(st, i, m)
+        }
+        Iter::Take(i, _) | Iter::StepBy(i, ..) | Iter::TakeWhile(i, ..) | Iter::Front(i, _) => {
+            looks_for(st, i, m)
+        }
+        Iter::Zip(a, b) | Iter::Chain(a, b) => looks_for(st, a, m) || looks_for(st, b, m),
+    }
+}
+
+/// Whether a function on a raw pointer can go over more than one value.
+fn moves_many(method: &str) -> bool {
+    method.starts_with("copy") || method.contains("drop") || method == "write_bytes"
+}

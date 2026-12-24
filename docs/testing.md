@@ -36,11 +36,12 @@ input can be tried, are compared with z3. `tests/float.rs` compares floating poi
 the processor, and a format of 8 bits for every two numbers.
 
 **Running a program says what it does.** `tests/programs.rs` does the same with programs, for
-the weakest preconditions. For Rust functions, six files in `tests/mir/` write programs at
-random, compile and run them, and make a contract of what they returned: `random.rs` those with
+the weakest preconditions. For Rust functions, seven files in `tests/mir/` write programs at
+random, compile and run them, and make a contract of what they did: `random.rs` those with
 bytes and what is made of them, `numbers.rs` those with integers of every width, `floats.rs`
 those with floating point, `chains.rs` those with iterators, `heaps.rs` those that move and free
-boxes, and `cursors.rs` those that walk through memory with raw pointers. The true contract must
+boxes, `cursors.rs` those that walk through memory with raw pointers, and `rounds.rs` those with
+loops, whose steps are counted as they run. The true contract must
 not be refuted, and that it returns something else must not be proved. Neither may a program of
 `cursors.rs` that ends with something undefined. Most of what was wrong lately was found this
 way. The rest of `tests/mir/` has sources with contracts that are known to hold or not, and a

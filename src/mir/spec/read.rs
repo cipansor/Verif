@@ -212,7 +212,12 @@ impl<'s> Items<'_, '_, 's> {
             (contract.decreases.len(), "decreases"),
         ] {
             if clauses > 0 {
-                let why = format!("`{keyword}:` is about a function, and this is over a loop");
+                let mut why = format!("`{keyword}:` is about a function, and this is over a loop");
+                if keyword == "ensures" && contract.ensures[0].starts_with("steps()") {
+                    why = "a number of steps is about a function, and this is over a loop: \
+                           say it there, or say `invariant: steps() <= …` here"
+                        .into();
+                }
                 contract.refuse(contract.line, why);
             }
         }

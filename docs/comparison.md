@@ -80,7 +80,8 @@ To run it again, install the tools and call `python3 tools/compare/run.py`.
 | what you write | contracts beside the function, in the source or in comments | a harness for each property, and optionally contracts | the program in a dialect of Rust, with specifications and proofs |
 | what is checked | the MIR that `rustc` makes of the function | the MIR, translated for CBMC | the program, translated for Z3 |
 | how | symbolic execution, decision diagrams and a SAT solver | bounded model checking with a SAT solver | an SMT solver with quantifiers, helped by your proofs |
-| a loop | runs up to a bound, or for any count with an `invariant` | runs up to a bound, or with a loop contract | needs an `invariant` |
+| a loop | for any count, with an `invariant` or one that is guessed; else up to a bound | runs up to a bound, or with a loop contract | needs an `invariant` |
+| running time | `steps`, or `--linear` | no | no |
 | compiler | your own, from 1.85 on | its own nightly, installed with it | one fixed version |
 | other programs | none | CBMC | Z3 |
 | without `std`, on the target | the engine | no | no |
@@ -111,6 +112,13 @@ them. `verif` has neither, and [`SOUNDNESS.md`](../SOUNDNESS.md) lists what was 
 - The functions are not rewritten and there is nothing to write beside them. `cargo verif
   --all-functions` looks for panics in a crate that has no contract at all.
 - A refuted contract comes with an input, and `--emit-test` writes it as a `#[test]`.
+- It proves how long a function runs. `steps: 3 * s.len()` is a clause like another, and
+  `--linear` [finds a bound](mir.md#running-time) for functions that nothing is written about. The
+  guides of Kani and Verus, as they were in December 2026, have no clause for it. In either one
+  can count the steps in a variable of one's own, and in Verus prove something about it.
+- It guesses simple invariants, and proves them. Kani [unwinds a loop that has
+  none](https://model-checking.github.io/kani/reference/experimental/loop-contracts.html), and Verus
+  [asks for one](https://verus-lang.github.io/verus/guide/while.html).
 - The engine runs where there is no operating system, for a question that only the running
   program can ask ([on the target](build-time.md#on-the-target)).
 

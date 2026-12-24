@@ -66,6 +66,7 @@ struct Kept {
     now: Memory,
     entry: Option<(BTreeMap<String, Value>, Memory)>,
     ret: Option<Value>,
+    steps: Option<Var>,
     locals: Vec<(String, Known)>,
     past: bool,
 }
@@ -80,6 +81,7 @@ impl Kept {
             now: &self.now,
             entry: self.entry.as_ref().map(|(names, mem)| (names, mem)),
             ret: self.ret.as_ref(),
+            steps: self.steps,
         };
         let locals = RefCell::new(self.locals.clone());
         f(&Eval { locals, past: Cell::new(self.past), ..Eval::new(scope) })
@@ -135,6 +137,7 @@ impl Eval<'_, '_> {
             now: self.s.now.clone(),
             entry: self.s.entry.map(|(names, mem)| (names.clone(), mem.clone())),
             ret: self.s.ret.cloned(),
+            steps: self.s.steps,
             locals: self.locals.borrow().clone(),
             past: self.past.get(),
         }

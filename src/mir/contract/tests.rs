@@ -76,6 +76,7 @@ fn meaning<R>(
             now: &mem,
             entry: Some((&names, &mem)),
             ret: ret.as_ref(),
+            steps: None,
         };
         // An input can give these numbers whether or not the clause names them.
         for name in ["a", "s"] {

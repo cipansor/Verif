@@ -567,7 +567,7 @@ impl Memory {
         let there = |s: Slot| match s {
             Slot::Outside(_) => true,
             Slot::Local { .. } | Slot::Heap(_) => self.slots.contains_key(&s),
-            Slot::Nowhere(_) => false,
+            Slot::Nowhere(_) | Slot::Steps => false,
         };
         // What is moved to a call can stay where it was, and what it returns can be put
         // where the caller wants it.
@@ -576,6 +576,15 @@ impl Memory {
             _ => true,
         };
         a != b && there(a) && there(b) && one_frame && (cx.is_alone(a) || cx.is_alone(b))
+    }
+
+    /// How many steps were taken by now, where they are counted.
+    pub(crate) fn steps(&self) -> Option<Var> {
+        self.slots.get(&Slot::Steps)?.word()
+    }
+
+    pub(crate) fn set_steps(&mut self, n: Var) {
+        self.slots.insert(Slot::Steps, Rc::new(Value::usize(n)));
     }
 
     /// Which of the variables that were in a place it is.

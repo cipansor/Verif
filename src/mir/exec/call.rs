@@ -8,12 +8,16 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
 use crate::mir::exec::root::{Names, Promises};
 use crate::mir::exec::state::{Frame, State};
+use crate::mir::exec::steps::plus;
 use crate::mir::exec::value::{Loc, Target, Value};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// How deep calls are run with an input of a known size.
+const MAX_CALLS: u32 = 32;
 
 /// The states a call can return in, each with what it returned.
 pub(crate) type Returns = Vec<(State, Value)>;
@@ -71,7 +75,7 @@ impl<'a> Machine<'_, 'a> {
             }
             Resolved::Elsewhere => {}
         }
-        if let Some(done) = self.model(st.clone(), c) {
+        if let Some(done) = self.counted_model(st.clone(), c) {
             return done;
         }
         if self.owed.is_some() {
@@ -92,9 +96,12 @@ impl<'a> Machine<'_, 'a> {
         st: State,
         depth: u32,
     ) -> Result<Returns, Stuck> {
-        if depth >= DEFAULT_INLINE_DEPTH {
+        let most = if self.mode.size.is_some() { MAX_CALLS } else { DEFAULT_INLINE_DEPTH };
+        if depth >= most {
             return Err(format!("call depth limit reached at `{}`", f.name));
         }
+        let mut st = st;
+        self.takes(&mut st, smt::word(1, 64));
         self.run_body(f, args, st, depth + 1)
     }
 
@@ -164,10 +171,10 @@ impl<'a> Machine<'_, 'a> {
     ///
     /// This is induction on the `decreases:` measure: the contract may be assumed of
     /// the inner call because the measure is smaller there. Without a measure the
-    /// call is run like any other.
+    /// call is run like any other, and so it is where it is asked what one input does.
     fn recursive_call(&mut self, st: &State, c: &Call) -> Option<Result<Returns, Stuck>> {
         let measure = self.root.measure?;
-        if self.root.promises.ensures.is_empty() {
+        if self.root.promises.ensures.is_empty() || self.mode.size.is_some() {
             return None;
         }
         let f = self.root.f?;
@@ -317,7 +324,12 @@ impl<'a> Machine<'_, 'a> {
             values.insert(param.clone(), arg);
         }
         let none = BTreeMap::new();
-        let names = |entry| Names { values: &values, unclear: &none, consts, entry };
+        let mut says = promises.ensures.iter().filter(|c| c.expr.counts_steps());
+        let taken = says.next().map(|_| self.cx.hidden(64));
+        let names = |entry: Option<_>| {
+            let steps = taken.filter(|_| entry.is_some());
+            Names { values: &values, unclear: &none, consts, entry, steps }
+        };
 
         if !promises.requires.is_empty() {
             let (pre, needs) = self
@@ -392,6 +404,16 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         st.assume(post.yes);
+        match taken {
+            Some(n) => self.takes(&mut st, plus(n, smt::word(1, 64))),
+            None => {
+                let f = Self::short_name(name);
+                self.takes_unknown(
+                    &mut st,
+                    format!("how many steps `{f}` takes is not known: say it there in `steps:`"),
+                );
+            }
+        }
         Ok(vec![(st, ret)])
     }
 }

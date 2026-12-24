@@ -40,7 +40,15 @@ fn panic_kind() -> ObligationKind {
 }
 
 fn ob(kind: ObligationKind, verdict: Verdict) -> Obligation {
-    Obligation { kind, verdict, input: None, clause: None, valueless: false, at: Vec::new() }
+    Obligation {
+        kind,
+        verdict,
+        input: None,
+        clause: None,
+        valueless: false,
+        open: Vec::new(),
+        at: Vec::new(),
+    }
 }
 
 /// The truth table for `is_discharged`, written out rather than derived from

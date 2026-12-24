@@ -74,6 +74,9 @@ it is in what you ship.
 - **Look for panics in a crate without a contract.** `cargo verif --all-functions` shows for
   each function that no input makes it overflow, index out of bounds, divide by zero or unwrap
   a `None`, or an input that does.
+- **Show that nothing takes more than linear time.** `cargo verif --all-functions --linear` finds
+  and proves a bound for each function, or names an input that takes longer. `steps: 3 * s.len()`
+  in a contract is [a bound of your own](docs/mir.md#running-time).
 - **Turn a counterexample into a test.** `cargo verif --emit-test middle` writes a `#[test]`
   that fails until the bug is fixed.
 - **Fail the build when a contract does not hold**, with

@@ -159,8 +159,8 @@ macro_rules! verify_exhaustive {
 /// }
 /// ```
 ///
-/// The clauses are `requires`, `ensures`, `invariant`, `variant`, `decreases` and `unwind`,
-/// and `docs/mir.md` in the repository has what can be written in them. The macro expands to
+/// The clauses are `requires`, `ensures`, `steps`, `invariant`, `variant`, `decreases` and
+/// `unwind`, and `docs/mir.md` in the repository has what can be written in them. The macro expands to
 /// nothing, so a contract costs nothing in the program and needs no feature of this crate.
 /// It is not a comment either. The compiler parses each clause, so a contract that is not
 /// Rust does not build:

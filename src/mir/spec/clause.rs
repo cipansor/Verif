@@ -3,7 +3,8 @@
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::token::Tokens;
 
-const KEYWORDS: [&str; 6] = ["requires", "ensures", "invariant", "decreases", "variant", "unwind"];
+const KEYWORDS: [&str; 7] =
+    ["requires", "ensures", "invariant", "decreases", "variant", "unwind", "steps"];
 
 /// Add the clause `keyword: body` to a contract.
 fn add(c: &mut FnContract, keyword: &str, body: &str, line: usize) {
@@ -16,6 +17,11 @@ fn add(c: &mut FnContract, keyword: &str, body: &str, line: usize) {
     match keyword {
         "requires" => c.requires.push(body),
         "ensures" => c.ensures.push(body),
+        // So that no part of the bound is one of a comparison.
+        "steps" if body.contains(['<', '>', '=', '|', '&']) => {
+            c.ensures.push(format!("steps() <= ({body})"));
+        }
+        "steps" => c.ensures.push(format!("steps() <= {body}")),
         "invariant" => c.invariants.push(body),
         "decreases" => c.decreases.push(body),
         "variant" if c.variant.is_none() => c.variant = Some(body),

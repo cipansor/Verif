@@ -20,6 +20,8 @@ pub(crate) enum Expr {
     Call(String, Vec<Expr>),
     /// The value an expression had when the function was entered.
     Old(Box<Expr>),
+    /// `steps()`: how many steps the function took by now.
+    Steps,
     Not(Box<Expr>),
     Neg(Box<Expr>),
     Cast(Box<Expr>, Num),
@@ -93,7 +95,7 @@ impl Expr {
     fn children(&self) -> Vec<&Expr> {
         match self {
             Expr::Int(..) | Expr::Float(..) | Expr::Char(_) | Expr::Bool(_) => Vec::new(),
-            Expr::Str(_) | Expr::Name(_) => Vec::new(),
+            Expr::Str(_) | Expr::Name(_) | Expr::Steps => Vec::new(),
             Expr::Field(e, _) | Expr::Deref(e) | Expr::Old(e) => vec![e],
             Expr::Not(e) | Expr::Neg(e) | Expr::Cast(e, _) | Expr::Closure(_, e) => vec![e],
             Expr::Index(a, b)
@@ -129,12 +131,22 @@ impl Expr {
         }
     }
 
+    /// Whether it says anything of the number of steps.
+    pub(crate) fn counts_steps(&self) -> bool {
+        let mut any = false;
+        self.visit(&mut |e| any |= matches!(e, Expr::Steps));
+        any
+    }
+
     /// The paths the expression calls.
     pub(crate) fn calls(&self) -> Vec<&str> {
         let mut out = Vec::new();
         self.visit(&mut |e| {
-            if let Expr::Call(n, _) = e {
-                out.push(n.as_str());
+            match e {
+                Expr::Call(n, _) => out.push(n.as_str()),
+                // The crate can have a function of that name.
+                Expr::Steps => out.push("steps"),
+                _ => {}
             }
         });
         out

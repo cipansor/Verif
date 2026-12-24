@@ -13,6 +13,7 @@
 
 use crate::mir::contract::{Clause, Measure, Truth};
 use crate::mir::exec::budget::path_budget;
+use crate::mir::exec::infer::Guesses;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::ObligationKind;
@@ -23,17 +24,20 @@ use crate::mir::parse::{At, Int, LocalIdx, MirFn, Operand, Stmt, Term};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::{Generic, LoopDef, ScopeId, SourceFn};
 use crate::smt::{self, Pred, Verdict};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// How often an iteration is run again because it changed one more place.
 const MAX_ROUNDS: usize = 16;
+/// The same for one whose invariant is guessed.
+const MAX_TRIES: usize = 40;
 
 /// What each variable in sight stands for: `None` when that is nothing known here.
 type Visible = BTreeMap<String, Option<Operand>>;
 
 /// What the source says of one loop.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct LoopContract {
     /// What holds at its head. Empty for a loop that is run instead.
     pub(crate) invariants: Vec<Clause>,
@@ -46,7 +50,21 @@ pub(crate) struct LoopContract {
     names: Option<Visible>,
     /// For a `for` loop over a range or an `enumerate()`: what its variable is called, and
     /// the iterator that it comes from.
-    counter: Option<(String, LocalIdx)>,
+    pub(crate) counter: Option<(String, LocalIdx)>,
+    /// Whether nobody wrote it: a loop is cut that has none, to see whether it needs one.
+    pub(crate) inferred: bool,
+}
+
+impl LoopContract {
+    /// Whether it says how many steps there were.
+    fn counts_steps(&self) -> bool {
+        self.invariants.iter().any(|c| c.expr.counts_steps())
+    }
+
+    /// Whether one round stands for all, and not each for itself.
+    pub(crate) fn cuts(&self) -> bool {
+        self.inferred || !self.invariants.is_empty()
+    }
 }
 
 /// The loops of a body that have a contract, by header.
@@ -85,6 +103,9 @@ impl<'a> Machine<'_, 'a> {
         own: Option<(&Promises, &SourceFn)>,
     ) -> Result<LoopContracts, String> {
         let mut out = LoopContracts::new();
+        if self.mode.size.is_some() {
+            return Ok(out);
+        }
         let headers = frame.cfg.headers();
         let source = self.env.origin(frame.f).and_then(|i| self.env.source(i));
         for (s, l) in source.iter().flat_map(|s| s.loops.iter().map(move |l| (s, l))) {
@@ -124,6 +145,17 @@ impl<'a> Machine<'_, 'a> {
                 return Err("both the function and its first loop have an `invariant:`".into());
             }
         }
+        let guesses = self.mode.cuts && self.root.promises.unwind.is_none();
+        for &header in headers.iter().filter(|_| guesses) {
+            let Entry::Vacant(place) = out.entry(header) else { continue };
+            let (names, counter) = self.names_at(frame, header, None);
+            place.insert(Rc::new(LoopContract {
+                names,
+                counter,
+                inferred: true,
+                ..LoopContract::default()
+            }));
+        }
         for n in out.values().filter_map(|c| c.unwind) {
             self.block_budget = self.block_budget.max(path_budget(Some(n)));
         }
@@ -145,7 +177,9 @@ impl<'a> Machine<'_, 'a> {
         let consts = self.contract_consts(&clauses, &known, place, frame.call == 0)?;
         let Promises { invariants, variant, unwind, .. } = p;
         let (names, counter) = self.names_at(frame, header, written);
-        Ok(Rc::new(LoopContract { invariants, variant, unwind, consts, names, counter }))
+        let inferred = false;
+        let c = LoopContract { invariants, variant, unwind, consts, names, counter, inferred };
+        Ok(Rc::new(c))
     }
 
     /// The variables that a contract over a loop can name, and the variable of a `for`.
@@ -166,20 +200,26 @@ impl<'a> Machine<'_, 'a> {
         let Some(around) = common else { return (None, None) };
         let inside = |at: At| written.is_some_and(|l| self.env.within(at, l));
         let mut names = Visible::new();
-        let mut iter = None;
+        let (mut iter, mut last) = (None, None);
         // From the outermost in, so that a name hides what it hides in the source.
         for b in
             around.iter().rev().flat_map(|s| f.debug_bindings.iter().filter(|b| b.at.scope == *s))
         {
+            let local = b.value.as_ref().and_then(Operand::as_local);
             if inside(b.at) {
-                let local = b.value.as_ref().and_then(Operand::as_local);
                 iter = local.filter(|_| b.name == "iter").or(iter);
                 continue;
+            }
+            if written.is_none() {
+                last = local.filter(|_| b.name == "iter").or(last);
             }
             names.insert(b.name.clone(), b.value.clone());
         }
         let counter = written.and_then(|l| l.counter.clone()).zip(iter);
-        (Some(names), counter)
+        // Where the loop is not known it can be the one of the loop around it, which is as it
+        // was after each round of this one.
+        let around = last.filter(|_| self.mode.cuts).map(|iter| (String::new(), iter));
+        (Some(names), counter.or(around))
     }
 
     /// The contracts of the loops in a function that is run where it is called.
@@ -237,11 +277,19 @@ impl<'a> Machine<'_, 'a> {
         self.invariant_holds(kind, frame, contract, start, before.clone())?;
 
         let mut changed = self.assigned_in(frame, header, &before);
+        // Where the invariant does not say how many steps there were, each round counts its own.
+        let counted = self.counting(&before).is_some();
+        let own = counted && contract.counts_steps();
+        if own {
+            changed.push(Loc::slot(Slot::Steps));
+        }
         // Those that are another value afterwards, and not only the same one changed.
         let mut replaced: Vec<Loc> = Vec::new();
         let mut freed: Vec<Slot> = Vec::new();
         let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
-        for _ in 0..MAX_ROUNDS {
+        let mut guesses = Guesses::default();
+        let tries = if contract.inferred { MAX_TRIES } else { MAX_ROUNDS };
+        for _ in 0..tries {
             self.report.obligations.truncate(marks.0);
             self.report.unknown_paths.truncate(marks.1);
             let mut head = flow.state.clone();
@@ -267,9 +315,22 @@ impl<'a> Machine<'_, 'a> {
                 let any = head.mem.held(self.cx, loc);
                 head.assume(self.cx.bounded(&head.mem, &any));
             }
+            if counted && !own {
+                head.mem.set_steps(smt::word(0, 64));
+            }
             head.absorb(self.cx);
             for (_, holds) in self.invariant(frame, contract, start, &mut head)? {
                 head.assume(holds.yes);
+            }
+            if contract.inferred {
+                self.guess(&mut guesses, frame, &before, &changed);
+                head.assume(self.guessed(&guesses, &before, &head));
+            }
+            // The first round is one of those that it stands for.
+            if self.is_dead(head.path) && !self.is_dead(before.path) {
+                return Err("what is known at the head of a loop is not true of its first round, \
+                            so nothing follows from it"
+                    .into());
             }
             let measure = self.loop_measure(frame, contract, &mut head)?;
 
@@ -292,6 +353,9 @@ impl<'a> Machine<'_, 'a> {
                 settled &= gone.is_empty();
                 freed.extend(gone);
                 for loc in st.mem.changes_since(self.cx, &head.mem) {
+                    if loc.slot == Slot::Steps && !own {
+                        continue;
+                    }
                     if !changed.iter().any(|p| covers(p, &loc)) {
                         add(&mut changed, whole_elements(loc));
                         settled = false;
@@ -306,17 +370,30 @@ impl<'a> Machine<'_, 'a> {
                     }
                 }
             }
-            if !settled {
+            if !settled || !self.kept(&mut guesses, &before, &inner.came_back) {
+                if self.out_of_budget() {
+                    return Ok(());
+                }
                 continue;
             }
             self.trace.clone_from(&here);
+            let taken = self.rounds_take(
+                frame,
+                contract,
+                (&before, &head),
+                (&changed, measure),
+                &inner.came_back,
+                own,
+            )?;
             for st in inner.came_back {
                 self.iteration_ends(frame, contract, start, st, measure)?;
             }
-            for st in inner.returned {
+            for mut st in inner.returned {
+                self.leaves_after(&mut st, taken.as_ref(), own);
                 self.returned(st);
             }
-            for flow in inner.left.into_iter().rev() {
+            for mut flow in inner.left.into_iter().rev() {
+                self.leaves_after(&mut flow.state, taken.as_ref(), own);
                 self.enter(frame, header, flow.block, flow, region);
             }
             return Ok(());
@@ -376,9 +453,22 @@ impl<'a> Machine<'_, 'a> {
         let progress = self.progress(frame, contract, start, st);
         let (values, unclear) = self.variables(frame, contract, st, progress);
         let entry = Some((&frame.loops.args, &frame.loops.entry));
-        let names = Names { values: &values, unclear: &unclear, consts: &contract.consts, entry };
+        // They are counted from where the function began. A loop that says nothing of them
+        // counts its own.
+        let now = self.counting(st).filter(|_| contract.counts_steps());
+        let first = frame.loops.entry.steps().unwrap_or(smt::word(0, 64));
+        let steps = now.map(|now| smt::sub(now, first));
+        if let Some(now) = now {
+            st.assume(smt::ule(first, now));
+        }
+        let consts = &contract.consts;
+        let names = Names { values: &values, unclear: &unclear, consts, entry, steps };
+        // Where they are not counted what is said of them is of no use.
+        let said = contract.invariants.iter();
+        let said = said.filter(|c| steps.is_some() || !c.expr.counts_steps());
+        let said: Vec<Clause> = said.cloned().collect();
         let clauses = self
-            .each_clause(&contract.invariants, names, &st.mem, None)
+            .each_clause(&said, names, &st.mem, None)
             .map_err(|e| format!("unreadable `invariant`: {e}"))?;
         st.absorb(self.cx);
         let known = smt::and(st.path, progress);
@@ -393,7 +483,7 @@ impl<'a> Machine<'_, 'a> {
         Ok(out)
     }
 
-    fn loop_measure(
+    pub(crate) fn loop_measure(
         &mut self,
         frame: &Frame<'a>,
         contract: &LoopContract,
@@ -402,7 +492,8 @@ impl<'a> Machine<'_, 'a> {
         let Some(clause) = &contract.variant else { return Ok(None) };
         let (values, unclear) = self.variables(frame, contract, st, smt::truth(true));
         let entry = Some((&frame.loops.args, &frame.loops.entry));
-        let names = Names { values: &values, unclear: &unclear, consts: &contract.consts, entry };
+        let consts = &contract.consts;
+        let names = Names { values: &values, unclear: &unclear, consts, entry, steps: None };
         let (measure, needs) = self
             .scope(names, &st.mem, None)
             .measure(&clause.expr)

@@ -14,6 +14,7 @@ mod dump;
 mod edition;
 mod externs;
 mod function;
+mod linear;
 mod options;
 mod replay;
 mod report;

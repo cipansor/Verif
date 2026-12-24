@@ -344,6 +344,7 @@ impl Parser {
             return match (n.as_str(), args.len()) {
                 ("old", 1) => Ok(Expr::Old(Box::new(args.remove(0)))),
                 ("old", _) => Err("`old` takes one value".into()),
+                ("steps", 0) => Ok(Expr::Steps),
                 _ => Ok(Expr::Call(n, args)),
             };
         }

@@ -196,6 +196,8 @@ pub struct Obligation {
     /// Whether that clause is not even false for the input. It names what is not there, or
     /// computes what does not fit its type.
     pub valueless: bool,
+    /// What it depends on that nobody said, for one that is not decided because of it.
+    pub open: Vec<String>,
     /// Where it comes from: the statement, then the call that led there, and so on out.
     pub at: Vec<At>,
 }
@@ -217,6 +219,12 @@ impl Obligation {
             (Wanted::Never, v) => *v == Verdict::Unsat,
             (Wanted::Sometimes, v) => *v != Verdict::Unsat,
         }
+    }
+
+    /// Whether it is about the number of steps when the function returns.
+    pub(crate) fn is_about_steps(&self) -> bool {
+        let says = self.clause.as_ref().is_some_and(|c| c.contains("steps()"));
+        self.kind == ObligationKind::Postcondition && says
     }
 
     /// Why this obligation is not met, with the inputs that show it where there are any.

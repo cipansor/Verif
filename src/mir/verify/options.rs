@@ -31,6 +31,10 @@ pub struct MirOptions {
     pub jobs: usize,
     /// Check the functions without a contract too: that no input makes one panic.
     pub all_functions: bool,
+    /// Look for a bound on the steps of each function that is proved, one that is linear in
+    /// the size of what it is given. One that has none is not verified, unless its contract
+    /// says how many steps it takes.
+    pub linear: bool,
     /// Check only the functions of these source files. Empty means all.
     pub files: Vec<PathBuf>,
     /// A directory of verdicts from earlier runs, to use again where nothing a verdict
@@ -50,6 +54,7 @@ impl Default for MirOptions {
             time_budget: None,
             jobs: 1,
             all_functions: false,
+            linear: false,
             files: Vec::new(),
             cache: None,
         }

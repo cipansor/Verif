@@ -111,6 +111,9 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
             let mut fields = vec![("name", name.as_str().into()), ("outcome", label.into())];
             fields.extend(place(report, report.places.get(name)));
             fields.append(&mut detail);
+            if let Some(bound) = report.bounds.get(name) {
+                fields.push(("steps", bound.as_str().into()));
+            }
             Json::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
         });
         let unchecked = |all: &[Unchecked]| -> Json {

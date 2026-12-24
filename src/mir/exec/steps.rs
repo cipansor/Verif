@@ -1,0 +1,367 @@
+//! How many steps a function takes, for `steps()` in a contract.
+//!
+//! A step is one round of a loop, one call of a function that has a body or a contract here, or
+//! one element that a function of the library goes over. What lies between two steps is at most
+//! the text of the program, so a bound on their number is one on the time but for a constant
+//! factor. The number is kept in the memory of a path, in a place of its own.
+//!
+//! A number that is not known exactly is taken from above. Where that is what a bound fails for,
+//! it is reported as not known and not as broken, and what cannot be bounded at all never meets
+//! a bound.
+
+use crate::mir::contract::Measure;
+use crate::mir::exec::infer::{Limit, Number};
+use crate::mir::exec::loops::LoopContract;
+use crate::mir::exec::machine::Machine;
+use crate::mir::exec::state::{Frame, State};
+use crate::mir::exec::value::{Loc, constant};
+use crate::smt::{self, Pred, Var, Verdict};
+
+const MOST: u128 = u64::MAX as u128;
+
+/// What is tried for the most steps of a round, for each that the measure goes down.
+const ENOUGH: [u64; 14] = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 32, 64, 256, 4096];
+
+pub(crate) fn number(n: u64) -> Var {
+    smt::word(n.into(), 64)
+}
+
+/// The sum, or the largest number where that is less.
+pub(crate) fn plus(a: Var, b: Var) -> Var {
+    let sum = smt::add(a, b);
+    smt::ite(smt::ult(sum, a), smt::word(MOST, 64), sum)
+}
+
+/// The product, or the largest number where that is less.
+pub(crate) fn times(n: Var, by: u64) -> Var {
+    match by {
+        0 => number(0),
+        1 => n,
+        _ => {
+            let too_many = smt::ugt_const(n, MOST / u128::from(by));
+            smt::ite(too_many, smt::word(MOST, 64), smt::mul(n, number(by)))
+        }
+    }
+}
+
+/// What goes down with each round of a loop.
+struct Rounds {
+    /// How far it went down until the loop is where it is.
+    taken: Var,
+    /// How far it goes down in each of the ways through one round, in 128 bits.
+    each: Vec<Var>,
+    /// Whether that is always by one, so that it counts the rounds.
+    exact: bool,
+    /// True of every round, because it goes down from one to the next.
+    known: Pred,
+}
+
+impl Rounds {
+    fn new(taken: Var, each: Vec<Var>, known: Pred) -> Rounds {
+        let exact = each.iter().all(|d| constant(*d) == Some(1));
+        Rounds { taken: narrow(taken), each, exact, known }
+    }
+}
+
+/// What is known of all of them. Those that go down by one each time went down by the same.
+fn known(all: &[Rounds]) -> Pred {
+    let each = all.iter().map(|r| r.known).fold(smt::truth(true), smt::and);
+    let exact: Vec<Var> = all.iter().filter(|r| r.exact).map(|r| r.taken).collect();
+    let same = exact.windows(2).map(|two| smt::eq(two[0], two[1]));
+    same.fold(each, smt::and)
+}
+
+/// What a loop took until one of its rounds.
+pub(crate) struct Taken {
+    steps: Var,
+    known: Pred,
+}
+
+impl<'a> Machine<'_, 'a> {
+    /// The steps that were taken by now, where they are counted.
+    pub(crate) fn counting(&self, st: &State) -> Option<Var> {
+        if self.quiet > 0 || self.owed.is_some() { None } else { st.mem.steps() }
+    }
+
+    pub(crate) fn takes(&self, st: &mut State, n: Var) {
+        if let Some(now) = self.counting(st) {
+            st.mem.set_steps(plus(now, n));
+        }
+    }
+
+    /// The next thing that the path does takes some time, and it is not known how long.
+    pub(crate) fn takes_unknown(&mut self, st: &mut State, why: String) {
+        if let Some(now) = self.counting(st) {
+            let steps = self.no_more_than(now, smt::word(MOST, 64), why);
+            st.mem.set_steps(steps);
+        }
+    }
+
+    /// A number of steps that is at least the one and at most the other.
+    fn no_more_than(&mut self, least: Var, most: Var, why: String) -> Var {
+        let all = self.cx.hidden(1).eq_val(1);
+        self.unsaid.push((all, why));
+        smt::ite(all, most, least)
+    }
+
+    /// What the rounds of a loop took that were before the one that was run, which began to
+    /// count at zero. `own` when the invariant says it, and it is only asked whether the loop
+    /// ends.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rounds_take(
+        &mut self,
+        frame: &Frame<'a>,
+        contract: &LoopContract,
+        (before, head): (&State, &State),
+        (changed, measure): (&[Loc], Option<Measure>),
+        back: &[State],
+        own: bool,
+    ) -> Result<Option<Taken>, String> {
+        let counted = self.counting(before);
+        if counted.is_none() && !contract.inferred {
+            return Ok(None);
+        }
+        let line = self.trace.last().map_or(0, |at| at.line);
+        let rounds = self.rounds(frame, contract, (before, head), changed, measure, back)?;
+        if rounds.is_empty() {
+            self.unknown(format!(
+                "whether the loop at line {line} ends is not known, and so not how many steps it \
+                 takes: say in `variant:` what gets less with each round"
+            ));
+            let steps = match counted {
+                Some(n) => {
+                    self.no_more_than(n, smt::word(MOST, 64), "a loop that may not end".into())
+                }
+                None => number(0),
+            };
+            return Ok(Some(Taken { steps, known: smt::truth(true) }));
+        }
+        let known = known(&rounds);
+        let Some(entry) = counted.filter(|_| !own) else {
+            return Ok(Some(Taken { steps: number(0), known }));
+        };
+        // One that counts the rounds says all there is to say.
+        let count = rounds.iter().position(|r| r.exact);
+        let ask = count.map_or(&rounds[..], |i| &rounds[i..=i]);
+        let mut most: Option<(Var, u64, bool)> = None;
+        for r in ask {
+            let Some((each, exact)) = self.one_round(back, &r.each) else { continue };
+            let all = plus(entry, times(r.taken, each));
+            most = Some(match most {
+                None => (all, each, exact && r.exact),
+                Some((other, _, _)) => (smt::ite(smt::ult(all, other), all, other), each, false),
+            });
+        }
+        let steps = match most {
+            Some((all, _, true)) => all,
+            Some((all, each, false)) => {
+                let why = format!(
+                    "the loop at line {line} is only known to take at most {each} step(s) for \
+                     each that its measure goes down; an `invariant:` about `steps()` can say \
+                     it better"
+                );
+                self.no_more_than(entry, all, why)
+            }
+            None => {
+                let why = format!(
+                    "how many steps one round of the loop at line {line} takes depends on the \
+                     input: say in its `invariant:` what `steps()` is at most"
+                );
+                self.no_more_than(entry, smt::word(MOST, 64), why)
+            }
+        };
+        Ok(Some(Taken { steps, known }))
+    }
+
+    /// A path that leaves the loop took what the rounds before it did, and its own.
+    pub(crate) fn leaves_after(&self, st: &mut State, taken: Option<&Taken>, own: bool) {
+        let Some(taken) = taken else { return };
+        st.assume(taken.known);
+        if let (false, Some(last)) = (own, st.mem.steps()) {
+            st.mem.set_steps(plus(taken.steps, last));
+        }
+    }
+
+    /// A number so that no round takes more steps than so many for each that the measure goes
+    /// down, and whether each takes as many. `None` where no small one is certainly enough.
+    fn one_round(&self, back: &[State], down: &[Var]) -> Option<(u64, bool)> {
+        let mut most = (0, true);
+        for (i, (st, down)) in back.iter().zip(down).enumerate() {
+            let steps = st.mem.steps()?;
+            let (n, exact) = match (constant(self.cx.settled(steps)), constant(*down)) {
+                (Some(n), Some(1)) => (n, true),
+                _ => {
+                    let enough = |n: &u64| {
+                        let all = smt::mul(*down, smt::word((*n).into(), 128));
+                        let over = smt::ult(all, smt::truncate(steps, 128));
+                        self.find(smt::and(st.path, over)) == Verdict::Unsat
+                    };
+                    // Of one that is not bounded at all it is asked once.
+                    enough(ENOUGH.last()?).then_some(())?;
+                    (ENOUGH.into_iter().find(enough)?, false)
+                }
+            };
+            most = (most.0.max(n), most.1 && exact && (i == 0 || most.0 == n));
+        }
+        Some(most)
+    }
+
+    /// Find what gets less with each round: what an iterator still has to give, how far a number
+    /// is from where it stops, or the `variant:`.
+    fn rounds(
+        &mut self,
+        frame: &Frame<'a>,
+        contract: &LoopContract,
+        (before, head): (&State, &State),
+        changed: &[Loc],
+        measure: Option<Measure>,
+        back: &[State],
+    ) -> Result<Vec<Rounds>, String> {
+        if back.is_empty() {
+            let known = smt::truth(true);
+            return Ok(vec![Rounds { taken: number(0), each: Vec::new(), exact: true, known }]);
+        }
+        let mut all: Vec<Rounds> = Vec::new();
+        // Each that never goes back, by the way it goes.
+        let mut steady: Vec<(Number, bool)> = Vec::new();
+        let mine = self.numbers_of(before, changed);
+        for (n, up) in mine.iter().flat_map(|n| [(n, false), (n, true)]) {
+            let one = (n.clone(), up);
+            if self.goes_on(before, head, back, &one) {
+                steady.push(one);
+            }
+        }
+        let by_any = |left: &dyn Fn(&State) -> Option<Var>| {
+            let (first, now) = (left(before)?, left(head)?);
+            let after = back.iter().map(left).collect::<Option<Vec<Var>>>()?;
+            let each = self.goes_down(back, now, &after)?;
+            Some(Rounds::new(smt::sub(first, now), each, smt::ule(now, first)))
+        };
+        let by = |of: &[(Number, bool)]| by_any(&|st: &State| self.left(st, of));
+        all.extend(steady.iter().filter_map(|one| by(std::slice::from_ref(one))));
+        // Of two pointers now the one moves and now the other.
+        for (i, x) in steady.iter().enumerate() {
+            for y in &steady[i + 1..] {
+                if x.0 != y.0 && !all.iter().any(|r| r.exact) {
+                    all.extend(by(&[x.clone(), y.clone()]));
+                }
+            }
+        }
+        if all.is_empty() && steady.len() > 2 {
+            all.extend(by(&steady));
+        }
+        // One that does not move on by one can stop beyond where it is told to.
+        if !all.iter().any(|r| r.exact) {
+            let limits = self.limits(frame, before, &mine);
+            for (n, up) in &steady {
+                for limit in &limits {
+                    all.extend([0, 1].into_iter().find_map(|more| {
+                        by_any(&|st: &State| self.left_until(st, n, limit, *up, more))
+                    }));
+                }
+            }
+        }
+        if let Some(rounds) = self.rounds_by_variant(frame, contract, before, measure, back)? {
+            all.push(rounds);
+        }
+        Ok(all)
+    }
+
+    /// How far a number is from a limit on its way up or down, or from so many beyond it. Zero
+    /// when it is there.
+    fn left_until(
+        &self,
+        st: &State,
+        n: &Number,
+        limit: &Limit,
+        up: bool,
+        more: u128,
+    ) -> Option<Var> {
+        // No number is as large as that, and there is room below the least one.
+        let far = |v: Var| smt::add(v, smt::word(1 << 66, 128));
+        let (n, limit) = (far(self.number_in(st, n)?), far(self.limit_in(st, limit)?));
+        let more = smt::word(more, 128);
+        let (low, high) = match up {
+            true => (n, smt::add(limit, more)),
+            false => (smt::sub(limit, more), n),
+        };
+        Some(smt::ite(smt::ult(low, high), smt::sub(high, low), smt::word(0, 128)))
+    }
+
+    /// What these numbers have left together, each on its way down or up.
+    fn left(&self, st: &State, of: &[(Number, bool)]) -> Option<Var> {
+        let mut sum = smt::word(0, 128);
+        for (n, up) in of {
+            let n = self.number_in(st, n)?;
+            // No number is as large as that.
+            let left = if *up { smt::sub(smt::word(1 << 66, 128), n) } else { n };
+            sum = smt::add(sum, left);
+        }
+        Some(sum)
+    }
+
+    /// Whether a number only goes one way, or stays.
+    fn goes_on(&self, before: &State, head: &State, back: &[State], one: &(Number, bool)) -> bool {
+        let of = std::slice::from_ref(one);
+        let (Some(_), Some(now)) = (self.left(before, of), self.left(head, of)) else {
+            return false;
+        };
+        back.iter().all(|st| {
+            let after = self.left(st, of);
+            after.is_some_and(|after| self.prove(st.path, smt::ule(after, now)).is_proved())
+        })
+    }
+
+    /// How far a number goes down on each way through a round. `None` where it need not.
+    fn goes_down(&self, back: &[State], now: Var, after: &[Var]) -> Option<Vec<Var>> {
+        let mut each = Vec::new();
+        for (st, after) in back.iter().zip(after) {
+            let down = smt::sub(now, *after);
+            if self.prove(st.path, smt::eq_const(down, 1)).is_proved() {
+                each.push(smt::word(1, 128));
+            } else if self.prove(st.path, smt::ult(*after, now)).is_proved() {
+                each.push(down);
+            } else {
+                return None;
+            }
+        }
+        Some(each)
+    }
+
+    /// The same for the `variant:`, which is shown to go down where it is written.
+    fn rounds_by_variant(
+        &mut self,
+        frame: &Frame<'a>,
+        contract: &LoopContract,
+        before: &State,
+        measure: Option<Measure>,
+        back: &[State],
+    ) -> Result<Option<Rounds>, String> {
+        let Some(now) = measure else { return Ok(None) };
+        let Some(first) = self.loop_measure(frame, contract, &mut before.clone())? else {
+            return Ok(None);
+        };
+        // That it goes down is an obligation of its own.
+        let mut each = Vec::new();
+        for st in back {
+            let mut st = st.clone();
+            let after = self.loop_measure(frame, contract, &mut st)?;
+            let Some(down) = after.and_then(|after| now.down_to(after)) else { return Ok(None) };
+            each.push(match self.prove(st.path, smt::eq_const(down, 1)).is_proved() {
+                true => smt::word(1, 128),
+                false => down,
+            });
+        }
+        let (Some(taken), Some(more)) = (first.down_to(now), first.is_more_than(now)) else {
+            return Ok(None);
+        };
+        let known = smt::or(more, smt::eq_const(taken, 0));
+        Ok(Some(Rounds::new(taken, each, known)))
+    }
+}
+
+/// A number of 128 bits as one of 64, or the largest one.
+pub(crate) fn narrow(n: Var) -> Var {
+    let fits = smt::ule_const(n, MOST);
+    smt::ite(fits, smt::truncate(n, 64), smt::word(MOST, 64))
+}

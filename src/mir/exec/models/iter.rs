@@ -65,7 +65,7 @@ fn holds_iter(v: &Value) -> bool {
 impl<'a> Machine<'_, 'a> {
     /// A `Range` or `RangeInclusive`, as an iterator over a type with a known step, or a
     /// `&mut` to an iterator, which is one itself.
-    pub(super) fn as_iter(&self, v: Value) -> Option<Iter> {
+    pub(crate) fn as_iter(&self, v: Value) -> Option<Iter> {
         match v {
             Value::Iter(it) => Some(*it),
             Value::Ref(place) => Some(Iter::At(place)),
@@ -204,7 +204,7 @@ impl<'a> Machine<'_, 'a> {
         Ok(vec![(st, v)])
     }
 
-    pub(super) fn iter_over(&self, st: &State, this: Value) -> Option<Value> {
+    pub(crate) fn iter_over(&self, st: &State, this: Value) -> Option<Value> {
         match this {
             Value::Iter(_) => Some(this),
             Value::Record(..) => self.as_iter(this).map(Self::from_iter),

@@ -284,6 +284,8 @@ pub(crate) enum Slot {
     Heap(u32),
     /// An address that nothing is at, by the number that the run gave it: null, for one.
     Nowhere(u32),
+    /// The number of steps that were taken by now. Nothing leads there.
+    Steps,
 }
 
 /// One step from a value to a part of it.

@@ -342,7 +342,7 @@ impl<'a> Symbols<'a> {
     pub(crate) fn at_entry(&self, slot: Slot) -> Option<Value> {
         match slot {
             Slot::Outside(n) => self.outside.borrow().get(n as usize).cloned(),
-            Slot::Local { .. } | Slot::Heap(_) | Slot::Nowhere(_) => None,
+            Slot::Local { .. } | Slot::Heap(_) | Slot::Nowhere(_) | Slot::Steps => None,
         }
     }
 

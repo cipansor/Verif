@@ -26,8 +26,10 @@ certain is one about which nothing is known.
 **A function is run with unknown inputs.** `src/mir/exec/` holds for each variable a value with
 the shape of its type, whose numbers are formulas, and for each path the conditions that it
 took. Where the MIR asserts something, the question to the engine is whether the path can get
-there with the assertion false. Where paths meet again after an `if`, they are joined into one,
-so ten `if`s in a row are not a thousand paths.
+there with the assertion false. Each path is followed on its own first, which keeps the formulas
+small. When there are too many, as after ten `if`s in a row, the function is run again and paths
+that meet are joined into one, so that there is one for each block and not twice as many for
+each `if`.
 
 **Memory is a tree of places.** A reference is the place that it points at, and a write goes to
 that place. Two `&mut` to one place cannot be alive at once in Rust, and that is what makes this
@@ -62,6 +64,24 @@ fields. So `size_of::<T>()` can be 0, and code that divides by it is found out.
 round can change is arbitrary. What it can change is found by running it: a place that is
 different afterwards is made arbitrary as well, until no other one is. So nothing has to be
 listed, and a write through three references and a `push` is found as an assignment is.
+
+**An invariant that nobody wrote is guessed and then proved.** `src/mir/exec/infer.rs` takes the
+numbers that a loop changes and everything simple that could be true of them: that one only goes
+up, is at most another one, goes as fast, or stops at a constant that the function compares
+something with. All that are true at the start are assumed for one round, the ones that it breaks
+are dropped, and so on until it breaks none. What is left holds in every round, by induction, and
+nothing has to be believed. A function with such a loop counts as proved only when the loop is
+also shown to end, since nobody said that it need not.
+
+**The number of steps is a variable of the program** that the program does not have. It is in the
+memory of each path, and a call, a round and a function of the library add to it. For a loop
+there is no number of rounds to add up, so `src/mir/exec/steps.rs` looks for something that gets
+less with each: a number on its way down, how far one is from where it stops, what an iterator
+has left, or the sum of two of these. If a round takes at most `c` steps for each that it goes
+down, all rounds together take at most `c` times as many as it went down by. That is also why a
+loop in a loop can be linear, when the inner one moves the same number on. A number that is only
+known to be at most something can prove a bound and cannot refute one. To refute it, the function
+is run on inputs of a few sizes, round by round.
 
 **Elements and quantifiers** do not exist in the engine. An element of an input is a variable
 of its own, and "all elements from `i` to `j` are below 10" is a variable too. With each query go

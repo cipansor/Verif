@@ -51,6 +51,7 @@ fn run(args: Args) -> Result<bool, String> {
         time_budget: verify::tool_time_budget(),
         jobs: args.jobs.unwrap_or(processors),
         all_functions: args.all_functions,
+        linear: args.linear,
         cache: match &args.cache {
             Cache::Build => plan.build_dir.map(|d| d.join("verdicts")),
             Cache::Dir(d) => Some(d.clone()),

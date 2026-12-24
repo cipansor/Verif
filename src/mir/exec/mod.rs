@@ -12,13 +12,16 @@
 //! ([`DEFAULT_INLINE_DEPTH`]), and how many blocks are run.
 
 mod arith;
+mod attempts;
 mod budget;
 mod call;
 mod callee;
 mod cfg;
 mod constants;
+mod cost;
 mod destructor;
 pub(crate) mod float;
+mod infer;
 pub(crate) mod layout;
 mod loops;
 mod machine;
@@ -33,20 +36,21 @@ mod root;
 mod rvalue;
 mod sizes;
 mod state;
+mod steps;
 mod sums;
 mod symbols;
 #[cfg(test)]
 mod tests;
 mod value;
 
+pub(crate) use attempts::{find_bound, find_slow, verify_fn};
 pub use budget::{DEFAULT_TIME_BUDGET, TimeBudget, time_budget_from_env};
-pub(crate) use root::{RunOptions, verify_fn};
+pub(crate) use root::RunOptions;
 
 pub(crate) use arith::{binary, compare, overflow_pred};
-#[cfg(test)]
-pub(crate) use layout::Layouts;
-pub(crate) use layout::{EnumDef, RecordDef, Shape};
+pub(crate) use layout::{EnumDef, Layouts, RecordDef, Shape};
 pub(crate) use memory::Memory;
+pub(crate) use obligation::MirReport;
 pub(crate) use quantifier::{Property, Range};
 pub(crate) use rvalue::convert;
 pub(crate) use sums::Term as Number;

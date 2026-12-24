@@ -833,7 +833,7 @@ pub fn max_symbolic(xs: &[u8]) -> u8 { *xs.iter().max().unwrap() }
 /// last ` as ` and the place came back unknown; the index is the concrete cursor
 /// position and the element is `xs[pos]`, so a sum of indices is `0+1+..+(n-1)` and
 /// a sum of elements is the slice sum. Both directions are pinned, and a symbolic
-/// length is refused because the loop must be unwound to a constant.
+/// length is proved to panic for no input, and not where it does.
 #[test]
 fn a_slice_iterator_enumerate_carries_the_index_and_element() {
     let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
@@ -855,6 +855,9 @@ pub fn first_index(xs: &[u8]) -> u8 { match xs.iter().enumerate().next() { Some(
 
 spec! { requires: true, ensures: true, }
 pub fn idx_symbolic(xs: &[u8]) -> u8 { let mut s = 0u8; for (i, _) in xs.iter().enumerate() { s = s.wrapping_add(i as u8); } s }
+
+spec! { requires: true, ensures: true, }
+pub fn idx_symbolic_bad(xs: &[u8]) -> u8 { let mut s = 0u8; for (i, _) in xs.iter().enumerate() { s |= u8::try_from(i).unwrap(); } s }
 "#;
     for name in ["idx_sum", "val_sum", "first_index"] {
         let Some(o) = verify_src(name, src) else { return };
@@ -870,9 +873,11 @@ pub fn idx_symbolic(xs: &[u8]) -> u8 { let mut s = 0u8; for (i, _) in xs.iter().
             other => panic!("`{name}` is a false claim and must be refuted, got: {other}"),
         }
     }
-    // A symbolic-length enumerate loop must be unwound to a constant and is refused.
+    // Of any length, one round stands for all of them.
     let Some(o) = verify_src("idx_symbolic", src) else { return };
-    assert!(!o.is_verified(), "a symbolic-length enumerate loop must not be verified, got: {o}");
+    assert!(o.is_verified(), "nothing can go wrong in it, and it ends, got: {o}");
+    let Some(o) = verify_src("idx_symbolic_bad", src) else { return };
+    assert!(!o.is_verified(), "the 256th index is not a `u8`, got: {o}");
 }
 
 /// `String` is modelled by its **length** only: `new` is `0`, `push_str` adds the

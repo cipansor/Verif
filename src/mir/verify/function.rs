@@ -18,30 +18,39 @@ pub(crate) fn verify_function(
 ) -> FnOutcome {
     let env = Linked::new(prog, specs);
     match env.number(f) {
-        Some(body) => check(&env, body, None, true),
+        Some(body) => check(&env, Check { body, time_budget: None, overflow_checks: true }),
         None => FnOutcome::Skipped { reason: format!("`{}` is not in this dump", f.name) },
     }
 }
 
-/// Verify one body of a dump, for a build with its overflow checks on or off.
-pub(super) fn check(
-    env: &Linked<'_>,
-    body: usize,
-    time_budget: Option<std::time::Duration>,
-    overflow_checks: bool,
-) -> FnOutcome {
+/// One body of a dump, and how to look at it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Check {
+    pub(super) body: usize,
+    pub(super) time_budget: Option<std::time::Duration>,
+    /// False for a build with its overflow checks off.
+    pub(super) overflow_checks: bool,
+}
+
+impl Check {
+    /// The same for a run that starts now.
+    pub(super) fn options(self) -> exec::RunOptions {
+        let clock = self.time_budget.map(exec::TimeBudget::new);
+        exec::RunOptions { clock, overflow_checks: self.overflow_checks }
+    }
+}
+
+/// Verify one body of a dump.
+pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
     // One clock for the function, started before the contract is read: reading it asks
     // the engine questions too.
-    let clock = time_budget.map(exec::TimeBudget::new);
+    let options = of.options();
     let skip = |reason: String| FnOutcome::Skipped { reason };
-    let sites = |at: &[At]| -> Vec<Site> {
-        at.iter().filter_map(|at| Some(env.specs.locate(env.place(*at)?))).collect()
-    };
-    let f = &env.prog.fns[body];
+    let f = &env.prog.fns[of.body];
     if let Some(reason) = env.specs.unreadable() {
         return skip(reason);
     }
-    let claim = match env.claim(body) {
+    let claim = match env.claim(of.body) {
         Ok(claim) => claim,
         Err(reason) => return skip(reason),
     };
@@ -49,7 +58,6 @@ pub(super) fn check(
         // Dropping it would check the function without a claim its author wrote.
         return skip(format!("line {line}: {text}"));
     }
-    let options = exec::RunOptions { clock, overflow_checks };
     let report = match exec::verify_fn(env, f, claim.as_ref(), options) {
         Ok(report) => report,
         Err(reason) => return skip(reason),
@@ -61,23 +69,10 @@ pub(super) fn check(
             kind: readable(&ob.kind.to_string()),
             detail: ob.failure_detail(),
             clause: ob.clause.clone(),
-            at: sites(&ob.at),
+            at: sites(env, &ob.at),
         };
     }
-    let mut reasons: Vec<Reason> = Vec::new();
-    let undecided = report.obligations.iter().filter(|o| o.verdict == Verdict::Unknown);
-    let undecided = undecided.map(|o| {
-        let clause = o.clause.as_ref().map_or(String::new(), |c| format!(" `{c}`"));
-        (format!("the engine could not decide this: {}{clause}", o.kind), &o.at)
-    });
-    let unexplored = report.unknown_paths.iter().map(|u| (u.why.clone(), &u.at));
-    for (why, at) in unexplored.chain(undecided) {
-        let reason = Reason { why: readable(&why), at: sites(at) };
-        // Paths that part and stop at one place have one reason.
-        if !reasons.contains(&reason) {
-            reasons.push(reason);
-        }
-    }
+    let reasons = reasons(env, &report);
     if !reasons.is_empty() {
         return FnOutcome::Incomplete { reasons };
     }
@@ -85,4 +80,28 @@ pub(super) fn check(
         obligations: report.obligations.len(),
         panics_ruled_out: report.panics_ruled_out(),
     }
+}
+
+fn sites(env: &Linked<'_>, at: &[At]) -> Vec<Site> {
+    at.iter().filter_map(|at| Some(env.specs.locate(env.place(*at)?))).collect()
+}
+
+/// What was left undecided, and why.
+pub(super) fn reasons(env: &Linked<'_>, report: &exec::MirReport) -> Vec<Reason> {
+    let mut reasons: Vec<Reason> = Vec::new();
+    let undecided = report.obligations.iter().filter(|o| o.verdict == Verdict::Unknown);
+    let undecided = undecided.flat_map(|o| {
+        let clause = o.clause.as_ref().map_or(String::new(), |c| format!(" `{c}`"));
+        let this = format!("the engine could not decide this: {}{clause}", o.kind);
+        o.open.iter().cloned().chain([this]).map(|why| (why, &o.at))
+    });
+    let unexplored = report.unknown_paths.iter().map(|u| (u.why.clone(), &u.at));
+    for (why, at) in unexplored.chain(undecided) {
+        let reason = Reason { why: readable(&why), at: sites(env, at) };
+        // Paths that part and stop at one place have one reason.
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    reasons
 }

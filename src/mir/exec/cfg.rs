@@ -15,6 +15,9 @@ pub(crate) struct Cfg {
     loops: BTreeMap<usize, BTreeSet<usize>>,
     /// The headers, outermost and earliest first.
     order: Vec<usize>,
+    /// A number for each block, less than those of the blocks that it goes to. The way back
+    /// to a header is the exception.
+    rank: BTreeMap<usize, usize>,
 }
 
 /// The blocks a terminator can go to. An unwinding edge is not one: a panic is an
@@ -70,7 +73,7 @@ impl Cfg {
             }
         }
         let order = order.into_iter().filter(|b| loops.contains_key(b)).collect();
-        Cfg { loops, order }
+        Cfg { loops, order, rank }
     }
 
     pub(crate) fn is_header(&self, block: usize) -> bool {
@@ -85,6 +88,18 @@ impl Cfg {
     /// The headers, outermost and earliest first.
     pub(crate) fn headers(&self) -> &[usize] {
         &self.order
+    }
+
+    /// Which of two paths goes on first, so that all of those that meet in a block are there
+    /// before one goes on: the one with the lesser of these. Equal ones are in the same round
+    /// of the same loops, at the same block.
+    pub(crate) fn turn(&self, block: usize, trips: &BTreeMap<usize, u32>) -> Vec<usize> {
+        let rank = |b: &usize| self.rank.get(b).copied().unwrap_or(usize::MAX);
+        let around = self.order.iter().filter(|h| self.contains(**h, block));
+        let mut turn: Vec<usize> =
+            around.flat_map(|h| [rank(h), trips.get(h).map_or(0, |n| *n as usize)]).collect();
+        turn.push(rank(&block));
+        turn
     }
 
     /// The blocks of a loop.

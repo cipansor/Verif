@@ -95,15 +95,15 @@ fn a_measure_without_an_invariant_is_refused() {
 /// A loop with no invariant is unwound up to `unwind:`, and the clause raises the
 /// bound so a loop whose trip count exceeds the default still decides.
 ///
-/// `count_twelve` runs twelve iterations, more than `DEFAULT_UNWIND` (9), so the
-/// default refuses it. With `unwind: 20` the walk reaches the exit edge and the
+/// `twelve_times` runs twelve iterations, more than `DEFAULT_UNWIND` (9), and what it computes
+/// follows from no invariant that could be guessed, so the default refuses it. With `unwind: 20` the walk reaches the exit edge and the
 /// postcondition is proved. This is the C4 exit criterion's bounded-unrolling
 /// half: the bound is *declared* and governs the loop.
 #[test]
 fn an_unwind_clause_raises_the_unwinding_bound() {
     let default = verify_src(
-        "count_twelve_default",
-        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == 12,\n}\npub fn count_twelve_default() -> u8 { let mut i = 0u8; while i < 12 { i += 1; } i }\n",
+        "twelve_times",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    ensures: ret == 531441,\n}\npub fn twelve_times() -> u32 { let (mut i, mut x) = (0u8, 1u32); while i < 12 { i += 1; x *= 3; } x }\n",
     );
     let Some(o) = default else { return };
     assert!(
@@ -119,8 +119,8 @@ fn an_unwind_clause_raises_the_unwinding_bound() {
     }
 
     let raised = verify_src(
-        "count_twelve_unwind",
-        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    unwind: 20,\n    ensures: ret == 12,\n}\npub fn count_twelve_unwind() -> u8 { let mut i = 0u8; while i < 12 { i += 1; } i }\n",
+        "twelve_times",
+        "macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }\nspec! {\n    requires: true,\n    unwind: 20,\n    ensures: ret == 531441,\n}\npub fn twelve_times() -> u32 { let (mut i, mut x) = (0u8, 1u32); while i < 12 { i += 1; x *= 3; } x }\n",
     );
     let Some(o) = raised else { return };
     assert!(o.is_verified(), "an explicit larger bound must decide the loop; got: {o}");

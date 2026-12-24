@@ -1,11 +1,12 @@
 //! From a dump to a report.
 
-use crate::mir::cache::{Cached, Entries, Store};
+use crate::mir::cache::{Cached, Entries, Known, Store};
 use crate::mir::link::Linked;
 use crate::mir::parse;
 use crate::mir::spec::Specs;
 use crate::mir::verify::dump::Dump;
-use crate::mir::verify::function::check;
+use crate::mir::verify::function::{Check, check};
+use crate::mir::verify::linear;
 use crate::mir::verify::options::MirOptions;
 use crate::mir::verify::report::{FileReport, FnOutcome};
 use crate::mir::verify::targets::{Target, Targets};
@@ -101,15 +102,36 @@ fn run(
     let (selected, unknown) = targets.select(env, only);
     // By the name in the dump, which no two functions share.
     let name = |t: &Target| env.prog.fns[t.body].name.as_str();
-    let one = |t: &Target| match known.get(name(t)) {
-        Some(c) => c.to_outcome(),
-        None => smt::with_fresh(|| check(env, t.body, opts.time_budget, overflow_checks)),
+    // No function is called that.
+    let of_steps = |t: &Target| format!("steps of {}", name(t));
+    let one = |t: &Target| {
+        let how = Check { body: t.body, time_budget: opts.time_budget, overflow_checks };
+        let outcome = match known.get(name(t)) {
+            Some(Known::Outcome(c)) => c.to_outcome(),
+            _ => smt::with_fresh(|| check(env, how)),
+        };
+        if !(opts.linear && outcome.is_verified()) {
+            return (outcome, None);
+        }
+        let bound = match known.get(&of_steps(t)) {
+            Some(Known::Bound(b)) => Ok(b.clone()),
+            _ => linear::bound(env, how),
+        };
+        (outcome, Some(bound))
     };
     let outcomes = in_parallel(&selected, opts.jobs, &one);
     let mut report = FileReport { unknown, ..FileReport::default() };
-    for (t, outcome) in selected.into_iter().zip(outcomes) {
+    for (t, (mut outcome, bound)) in selected.into_iter().zip(outcomes) {
         if let Some(c) = Cached::of(&outcome) {
-            known.insert(name(&t).to_string(), c);
+            known.insert(name(&t).to_string(), Known::Outcome(c));
+        }
+        match bound {
+            Some(Err(reasons)) => outcome = FnOutcome::Incomplete { reasons },
+            Some(Ok(bound)) => {
+                known.insert(of_steps(&t), Known::Bound(bound.clone()));
+                report.bounds.extend(bound.map(|b| (t.label.clone(), b)));
+            }
+            None => {}
         }
         if let Some(f) = env.source(t.body) {
             report.places.insert(t.label.clone(), env.specs.locate(f.at));
@@ -121,16 +143,16 @@ fn run(
 }
 
 /// The outcome of each target, in order, from as many threads as asked for.
-fn in_parallel(
+fn in_parallel<R: Send>(
     targets: &[Target],
     jobs: usize,
-    one: &(dyn Fn(&Target) -> FnOutcome + Sync),
-) -> Vec<FnOutcome> {
+    one: &(dyn Fn(&Target) -> R + Sync),
+) -> Vec<R> {
     if jobs.min(targets.len()) < 2 {
         return targets.iter().map(one).collect();
     }
     let next = AtomicUsize::new(0);
-    let done = Mutex::new(vec![None; targets.len()]);
+    let done: Mutex<Vec<Option<R>>> = Mutex::new(targets.iter().map(|_| None).collect());
     let work = || {
         while let Some((i, t)) = {
             let i = next.fetch_add(1, Ordering::Relaxed);

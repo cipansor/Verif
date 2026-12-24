@@ -107,6 +107,9 @@ pub struct FileReport {
     pub outcomes: Vec<(String, FnOutcome)>,
     /// Where each of them is.
     pub places: BTreeMap<String, Site>,
+    /// The most steps that some of them take, as a clause says it, where a bound was looked
+    /// for and is proved.
+    pub bounds: BTreeMap<String, String>,
     /// Contracts that were checked on nothing. A non-empty list means the run covered
     /// less than the source asked for.
     pub missing: Vec<Unchecked>,
@@ -191,7 +194,11 @@ impl fmt::Display for FileReport {
             }
         };
         for (name, outcome) in &self.outcomes {
-            writeln!(f, "  {name:<28} {outcome}")?;
+            write!(f, "  {name:<28} {outcome}")?;
+            if let Some(bound) = self.bounds.get(name) {
+                write!(f, ", steps() <= {bound}")?;
+            }
+            writeln!(f)?;
             let own = self.places.get(name);
             match outcome {
                 FnOutcome::Failed { at: sites, .. } if !sites.is_empty() => {

@@ -12,9 +12,9 @@ Each item says how to see that it is done.
 
 | | functions |
 | --- | --- |
-| proved to be free of panics | 510 |
+| proved to be free of panics | 527 |
 | an input that panics, for a function that says nothing of it | 266 |
-| not decided | 1622 |
+| not decided | 1605 |
 
 So a fifth of what such crates have is proved. Most of the rest needs a method of a type parameter,
 a pointer that came from elsewhere, or which elements of an array were written. The reasons in the
@@ -48,6 +48,13 @@ everything is decided. The gap is in what can be read and not in what can be pro
     `sin` and the like as numbers in a range that holds on every platform.
 11. **More words in a contract**: the order that a struct of the crate derives, `then` of an
     `Ordering`, and `u32::from_le_bytes`.
+
+12. **Running time of what is in a sequence**: `v.iter().map(|x| x.len()).sum()` as a size, for a
+    function that goes over all the elements of all the elements, and a bound with a logarithm.
+    *Done when* `--linear` finds one for a `&[Vec<u8>]`, and `steps: 2 * s.len().ilog2()` is
+    decided for a binary search.
+13. **An invariant with a sum or a quantifier, guessed**: that `t` is the sum of what was read, or
+    that everything before `i` was looked at.
 
 ## Trust
 

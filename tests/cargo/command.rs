@@ -248,6 +248,26 @@ fn a_panic_is_printed_as_a_test() {
     p.verif("--all-functions").exits(1).says(&["0 verified, 2 failed"]);
 }
 
+/// The second time the bound is one that was kept, and a function without one is asked again.
+#[test]
+fn a_function_that_is_not_linear_is_found() {
+    let sum = "pub fn sum(s: &[u8]) -> u8 { let mut t = 0; for x in s { t ^= x; } t }\n";
+    let pairs = "pub fn pairs(s: &[u8]) -> u8 {\n    let mut t = 0;\n    \
+                 for x in s { for y in s { t ^= x & y; } }\n    t\n}\n";
+    let p = Project::library(sum);
+    for _ in 0..2 {
+        let run = p.verif("--all-functions --linear --format json").exits(0);
+        let report = Json::read(run.stdout.trim()).unwrap();
+        let one = &report.get("crates").list()[0].get("outcomes").list()[0];
+        assert_eq!(one.get("steps").text(), "2 * s.len() + 16");
+    }
+    p.verif("--all-functions --linear").exits(0).says(&["steps() <= 2 * s.len() + 16"]);
+    p.verif("--all-functions").exits(0);
+    p.write("src/lib.rs", &format!("{sum}{pairs}"));
+    p.verif("--all-functions").exits(0);
+    p.verif("--all-functions --linear").exits(1).says(&["1 verified", "linear in `s.len()`"]);
+}
+
 /// The contracts of a crate that uses this one, both ways of writing them.
 #[test]
 fn a_contract_can_be_written_with_the_macro() {

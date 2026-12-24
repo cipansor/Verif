@@ -6,6 +6,7 @@ Part of the [`verif` README](../README.md).
 - [What a clause can say](#what-a-clause-can-say)
 - [Loops](#loops)
 - [Calls](#calls)
+- [Running time](#running-time)
 - [Reading a report](#reading-a-report)
 - [When it does not decide](#when-it-does-not-decide)
 - [The standard library](#the-standard-library)
@@ -46,6 +47,7 @@ dependency and shows up in the documentation.
 | `ensures` | what is true when the function returns. `ret` is what it returns. |
 | `invariant`, `variant`, `unwind` | something of a [loop](#loops) |
 | `decreases` | what gets smaller with each [recursive call](#recursion) |
+| `steps` | how many [steps](#running-time) the function takes at most |
 
 Several clauses of one kind all have to hold. A function that cannot panic is shown not to,
 whether its contract says something about it or not, so `ensures: true` asks for just that.
@@ -121,7 +123,35 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
 
 ## Loops
 
-A loop without an `invariant` is run, up to nine times, and then given up. That is a proof
+For a loop that nothing is said about, `verif` looks for what is true in every round: that a
+number only gets larger, that it stays below the length of a slice, that a `Vec` has as many
+elements as there were rounds. What it finds it proves, and that the loop ends as well. So many
+loops need nothing:
+
+```rust
+/// ensures: ret <= s.len()
+pub fn position(s: &[u32], x: u32) -> usize {
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == x {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// ensures: ret.len() == s.len()
+pub fn doubled(s: &[u32]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for x in s {
+        out.push(x.wrapping_mul(2));
+    }
+    out
+}
+```
+
+Where that is not enough the loop is run, up to nine times, and then given up. That is a proof
 where the precondition limits how often it runs, and `unwind: 40` raises the limit:
 
 ```rust
@@ -137,7 +167,7 @@ pub fn power(n: u32) -> u32 {
 }
 ```
 
-For any number of times, give an invariant: something that is true whenever the loop asks
+Otherwise give an invariant: something that is true whenever the loop asks
 whether to go on. Everything the loop can change is forgotten, except for what the invariant
 says about it. It is checked where the loop starts and after one time around, and at the end
 it is all that is known.
@@ -201,8 +231,8 @@ pub fn two_words(text: &[u8]) -> (Vec<u8>, Vec<u8>) {
 ```
 
 A `variant` is a number that gets smaller each time around and so shows that the loop ends.
-`for` loops do. For another loop without one, `verified` means that what it promises is true
-*if* it returns.
+`for` loops do. For another loop with an `invariant` and without a `variant`, `verified` means
+that what it promises is true *if* it returns.
 
 ## Calls
 
@@ -270,6 +300,84 @@ pub fn gcd(a: u32, b: u32) -> u32 {
 
 Without the clause the calls are run, as deep as eight. Two functions that call each other are
 not proved by induction.
+
+## Running time
+
+`steps` is a bound on how long a function runs, for every input there is. A **step** is one
+round of a loop, one call of a function that has a body or a contract in the crate, or one
+element that a function of the library goes over. What happens between two steps is at most the
+text of the program, once, so a function whose steps are linear takes linear time.
+
+```rust
+/// steps: s.len()
+pub fn sum(s: &[u32]) -> u32 {
+    let mut t = 0u32;
+    for x in s {
+        t = t.wrapping_add(*x);
+    }
+    t
+}
+
+/// steps: a as usize + b as usize + 1
+pub fn common(a: u32, b: u32) -> u32 {
+    let (mut a, mut b) = (a, b);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// requires: s.len() <= 1000
+/// steps: s.len() * s.len() + 2 * s.len()
+pub fn unique(s: &[u32]) -> Vec<u32> {
+    let mut v: Vec<u32> = Vec::new();
+    spec! {
+        invariant: i <= s.len() && v.len() <= i,
+        invariant: steps() <= i * s.len() + i,
+    }
+    for i in 0..s.len() {
+        if !v.contains(&s[i]) {
+            v.push(s[i]);
+        }
+    }
+    v
+}
+```
+
+With `steps: 4 * s.len()` the last one fails, for the search through `v` is a loop as well,
+though none is written there: `s.len() = 12`, with twelve elements that take longer. Time that
+hides in a closure, a clone, a comparison of two slices, `remove(0)` or the drop of a
+`Vec<String>` is found in the same way.
+
+`cargo verif --linear` asks it of each function that it checks, with nothing written at all. It
+looks for a bound that is linear in the lengths and the numbers that the function is given, and
+proves it:
+
+```text
+  sum      verified (0 obligation(s), 0 panic(s) ruled out), steps() <= 2 * s.len() + 16
+  pairs    incomplete (1 reason(s))
+      - no bound on its steps was found that is linear in `s.len()`; with s.len() = 5 it can take
+        more than 2 * s.len() + 16
+```
+
+A function that has a reason to take longer says so with a `steps` of its own, and is measured
+by that. With `--all-functions` it is every function of the crate.
+
+What the number means:
+
+- The bound is computed without overflow, and has to be a number that is not negative.
+- `steps()` is the number itself. It can be compared with a number, in an `ensures` and in an
+  `invariant` of a loop, where it counts from the start of the function. An invariant about it is
+  needed where a round of the loop does not take a constant number of steps.
+- A library function counts for as many elements as it looks at when it takes longest: `contains`
+  for all of them, a binary search for 64. For one whose cost is not known here no bound is
+  proved.
+- `push` counts for nothing, and neither does allocating. A `Vec` moves its elements when it
+  grows, which is as much work as the elements that were added, all of them together.
+- Whatever the types say is a constant: copying a `[u8; 4096]` is one thing to do. In
+  `[u8; N]` it is `N` steps to fill it.
+- A loop that is not shown to end has no number of steps, whatever it is compared with.
+- It says nothing of caches, of memory, or of seconds.
 
 ## `unsafe` code
 
@@ -389,6 +497,8 @@ and `incomplete` names the question that was not answered. What helps:
   together: that `s / 3600`, `s / 60 % 60` and `s % 60` make `s` again is not decided.
 - Put the hard step in a function of its own, with a contract over fewer variables.
 - Give an invariant instead of a high `unwind`, and an iterator instead of a loop.
+- For `steps`, say in the `invariant` how many there were by then. What was found out about a
+  loop is only what one round takes, times how often it can go round.
 
 ## The standard library
 

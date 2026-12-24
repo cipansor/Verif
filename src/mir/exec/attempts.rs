@@ -1,0 +1,201 @@
+//! The ways in which a function is run, one after the other until one of them decides it.
+//!
+//! The first follows every path on its own and goes round every loop without a contract a few
+//! times. What it cannot decide another one may: a loop whose invariant is guessed, paths that
+//! go on as one, or inputs of one size. Each is right in what it says, so the first answer is
+//! the answer.
+
+use crate::mir::exec::cfg::Cfg;
+use crate::mir::exec::machine::{TOO_MANY_PATHS, TOO_MANY_ROUNDS};
+use crate::mir::exec::obligation::{MirReport, Obligation};
+use crate::mir::exec::root::{RunOptions, run_fn};
+use crate::mir::link::{Claim, Linked};
+use crate::mir::parse::MirFn;
+use crate::smt::{self, Verdict};
+
+/// How a function is run.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Mode {
+    /// Whether paths that come to one block go on as one.
+    pub(crate) joins: bool,
+    /// Whether the invariant of a loop without a contract is guessed. It has to be shown to
+    /// end then.
+    pub(crate) cuts: bool,
+    /// The size of the inputs, where it is only asked what happens to a few. Their loops are
+    /// run round by round, and not by what is written over them.
+    pub(crate) size: Option<Size>,
+}
+
+/// Inputs of one size.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Size {
+    /// How many elements each sequence has.
+    pub(crate) len: u64,
+    /// Whether each number is that one too.
+    pub(crate) numbers: bool,
+}
+
+/// The inputs that a number of steps is tried on that no proof was found for.
+const SIZES: [Size; 3] = [
+    Size { len: 5, numbers: true },
+    Size { len: 12, numbers: true },
+    Size { len: 9, numbers: false },
+];
+
+/// The part of the time that a guess may take, before the run that needs none.
+const GUESS: u32 = 3;
+
+struct Attempts<'e, 'a> {
+    env: &'e Linked<'a>,
+    f: &'e MirFn,
+    claim: Option<&'e Claim<'e>>,
+    options: RunOptions,
+    /// Clauses of which one is enough. Empty when all that is said has to hold.
+    any_of: &'e [String],
+}
+
+/// Run a function against its contract. `Err` says why the contract cannot be
+/// checked at all.
+pub(crate) fn verify_fn(
+    env: &Linked<'_>,
+    f: &MirFn,
+    claim: Option<&Claim<'_>>,
+    options: RunOptions,
+) -> Result<MirReport, String> {
+    Attempts { env, f, claim, options, any_of: &[] }.run()
+}
+
+/// The first of some clauses that holds whenever the function returns, or what there is to
+/// say when none was shown to. The contract has them all, and none of them may be assumed.
+pub(crate) fn find_bound(
+    env: &Linked<'_>,
+    f: &MirFn,
+    claim: &Claim<'_>,
+    options: RunOptions,
+    clauses: &[String],
+) -> Result<Result<usize, MirReport>, String> {
+    let attempts = Attempts { env, f, claim: Some(claim), options, any_of: clauses };
+    let report = attempts.run()?;
+    Ok(attempts.first_that_holds(&report).ok_or(report))
+}
+
+/// An input of a few that is given more steps than the contract says, as a report shows it.
+pub(crate) fn find_slow(
+    env: &Linked<'_>,
+    f: &MirFn,
+    claim: &Claim<'_>,
+    options: RunOptions,
+) -> Option<String> {
+    let report = Attempts { env, f, claim: Some(claim), options, any_of: &[] }.takes_longer()?;
+    report.first_failure().map(Obligation::failure_detail)
+}
+
+fn stopped(r: &MirReport, why: &str) -> bool {
+    r.unknown_paths.iter().any(|u| u.why.starts_with(why))
+}
+
+impl Attempts<'_, '_> {
+    /// The first of the clauses that one is enough of that is proved, with all the rest.
+    fn first_that_holds(&self, r: &MirReport) -> Option<usize> {
+        let one = |o: &Obligation| {
+            let clause = o.clause.as_ref().filter(|_| o.is_about_steps());
+            clause.and_then(|c| self.any_of.iter().position(|a| a == c))
+        };
+        let (of_one, rest): (Vec<_>, Vec<_>) = r.obligations.iter().partition(|o| one(o).is_some());
+        if !r.unknown_paths.is_empty() || !rest.iter().all(|o| o.is_discharged()) {
+            return None;
+        }
+        (0..self.any_of.len())
+            .find(|i| of_one.iter().filter(|o| one(o) == Some(*i)).all(|o| o.is_discharged()))
+    }
+
+    fn is_proved(&self, r: &MirReport) -> bool {
+        match self.any_of {
+            [] => r.is_proved(),
+            _ => self.first_that_holds(r).is_some(),
+        }
+    }
+
+    fn is_settled(&self, r: &MirReport) -> bool {
+        self.is_proved(r) || self.any_of.is_empty() && r.first_failure().is_some()
+    }
+
+    fn run(&self) -> Result<MirReport, String> {
+        let bare = self.has_bare_loop();
+        if bare {
+            // Before the loops are gone round one by one, which seldom says how long they take.
+            if let Some(done) = self.guessed().or_else(|| self.takes_longer()) {
+                return Ok(done);
+            }
+        }
+        let report = self.attempt(Mode::default(), self.options)?;
+        if self.is_settled(&report) {
+            return Ok(report);
+        }
+        if stopped(&report, TOO_MANY_ROUNDS) && !bare {
+            // One of a function that it calls.
+            if let Some(done) = self.guessed() {
+                return Ok(done);
+            }
+        }
+        if stopped(&report, TOO_MANY_PATHS) {
+            // Each of them was followed on its own, and there can be twice as many for each
+            // `if`. As one they are harder to decide, and only as many as there are blocks.
+            let joined = self.attempt(Mode { joins: true, ..Mode::default() }, self.options);
+            if let Some(done) = joined.ok().filter(|r| self.is_settled(r)) {
+                return Ok(done);
+            }
+        }
+        let longer = if bare { None } else { self.takes_longer() };
+        Ok(longer.unwrap_or(report))
+    }
+
+    fn attempt(&self, mode: Mode, options: RunOptions) -> Result<MirReport, String> {
+        // Nothing of an earlier run is asked about any more.
+        smt::reset();
+        run_fn(self.env, self.f, self.claim, options, mode)
+    }
+
+    /// Whether the function has a loop that nothing is written over.
+    fn has_bare_loop(&self) -> bool {
+        let written = self.env.origin(self.f).and_then(|i| self.env.source(i));
+        let written = written.map_or(0, |s| s.loops.len());
+        let own = self.claim.map(|c| c.contract);
+        let written = written + usize::from(own.is_some_and(|c| !c.invariants.is_empty()));
+        let bounded = own.is_some_and(|c| c.unwind.is_some());
+        !bounded && Cfg::new(self.f).headers().len() > written
+    }
+
+    /// The report with the invariants guessed that are not written, where that is a proof.
+    /// What is false then can be true with a better guess.
+    fn guessed(&self) -> Option<MirReport> {
+        let clock = self.options.clock.map(|c| c.part(GUESS));
+        let options = RunOptions { clock, ..self.options };
+        let cuts = Mode { cuts: true, ..Mode::default() };
+        let mut report = self.attempt(cuts, options).ok()?;
+        if !self.is_proved(&report) && stopped(&report, TOO_MANY_PATHS) {
+            report = self.attempt(Mode { joins: true, ..cuts }, options).ok()?;
+        }
+        Some(report).filter(|r| self.is_proved(r))
+    }
+
+    /// Look for an input that takes more steps than the contract says. Where the invariants do
+    /// not say enough there can be nothing to say.
+    fn takes_longer(&self) -> Option<MirReport> {
+        let says = |c: &Claim<'_>| c.contract.ensures.iter().any(|t| t.contains("steps"));
+        if !self.any_of.is_empty() || !self.claim.is_some_and(says) {
+            return None;
+        }
+        SIZES.iter().find_map(|size| {
+            let mode = Mode { joins: true, cuts: false, size: Some(*size) };
+            let mut report = self.attempt(mode, self.options).ok()?;
+            let failed = |o: &Obligation| {
+                !o.is_discharged() && o.verdict != Verdict::Unknown && o.is_about_steps()
+            };
+            // What else is said of these inputs is not said of all.
+            let found = report.obligations.into_iter().find(failed)?;
+            report.obligations = vec![found];
+            Some(report)
+        })
+    }
+}

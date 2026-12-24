@@ -25,7 +25,7 @@ Part of the [`verif` README](../README.md).
 │   │   ├── parse/      the MIR that `rustc` prints
 │   │   ├── link/       which body and which contract a call is about
 │   │   ├── contract/   the expressions of a contract, and their meaning
-│   │   ├── exec/       symbolic execution of a function, and its obligations
+│   │   ├── exec/       symbolic execution of a function, its obligations and how long it takes
 │   │   ├── intrinsics/ the functions of `core` that are modelled by what they compute
 │   │   ├── verify/     running the compiler, the checks, the report, the replay tests
 │   │   ├── cache.rs    verdicts from an earlier run

@@ -14,6 +14,8 @@ Usage: cargo verif [OPTIONS]                  the current package, as `cargo che
 What to check:
       --function NAME       only this function, with or without a contract (repeatable)
       --all-functions       also those without a contract: that no input makes one panic
+      --linear              also that none takes more steps than so many for each element and
+                            each unit of a number that it is given
   -p, --package NAME        a package of the workspace (repeatable)
       --workspace           every package of the workspace
       --lib, --bins, --examples, --bin NAME, --example NAME
@@ -60,6 +62,7 @@ pub struct Args {
     pub files: Vec<PathBuf>,
     pub functions: Vec<String>,
     pub all_functions: bool,
+    pub linear: bool,
     pub format: Format,
     pub emit_test: Option<String>,
     pub cache: Cache,
@@ -128,6 +131,7 @@ impl Args {
                 "-V" | "--version" => out.version = true,
                 "--workspace" | "--all" => out.workspace = true,
                 "--all-functions" => out.all_functions = true,
+                "--linear" => out.linear = true,
                 "--no-cache" => {
                     once("--cache")?;
                     out.cache = Cache::Off;
@@ -232,6 +236,9 @@ impl Args {
         if self.all_functions && !(self.functions.is_empty() && self.emit_test.is_none()) {
             return Err("--all-functions is every function, and the command names one".into());
         }
+        if self.emit_test.is_some() && self.linear {
+            return Err("--emit-test prints a panic, and --linear looks for a bound".into());
+        }
         if self.emit_test.is_some() && !(self.functions.is_empty() && self.format == Format::Human)
         {
             return Err("--emit-test names the one function, and prints a test".into());
@@ -289,6 +296,7 @@ mod tests {
             "--emit-test f --function g",
             "--emit-test f --format json",
             "--all-functions --function f",
+            "--linear --emit-test f",
             "--nonsense",
             "-- --cfg x",
         ] {

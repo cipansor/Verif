@@ -63,6 +63,13 @@ impl TimeBudget {
         Self { total, deadline: std::time::Instant::now() + total }
     }
 
+    /// One part of so many of the time that is left.
+    pub(crate) fn part(&self, of: u32) -> Self {
+        let now = std::time::Instant::now();
+        let left = self.deadline.saturating_duration_since(now) / of;
+        Self { deadline: now + left, ..*self }
+    }
+
     /// When the time is over.
     pub fn deadline(&self) -> std::time::Instant {
         self.deadline

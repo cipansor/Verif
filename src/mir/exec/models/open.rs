@@ -201,7 +201,7 @@ impl Symbols<'_> {
     }
 
     /// The ends of a range of numbers, and for `a..=b` whether its last is still to come.
-    fn ends_of(&self, v: &Value) -> Option<(Var, Var, Int, Option<Pred>)> {
+    pub(crate) fn ends_of(&self, v: &Value) -> Option<(Var, Var, Int, Option<Pred>)> {
         let Value::Record(def, parts) = v else { return None };
         let (Value::Word(start, int), Value::Word(end, _)) =
             (self.force(parts.first()?), self.force(parts.get(1)?))

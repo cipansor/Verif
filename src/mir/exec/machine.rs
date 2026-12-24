@@ -1,20 +1,29 @@
 //! The symbolic executor: run every path of a body, collecting what must hold.
 
 use crate::mir::contract::Truth;
+use crate::mir::exec::attempts::Mode;
 use crate::mir::exec::budget::{DEFAULT_UNWIND, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
-use crate::mir::exec::loops::{LoopContracts, Loops};
+use crate::mir::exec::loops::{LoopContract, LoopContracts, Loops};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Target, Value};
+use crate::mir::exec::value::{Target, Value, constant};
 use crate::mir::link::Linked;
-use crate::mir::parse::{At, Block, Int, MirFn, Stmt, Term};
+use crate::mir::parse::{At, Block, Int, Len, MirFn, Rvalue, Stmt, Term};
 use crate::smt::{self, Pred, Verdict};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+/// What is said of a function whose paths are more than are followed.
+pub(crate) const TOO_MANY_PATHS: &str = "path budget exhausted";
+/// And of a loop without a contract that goes round more often than it is run.
+pub(crate) const TOO_MANY_ROUNDS: &str = "loop unwound past";
+
+/// The most rounds of a loop that is run with an input of a known size.
+const MAX_ROUNDS: u32 = 200;
 
 /// One verification run.
 pub(crate) struct Machine<'m, 'a> {
@@ -49,8 +58,12 @@ pub(crate) struct Machine<'m, 'a> {
     /// The calls that it is in, and the number of the first one that it can have made.
     pub(crate) active: Vec<u32>,
     pub(crate) first_call: u32,
-    /// When a result came out that the library says nothing of, and which.
+    /// When a result came out that the library says nothing of, or a number of steps that is
+    /// only the most there can be, and which.
     pub(crate) unsaid: Vec<(Pred, Stuck)>,
+    /// How many calls it is in whose steps are counted as a whole.
+    pub(crate) quiet: u32,
+    pub(crate) mode: Mode,
 }
 
 /// A path that cannot go on, with what stopped it. The report names it, and a report
@@ -96,6 +109,8 @@ impl<'m, 'a> Machine<'m, 'a> {
             active: Vec::new(),
             first_call: cx.calls_made(),
             unsaid: Vec::new(),
+            quiet: 0,
+            mode: Mode::default(),
         }
     }
 
@@ -139,10 +154,10 @@ impl<'m, 'a> Machine<'m, 'a> {
         verdict: Verdict,
         no: Option<Pred>,
     ) {
-        if verdict == Verdict::Unknown {
-            if let Some((_, why)) = self.unsaid.last() {
-                let why = why.clone();
-                self.unknown(why);
+        let mut open: Vec<Stuck> = Vec::new();
+        for (_, why) in self.unsaid.iter().rev().filter(|_| verdict == Verdict::Unknown) {
+            if open.len() < 3 && !open.contains(why) {
+                open.push(why.clone());
             }
         }
         let input = match &verdict {
@@ -156,7 +171,8 @@ impl<'m, 'a> Machine<'m, 'a> {
         let at = self.here();
         let (input, valueless) = input.unzip();
         let valueless = valueless.unwrap_or(false);
-        self.report.obligations.push(Obligation { kind, verdict, input, clause, valueless, at });
+        let o = Obligation { kind, verdict, input, clause, valueless, open, at };
+        self.report.obligations.push(o);
     }
 
     /// Whether `goal` is true wherever `path` is.
@@ -295,9 +311,9 @@ impl<'m, 'a> Machine<'m, 'a> {
             self.unknown(c.reason(self.blocks_run));
             self.halted = true;
         } else if self.blocks_run >= self.block_budget {
+            let ran = self.block_budget;
             self.unknown(format!(
-                "path budget exhausted after {} blocks; the remainder was not explored",
-                self.block_budget
+                "{TOO_MANY_PATHS} after {ran} blocks; the remainder was not explored"
             ));
             self.halted = true;
         }
@@ -306,24 +322,65 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     /// Run a region until no path is left in it.
     pub(crate) fn run(&mut self, frame: &Frame<'a>, region: &mut Region) {
-        while let Some(flow) = region.work.pop() {
-            if self.out_of_budget() {
-                return;
+        while !region.work.is_empty() {
+            for flow in self.next_to_run(frame, region) {
+                self.run_block(frame, flow, region);
             }
-            self.blocks_run += 1;
-            // A path whose condition cannot hold is not a path. Pruning it here keeps
-            // everything after it from being checked under a contradiction, where it
-            // would all hold.
-            if flow.unchecked && self.is_impossible(&flow) {
-                continue;
-            }
-            let Some(block) = frame.f.block(flow.block) else {
-                self.unknown(format!("missing block bb{}", flow.block));
+        }
+    }
+
+    /// The path that goes on, or where paths are joined all those that are where it is, as
+    /// one.
+    fn next_to_run(&self, frame: &Frame<'a>, region: &mut Region) -> Vec<Flow> {
+        if !self.mode.joins || self.owed.is_some() || region.work.len() < 2 {
+            return region.work.pop().into_iter().collect();
+        }
+        let turns: Vec<Vec<usize>> =
+            region.work.iter().map(|f| frame.cfg.turn(f.block, &f.trips)).collect();
+        let first = turns.iter().min().cloned();
+        let mut here = Vec::new();
+        for (flow, turn) in std::mem::take(&mut region.work).into_iter().zip(turns) {
+            if Some(&turn) == first.as_ref() { &mut here } else { &mut region.work }.push(flow);
+        }
+        if here.len() == 1 {
+            return here;
+        }
+        here.retain(|f: &Flow| !(f.unchecked && self.is_impossible(f)));
+        let mut out: Vec<Flow> = Vec::new();
+        for flow in here {
+            let Some(last) = out.pop() else {
+                out.push(Flow { unchecked: false, ..flow });
                 continue;
             };
-            if let Err(why) = self.block(frame, block, Flow { unchecked: false, ..flow }, region) {
-                self.unknown(why);
+            // Of two that one input can take, neither is the only one.
+            if self.find(smt::and(last.state.path, flow.state.path)) != Verdict::Unsat {
+                out.extend([Flow { unchecked: false, ..flow }, last]);
+                continue;
             }
+            let (one, other) = (last.state, flow.state);
+            let mem = Memory::select(self.cx, other.path, &other.mem, &one.mem);
+            out.push(Flow { state: State::either(other, one, mem), ..last });
+        }
+        out
+    }
+
+    fn run_block(&mut self, frame: &Frame<'a>, flow: Flow, region: &mut Region) {
+        if self.out_of_budget() {
+            region.work.clear();
+            return;
+        }
+        self.blocks_run += 1;
+        // A path whose condition cannot hold is not a path. Pruning it here keeps
+        // everything after it from being checked under a contradiction, where it
+        // would all hold.
+        if flow.unchecked && self.is_impossible(&flow) {
+            return;
+        }
+        let Some(block) = frame.f.block(flow.block) else {
+            return self.unknown(format!("missing block bb{}", flow.block));
+        };
+        if let Err(why) = self.block(frame, block, Flow { unchecked: false, ..flow }, region) {
+            self.unknown(why);
         }
     }
 
@@ -362,6 +419,11 @@ impl<'m, 'a> Machine<'m, 'a> {
                 Stmt::Dead(local) => flow.state.mem.bury(self.cx, frame.local(*local).slot),
                 Stmt::Unknown(text) => return Err(format!("unmodelled statement: {text}")),
                 Stmt::Assign(dest, rv) => {
+                    if let Rvalue::Repeat(_, len @ Len::Param(_)) = rv {
+                        if let Some(n) = self.cx.array_len(len) {
+                            self.takes(&mut flow.state, n);
+                        }
+                    }
                     let value = self.rvalue(frame, &mut flow.state, dest, rv)?;
                     self.store(frame, &mut flow.state, dest, value)?;
                     flow.state.absorb(self.cx);
@@ -428,6 +490,9 @@ impl<'m, 'a> Machine<'m, 'a> {
                 self.enter(frame, block.id, *otherwise, flow, region);
             }
             Term::Drop { place, target } => {
+                if self.counting(&flow.state).is_some() {
+                    self.drop_takes(frame, &mut flow.state, place);
+                }
                 let states = self.drop_place(frame, flow.state.clone(), place)?;
                 for mut state in states.into_iter().rev() {
                     self.freed_by_drop(frame, &mut state, place);
@@ -467,6 +532,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         flow.block = to;
         if let Some(header) = region.within {
             if to == header {
+                self.takes(&mut flow.state, smt::word(1, 64));
                 region.came_back.push(flow.state);
                 return;
             }
@@ -476,7 +542,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             }
         }
         let contract = frame.loops.contracts.get(&to);
-        if let Some(c) = contract.filter(|c| !c.invariants.is_empty()) {
+        if let Some(c) = contract.filter(|c| c.cuts() && !self.is_short(frame, c, &flow.state)) {
             self.cut_loop(frame, to, c, flow, region);
             return;
         }
@@ -485,16 +551,29 @@ impl<'m, 'a> Machine<'m, 'a> {
                 let n = flow.trips.entry(to).or_insert(0);
                 *n += 1;
                 let bound = contract.and_then(|c| c.unwind).or(self.root.promises.unwind);
-                if *n > bound.unwrap_or(DEFAULT_UNWIND) {
+                // One of a known size ends by itself.
+                let usual = if self.mode.size.is_some() { MAX_ROUNDS } else { DEFAULT_UNWIND };
+                if *n > bound.unwrap_or(usual) {
                     self.unwound_past(frame, from, &flow.state, bound);
                     return;
                 }
+                self.takes(&mut flow.state, smt::word(1, 64));
             } else {
                 // Reached from outside: this is a new run of the loop.
                 flow.trips.remove(&to);
             }
         }
         region.work.push(flow);
+    }
+
+    /// Whether a loop without a contract goes round so few times that it is run.
+    fn is_short(&self, frame: &Frame<'a>, contract: &LoopContract, st: &State) -> bool {
+        let rounds = || {
+            let (_, iter) = contract.counter.as_ref()?;
+            let iter = self.as_iter(st.mem.read(self.cx, &frame.local(*iter)))?;
+            constant(self.cx.settled(self.positions_left(st, &iter)?))
+        };
+        contract.inferred && rounds().is_some_and(|n| n <= DEFAULT_UNWIND.into())
     }
 
     fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State, bound: Option<u32>) {
@@ -507,7 +586,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             return;
         }
         self.unknown(format!(
-            "loop unwound past {DEFAULT_UNWIND} at bb{block} of {}; assuming it exited would be \
+            "{TOO_MANY_ROUNDS} {DEFAULT_UNWIND} at bb{block} of {}; assuming it exited would be \
              unsound -- this is a missing loop contract, not an unmodelled construct: declare \
              `invariant:` or `unwind:` to decide it",
             frame.f.name

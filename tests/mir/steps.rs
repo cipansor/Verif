@@ -1,0 +1,697 @@
+//! `steps:`, a bound on how long a function runs, and what is found out about loops that
+//! nothing is written over.
+//!
+//! What must not be proved is as much of this as what must: time is easily hidden, in a call
+//! of the library, in a closure, or in what happens at the end of a scope.
+
+use crate::support::{Files, SPEC, probe_opts, rustc, told_apart};
+use verif::mir::verify::{FnOutcome, MirOptions};
+
+/// What verif says of each function of a source, or nothing without a compiler.
+fn said(source: &str) -> Vec<(String, FnOutcome)> {
+    if rustc().is_none() {
+        return Vec::new();
+    }
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    // Some of these would be followed for minutes.
+    let time_budget = Some(std::time::Duration::from_secs(10));
+    files.verify("f.rs", &MirOptions { jobs: 4, time_budget, ..probe_opts() }).outcomes
+}
+
+/// Every one of these is said to be linear, or less, and none is.
+fn none_is_linear(source: &str) {
+    for (name, o) in said(source) {
+        assert!(!name.starts_with("slow") || !o.is_verified(), "`{name}` is not so fast: {o}");
+    }
+}
+
+#[test]
+fn a_bound_on_the_steps_is_proved_and_a_lower_one_is_not() {
+    told_apart(
+        r#"
+spec! { steps: s.len() + 3 }
+pub fn total(s: &[u32]) -> u32 {
+    let mut t = 0u32;
+    spec! { invariant: i <= s.len(), variant: s.len() - i }
+    for i in 0..s.len() { t = t.wrapping_add(s[i]); }
+    t
+}
+
+spec! { steps: s.len() - 1 }
+pub fn total_cannot_prove_this(s: &[u32]) -> u32 {
+    let mut t = 0u32;
+    spec! { invariant: i <= s.len(), variant: s.len() - i }
+    for i in 0..s.len() { t = t.wrapping_add(s[i]); }
+    t
+}
+
+spec! { steps: 2 * s.len() + 10 }
+pub fn pairs_cannot_prove_this(s: &[u32]) -> u32 {
+    let mut t = 0u32;
+    spec! { invariant: true }
+    for x in s {
+        spec! { invariant: true }
+        for y in s { t = t.wrapping_add(*x ^ *y); }
+    }
+    t
+}
+
+// One loop in another, and each element is still looked at once.
+spec! { steps: 2 * s.len() }
+pub fn runs(s: &[u8]) -> usize {
+    let (mut i, mut n) = (0, 0usize);
+    spec! { invariant: i <= s.len(), variant: s.len() - i }
+    while i < s.len() {
+        let x = s[i];
+        i += 1;
+        spec! { invariant: i <= s.len(), variant: s.len() - i }
+        while i < s.len() && s[i] == x { i += 1; }
+        n = n.wrapping_add(1);
+    }
+    n
+}
+
+spec! { requires: a.len() <= 1000000, steps: a.len() + b.len() }
+pub fn merged(a: &[u32], b: &[u32]) -> usize {
+    let (mut i, mut j) = (0, 0);
+    spec! {
+        invariant: i <= a.len() && j <= b.len(),
+        invariant: steps() <= i + j,
+        variant: a.len() - i + (b.len() - j),
+    }
+    while i < a.len() && j < b.len() { if a[i] < b[j] { i += 1; } else { j += 1; } }
+    i
+}
+
+spec! { requires: s.len() <= 1000, steps: s.len() * s.len() + 3 * s.len() + 4 }
+pub fn unique(s: &[u32]) -> Vec<u32> {
+    let mut v: Vec<u32> = Vec::new();
+    spec! {
+        invariant: i <= s.len() && v.len() <= i,
+        invariant: steps() <= i * s.len() + i,
+    }
+    for i in 0..s.len() { if !v.contains(&s[i]) { v.push(s[i]); } }
+    v
+}
+
+spec! { decreases: n, steps: n as usize + 1, ensures: ret == 0 }
+pub fn down(n: u32) -> u32 { if n == 0 { 0 } else { down(n - 1) } }
+
+spec! { decreases: n, steps: 5, ensures: ret == 0 }
+pub fn down_cannot_prove_this(n: u32) -> u32 {
+    if n == 0 { 0 } else { down_cannot_prove_this(n - 1) }
+}
+
+spec! { steps: 32 }
+pub fn log2(n: u32) -> u32 {
+    let (mut n, mut k) = (n, 0u32);
+    spec! {
+        invariant: k <= 32 && (n as u64) < (1u64 << (32 - k)),
+        invariant: steps() <= k as usize,
+        variant: n,
+    }
+    while n > 0 { n /= 2; k += 1; }
+    k
+}
+
+spec! { requires: n <= 40, steps: 3 * n as usize + 3 }
+pub fn fib_cannot_prove_this(n: u32) -> u64 {
+    if n < 2 { n as u64 } else { fib_cannot_prove_this(n - 1) + fib_cannot_prove_this(n - 2) }
+}
+
+spec! { ensures: steps() == s.len() }
+pub fn exactly(s: &[u8]) -> bool { s.contains(&3) }
+
+spec! { steps: if s.len() > 3 { s.len() } else { 3 } }
+pub fn at_least_three(s: &[u8]) -> bool { s.contains(&3) }
+"#,
+    );
+}
+
+/// Both sides are counted in more bits than a number of steps has.
+#[test]
+fn a_bound_does_not_wrap_around() {
+    told_apart(
+        r#"
+spec! { steps: s.len() * s.len() }
+pub fn square(s: &[u8]) -> bool { s.contains(&3) }
+
+spec! { steps: s.len() * 4611686018427387904 }
+pub fn many(s: &[u8]) -> bool { s.contains(&3) }
+
+// Taken at 0, the difference is no number of steps.
+spec! { steps: n - 1 }
+pub fn below_cannot_prove_this(n: u32) -> u32 { n }
+"#,
+    );
+}
+
+#[test]
+fn the_time_that_a_call_hides_is_counted() {
+    none_is_linear(
+        r#"
+fn help(s: &[u32]) -> u32 { let mut t = 0; for x in s { t ^= *x; } t }
+fn plain(n: u32) -> u32 { n ^ 1 }
+
+spec! { steps: 5 * s.len() + 9 }
+pub fn slow_callee(s: &[u32]) -> u32 { let mut t = 0u32; for _ in s { t ^= help(s); } t }
+
+spec! { steps: 5 * s.len() + 9 }
+pub fn slow_closure(s: &[u32]) -> u32 {
+    let f = |x: &u32| { let mut t = *x; for y in s { t ^= *y; } t };
+    let mut t = 0;
+    for x in s { t ^= f(x); }
+    t
+}
+
+spec! { steps: 5 * s.len() + 9 }
+pub fn slow_count(s: &[u32]) -> usize {
+    let mut n = 0usize;
+    for x in s { n = n.wrapping_add(s.iter().filter(|y| *y == x).count()); }
+    n
+}
+
+spec! { steps: 5 * s.len() + 9 }
+pub fn slow_map(s: &[u32]) -> usize {
+    s.iter().map(|x| s.iter().filter(|y| *y == x).count()).fold(0usize, |a, b| a.wrapping_add(b))
+}
+
+spec! { steps: 5 * s.len() + 9 }
+pub fn slow_seen(s: &[u32]) -> usize {
+    let mut n = 0;
+    for i in 0..s.len() { if s[..i].contains(&s[i]) { n += 1; } }
+    n
+}
+
+spec! { steps: 5 * s.len() + 9 }
+pub fn slow_clones(s: &Vec<u8>) -> usize {
+    let mut n = 0usize;
+    for _ in 0..s.len() { let t = s.clone(); n = n.wrapping_add(t.len()); }
+    n
+}
+
+spec! { steps: 5 * s.len() + 9 }
+pub fn slow_eq(s: &[u8], t: &[u8]) -> usize {
+    let mut n = 0usize;
+    for _ in 0..s.len() { if s == t { n += 1; } }
+    n
+}
+
+spec! { steps: 5 * v.len() + 9 }
+pub fn slow_front(v: &mut Vec<u8>) { while !v.is_empty() { v.remove(0); } }
+
+spec! { steps: 4 * s.len() + 4 }
+pub fn slow_insert(s: &[u32]) -> Vec<u32> {
+    let mut v = Vec::new();
+    for i in 0..s.len() { v.insert(0, s[i]); }
+    v
+}
+
+spec! { steps: 2 * s.len() + 5 }
+pub fn slow_back(s: &[u8]) -> usize {
+    let (mut i, mut k) = (0, 0usize);
+    while i < s.len() {
+        let mut j = i;
+        while j > 0 && s[j] == s[i] { j -= 1; }
+        i += 1;
+        k = k.wrapping_add(j);
+    }
+    k
+}
+
+spec! { steps: 2 * n as usize + 5 }
+pub fn slow_again(n: u32) -> u32 {
+    let (mut i, mut r) = (0u32, 0u32);
+    while i < n { i += 1; if i == n && r < 5 { r += 1; i = 0; } }
+    r
+}
+
+spec! { steps: 0 }
+pub fn slow_call(n: u32) -> u32 { plain(n) }
+
+spec! { steps: 3 }
+pub fn slow_zeros(n: usize) -> usize { let v = vec![0u8; n & 0xffff]; v.len() }
+
+spec! { steps: 3 }
+pub fn slow_array<const N: usize>() -> usize { let v = [0u8; N]; v.len() }
+
+spec! { steps: 1 }
+pub fn slow_equal(a: &[u8], b: &[u8]) -> bool { a == b }
+
+spec! { steps: 3 }
+pub fn slow_copy(v: &mut Vec<u8>, s: &[u8]) { v.extend_from_slice(s); }
+
+spec! { steps: 3 }
+pub fn slow_extend(v: &mut Vec<u8>, s: &[u8]) { v.extend(s.iter().map(|x| x ^ 1)); }
+
+spec! { steps: 3 }
+pub fn slow_collect(s: &[u8]) -> Vec<u8> { s.iter().map(|x| x ^ 1).collect() }
+
+spec! { steps: 3 }
+pub fn slow_text(s: &str) -> String { let mut t = String::new(); t.push_str(s); t }
+
+spec! { steps: 10 }
+pub fn slow_option(o: Option<Vec<u8>>) -> usize {
+    o.map(|v| v.iter().filter(|x| **x == 0).count()).unwrap_or(0)
+}
+
+spec! { steps: 1000 }
+pub fn slow_format(n: &str) -> String { format!("{n}x") }
+
+spec! { steps: 1000 }
+pub fn slow_forever(n: u32) -> u32 {
+    let mut k = n;
+    loop { if k == 7 { return k; } k = k.wrapping_mul(3); }
+}
+"#,
+    );
+}
+
+/// So is that of a `Drop` of the crate, which nothing in the text shows.
+#[test]
+fn the_time_at_the_end_of_a_scope_is_counted() {
+    none_is_linear(
+        r#"
+pub struct Slow(Vec<u8>);
+impl Drop for Slow {
+    fn drop(&mut self) { let mut t = 0u8; for x in &self.0 { t ^= *x; } }
+}
+
+spec! { steps: 3 }
+pub fn slow_own(v: Slow) -> usize { v.0.len() }
+
+spec! { steps: 3 }
+pub fn slow_strings(v: Vec<String>) -> usize { v.len() }
+
+spec! { steps: 5 * v.len() + 9 }
+pub fn slow_nested(v: Vec<Vec<String>>) -> usize { let n = v.len(); drop(v); n }
+"#,
+    );
+    told_apart(
+        r#"
+spec! { steps: 0 }
+pub fn bytes(v: Vec<u8>) -> usize { v.len() }
+
+spec! { steps: 0 }
+pub fn strings_cannot_prove_this(v: Vec<String>) -> usize { v.len() }
+"#,
+    );
+}
+
+/// The steps of a function that is only known by its contract are those that it says.
+#[test]
+fn the_steps_of_a_call_are_what_its_contract_says() {
+    told_apart(
+        r#"
+pub trait Find {
+    spec! { steps: s.len() + 1, ensures: true }
+    fn look(&self, s: &[u8]) -> bool;
+}
+pub struct Fast;
+impl Find for Fast {
+    fn look(&self, s: &[u8]) -> bool { let mut t = false; for x in s { t |= *x == 3; } t }
+}
+
+spec! { steps: s.len() + 2 }
+pub fn ask<F: Find>(f: &F, s: &[u8]) -> bool { f.look(s) }
+
+spec! { steps: s.len() + 1 }
+pub fn ask_cannot_prove_this<F: Find>(f: &F, s: &[u8]) -> bool { f.look(s) }
+
+unsafe extern "C" { spec! { steps: n + 1, ensures: true } safe fn outside(n: usize) -> usize; }
+
+spec! { requires: n < 1000, steps: n + 2 }
+pub fn declared(n: usize) -> usize { outside(n) }
+
+spec! { requires: n < 1000, steps: n + 1 }
+pub fn declared_cannot_prove_this(n: usize) -> usize { outside(n) }
+"#,
+    );
+    none_is_linear(
+        r#"
+pub trait Find {
+    spec! { steps: s.len() + 1, ensures: true }
+    fn look(&self, s: &[u8]) -> bool;
+}
+pub struct Slow;
+impl Find for Slow {
+    fn look(&self, s: &[u8]) -> bool {
+        let mut t = false;
+        for x in s { for y in s { t |= x == y; } }
+        t
+    }
+}
+"#,
+    );
+    let quiet = said(
+        r#"
+pub trait Quiet { spec! { ensures: true } fn look(&self, s: &[u8]) -> bool; }
+
+spec! { steps: 1000 }
+pub fn untold<F: Quiet>(f: &F, s: &[u8]) -> bool { f.look(s) }
+
+spec! { steps: 1000 }
+pub fn given<F: Fn(u8) -> u8>(f: F, x: u8) -> u8 { f(x) }
+"#,
+    );
+    for (name, o) in quiet {
+        assert!(matches!(o, FnOutcome::Incomplete { .. }), "nothing is known of `{name}`: {o}");
+    }
+}
+
+/// What a number of steps cannot be asked is refused, and not given a meaning.
+#[test]
+fn where_there_is_no_number_of_steps_it_cannot_be_named() {
+    let refused = [
+        (
+            "spec! { requires: steps() == 0, ensures: true }\npub fn f(n: u32) -> u32 { n }",
+            "`ensures`",
+        ),
+        ("spec! { steps: old(steps()) }\npub fn f(n: u32) -> u32 { n }", "compared with a number"),
+        (
+            "spec! { ensures: steps() / 2 <= 3 }\npub fn f(n: u32) -> u32 { n }",
+            "compared with a number",
+        ),
+        ("spec! { steps: n }\npub fn f(n: i32) -> i32 { n }", "can be negative"),
+        (
+            "pub fn steps() -> usize { 3 }\nspec! { steps: 3 }\npub fn f(n: u32) -> u32 { n }",
+            "is a function of the crate",
+        ),
+        (
+            "pub fn f(s: &[u8]) -> u8 {\n    let mut t = 0;\n    spec! { steps: 3 }\n    \
+             for x in s { t ^= *x; }\n    t\n}",
+            "over a loop",
+        ),
+        (
+            "pub fn f(s: &[u8]) -> u8 {\n    let mut t = 0;\n    \
+             spec! { invariant: true, variant: steps() }\n    for x in s { t ^= *x; }\n    t\n}",
+            "compared with a number",
+        ),
+    ];
+    for (source, why) in refused {
+        for (name, o) in said(source).into_iter().filter(|(n, _)| n == "f") {
+            assert!(!o.is_verified() && o.to_string().contains(why), "{source}\n{name}: {o}");
+        }
+    }
+}
+
+/// A loop that nothing is written over is proved for every length, where what is needed can be
+/// guessed. The guesses are proved too.
+#[test]
+fn a_loop_without_a_contract_can_be_proved() {
+    told_apart(
+        r#"
+spec! { ensures: true }
+pub fn sum(s: &[u32]) -> u32 { let mut t = 0u32; for x in s { t = t.wrapping_add(*x); } t }
+
+spec! { ensures: ret <= s.len() }
+pub fn find(s: &[u32], x: u32) -> usize {
+    let mut i = 0;
+    while i < s.len() { if s[i] == x { return i; } i += 1; }
+    i
+}
+
+spec! { ensures: ret < s.len() }
+pub fn find_cannot_prove_this(s: &[u32], x: u32) -> usize {
+    let mut i = 0;
+    while i < s.len() { if s[i] == x { return i; } i += 1; }
+    i
+}
+
+spec! { ensures: true }
+pub fn gcd(a: u32, b: u32) -> u32 {
+    let (mut a, mut b) = (a, b);
+    while b != 0 { let t = a % b; a = b; b = t; }
+    a
+}
+
+spec! { steps: v.len() }
+pub fn pops_cannot_prove_this(v: &mut Vec<u32>) -> u32 {
+    let mut t = 0;
+    while let Some(x) = v.pop() { t ^= x; }
+    t
+}
+
+spec! { steps: old(v.len()), ensures: v.is_empty() }
+pub fn pops(v: &mut Vec<u32>) -> u32 {
+    let mut t = 0;
+    while let Some(x) = v.pop() { t ^= x; }
+    t
+}
+
+spec! { steps: s.len(), ensures: ret.len() == s.len() }
+pub fn doubled(s: &[u32]) -> Vec<u32> {
+    let mut v = Vec::new();
+    for x in s { v.push(x.wrapping_mul(2)); }
+    v
+}
+
+spec! { ensures: true }
+pub fn overflows_cannot_prove_this(s: &[u32]) -> u32 { let mut t = 0u32; for x in s { t += *x; } t }
+"#,
+    );
+}
+
+/// What gets less is how far a number is from where the loop stops it.
+#[test]
+fn a_loop_is_measured_by_what_stops_it() {
+    told_apart(
+        r#"
+spec! { steps: n.unsigned_abs() as usize }
+pub fn up_to_zero(n: i32) -> i32 { let mut i = n; while i < 0 { i += 1; } i }
+
+spec! { steps: n.unsigned_abs() as usize }
+pub fn beyond_zero_cannot_prove_this(n: i32) -> i32 { let mut i = n; while i < 1 { i += 1; } i }
+
+spec! { steps: 20 }
+pub fn capped(n: u32) -> u32 { let mut i = 0; while i < n && i < 20 { i += 1; } i }
+
+spec! { steps: 19 }
+pub fn capped_cannot_prove_this(n: u32) -> u32 {
+    let mut i = 0;
+    while i < n && i < 20 { i += 1; }
+    i
+}
+
+spec! { requires: k > 0, steps: n as usize }
+pub fn by_any(n: u32, k: u32) -> u32 {
+    let mut i = 0u32;
+    while i < n { i = i.saturating_add(k); }
+    i
+}
+
+spec! { steps: s.len() }
+pub fn by_one_or_two(s: &[u8]) -> usize {
+    let (mut i, mut n) = (0, 0usize);
+    while i + 1 < s.len() {
+        if s[i] == s[i + 1] { n = n.wrapping_add(1); i += 2; } else { i += 1; }
+    }
+    n
+}
+
+spec! { steps: s.len() }
+pub fn bisect(s: &[u8], x: u8) -> usize {
+    let (mut lo, mut hi) = (0, s.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if s[mid] < x { lo = mid + 1; } else { hi = mid; }
+    }
+    lo
+}
+"#,
+    );
+    // Neither ends for each input.
+    none_is_linear(
+        r#"
+spec! { steps: 2 * n as usize }
+pub fn slow_over(n: u32) -> u32 { let mut i = 0u32; while i < n { i = i.wrapping_add(2); } i }
+
+spec! { steps: 2 * n as usize }
+pub fn slow_still(n: u32, k: u32) -> u32 {
+    let mut i = 0u32;
+    while i < n { i = i.saturating_add(k); }
+    i
+}
+"#,
+    );
+}
+
+/// Without a word about it in the source, each function has to be linear in what it is given.
+#[test]
+fn a_linear_bound_is_found_where_there_is_one() {
+    if rustc().is_none() {
+        return;
+    }
+    let source = r#"
+pub fn plain(a: u32) -> u32 { a ^ 1 }
+pub fn both(s: &[u32], t: &str) -> usize {
+    s.iter().filter(|x| **x > 2).count() + t.bytes().filter(|b| *b == 3).count()
+}
+pub fn upto(n: u32) -> u32 { let mut t = 0; for i in 0..n { t ^= i; } t }
+pub fn gcd(a: u32, b: u32) -> u32 {
+    let (mut a, mut b) = (a, b);
+    while b != 0 { let t = a % b; a = b; b = t; }
+    a
+}
+pub struct Stack { items: Vec<u32> }
+impl Stack {
+    pub fn clear(&mut self) { while let Some(_) = self.items.pop() {} }
+}
+pub fn zeros<const N: usize>() -> [u8; N] { [0; N] }
+pub fn table(n: u8) -> u32 { let mut t = 0; for i in 0..200u32 { t ^= i ^ n as u32; } t }
+
+spec! { decreases: n, ensures: ret == 0 }
+pub fn down(n: u32) -> u32 { if n == 0 { 0 } else { down(n - 1) } }
+
+spec! { steps: s.len() * s.len(), ensures: true }
+pub fn says_so(s: &[u32]) -> bool { s.contains(&3) }
+
+pub fn slow_pairs(s: &[u32]) -> u32 {
+    let mut t = 0u32;
+    for x in s { for y in s { t ^= *x & *y; } }
+    t
+}
+pub fn slow_seen(s: &[u32]) -> usize {
+    let mut n = 0;
+    for i in 0..s.len() { if s[..i].contains(&s[i]) { n += 1; } }
+    n
+}
+// What it has inside is not of a size that a bound can name.
+pub fn slow_nested(v: &[Vec<u8>]) -> usize {
+    let mut n = 0usize;
+    for x in v { n = n.wrapping_add(x.iter().filter(|b| **b == 1).count()); }
+    n
+}
+
+spec! { decreases: n, ensures: ret == 0 }
+pub fn slow_twice(n: u32) -> u32 { if n == 0 { 0 } else { slow_twice(n - 1) + slow_twice(n - 1) } }
+"#;
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    let opts = MirOptions { linear: true, all_functions: true, jobs: 4, ..probe_opts() };
+    let report = files.verify("f.rs", &opts);
+    let found: Vec<(&str, &str)> =
+        report.bounds.iter().map(|(n, b)| (n.as_str(), b.as_str())).collect();
+    let want = [
+        ("both", "2 * (s.len() + t.len()) + 16"),
+        ("clear", "2 * old(self.items.len()) + 16"),
+        ("down", "2 * (n as usize) + 16"),
+        ("gcd", "2 * (a as usize + b as usize) + 16"),
+        ("plain", "16"),
+        ("table", "4096"),
+        ("upto", "2 * (n as usize) + 16"),
+        ("zeros", "2 * N + 16"),
+    ];
+    assert_eq!(found, want, "{report}");
+    for (name, o) in &report.outcomes {
+        assert_eq!(o.is_verified(), !name.starts_with("slow"), "{name}: {o}");
+        if name.starts_with("slow") {
+            let why = o.to_string();
+            assert!(
+                why.contains("linear in `") && why.contains("it can take more than 2 * "),
+                "{why}"
+            );
+        }
+    }
+}
+
+/// None of these may be verified, and each looks as if it could.
+#[test]
+fn a_guess_about_a_loop_does_not_hide_a_panic() {
+    let all = said(
+        r#"
+spec! { ensures: true }
+pub fn at_a_round(n: usize) { for i in 0..n { if i == 1000 { panic!() } } }
+spec! { ensures: true }
+pub fn counts(s: &[u8]) -> u8 { let mut c = 0u8; for _ in s { c += 1; } c }
+spec! { ensures: true }
+pub fn one_too_far(s: &[u8]) -> u8 {
+    let (mut i, mut t) = (0, 0);
+    while i <= s.len() { t ^= s[i]; i += 1; }
+    t
+}
+spec! { ensures: true }
+pub fn over_the_end(n: u32) -> u32 { let mut i = 0u32; while i != n { i += 2; } i }
+spec! { ensures: true }
+pub fn never(n: u32) -> u32 { let mut i = 0u32; while i < n { i += 0; } i }
+spec! { ensures: true }
+pub fn last(s: &[u32]) -> u32 { let mut k = 0usize; for x in s { k = *x as usize; } s[k % 7] }
+spec! { ensures: true }
+pub fn many_of_both(s: &[u32]) -> usize {
+    let (mut a, mut b) = (0usize, 0usize);
+    for x in s { if *x > 5 { a += 1; } else { b += 1; } }
+    if a > 50 && b > 50 { panic!() }
+    a + b
+}
+spec! { ensures: true }
+pub fn stuck(s: &[u32]) -> usize {
+    let (mut lo, mut hi) = (0, s.len());
+    while lo < hi { let m = (lo + hi) / 2; if s[m] < 7 { lo = m; } else { hi = m; } }
+    lo
+}
+spec! { ensures: v.len() == 100 }
+pub fn fills(v: &mut Vec<u8>) { while v.len() < 100 { v.push(1); } }
+spec! { ensures: true }
+pub fn wraps(n: u8) -> u8 {
+    let mut i = 0u8;
+    loop { i = i.wrapping_add(1); if i == n { break; } if i == 200 { panic!() } }
+    i
+}
+spec! { ensures: true }
+pub fn two_before(s: &[u8]) -> u8 {
+    let mut p = &s[0];
+    for x in s { if *p == 9 && *x == 3 { panic!() } p = x; }
+    *p
+}
+spec! { ensures: true }
+pub fn closes(s: &[u8]) -> usize {
+    let mut d = 0usize;
+    for x in s { if *x == b'(' { d += 1; } else if *x == b')' { d -= 1; } }
+    d
+}
+spec! { ensures: true }
+pub fn all_bits(mut n: u64) -> u32 {
+    let mut k = 0u32;
+    while n > 0 { n &= n - 1; k += 1; }
+    if k == 64 { panic!() }
+    k
+}
+spec! { ensures: true }
+pub fn longest(s: &[u8]) -> usize {
+    let (mut best, mut run) = (0, 0);
+    for x in s { if *x == 0 { run += 1; } else { best = best.max(run); run = 0; } }
+    if best == 40 { panic!() }
+    best
+}
+spec! { ensures: true }
+pub fn at_the_nineteenth(n: usize) -> usize {
+    let (mut a, mut i) = ([0u8; 16], 0);
+    while i < n { a[i & 15] = i as u8; if a[3] == 19 { panic!() } i += 1; }
+    i
+}
+spec! { ensures: true }
+pub fn divides(s: &[i32]) -> i32 { let mut t = 0i32; for x in s { t = t.max(*x); } 100 / (t - 5) }
+"#,
+    );
+    for (name, o) in all {
+        assert!(!o.is_verified(), "`{name}` does not hold: {o}");
+    }
+}
+
+/// Paths that come together go on as one, so a function with many `if`s one after another is
+/// not twice as much work for each.
+#[test]
+fn many_branches_one_after_another_are_not_too_many_paths() {
+    let mut ifs = String::new();
+    for i in 0..40 {
+        ifs += &format!("    if x >> {} & 1 == 1 {{ t += {i}; }} else {{ t += 1; }}\n", i % 32);
+    }
+    told_apart(&format!(
+        "
+spec! {{ ensures: ret <= 1000 }}
+pub fn branches(x: u32) -> u32 {{\n    let mut t = 0u32;\n{ifs}    t\n}}
+
+spec! {{ ensures: ret <= 40 }}
+pub fn branches_cannot_prove_this(x: u32) -> u32 {{\n    let mut t = 0u32;\n{ifs}    t\n}}
+"
+    ));
+}

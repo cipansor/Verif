@@ -46,8 +46,17 @@ impl Cached {
     }
 }
 
-/// The verdicts of one crate, by the name the dump gives each function.
-pub(crate) type Entries = BTreeMap<String, Cached>;
+/// What is known of a function from an earlier run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Known {
+    Outcome(Cached),
+    /// The bound on its steps that was found, or `None` where its contract says one.
+    Bound(Option<String>),
+}
+
+/// What is known of one crate, by the name the dump gives each function, or by what is known
+/// and that name.
+pub(crate) type Entries = BTreeMap<String, Known>;
 
 /// The file the verdicts of one build of one crate are in.
 pub(crate) struct Store {
@@ -81,11 +90,15 @@ impl Store {
         for (name, c) in entries {
             let mut fields = vec![name.clone()];
             match c {
-                Cached::Verified { obligations, panics_ruled_out } => {
+                Known::Outcome(Cached::Verified { obligations, panics_ruled_out }) => {
                     fields.insert(0, "V".into());
                     fields.extend([obligations.to_string(), panics_ruled_out.to_string()]);
                 }
-                Cached::Failed { kind, detail, clause, at } => {
+                Known::Bound(bound) => {
+                    fields.insert(0, "B".into());
+                    fields.extend(bound.clone());
+                }
+                Known::Outcome(Cached::Failed { kind, detail, clause, at }) => {
                     fields.insert(0, "F".into());
                     let clause = clause.as_ref().map_or(String::new(), |c| format!("`{c}"));
                     fields.extend([kind.clone(), detail.clone(), clause]);
@@ -108,7 +121,7 @@ impl Store {
     }
 }
 
-fn entry(line: &str) -> Option<(String, Cached)> {
+fn entry(line: &str) -> Option<(String, Known)> {
     let fields: Vec<String> = line.split('\t').map(unescape).collect();
     let site = |text: &String| {
         let (line, rest) = text.split_once(':')?;
@@ -119,12 +132,15 @@ fn entry(line: &str) -> Option<(String, Cached)> {
     let (name, c) = match fields.as_slice() {
         [tag, name, a, b] if tag == "V" => {
             let (obligations, panics_ruled_out) = (a.parse().ok()?, b.parse().ok()?);
-            (name, Cached::Verified { obligations, panics_ruled_out })
+            (name, Known::Outcome(Cached::Verified { obligations, panics_ruled_out }))
         }
+        [tag, name] if tag == "B" => (name, Known::Bound(None)),
+        [tag, name, bound] if tag == "B" => (name, Known::Bound(Some(bound.clone()))),
         [tag, name, kind, detail, clause, at @ ..] if tag == "F" => {
             let clause = clause.strip_prefix('`').map(str::to_string);
             let at = at.iter().map(site).collect::<Option<_>>()?;
-            (name, Cached::Failed { kind: kind.clone(), detail: detail.clone(), clause, at })
+            let (kind, detail) = (kind.clone(), detail.clone());
+            (name, Known::Outcome(Cached::Failed { kind, detail, clause, at }))
         }
         _ => return None,
     };
@@ -247,10 +263,13 @@ mod tests {
             let file = Some(PathBuf::from("a:b\t.rs"));
             let at = vec![Site { file, line: 3, col: 4 }, Site { file: None, line: 1, col: 2 }];
             let clause = clause.map(str::to_string);
-            Cached::Failed { kind: "k\tk".into(), detail: detail.into(), clause, at }
+            let (kind, detail) = ("k\tk".into(), detail.into());
+            Known::Outcome(Cached::Failed { kind, detail, clause, at })
         };
         let entries: Entries = [
-            ("a", Cached::Verified { obligations: 3, panics_ruled_out: 1 }),
+            ("a", Known::Outcome(Cached::Verified { obligations: 3, panics_ruled_out: 1 })),
+            ("steps of a", Known::Bound(Some("2 * s.len() + 16".into()))),
+            ("steps of b", Known::Bound(None)),
             ("b\n", failed("line\nline\r\\t\\", Some(""))),
             ("c", failed("", None)),
         ]

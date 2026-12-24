@@ -1,6 +1,7 @@
 //! One function against its contract.
 
 use crate::mir::contract::{Clause, Measure, Need, Scope, Truth};
+use crate::mir::exec::attempts::Mode;
 use crate::mir::exec::budget::TimeBudget;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{Layouts, Shape};
@@ -15,7 +16,7 @@ use crate::mir::link::{Claim, Linked};
 use crate::mir::parse::{Int, MirFn, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::{Generic, ScopeId};
-use crate::smt::{self, Pred, Verdict};
+use crate::smt::{self, Pred, Var, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -110,6 +111,8 @@ pub(crate) struct Names<'n> {
     pub(crate) consts: &'n BTreeMap<String, Value>,
     /// The names and the memory that `old(..)` reads.
     pub(crate) entry: Option<(&'n BTreeMap<String, Value>, &'n Memory)>,
+    /// What `steps()` is, where it is something.
+    pub(crate) steps: Option<Var>,
 }
 
 /// The time a run may take, and the build it is about.
@@ -120,13 +123,14 @@ pub struct RunOptions {
     pub overflow_checks: bool,
 }
 
-/// Run a function against its contract. `Err` says why the contract cannot be
-/// checked at all.
-pub(crate) fn verify_fn(
+/// Run a function against its contract in one of the ways there are. `Err` says why the
+/// contract cannot be checked at all.
+pub(crate) fn run_fn(
     env: &Linked<'_>,
     f: &MirFn,
     claim: Option<&Claim<'_>>,
     options: RunOptions,
+    mode: Mode,
 ) -> Result<MirReport, String> {
     let promises = claim.map(|c| Promises::read(c.contract)).transpose()?.unwrap_or_default();
     let root = Root::new(Some(f), promises, Memory::default());
@@ -145,6 +149,7 @@ pub(crate) fn verify_fn(
         cx.type_params = params.into_iter().map(str::to_string).collect();
     }
     let mut m = Machine::new(env, &cx, root, options.clock, options.overflow_checks);
+    m.mode = mode;
     m.verify(f, claim)?;
     Ok(m.report)
 }
@@ -231,9 +236,25 @@ impl<'a> Machine<'_, 'a> {
         // wherever the precondition itself holds.
         let mem = Memory::default();
         let mut st = State::new(room, mem.clone());
+        let mut said = promises.ensures.iter().chain(&promises.invariants);
+        let loops = claim.iter().flat_map(|c| &c.source.loops);
+        let mut in_loops = loops.flat_map(|l| l.contract.clauses());
+        if said.any(|c| c.expr.counts_steps()) || in_loops.any(|t| t.contains("steps")) {
+            st.mem.set_steps(smt::word(0, 64));
+        }
         let pre = self.at_entry(&promises.requires, None);
         let (pre, mut needs) = pre.map_err(|e| format!("unreadable `requires`: {e}"))?;
         st.assume(pre.yes);
+        if let Some(size) = self.mode.size {
+            for v in self.root.args.values().chain(self.root.params.values()) {
+                let n = match self.follow(&st, v) {
+                    Value::Seq(s) => s.len,
+                    Value::Word(n, int) if size.numbers && int != Int::Char => n,
+                    _ => continue,
+                };
+                st.assume(smt::eq_const(n, size.len.into()));
+            }
+        }
         st.absorb(self.cx);
 
         // Read the other clauses once against arbitrary values of the right types,
@@ -312,7 +333,7 @@ impl<'a> Machine<'_, 'a> {
         st.absorb(self.cx);
         let entry = self.root.entry.clone();
         let none = BTreeMap::new();
-        let names = self.root_names(&none, Some(&entry));
+        let names = Names { steps: st.mem.steps(), ..self.root_names(&none, Some(&entry)) };
         let clauses = self.each_clause(&self.root.promises.ensures, names, &st.mem, Some(&ret));
         // It is the function that promises them, not the statement that ran last.
         self.trace.clear();
@@ -356,7 +377,9 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<(Truth, Vec<Need>), String> {
         let mem = Memory::default();
         let none = BTreeMap::new();
-        self.holds(clauses, self.root_names(&none, ret.map(|_| &mem)), &mem, ret)
+        let steps = ret.map(|_| self.cx.hidden(64));
+        let names = Names { steps, ..self.root_names(&none, ret.map(|_| &mem)) };
+        self.holds(clauses, names, &mem, ret)
     }
 
     /// The names in the contract of the function being verified.
@@ -367,7 +390,7 @@ impl<'a> Machine<'_, 'a> {
     ) -> Names<'n> {
         let values = &self.root.args;
         let entry = entry.map(|mem| (values, mem));
-        Names { values, unclear: none, consts: &self.root.consts, entry }
+        Names { values, unclear: none, consts: &self.root.consts, entry, steps: None }
     }
 
     pub(crate) fn scope<'s>(
@@ -376,8 +399,8 @@ impl<'a> Machine<'_, 'a> {
         now: &'s Memory,
         ret: Option<&'s Value>,
     ) -> Scope<'s, 'a> {
-        let Names { values: names, unclear, consts, entry } = names;
-        Scope { cx: self.cx, names, unclear, consts, now, entry, ret }
+        let Names { values: names, unclear, consts, entry, steps } = names;
+        Scope { cx: self.cx, names, unclear, consts, now, entry, ret, steps }
     }
 
     /// When every one of these clauses is true, and what they need to mean anything.

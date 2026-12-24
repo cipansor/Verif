@@ -6,6 +6,7 @@ mod number;
 mod place;
 mod range;
 mod shape;
+mod steps;
 
 use crate::mir::contract::ast::{Expr, Pattern};
 use crate::mir::contract::eval::number::{decimal, literal, same_type, takes_the_cast};
@@ -29,6 +30,8 @@ pub(crate) struct Scope<'s, 'a> {
     /// What `old(..)` reads: what the names stood for at entry, and the memory then.
     pub(crate) entry: Option<(&'s BTreeMap<String, Value>, &'s Memory)>,
     pub(crate) ret: Option<&'s Value>,
+    /// What `steps()` is.
+    pub(crate) steps: Option<Var>,
 }
 
 /// When a clause is true, and when it is false.
@@ -92,6 +95,11 @@ impl Measure {
         };
         let given = smt::and(self.given, other.given);
         (self.int == other.int).then(|| smt::and(given, less))
+    }
+
+    /// How much less the other one is, where it is less. `None` when they are not of one type.
+    pub(crate) fn down_to(self, other: Measure) -> Option<Var> {
+        (self.int == other.int).then(|| smt::truncate(smt::sub(self.value, other.value), 128))
     }
 
     pub(crate) fn is_not_negative(self) -> Pred {
@@ -170,6 +178,7 @@ fn show(e: &Expr) -> String {
         Expr::Field(e, f) => format!("{}.{f}", show(e)),
         Expr::Index(e, i) => format!("{}[{}]", show(e), show(i)),
         Expr::Old(e) => format!("old({})", show(e)),
+        Expr::Steps => "steps()".into(),
         Expr::Deref(e) => format!("*{}", show(e)),
         Expr::Method(e, m, args) if args.is_empty() => format!("{}.{m}()", show(e)),
         Expr::Method(e, m, _) => format!("{}.{m}(..)", show(e)),
@@ -374,6 +383,9 @@ impl<'s, 'a> Eval<'s, 'a> {
     }
 
     fn compare(&self, op: BinOp, ea: &Expr, eb: &Expr) -> Result<Truth, String> {
+        if steps::adds_up(ea) || steps::adds_up(eb) {
+            return self.compare_steps(op, ea, eb);
+        }
         if self.is_condition(ea)? && self.is_condition(eb)? {
             let (a, b) = (self.truth(ea)?, self.truth(eb)?);
             return Ok(match op {
@@ -556,6 +568,7 @@ impl<'s, 'a> Eval<'s, 'a> {
                 self.past.set(outer);
                 k?
             }
+            Expr::Steps => return Err("`steps()` can only be compared with a number".into()),
             Expr::Method(_, m, _) if method::is_question(m) => Known::truth(self.truth(e)?),
             Expr::Method(e, m, args) => self.method(e, m, args)?,
             Expr::Neg(inner) => match (&**inner, want) {
