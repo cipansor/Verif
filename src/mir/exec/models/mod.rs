@@ -131,15 +131,21 @@ impl<'a> Machine<'_, 'a> {
             ("mem", "drop") => {
                 let ty = c.path.generics.first()?.clone();
                 let done = self.drop_loose(st, c.arg(0), &ty, c.call.depth);
-                Some(done.map(|sts| sts.into_iter().map(|st| (st, Value::unit())).collect()))
+                Some(done.map(|sts| {
+                    let gone = |mut st: State| {
+                        st.mem.free(self.cx, &c.arg(0));
+                        (st, Value::unit())
+                    };
+                    sts.into_iter().map(gone).collect()
+                }))
             }
             ("mem", "forget") => one(st, Value::unit()),
             ("mem", "replace") => {
                 let Value::Ref(at) = c.arg(0) else {
                     return Some(Err(c.refuse("of an unknown place")));
                 };
-                let old = st.mem.read_target(self.cx, &at);
-                if st.mem.write_target(self.cx, &at, c.arg(1)).is_err() {
+                let old = st.mem.moved(self.cx, &at);
+                if st.mem.put(self.cx, &at, c.arg(1)).is_err() {
                     return Some(Err(c.refuse("of a place that could not be followed")));
                 }
                 one(st, old)
@@ -149,8 +155,8 @@ impl<'a> Machine<'_, 'a> {
                     return Some(Err(c.refuse("of an unknown place")));
                 };
                 let empty = self.default_of(&c.call.ret)?;
-                let old = st.mem.read_target(self.cx, &at);
-                if st.mem.write_target(self.cx, &at, empty).is_err() {
+                let old = st.mem.moved(self.cx, &at);
+                if st.mem.put(self.cx, &at, empty).is_err() {
                     return Some(Err(c.refuse("of a place that could not be followed")));
                 }
                 one(st, old)
@@ -159,11 +165,9 @@ impl<'a> Machine<'_, 'a> {
                 let (Value::Ref(a), Value::Ref(b)) = (c.arg(0), c.arg(1)) else {
                     return Some(Err(c.refuse("of an unknown place")));
                 };
-                let x = st.mem.read_target(self.cx, &a);
-                let y = st.mem.read_target(self.cx, &b);
-                if st.mem.write_target(self.cx, &a, y).is_err()
-                    || st.mem.write_target(self.cx, &b, x).is_err()
-                {
+                let x = st.mem.moved(self.cx, &a);
+                let y = st.mem.moved(self.cx, &b);
+                if st.mem.put(self.cx, &a, y).is_err() || st.mem.put(self.cx, &b, x).is_err() {
                     return Some(Err(c.refuse("of a place that could not be followed")));
                 }
                 one(st, Value::unit())

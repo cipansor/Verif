@@ -1,6 +1,6 @@
 //! The IR a dump is read into: types, places, statements, terminators, functions.
 
-use crate::mir::parse::ty::Ty;
+use crate::mir::parse::ty::{Int, Ty};
 use std::collections::BTreeMap;
 
 /// A local variable slot, `_0`, `_1`, …
@@ -74,6 +74,13 @@ pub enum Operand {
 }
 
 impl Operand {
+    fn place(&self) -> Option<&Place> {
+        match self {
+            Operand::Copy(p) | Operand::Move(p) => Some(p),
+            Operand::Const(_) => None,
+        }
+    }
+
     /// The local this is, when it is all of one.
     pub fn as_local(&self) -> Option<LocalIdx> {
         match self {
@@ -369,10 +376,65 @@ pub struct MirFn {
     /// and the subscript stays a refusal. That loses a proof on a shape like
     /// `mut i` reassigned before the alias; it cannot produce a wrong one.
     pub written: std::collections::BTreeSet<LocalIdx>,
+    /// The addresses that are only looked through, and only before anything can change where
+    /// they lead: rustc takes one out of a `Box` for each statement that reaches into it.
+    pub fleeting: std::collections::BTreeSet<LocalIdx>,
     /// The type the dump prints beside each field a statement goes through: `(_1.0: u8)`.
     /// The layouts come from the source, and this is what rustc says of the same fields.
     pub field_types: Vec<(Place, Ty)>,
 }
+
+impl Rvalue {
+    /// The operands it reads.
+    fn operands(&self) -> Vec<&Operand> {
+        match self {
+            Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, ..) | Rvalue::Repeat(a, _) => {
+                vec![a]
+            }
+            Rvalue::Binary(_, a, b) | Rvalue::CheckedBinary(_, a, b) => vec![a, b],
+            Rvalue::Array(all) | Rvalue::Tuple(all) | Rvalue::Adt(_, all) => all.iter().collect(),
+            Rvalue::Ref(_) | Rvalue::Len(_) | Rvalue::Discriminant(_) | Rvalue::Unknown(_) => {
+                Vec::new()
+            }
+        }
+    }
+}
+
+impl Stmt {
+    /// Every place it names, the one it writes first.
+    fn places(&self) -> Vec<&Place> {
+        let Stmt::Assign(dest, value) = self else { return Vec::new() };
+        let of = match value {
+            Rvalue::Ref(p) | Rvalue::Len(p) | Rvalue::Discriminant(p) => vec![p],
+            value => value.operands().into_iter().filter_map(Operand::place).collect(),
+        };
+        [dest].into_iter().chain(of).collect()
+    }
+}
+
+impl Term {
+    fn places(&self) -> Vec<&Place> {
+        match self {
+            Term::SwitchInt { discr, .. } => discr.place().into_iter().collect(),
+            Term::Call { args, callee, dest, .. } => {
+                let through = match callee {
+                    Callee::Indirect(p) => Some(p),
+                    Callee::Name(_) => None,
+                };
+                let args = args.iter().filter_map(Operand::place);
+                [dest].into_iter().chain(through).chain(args).collect()
+            }
+            Term::Assert { cond, msg_args, .. } => {
+                [cond].into_iter().chain(msg_args).filter_map(Operand::place).collect()
+            }
+            Term::Drop { place, .. } => vec![place],
+            Term::Goto(_) | Term::Return | Term::Unreachable | Term::Unknown(_) => Vec::new(),
+        }
+    }
+}
+
+/// How far after it was taken an address is looked for.
+const MAX_FLEETING: usize = 64;
 
 impl MirFn {
     /// An item with its signature read and no body yet.
@@ -387,8 +449,74 @@ impl MirFn {
             scopes: BTreeMap::new(),
             blocks: Vec::new(),
             written: std::collections::BTreeSet::new(),
+            fleeting: std::collections::BTreeSet::new(),
             field_types: Vec::new(),
         }
+    }
+
+    /// Find the [`Self::fleeting`] ones, once the blocks are read.
+    pub(super) fn find_fleeting(&mut self) {
+        let mut named: BTreeMap<LocalIdx, usize> = BTreeMap::new();
+        for b in &self.blocks {
+            let places = b.stmts.iter().flat_map(Stmt::places).chain(b.term.places());
+            for p in places {
+                *named.entry(p.local).or_default() += 1;
+            }
+        }
+        let mut found = std::collections::BTreeSet::new();
+        for b in &self.blocks {
+            for (i, s) in b.stmts.iter().enumerate() {
+                let Stmt::Assign(Place { local, proj }, _) = s else { continue };
+                // One that is assigned twice is named once more than what is found.
+                let uses = named[local] - 1;
+                if proj.is_empty() && self.is_fleeting(*local, uses, b, i + 1) {
+                    found.insert(*local);
+                }
+            }
+        }
+        self.fleeting = found;
+    }
+
+    /// Whether every use of an address comes right after a statement, and only looks through
+    /// it. The last one can write, and those before write no more than a number or a pointer
+    /// to a local.
+    fn is_fleeting<'f>(&'f self, l: LocalIdx, uses: usize, mut b: &'f Block, mut i: usize) -> bool {
+        let looked = matches!(self.ty_of(l), Some(Ty::Ptr(_)))
+            || self.ty_of(l).is_some_and(|t| t.label().contains("Box<"));
+        let mut left = uses;
+        for _ in 0..MAX_FLEETING {
+            if left == 0 {
+                return looked;
+            }
+            let Some(s) = b.stmts.get(i) else {
+                let (Term::Goto(to) | Term::Assert { target: to, .. }) = &b.term else {
+                    return false;
+                };
+                if b.term.places().iter().any(|p| p.local == l) {
+                    return false;
+                }
+                let Some(next) = self.block(*to) else { return false };
+                (b, i) = (next, 0);
+                continue;
+            };
+            i += 1;
+            let checks =
+                matches!(s, Stmt::Assign(_, Rvalue::Cast(_, Ty::Ptr(to), _)) if **to == Ty::Unit);
+            for p in s.places().iter().filter(|p| p.local == l) {
+                if p.proj.is_empty() && !checks {
+                    return false;
+                }
+                left -= 1;
+            }
+            let Stmt::Assign(dest, _) = s else { return left == 0 && looked };
+            let plain = |t: &Ty| {
+                matches!(t, Ty::Bool | Ty::Ref { .. } | Ty::Ptr(_)) || Int::of(t).is_some()
+            };
+            if !(dest.proj.is_empty() && self.ty_of(dest.local).is_some_and(plain)) {
+                return left == 0 && looked;
+            }
+        }
+        false
     }
 
     pub fn ty_of(&self, local: LocalIdx) -> Option<&Ty> {

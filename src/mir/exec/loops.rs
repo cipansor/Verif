@@ -239,19 +239,26 @@ impl<'a> Machine<'_, 'a> {
         let mut changed = self.assigned_in(frame, header, &before);
         // Those that are another value afterwards, and not only the same one changed.
         let mut replaced: Vec<Loc> = Vec::new();
+        let mut freed: Vec<Slot> = Vec::new();
         let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
         for _ in 0..MAX_ROUNDS {
             self.report.obligations.truncate(marks.0);
             self.report.unknown_paths.truncate(marks.1);
             let mut head = flow.state.clone();
+            for slot in &freed {
+                head.mem.forget_heap(*slot);
+            }
             for loc in &changed {
-                let now = head.mem.read(self.cx, loc);
+                let now = head.mem.held(self.cx, loc);
                 let of_iter = |(_, iter): &&(String, _)| loc.slot == frame.local(*iter).slot;
                 let label = match contract.counter.as_ref().filter(of_iter) {
                     Some((name, _)) if frame.call == 0 => name.clone(),
                     _ => self.place_name(frame, loc),
                 };
-                let any = self.cx.havoc(&now, &label, replaced.contains(loc));
+                // What it owns can be somewhere else by then, or freed.
+                let any = head.mem.whole(self.cx, &now);
+                head.mem.free(self.cx, &now);
+                let any = self.cx.havoc(&any, &label, replaced.contains(loc));
                 if head.mem.write(self.cx, loc, any, || Value::Unknown).is_err() {
                     return Err(format!("`{label}` changes in the loop and cannot be followed"));
                 }
@@ -276,6 +283,9 @@ impl<'a> Machine<'_, 'a> {
             }
             let mut settled = true;
             for st in &inner.came_back {
+                let gone: Vec<Slot> = head.mem.heap().filter(|s| st.mem.is_freed(*s)).collect();
+                settled &= gone.is_empty();
+                freed.extend(gone);
                 for loc in st.mem.changes_since(self.cx, &head.mem) {
                     if !changed.iter().any(|p| covers(p, &loc)) {
                         add(&mut changed, whole_elements(loc));
@@ -283,7 +293,8 @@ impl<'a> Machine<'_, 'a> {
                     }
                 }
                 for loc in &changed {
-                    let (any, now) = (head.mem.read(self.cx, loc), st.mem.read(self.cx, loc));
+                    let any = head.mem.read(self.cx, loc);
+                    let now = st.mem.whole(self.cx, &st.mem.held(self.cx, loc));
                     if !replaced.contains(loc) && !self.cx.stands_for(&any, &now) {
                         replaced.push(loc.clone());
                         settled = false;

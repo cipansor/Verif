@@ -13,11 +13,12 @@ use std::rc::Rc;
 const MAX_COMPARED: u64 = 64;
 
 impl Symbols<'_> {
-    /// The value behind any number of references.
+    /// The value behind any number of references, to look at. A value that is behind none is
+    /// as it is.
     pub(crate) fn follow(&self, mem: &Memory, v: &Value) -> Value {
         let mut v = self.force(v);
         while let Value::Ref(at) = &v {
-            v = mem.read_target(self, at);
+            v = mem.whole(self, &mem.read_target(self, at));
         }
         v
     }
@@ -25,7 +26,8 @@ impl Symbols<'_> {
     /// The order of two numbers, two `bool`s, two of the library's enums, two sequences or
     /// two tuples. `None` for what the crate compares itself, and for what has no order.
     pub(crate) fn order(&self, mem: &Memory, a: &Value, b: &Value, op: BinOp) -> Option<Pred> {
-        let (a, b) = (self.follow(mem, a), self.follow(mem, b));
+        let look = |v: &Value| self.follow(mem, &mem.opened(self, v.clone()));
+        let (a, b) = (look(a), look(b));
         match (&a, &b) {
             (Value::Word(..), Value::Word(..)) | (Value::Bool(_), Value::Bool(_)) => {
                 match binary(op, &a, &b) {

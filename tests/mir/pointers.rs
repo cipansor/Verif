@@ -191,3 +191,223 @@ pub fn a_cell_over_it_cannot_prove_this(x: &mut u8) {
 "#,
     );
 }
+
+/// A `Box` is a pointer to what it owns, and moving it moves nothing else. rustc says `copy`
+/// for a move once it has optimized a function.
+#[test]
+fn what_a_box_owns_stays_where_it_is() {
+    told_apart(
+        r#"
+fn id(b: Box<u32>) -> Box<u32> { b }
+pub struct Holder { b: Box<u32>, n: u32 }
+
+spec! { ensures: ret == 0 }
+pub fn kept() -> u32 {
+    let mut first = Box::new(7);
+    for i in 0..2u32 { let b = Box::new(i); let c = id(b); if i == 0 { first = c } }
+    *first
+}
+spec! { ensures: ret == 1 }
+pub fn kept_cannot_prove_this() -> u32 {
+    let mut first = Box::new(7);
+    for i in 0..2u32 { let b = Box::new(i); let c = id(b); if i == 0 { first = c } }
+    *first
+}
+spec! { ensures: ret == 2 }
+pub fn moved() -> u32 {
+    let mut b = Box::new(1);
+    let p = &raw mut *b;
+    let c = b;
+    unsafe { *p = 2 };
+    *c
+}
+spec! { ensures: ret == 1 }
+pub fn moved_cannot_prove_this() -> u32 {
+    let mut b = Box::new(1);
+    let p = &raw mut *b;
+    let c = b;
+    unsafe { *p = 2 };
+    *c
+}
+spec! { ensures: ret == 2 }
+pub fn in_a_field() -> u32 {
+    let mut h = Holder { b: Box::new(1), n: 3 };
+    let p = &raw mut *h.b;
+    let g = h;
+    unsafe { *p = g.n - 1 };
+    *g.b
+}
+spec! { ensures: ret == 1 }
+pub fn in_a_field_cannot_prove_this() -> u32 {
+    let mut h = Holder { b: Box::new(1), n: 3 };
+    let p = &raw mut *h.b;
+    let g = h;
+    unsafe { *p = g.n - 1 };
+    *g.b
+}
+spec! { ensures: ret == 2 }
+pub fn taken() -> u32 {
+    let mut b = Some(Box::new(1));
+    let p = &raw mut **b.as_mut().unwrap();
+    let c = b.take().unwrap();
+    unsafe { *p = 2 };
+    *c
+}
+spec! { ensures: ret == 1 }
+pub fn taken_cannot_prove_this() -> u32 {
+    let mut b = Some(Box::new(1));
+    let p = &raw mut **b.as_mut().unwrap();
+    let c = b.take().unwrap();
+    unsafe { *p = 2 };
+    *c
+}
+spec! { ensures: ret == 9 }
+pub fn swapped() -> u32 {
+    let mut v = vec![Box::new(1u32), Box::new(9)];
+    let p = &raw const *v[1];
+    v.swap(0, 1);
+    unsafe { *p }
+}
+spec! { ensures: ret == 1 }
+pub fn swapped_cannot_prove_this() -> u32 {
+    let mut v = vec![Box::new(1u32), Box::new(9)];
+    let p = &raw const *v[1];
+    v.swap(0, 1);
+    unsafe { *p }
+}
+spec! { ensures: ret == 1 }
+pub fn cloned() -> u32 {
+    let mut v = vec![Box::new(1u32)];
+    let p = &raw mut *v[0];
+    let w = v.clone();
+    unsafe { *p = 2 };
+    *w[0]
+}
+spec! { ensures: ret == 2 }
+pub fn cloned_cannot_prove_this() -> u32 {
+    let mut v = vec![Box::new(1u32)];
+    let p = &raw mut *v[0];
+    let w = v.clone();
+    unsafe { *p = 2 };
+    *w[0]
+}
+spec! { ensures: *h.b == 4 }
+pub fn given(h: &mut Holder) {
+    let p = &raw mut *h.b;
+    unsafe { *p = 4 };
+}
+spec! { ensures: *h.b == old(*h.b) }
+pub fn given_cannot_prove_this(h: &mut Holder) {
+    let p = &raw mut *h.b;
+    unsafe { *p = 4 };
+}
+spec! { ensures: ret == 7 }
+pub fn looped(n: u32) -> u32 {
+    let mut b = Box::new(7);
+    let p = &raw mut *b;
+    let mut i = 0;
+    spec! { invariant: i <= n && *b == 7 }
+    while i < n { unsafe { *p = 7 }; i += 1; }
+    let c = b;
+    *c
+}
+spec! { ensures: ret == 7 }
+pub fn looped_cannot_prove_this(n: u32) -> u32 {
+    let mut b = Box::new(7);
+    let p = &raw mut *b;
+    let mut i = 0;
+    spec! { invariant: i <= n }
+    while i < n { unsafe { *p = 8 }; i += 1; }
+    let c = b;
+    *c
+}
+"#,
+    );
+}
+
+/// The elements of a `Vec` are where they were when it is moved or gets shorter.
+#[test]
+fn a_buffer_stays_where_it_is() {
+    told_apart(
+        r#"
+spec! { ensures: ret == 2 }
+pub fn moved() -> u32 {
+    let mut b = vec![1u32, 5];
+    let p = &raw mut b[0];
+    let c = b;
+    unsafe { *p = 2 };
+    c[0]
+}
+spec! { ensures: ret == 1 }
+pub fn moved_cannot_prove_this() -> u32 {
+    let mut b = vec![1u32, 5];
+    let p = &raw mut b[0];
+    let c = b;
+    unsafe { *p = 2 };
+    c[0]
+}
+spec! { ensures: ret == 4 }
+pub fn shorter() -> u32 {
+    let mut b = vec![1u32, 5];
+    let p = &raw const b[0];
+    b.pop();
+    b[0] = 4;
+    unsafe { *p }
+}
+spec! { ensures: ret == 1 }
+pub fn shorter_cannot_prove_this() -> u32 {
+    let mut b = vec![1u32, 5];
+    let p = &raw const b[0];
+    b.pop();
+    b[0] = 4;
+    unsafe { *p }
+}
+"#,
+    );
+}
+
+/// Nothing is known of what was freed, and nobody says that there is anything.
+#[test]
+fn nothing_is_read_where_something_was_freed() {
+    none_is_proved(
+        r#"
+spec! { ensures: ret == 1 }
+pub fn grown() -> u32 { let mut b = vec![1u32]; let p = &raw const b[0]; b.push(4); unsafe { *p } }
+spec! { ensures: true }
+pub fn reserved() -> u32 {
+    let mut b = vec![1u32];
+    let p = &raw const b[0];
+    b.reserve(100);
+    unsafe { *p }
+}
+spec! { ensures: true }
+pub fn cleared() -> u32 { let mut b = vec![1u32]; let p = &raw const b[0]; b.clear(); unsafe { *p } }
+spec! { ensures: ret == 1 }
+pub fn dropped() -> u32 { let b = Box::new(1); let p = &raw const *b; drop(b); unsafe { *p } }
+spec! { ensures: ret == 9 }
+pub fn replaced() -> u32 {
+    let mut b = Box::new(1);
+    let p = &raw mut *b;
+    b = Box::new(9);
+    unsafe { *p + *b - *b }
+}
+spec! { ensures: ret == 1 }
+pub fn on_one_path(k: bool) -> u32 {
+    let b = Box::new(1);
+    let p = &raw const *b;
+    if k { drop(b); } else { std::mem::forget(b); }
+    unsafe { *p }
+}
+spec! { ensures: ret == 0 }
+pub fn in_a_loop(n: u32) -> u32 {
+    let mut b = Box::new(0);
+    let p = &raw mut *b;
+    let mut i = 0;
+    spec! { invariant: i <= n }
+    while i < n { b = Box::new(1); i += 1; }
+    unsafe { *p }
+}
+pub fn written() -> u32 { let b = Box::new(1); let p = &raw const *b; drop(b); unsafe { *p.cast_mut() = 2 }; 0 }
+"#,
+    );
+}

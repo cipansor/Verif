@@ -479,6 +479,7 @@ impl<'s, 'a> Eval<'s, 'a> {
                 Value::Lazy(_) => self.s.cx.force(&v),
                 Value::Ref(at) => self.memory().read_target(self.s.cx, &at),
                 Value::Boxed(v) => self.s.cx.force(&v),
+                Value::Owned(..) => self.memory().opened(self.s.cx, v),
                 v => return v,
             };
         }
@@ -499,7 +500,7 @@ impl<'s, 'a> Eval<'s, 'a> {
             Expr::Deref(inner) => {
                 let k = self.place(inner)?;
                 match self.s.cx.force(&k.value) {
-                    Value::Ref(_) | Value::Boxed(_) => {
+                    Value::Ref(_) | Value::Boxed(_) | Value::Owned(..) => {
                         Known { value: self.settled(&k), fields: false, ..k }
                     }
                     _ if self.refers(inner) => k,

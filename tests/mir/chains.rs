@@ -9,10 +9,8 @@
 //!
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does.
 
-use crate::support::{SPEC, compile_and_run, rustc};
-use std::collections::BTreeMap;
+use crate::support::{Dice, SPEC, agrees, compile_and_run, rustc, sweep};
 use std::fmt::Write;
-use verif::mir::verify::{self, Edition, FnOutcome, MirOptions};
 
 /// How a result is said in a contract.
 const SAYS: &str = r#"
@@ -120,17 +118,8 @@ const PARTS: [(&str, &str); 8] = [
     ("{ let mut n = 0; while let Some(x) = it.next() { n ^= x; if n > 3 { break; } } n }", "u8"),
 ];
 
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (self.0 >> 33) as usize % n
-    }
-
-    fn bytes(&mut self) -> Vec<u8> {
-        (0..self.roll(5)).map(|_| [0, 1, 1, 2, 3, 3, 5, 5, 7, 200][self.roll(10)]).collect()
-    }
+fn bytes(dice: &mut Dice) -> Vec<u8> {
+    (0..dice.roll(5)).map(|_| [0, 1, 1, 2, 3, 3, 5, 5, 7, 200][dice.roll(10)]).collect()
 }
 
 /// The arguments of one run.
@@ -203,11 +192,13 @@ fn random_chains_give_what_the_verifier_says() {
         eprintln!("skipped: no compiler");
         return;
     };
-    let var = |n: &str, or: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
-    let (seed, cases) = (var("VERIF_RANDOM_SEED", 1), var("VERIF_RANDOM_CASES", 40));
-    let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let (seed, cases, mut dice) = sweep(40);
     let mut inputs = vec![Input { xs: vec![1; 20], ys: vec![3; 19], k: 18 }];
-    inputs.resize_with(INPUTS, || Input { xs: dice.bytes(), ys: dice.bytes(), k: dice.roll(4) });
+    inputs.resize_with(INPUTS, || Input {
+        xs: bytes(&mut dice),
+        ys: bytes(&mut dice),
+        k: dice.roll(4),
+    });
     let chains: Vec<(String, String, bool)> = (0..cases).map(|_| chain(&mut dice)).collect();
     let function = |name: &str, i: usize| {
         let (body, ret, _) = &chains[i];
@@ -255,39 +246,5 @@ fn random_chains_give_what_the_verifier_says() {
         let (x, says) = runs[(i + seed as usize) % runs.len()];
         add(format!("bad{i}"), i, false, &of, &[format!("!{} || !({says})", x.is())]);
     }
-    let src = dir.join("check.rs");
-    std::fs::write(&src, &text).unwrap();
-    let opts = MirOptions {
-        edition: Some(Edition::Rust2021),
-        time_budget: Some(std::time::Duration::from_secs(4)),
-        jobs: 4,
-        ..MirOptions::default()
-    };
-    let only: Vec<String> = wanted.iter().map(|w| w.0.clone()).collect();
-    let outcomes = verify::verify_file(&src, &only, &opts).expect("a report").outcomes;
-    std::fs::remove_dir_all(&dir).unwrap();
-
-    let by_name: BTreeMap<&str, &FnOutcome> =
-        outcomes.iter().map(|(n, o)| (n.as_str(), o)).collect();
-    let (mut wrong, mut proved, mut refuted) = (Vec::new(), 0, 0);
-    for (name, i, may) in &wanted {
-        let Some(o) = by_name.get(name.as_str()) else { panic!("`{name}` was not reported") };
-        match (o, may) {
-            (FnOutcome::Verified { .. }, true) => proved += 1,
-            (FnOutcome::Failed { .. }, false) => refuted += 1,
-            (FnOutcome::Verified { .. }, false) | (FnOutcome::Failed { .. }, true) => {
-                wrong.push(format!("{name}: {o}\n{}\nrust: {}", chains[*i].0, rows[i]));
-            }
-            _ if std::env::var("VERIF_RANDOM_SHOW").is_ok_and(|s| o.to_string().contains(&s)) => {
-                println!("{name}: {o}\n{}\nrust: {}", chains[*i].0, rows[i]);
-            }
-            _ => {}
-        }
-    }
-    let good = wanted.iter().filter(|w| w.2).count();
-    let bad = wanted.len() - good;
-    println!("{proved} of {good} proved, {refuted} of {bad} refuted");
-    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n\n"));
-    assert!(proved * 2 > good, "only {proved} of {good} true contracts were proved");
-    assert!(refuted * 2 > bad, "only {refuted} of {bad} false contracts were refuted");
+    agrees(&dir, &text, &wanted, |i| format!("{}\nrust: {}", chains[i].0, rows[&i]));
 }

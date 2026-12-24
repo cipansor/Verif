@@ -33,8 +33,9 @@ models, the evaluator and the exported SMT-LIB text all have to agree with it. F
 to 64 bits, where not every input can be tried, are compared with z3.
 
 **Running a program says what it does.** `tests/programs.rs` does the same with programs, for
-the weakest preconditions. For Rust functions, `tests/mir/random.rs` and `tests/mir/chains.rs`
-write programs and chains of iterators at random, compile and run them, and make a contract of
+the weakest preconditions. For Rust functions, `tests/mir/random.rs`, `tests/mir/chains.rs` and
+`tests/mir/heaps.rs` write programs, chains of iterators and programs that move and free boxes at
+random, compile and run them, and make a contract of
 what they returned. The true one must not be refuted, and that it returns something else must not
 be proved. Most of what was wrong lately was found this way. The rest of `tests/mir/` has
 sources with contracts that are known to hold or not, and a counterexample is written as a

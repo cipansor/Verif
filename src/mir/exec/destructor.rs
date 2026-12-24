@@ -137,6 +137,17 @@ impl<'a> Machine<'_, 'a> {
         self.drop_value(st, &at, &ty, frame.depth)
     }
 
+    /// What a value that was dropped owned is not there any more.
+    pub(crate) fn freed_by_drop(&self, frame: &Frame<'a>, st: &mut State, place: &Place) {
+        if self.cx.heaps.get() == 0 {
+            return;
+        }
+        if let Some(at) = self.locate(frame, st, place) {
+            let v = st.mem.held_target(self.cx, &at);
+            st.mem.free(self.cx, &v);
+        }
+    }
+
     /// Drop the value at a place, giving the state on every path through its
     /// destructors.
     pub(crate) fn drop_value(
@@ -225,6 +236,8 @@ impl<'a> Machine<'_, 'a> {
             }
             Value::Seq(s) => self.needs_drop(&s.elem) == Ok(false),
             Value::Boxed(v) => self.inert(&v),
+            // It is freed, and what it owned is not in sight.
+            Value::Owned(..) => false,
             Value::Closure(_, vs) => vs.iter().all(|v| self.inert(v)),
             _ => false,
         }

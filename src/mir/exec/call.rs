@@ -348,8 +348,14 @@ impl<'a> Machine<'_, 'a> {
         }
 
         let entry = st.mem.clone();
+        // What the callee is given it can free.
+        for arg in &c.args {
+            st.mem.free(self.cx, arg);
+        }
         for (param, at) in &written {
             let old = st.mem.read_target(self.cx, at);
+            let owned = st.mem.held_target(self.cx, at);
+            st.mem.free(self.cx, &owned);
             // The callee can put another value there. Only a slice keeps its length.
             let any = match params.iter().find(|(name, _)| name == param) {
                 Some((_, Ty::Ref { to, .. })) if !matches!(**to, Ty::Slice(_)) => {

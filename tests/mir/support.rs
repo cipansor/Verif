@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
-use verif::mir::verify::FnOutcome;
+use verif::mir::verify::{Edition, FnOutcome, MirOptions};
 use verif::mir::{spec, verify};
 
 pub(super) const TARGET: &str = "examples/mir_targets/actuator.rs";
@@ -380,4 +380,73 @@ pub(super) fn compile_and_run(
     let out = Command::new(&exe).output().unwrap();
     let rows = String::from_utf8(out.stdout).unwrap();
     keep.into_iter().zip(rows.lines().map(String::from)).collect()
+}
+
+/// What a random test chooses with.
+pub(super) struct Dice(u64);
+
+impl Dice {
+    pub(super) fn roll(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % n
+    }
+
+    pub(super) fn pick<'t>(&mut self, of: &[&'t str]) -> &'t str {
+        of[self.roll(of.len())]
+    }
+}
+
+/// The seed, how many programs to make, and the dice, from `VERIF_RANDOM_SEED` and
+/// `VERIF_RANDOM_CASES`.
+pub(super) fn sweep(cases: u64) -> (u64, u64, Dice) {
+    let var = |n: &str, or: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let seed = var("VERIF_RANDOM_SEED", 1);
+    (seed, var("VERIF_RANDOM_CASES", cases), Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+}
+
+/// Check functions of which it is known whether they hold. One that does not must not be
+/// verified and one that does must not be refuted, and most of both have to be decided.
+///
+/// `wanted` has the name of each, the program it is of, and whether it holds.
+pub(super) fn agrees(
+    dir: &std::path::Path,
+    text: &str,
+    wanted: &[(String, usize, bool)],
+    show: impl Fn(usize) -> String,
+) {
+    let src = dir.join("check.rs");
+    std::fs::write(&src, text).unwrap();
+    let opts = MirOptions {
+        edition: Some(Edition::Rust2021),
+        time_budget: Some(std::time::Duration::from_secs(4)),
+        jobs: 4,
+        ..MirOptions::default()
+    };
+    let only: Vec<String> = wanted.iter().map(|w| w.0.clone()).collect();
+    let outcomes = verify::verify_file(&src, &only, &opts).expect("a report").outcomes;
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let by_name: BTreeMap<&str, &FnOutcome> =
+        outcomes.iter().map(|(n, o)| (n.as_str(), o)).collect();
+    let (mut wrong, mut proved, mut refuted) = (Vec::new(), 0, 0);
+    for (name, i, may) in wanted {
+        let Some(o) = by_name.get(name.as_str()) else { panic!("`{name}` was not reported") };
+        match (o, may) {
+            (FnOutcome::Verified { .. }, true) => proved += 1,
+            (FnOutcome::Failed { .. }, false) => refuted += 1,
+            (FnOutcome::Verified { .. }, false) | (FnOutcome::Failed { .. }, true) => {
+                wrong.push(format!("{name}: {o}\n{}", show(*i)));
+            }
+            _ if std::env::var("VERIF_RANDOM_SHOW").is_ok_and(|s| o.to_string().contains(&s)) => {
+                println!("{name}: {o}\n{}", show(*i));
+            }
+            _ => {}
+        }
+    }
+    let good = wanted.iter().filter(|w| w.2).count();
+    let bad = wanted.len() - good;
+    println!("{proved} of {good} proved, {refuted} of {bad} refuted");
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n\n"));
+    assert!(proved * 2 > good, "only {proved} of {good} true contracts were proved");
+    assert!(refuted * 2 > bad, "only {refuted} of {bad} false contracts were refuted");
 }

@@ -54,6 +54,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) unbounded: RefCell<BTreeSet<u32>>,
     /// The addresses of values of the type that the pointer to them has, by variable.
     pub(super) aligned: RefCell<BTreeSet<u32>>,
+    /// How many places on the heap have a name.
+    pub(super) heaps: Cell<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +113,7 @@ impl<'a> Symbols<'a> {
             lengths: RefCell::default(),
             unbounded: RefCell::default(),
             aligned: RefCell::default(),
+            heaps: Cell::new(0),
         }
     }
 
@@ -291,8 +294,14 @@ impl<'a> Symbols<'a> {
     pub(crate) fn at_entry(&self, slot: Slot) -> Option<Value> {
         match slot {
             Slot::Outside(n) => self.outside.borrow().get(n as usize).cloned(),
-            Slot::Local { .. } => None,
+            Slot::Local { .. } | Slot::Heap(_) => None,
         }
+    }
+
+    /// The name of a new place on the heap.
+    pub(crate) fn new_heap(&self) -> Slot {
+        self.heaps.set(self.heaps.get() + 1);
+        Slot::Heap(self.heaps.get())
     }
 
     /// An arbitrary value of a type, not made until something reads it.
@@ -666,6 +675,9 @@ impl<'a> Symbols<'a> {
             }),
             (Value::Ref(x), Value::Ref(y)) => Value::Ref(Target::Either(c, Rc::new(x), Rc::new(y))),
             (Value::Boxed(x), Value::Boxed(y)) => Value::Boxed(Box::new(self.select(c, &x, &y))),
+            (Value::Owned(x, k), Value::Owned(y, l)) if k == l => {
+                Value::Owned(Target::Either(c, Rc::new(x), Rc::new(y)), k)
+            }
             (Value::Tag(d, x), Value::Tag(e, y)) if d == e => Value::Tag(d, smt::ite(c, x, y)),
             (Value::Iter(x), Value::Iter(y)) => match self.select_iter(c, &x, &y) {
                 Some(it) => Value::Iter(Box::new(it)),
@@ -819,6 +831,7 @@ impl<'a> Symbols<'a> {
             // A pointer or a function that a loop replaces could be any of them, which
             // is more than this can say.
             Value::Ref(_)
+            | Value::Owned(..)
             | Value::Tag(..)
             | Value::Fn(_)
             | Value::Closure(..)

@@ -175,6 +175,7 @@ impl<'a> Machine<'_, 'a> {
                 Value::Seq(s)
             }
             Value::Boxed(v) => Value::Boxed(Box::new(self.outlive(v, mem, moved))),
+            Value::Owned(..) => self.outlive(&mem.opened(self.cx, v.clone()), mem, moved),
             v => v.clone(),
         }
     }

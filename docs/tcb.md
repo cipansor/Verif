@@ -50,9 +50,10 @@ whose precondition is checked at the call. A recursive call is replaced by the c
 only when a `decreases` clause gets smaller with each call. Some functions of the standard
 library have a model of what is documented for them.
 
-**`unsafe` blocks.** What they promise is assumed. References are taken to be valid and apart
-from each other, and an access through a raw pointer to be inside what it points at, wherever
-the place is known. Undefined behaviour is not looked for.
+**`unsafe` blocks.** What they promise is assumed, and references are taken to be valid and
+apart from each other. A read or a write through a raw pointer needs the place that it leads to
+to be known and to be there still, or the function is not verified. Other undefined behaviour,
+such as a `&mut` that overlaps another one, is not looked for.
 
 **Contracts.** `requires` is assumed and `ensures` is checked for the final state. Both are Rust
 expressions with Rust's types, and what `rustc` would reject in one is refused.

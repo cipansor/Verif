@@ -201,6 +201,7 @@ fn parse_fn_body(lines: &[(&str, At)], start: usize, f: &mut MirFn) -> usize {
             f.written.insert(dest.local);
         }
     }
+    f.find_fleeting();
     mark_diverging_calls(f);
     j
 }

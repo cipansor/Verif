@@ -26,6 +26,10 @@ pub(crate) enum Value {
     Ref(Target),
     /// A `Box`, holding what it owns.
     Boxed(Box<Value>),
+    /// A `Box` or a `Vec` that is not the only way to what it owns: a raw pointer leads there,
+    /// or a copy that rustc made of it. Like in the program, it is only a pointer then, and
+    /// moving it moves nothing of what is there.
+    Owned(Target, Owner),
     /// The result of `discriminant(place)`: which variant of this enum it is.
     Tag(Rc<EnumDef>, Var),
     /// A function item, by its printed path. It has no size and no state.
@@ -38,6 +42,14 @@ pub(crate) enum Value {
     Message(Rc<str>, bool),
     /// An input nothing has looked at yet.
     Lazy(Lazy),
+}
+
+/// What owns something on the heap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Box,
+    /// A `Vec` or a `String`. The place holds the elements and how many there are.
+    Vec,
 }
 
 /// An enum: which variant, and what each variant would hold if it were that one.
@@ -81,6 +93,14 @@ pub(crate) struct Seq {
     /// The literal this is, for a message that quotes it.
     pub(crate) text: Option<Rc<str>>,
     pub(crate) contents: Rc<Contents>,
+}
+
+impl Seq {
+    /// Whether an element that was written owns something in a place of its own.
+    pub(crate) fn owns(&self) -> bool {
+        let plain = matches!(self.elem, Ty::Bool | Ty::Ref { .. } | Ty::Ptr(_));
+        !plain && Int::of(&self.elem).is_none() && self.contents.owns()
+    }
 }
 
 /// Which element an operation names.
@@ -132,6 +152,40 @@ pub(crate) enum Contents {
     Splice { from: Var, len: Var, inner: Rc<Contents>, outer: Rc<Contents> },
 }
 
+impl Contents {
+    fn owns(&self) -> bool {
+        match self {
+            Contents::Base { rest, writes } => {
+                writes.iter().any(|(_, v)| v.owns()) || matches!(rest, Rest::Fill(v) if v.owns())
+            }
+            Contents::Either(_, a, b) => a.owns() || b.owns(),
+            Contents::From(_, c) => c.owns(),
+            Contents::Splice { inner, outer, .. } => inner.owns() || outer.owns(),
+        }
+    }
+
+    /// The same with each element that was written changed.
+    pub(crate) fn map(self: &Rc<Self>, f: &mut dyn FnMut(&Value) -> Value) -> Rc<Self> {
+        Rc::new(match &**self {
+            Contents::Base { rest, writes } => Contents::Base {
+                rest: match rest {
+                    Rest::Fill(v) => Rest::Fill(Box::new(f(v))),
+                    rest => rest.clone(),
+                },
+                writes: writes.iter().map(|(i, v)| (*i, f(v))).collect(),
+            },
+            Contents::Either(c, a, b) => Contents::Either(*c, a.map(f), b.map(f)),
+            Contents::From(by, c) => Contents::From(*by, c.map(f)),
+            Contents::Splice { from, len, inner, outer } => Contents::Splice {
+                from: *from,
+                len: *len,
+                inner: inner.map(f),
+                outer: outer.map(f),
+            },
+        })
+    }
+}
+
 /// The elements of a sequence nothing has written.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Rest {
@@ -171,6 +225,8 @@ pub(crate) enum Slot {
     /// Storage the program was handed a reference to, or that lives as long as it
     /// does: what an argument points at, a string literal, a promoted constant.
     Outside(u32),
+    /// What a [`Value::Owned`] owns. It is there until it is freed.
+    Heap(u32),
 }
 
 /// One step from a value to a part of it.
@@ -228,6 +284,41 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    /// The same for each place that this can be.
+    pub(crate) fn map(&self, f: &mut dyn FnMut(&Loc) -> Target) -> Target {
+        match self {
+            Target::At(loc) => f(loc),
+            Target::Either(c, a, b) => Target::Either(*c, Rc::new(a.map(f)), Rc::new(b.map(f))),
+        }
+    }
+
+    /// Each place that this can be.
+    pub(crate) fn each<'t>(&'t self, f: &mut dyn FnMut(&'t Loc)) {
+        match self {
+            Target::At(loc) => f(loc),
+            Target::Either(_, a, b) => {
+                a.each(f);
+                b.each(f);
+            }
+        }
+    }
+
+    /// The place a path leads to from what an owner owns.
+    pub(crate) fn inside(&self, owner: Owner, path: &[Step]) -> Option<Target> {
+        let path = match (owner, path.split_first()) {
+            (Owner::Box, Some((Step::Unbox, rest))) => rest,
+            (Owner::Box, _) => return None,
+            (Owner::Vec, _) => path,
+        };
+        Some(self.map(&mut |loc| {
+            let mut loc = loc.clone();
+            for step in path {
+                loc = loc.step(*step);
+            }
+            Target::At(loc)
+        }))
+    }
+
     /// How many times its address was cast to another pointee.
     pub(crate) fn casts(&self) -> usize {
         match self {
@@ -434,6 +525,19 @@ impl Value {
         match Value::array(Ty::U8, parts) {
             Value::Seq(s) => Value::Seq(Seq { text: text.map(Rc::from), ..s }),
             other => other,
+        }
+    }
+
+    /// Whether it owns something in a place of its own.
+    pub(crate) fn owns(&self) -> bool {
+        let any = |vs: &[Value]| vs.iter().any(Value::owns);
+        match self {
+            Value::Owned(..) => true,
+            Value::Record(_, vs) | Value::Closure(_, vs) => any(vs),
+            Value::Enum(e) => e.payload.values().any(|vs| any(vs)),
+            Value::Boxed(v) => v.owns(),
+            Value::Seq(s) => s.owns(),
+            _ => false,
         }
     }
 

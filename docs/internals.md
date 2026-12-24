@@ -35,6 +35,13 @@ right for what the function makes itself. A reference that comes from elsewhere,
 contract or an earlier round of a loop, could point at something in sight, and then nothing is
 known of it.
 
+**A `Box` owns a place.** As long as nothing but the box leads to what it owns, that is a part
+of its value. Once a raw pointer is made to it, or rustc copies the box, which is how an
+optimized function moves one, what it owns gets a place of its own on the heap, and the box is a
+pointer to it from then on. So a pointer goes on leading there when the box is moved, swapped or
+returned, and to nowhere when it is freed. The buffer of a `Vec` is treated alike: another one
+takes its place when the `Vec` may have grown.
+
 **A loop with an invariant is not run.** One round is, from a state in which everything that a
 round can change is arbitrary. What it can change is found by running it: a place that is
 different afterwards is made arbitrary as well, until no other one is. So nothing has to be

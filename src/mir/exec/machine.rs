@@ -9,7 +9,7 @@ use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexpl
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::Value;
+use crate::mir::exec::value::{Target, Value};
 use crate::mir::link::Linked;
 use crate::mir::parse::{At, Block, MirFn, Stmt, Term, Ty};
 use crate::smt::{self, Pred, Verdict};
@@ -370,7 +370,8 @@ impl<'m, 'a> Machine<'m, 'a> {
             }
             Term::Drop { place, target } => {
                 let states = self.drop_place(frame, flow.state.clone(), place)?;
-                for state in states.into_iter().rev() {
+                for mut state in states.into_iter().rev() {
+                    self.freed_by_drop(frame, &mut state, place);
                     let next = Flow { state, unchecked: true, ..flow.clone() };
                     self.enter(frame, block.id, *target, next, region);
                 }
@@ -545,7 +546,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.run(&frame, &mut region);
         self.trace.truncate(depth as usize);
         let done = region.returned.into_iter().map(|mut st| {
-            let value = st.mem.read(self.cx, &frame.local(0));
+            let value = st.mem.moved(self.cx, &Target::At(frame.local(0)));
             st.absorb(self.cx);
             st.mem.release(frame.call);
             (st, value)

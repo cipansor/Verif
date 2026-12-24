@@ -50,6 +50,7 @@ mod drops;
 mod enums;
 mod found;
 mod guide;
+mod heaps;
 mod intrinsics;
 mod iterators;
 mod language;

@@ -333,6 +333,17 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// Whether there can be a `Box` in a value of this type that is not behind a pointer.
+    pub(crate) fn owns_a_box(&self, ty: &Ty) -> bool {
+        !self.holds_only(ty, &mut BTreeSet::new(), &|s| !matches!(s, Shape::Box(_)))
+    }
+
+    /// Whether a value of this type can own something on the heap.
+    pub(crate) fn owns_heap(&self, ty: &Ty) -> bool {
+        let owns = |s: &Shape| matches!(s, Shape::Box(_) | Shape::Vec(_) | Shape::String);
+        !self.holds_only(ty, &mut BTreeSet::new(), &|s| !owns(s))
+    }
+
     /// Whether something can be written through a value of this type that is not part of it.
     pub(crate) fn can_write_through(&self, ty: &Ty) -> bool {
         let closed = |s: &Shape| !matches!(s, Shape::Opaque(_));

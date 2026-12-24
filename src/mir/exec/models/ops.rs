@@ -184,8 +184,14 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
-    /// Whether a clone of a value of this type is certainly the same value.
+    /// Whether a clone of a value of this type is certainly the same value, whatever it owns.
     pub(crate) fn copies(&self, ty: &Ty) -> bool {
+        // The clone of what has a place of its own on the heap has another one.
+        !(self.cx.heaps.get() > 0 && self.cx.layouts.owns_heap(ty)) && self.clones(ty)
+    }
+
+    /// Whether a clone of a value of this type has the same in it.
+    fn clones(&self, ty: &Ty) -> bool {
         let library = |s: &Shape| match s {
             Shape::Record(def) => def.name.is_empty() || def.is_std(),
             Shape::Enum(def) => def.is_std(),
@@ -275,7 +281,7 @@ impl<'a> Machine<'_, 'a> {
     /// crate declares may do anything in its `clone`.
     fn clone_of(&mut self, st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
-        let copied = self.copies(ty);
+        let copied = self.clones(ty);
         let std_iter = type_name(ty).is_some_and(|n| {
             crate::mir::parse::path::std_path(n).is_some() || n.starts_with("std::slice::Iter")
         });
@@ -284,7 +290,10 @@ impl<'a> Machine<'_, 'a> {
         match v {
             Value::Unknown => None,
             Value::Iter(_) if std_iter => Some(one(st, v)),
-            _ if copied => Some(one(st, v)),
+            _ if copied => {
+                let v = st.mem.whole(self.cx, &v);
+                Some(one(st, v))
+            }
             _ => None,
         }
     }

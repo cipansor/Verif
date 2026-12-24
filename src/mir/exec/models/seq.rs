@@ -108,7 +108,8 @@ impl<'a> Machine<'_, 'a> {
                     Value::Seq(new) => Value::Seq(Seq { contents: new.contents, text: None, ..s }),
                     other => other,
                 };
-                match st.mem.write_target(self.cx, &at, sorted) {
+                let Value::Seq(sorted) = sorted else { return None };
+                match st.mem.refill(self.cx, &at, sorted) {
                     Ok(()) => done(st, Value::unit()),
                     Err(_) => fail("of a place that could not be followed"),
                 }
@@ -180,11 +181,7 @@ impl<'a> Machine<'_, 'a> {
             {
                 let rest = Rest::Fill(Box::new(c.arg(1)));
                 let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
-                match st.mem.write_target(
-                    self.cx,
-                    &at,
-                    Value::Seq(Seq { contents, text: None, ..s }),
-                ) {
+                match st.mem.refill(self.cx, &at, Seq { contents, text: None, ..s }) {
                     Ok(()) => done(st, Value::unit()),
                     Err(_) => fail("of a place that could not be followed"),
                 }
@@ -198,7 +195,7 @@ impl<'a> Machine<'_, 'a> {
                     "copy_from_slice: source slice length does not match destination slice length";
                 self.panic_if(&mut st, other, message);
                 let same = Seq { contents: from.contents, text: from.text, ..s };
-                match st.mem.write_target(self.cx, &at, Value::Seq(same)) {
+                match st.mem.refill(self.cx, &at, same) {
                     Ok(()) => done(st, Value::unit()),
                     Err(_) => fail("to a place that could not be followed"),
                 }
@@ -225,11 +222,9 @@ impl<'a> Machine<'_, 'a> {
                     self.panic_if(&mut st, out, "index out of bounds");
                 }
                 let (a, b) = (at.step(Step::Elem(Index::of(i))), at.step(Step::Elem(Index::of(j))));
-                let x = st.mem.read_target(self.cx, &a);
-                let y = st.mem.read_target(self.cx, &b);
-                if st.mem.write_target(self.cx, &a, y).is_err()
-                    || st.mem.write_target(self.cx, &b, x).is_err()
-                {
+                let x = st.mem.moved(self.cx, &a);
+                let y = st.mem.moved(self.cx, &b);
+                if st.mem.put(self.cx, &a, y).is_err() || st.mem.put(self.cx, &b, x).is_err() {
                     return fail("of a place that could not be followed");
                 }
                 done(st, Value::unit())
@@ -251,16 +246,30 @@ impl<'a> Machine<'_, 'a> {
             {
                 self.grow(st, c, at, s, len)
             }
-            "reserve" | "reserve_exact" | "shrink_to_fit" if s.growable => done(st, Value::unit()),
+            "reserve" | "reserve_exact" | "shrink_to_fit" if s.growable => {
+                // The elements can be in another buffer now.
+                match st.mem.write_target(self.cx, &at, Value::Seq(s)) {
+                    Ok(()) => done(st, Value::unit()),
+                    Err(_) => fail("on a receiver that could not be followed"),
+                }
+            }
             _ => None,
         }
     }
 
     fn grow(&mut self, mut st: State, c: &StdCall<'_>, at: Target, s: Seq, len: Var) -> Model {
+        // A `Vec` never moves its elements to a smaller buffer by itself, and to a larger one
+        // when one more does not fit. What fits is not known here.
+        let stays = !matches!(c.method(), "push" | "insert" | "push_str" | "extend_from_slice");
+        if matches!(c.method(), "clear" | "truncate" | "retain") {
+            st.mem.free(self.cx, &Value::Seq(s.clone()));
+        }
         let write = |m: &Self, st: &mut State, s: Seq| {
-            st.mem
-                .write_target(m.cx, &at, Value::Seq(s))
-                .map_err(|_| c.refuse("on a receiver that could not be followed"))
+            let written = match stays {
+                true => st.mem.refill(m.cx, &at, s),
+                false => st.mem.write_target(m.cx, &at, Value::Seq(s)),
+            };
+            written.map_err(|_| c.refuse("on a receiver that could not be followed"))
         };
         let v = match c.method() {
             "push" => {
@@ -288,9 +297,9 @@ impl<'a> Machine<'_, 'a> {
                 if self.needs_drop(&s.elem).unwrap_or(true) {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
-                let empty = Self::empty(s.elem.clone());
-                if st.mem.write_target(self.cx, &at, empty).is_err() {
-                    return Some(Err(c.refuse("on a receiver that could not be followed")));
+                let s = Seq { len: usize_word(0), text: None, ..s };
+                if let Err(e) = write(self, &mut st, s) {
+                    return Some(Err(e));
                 }
                 Value::unit()
             }

@@ -244,10 +244,11 @@ impl<'a> Machine<'_, 'a> {
                     "take" => Value::Enum(EnumValue::new(def, 0, Vec::new())),
                     _ => Value::Enum(EnumValue::new(def, 1, vec![c.arg(1)])),
                 };
-                if st.mem.write_target(self.cx, &at, new).is_err() {
+                let old = st.mem.moved(self.cx, &at);
+                if st.mem.put(self.cx, &at, new).is_err() {
                     return Err(c.refuse("of a place that could not be followed"));
                 }
-                Value::Enum(e)
+                old
             }
             _ => return Ok(None),
         };

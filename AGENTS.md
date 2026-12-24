@@ -36,8 +36,8 @@ cargo run --release --features std --bin cargo-verif -- verif probe.rs --edition
   is a path and not the name of a toolchain: `VERIF_RUSTC=$(rustup which --toolchain nightly rustc)`.
 - What the MIR looks like depends on the compiler, so a change to `src/mir/` needs the tests on
   1.85, on stable and on nightly.
-- `VERIF_RANDOM_SEED=7 VERIF_RANDOM_CASES=500` sweeps the random programs (`random::`) and the
-  random chains of iterators (`chains::`) further than the suite does. Do that after a change to
+- `VERIF_RANDOM_SEED=7 VERIF_RANDOM_CASES=500` sweeps the random programs (`random::`), the
+  random chains of iterators (`chains::`) and the random heaps (`heaps::`) further than the suite does. Do that after a change to
   `src/mir/exec/` or `src/mir/contract/`; it has found more than any review.
 - `VERIF_TIME_BUDGET_MS=0` takes the time limit away.
 
