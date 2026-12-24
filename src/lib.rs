@@ -23,6 +23,7 @@
 //! |---|---|
 //! | a Rust function, from its source and what `rustc` makes of it | `mir`, or `cargo verif` (both need `std`) |
 //! | a formula over words of up to 128 bits | [`smt`], with operators from [`sym`] |
+//! | the same with floating point numbers | [`float`] |
 //! | a model of a program: assignments, loops, calls | [`wp`] |
 //! | the same with an array | [`mem`] and [`quant`] |
 //! | a function with few enough inputs to try them all | [`exhaustive`] |
@@ -54,6 +55,7 @@
 
 pub mod contract;
 pub mod exhaustive;
+pub mod float;
 pub mod macros;
 pub mod mem;
 #[cfg(feature = "std")]

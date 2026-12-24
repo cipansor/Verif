@@ -60,7 +60,6 @@ pub(crate) mod term;
 mod tests;
 mod verdict;
 
-#[cfg(feature = "std")]
 pub(crate) use arena::mask;
 #[cfg(not(feature = "std"))]
 pub use engine::MEMORY;
@@ -71,6 +70,7 @@ pub use eval::{depends_on, evaluate, evaluate_pred, var_width};
 #[cfg(feature = "std")]
 pub(crate) use eval::{needs, variables};
 pub use limits::{CAP, MAX_CEX, MAX_VARS};
+pub(crate) use ops::has_meaning;
 pub use ops::{
     Shift, add, add_eq, all, all_ones, and, any, ashr, band, bit_set, bits, bor, bxor, divmod, eq,
     eq_const, iff, implies, index, is_var, ite, lshr, mul, mul_eq, negative, not, or, sdiv,

@@ -11,6 +11,7 @@ Part of the [`verif` README](../README.md).
 │   ├── sat/            the CNF and the CDCL solver that is asked when the diagrams get large
 │   ├── smtscript.rs    a query as SMT-LIB 2, for another solver
 │   ├── sym.rs          operators and methods on symbolic words
+│   ├── float.rs        floating point, as formulas over its bits
 │   ├── quant.rs        quantifiers over a range that is written out
 │   ├── mem.rs          a bounded array of words, with symbolic addresses
 │   ├── wp/             programs as data, and their weakest preconditions
@@ -35,6 +36,7 @@ Part of the [`verif` README](../README.md).
 ├── verif-arithmetic/   checked arithmetic, bounded integers and fixed point, a crate of its own
 ├── tests/
 │   ├── formulas.rs     the engine against Rust's arithmetic, and against z3
+│   ├── float.rs        floating point against that of the machine
 │   ├── programs.rs     random programs: the proofs against running them
 │   ├── memory.rs       the memory layer against an array
 │   ├── mir/            Rust functions with contracts, and what is reported of them

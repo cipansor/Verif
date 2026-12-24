@@ -30,7 +30,8 @@ what the right answer is.
 **Rust says what a formula means.** `tests/formulas.rs` makes random formulas over every
 operation and evaluates each on every input with Rust's own arithmetic. The proofs, the
 models, the evaluator and the exported SMT-LIB text all have to agree with it. Formulas of up
-to 128 bits, where not every input can be tried, are compared with z3.
+to 128 bits, where not every input can be tried, are compared with z3. `tests/float.rs` compares
+floating point with that of the processor, and a format of 8 bits for every two numbers.
 
 **Running a program says what it does.** `tests/programs.rs` does the same with programs, for
 the weakest preconditions. For Rust functions, five files in `tests/mir/` write programs at

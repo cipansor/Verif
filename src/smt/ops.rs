@@ -49,6 +49,11 @@ pub fn index(v: Var) -> u32 {
     with_engine(|e| e.terms.node_of(v.0).a)
 }
 
+/// Whether this is a term, and not what is given instead where there is none.
+pub(crate) fn has_meaning(v: Var) -> bool {
+    with_engine(|e| e.terms.open(v.0) >= FIRST)
+}
+
 /// Whether a term is a variable.
 pub fn is_var(v: Var) -> bool {
     with_engine(|e| e.terms.node_of(v.0).op == Op::Var)
