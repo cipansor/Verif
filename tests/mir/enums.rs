@@ -1,8 +1,8 @@
 //! Enums, `Option`, `Result`, `?` and their tags.
 
 use crate::support::{
-    assert_refuted, outcome, pick, probe_opts, probe_opts_with_cfgs, verdict, verify_all_src,
-    verify_realistic, verify_src, verify_src_with,
+    assert_refuted, outcome, pick, probe_opts, probe_opts_with_cfgs, told_apart, verdict,
+    verify_all_src, verify_realistic, verify_src, verify_src_with,
 };
 use verif::mir::verify::FnOutcome;
 
@@ -1184,4 +1184,27 @@ fn a_match_reads_the_variant_a_field_was_given() {
         let got = ["good", "stale"].map(|f| verdict(pick(&all, f)));
         assert_eq!(got, ["verified", "failed"], "case {i}: {body}");
     }
+}
+
+/// The discriminants of an `i16` whose low eight bits are the same are two all the same.
+#[test]
+fn an_arm_is_for_one_discriminant() {
+    told_apart(
+        r#"
+#[repr(i16)]
+#[derive(Clone, Copy)]
+pub enum E { A = -1, B = 255, C = 3 }
+spec! { requires: matches!(e, E::A), ensures: ret == 1 }
+pub fn first(e: E) -> u8 { match e { E::A => 1, E::B => 2, E::C => 3 } }
+spec! { requires: matches!(e, E::A), ensures: ret == 2 }
+pub fn first_cannot_prove_this(e: E) -> u8 { match e { E::A => 1, E::B => 2, E::C => 3 } }
+spec! { ensures: ret == matches!(e, E::B) }
+pub fn second(e: E) -> bool { match e { E::B => true, _ => false } }
+spec! { ensures: ret }
+pub fn one_of_them(e: E) -> bool {
+    let seen = match e { E::A => 1u32, E::B => 2, E::C => 4 };
+    seen.count_ones() == 1 && !(seen == 2 && matches!(e, E::A))
+}
+"#,
+    );
 }

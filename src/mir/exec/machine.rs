@@ -11,7 +11,7 @@ use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{Target, Value};
 use crate::mir::link::Linked;
-use crate::mir::parse::{At, Block, MirFn, Stmt, Term, Ty};
+use crate::mir::parse::{At, Block, Int, MirFn, Stmt, Term, Ty};
 use crate::smt::{self, Pred, Verdict};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -367,10 +367,11 @@ impl<'m, 'a> Machine<'m, 'a> {
             }
             Term::SwitchInt { discr, cases, otherwise } => {
                 let d = self.operand(frame, &flow.state, discr);
+                let int = discr.place().and_then(|p| Int::of(&self.place_ty(frame, p)?));
                 flow.state.absorb(self.cx);
                 let mut rest = flow.state.path;
                 for (k, target) in cases {
-                    let Some(is) = self.equals_case(&d, *k) else {
+                    let Some(is) = self.equals_case(&d, int, *k) else {
                         let what = "unmodelled switch discriminant".into();
                         return Err(self.blame_width(frame, what));
                     };
@@ -483,7 +484,7 @@ impl<'m, 'a> Machine<'m, 'a> {
     }
 
     /// The condition that a switch takes the arm printed as `k`.
-    fn equals_case(&self, d: &Value, k: u128) -> Option<Pred> {
+    fn equals_case(&self, d: &Value, int: Option<Int>, k: u128) -> Option<Pred> {
         Some(match d {
             Value::Bool(p) if k == 0 => smt::not(*p),
             Value::Bool(p) => *p,
@@ -494,13 +495,12 @@ impl<'m, 'a> Machine<'m, 'a> {
                 _ => smt::truth(false),
             },
             Value::Tag(def, tag) => {
+                // `-1` prints as 255 for an `i8` and as 65535 for an `i16`, which can have a
+                // variant that is 255 as well.
+                let unused = 64 - u32::from(int?.width());
                 let hits = def.variants.iter().enumerate().filter(|(_, v)| {
-                    let d = v.discriminant as u128;
-                    // `-1` prints as 255 for an `i8` tag and in full for an `isize`.
-                    d == k
-                        || [8, 16, 32]
-                            .iter()
-                            .any(|w| (v.discriminant as i64) < 0 && k == d & ((1u128 << w) - 1))
+                    let printed = v.discriminant << unused >> unused;
+                    u128::from(printed) == k
                 });
                 let is: Vec<Pred> = hits.map(|(i, _)| smt::eq_const(*tag, i as u64)).collect();
                 smt::any(&is)
