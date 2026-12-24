@@ -162,10 +162,12 @@ programs that were wrong for one reason.
 | 120 | A closure was still run for the items after the one that `any`, `all`, `find` or `position` had stopped at, and what it wrote there counted | false proof | `nothing_is_asked_for_after_a_search_ended` (`tests/mir/iterators.rs`) | `aa8f5b4` | 2026-12-23 |
 | 121 | The items that `zip(..).rev()` and `take(n).rev()` ask a longer iterator for and throw away were not run, so a panic in one was ruled out, and those that `skip(n).rev()` never asks for were | false proof | `from_the_back_other_items_are_asked_for` (`tests/mir/iterators.rs`) | `aa8f5b4` | 2026-12-23 |
 | 122 | A `zip` was taken to ask its first iterator once more when the second had ended, which `std` does in some versions and for some consumers | false proof | `how_often_a_zip_asks_its_first_iterator_is_not_known` (`tests/mir/iterators.rs`) | `aa8f5b4` | 2026-12-23 |
+| 123 | A loop with an invariant that put another iterator in the place of the first was taken to have moved the first one on, and what comes after it was proved of the wrong items | false proof | `a_loop_can_put_another_iterator_there` (`tests/mir/iterators.rs`) | `5e1a06e` | 2026-12-24 |
+| 124 | So was a callee that only a contract is known of | false proof | `a_callee_can_put_another_iterator_there` (`tests/mir/iterators.rs`) | `5e1a06e` | 2026-12-24 |
 
 ## What this says about a proof
 
-The last row is of 2026-12-23, and there were rows in every week before it in which somebody
+The last row is of 2026-12-24, and there were rows in every week before it in which somebody
 looked. So a `verified` is good evidence, and it is not certain. What makes it better evidence
 than the length of this list suggests:
 
