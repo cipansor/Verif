@@ -14,9 +14,9 @@ use crate::smt::linear::sum::{Room, Sum, gcd};
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
-/// A statement with a larger number in it is not looked at. Most of those say that something
-/// holds in one of two cases, which is nothing before the case is known.
-const LARGE: i128 = 1 << 20;
+/// A statement with a larger number in it is looked at after all others are true, since what
+/// comes of it can be too large to go on with.
+const LARGE: u128 = 1 << 20;
 /// The most statements times atoms.
 const MOST: usize = 1 << 14;
 /// How many statements are taken in at once.
@@ -90,9 +90,10 @@ pub(super) enum Point {
     Unknown,
 }
 
-/// A point within all rooms where each statement that is looked at is at most zero. Those that
-/// come first are taken in first. The search begins at the numbers in `begin`, or the least of
-/// each room where there are none.
+/// A point within all rooms where each statement that is looked at is at most zero, or one where
+/// those without large numbers are, when it is too much for the others. Those that come first are
+/// taken in first. The search begins at the numbers in `begin`, or the least of each room where
+/// there are none.
 pub(super) fn find<'a>(
     says: impl Iterator<Item = &'a Sum>,
     rooms: &[Room],
@@ -104,8 +105,11 @@ pub(super) fn find<'a>(
         Ratio::whole(begin)
     });
     let begin: Vec<Ratio> = begin.collect();
-    let mut left: Vec<Sum> = says.filter_map(|s| looked_at(s, rooms)).collect();
+    let says = says.filter_map(|s| looked_at(s, rooms));
+    let (mut left, mut large): (Vec<Sum>, Vec<Sum>) = says.partition(|s| s.largest() <= LARGE);
     let mut table = Table::default();
+    // Where all but the large ones are true.
+    let mut almost = None;
     while *steps > 0 {
         *steps -= 1;
         match table.step() {
@@ -118,39 +122,56 @@ pub(super) fn find<'a>(
             }
             Some(Step::Done) => {
                 let point = table.point(&begin);
-                let mut more = Vec::new();
-                left.retain(|s| {
-                    let is_wrong =
-                        more.len() < AT_ONCE && s.at(&point).is_none_or(Ratio::is_above_zero);
-                    if is_wrong {
-                        more.push(s.clone());
-                    }
-                    !is_wrong
-                });
+                let mut more = wrong_at(&point, &mut left);
                 if more.is_empty() {
-                    return Point::At(point);
+                    more = wrong_at(&point, &mut large);
+                    if more.is_empty() {
+                        return Point::At(point);
+                    }
+                    almost = Some(point);
                 }
                 if more.into_iter().any(|s| table.take_in(s, rooms, &begin).is_none()) {
-                    return Point::Unknown;
+                    break;
                 }
             }
-            None => return Point::Unknown,
+            None => break,
         }
     }
-    Point::Unknown
+    almost.map_or(Point::Unknown, Point::At)
+}
+
+/// Take out some that are above zero at a point.
+fn wrong_at(point: &[Ratio], says: &mut Vec<Sum>) -> Vec<Sum> {
+    let mut wrong = Vec::new();
+    says.retain(|s| {
+        let is_wrong = wrong.len() < AT_ONCE && s.at(point).is_none_or(Ratio::is_above_zero);
+        if is_wrong {
+            wrong.push(s.clone());
+        }
+        !is_wrong
+    });
+    wrong
 }
 
 /// What is left of a statement where some atoms are known, if it is of any use here.
 fn looked_at(s: &Sum, rooms: &[Room]) -> Option<Sum> {
     let mut s = s.open(rooms)?;
     s.tighten();
+    // That something holds in one of two cases is nothing before the case is known.
+    let is_case = |(x, n): &(u32, i128)| {
+        let (from, to) = rooms[*x as usize];
+        n.unsigned_abs() > LARGE && to.checked_sub(from) == Some(1)
+    };
     // Single statements are enough for one that is about one atom.
-    let is_small = |n: i128| n.unsigned_abs() <= LARGE.unsigned_abs();
     let is_of_use = s.room(rooms)?.1 > 0 && s.of.len() > 1;
-    (is_of_use && s.of.iter().all(|(_, n)| is_small(*n))).then_some(s)
+    (is_of_use && !s.of.iter().any(is_case)).then_some(s)
 }
 
 impl Sum {
+    fn largest(&self) -> u128 {
+        self.of.iter().map(|(_, n)| n.unsigned_abs()).max().unwrap_or(0)
+    }
+
     /// What it comes to at a point.
     pub(super) fn at(&self, point: &[Ratio]) -> Option<Ratio> {
         self.of.iter().try_fold(Ratio::whole(self.plus), |sum, (x, n)| {

@@ -62,7 +62,13 @@ fn fact(r: &mut Random, vars: &[Var], depth: u32) -> Pred {
     }
     let w = 1 + r.below(4) as u8;
     let (a, b) = (word_of(r, vars, w, depth), word_of(r, vars, w, depth));
-    match r.below(5) {
+    match r.below(7) {
+        // Whether a product is too large is asked like this.
+        n @ (5 | 6) => {
+            let most = if n == 5 { all_ones(w) } else { word_of(r, vars, w, depth) };
+            let is_too_large = ult(udiv(most, a), b);
+            if r.below(3) == 0 { is_too_large } else { not(is_too_large) }
+        }
         0 => eq(a, b),
         1 => not(eq(a, b)),
         2 => ult(a, b),
@@ -204,6 +210,27 @@ fn hours_minutes_and_seconds_are_found() {
         finds(ult_const(s, 86400), ult_const(h, 24));
         assert!(!is_found(ult_const(h, 1000)));
     });
+}
+
+/// The upper half of a product, from products of halves.
+#[test]
+fn a_high_product_is_found() {
+    for w in [8, 16, 31] {
+        with_fresh(|| {
+            let (a, b, half) = (var(2 * w), var(2 * w), u32::from(w));
+            let is_not_too_large = |x, y| not(ult(udiv(all_ones(2 * w), y), x));
+            let (up, low) = (|x| lshr(x, half), |x| band(x, word((1 << w) - 1, 2 * w)));
+            let mid = add(mul(up(a), low(b)), up(mul(low(a), low(b))));
+            let last = add(mul(low(a), up(b)), low(mid));
+            let high = add(add(mul(up(a), up(b)), up(mid)), up(last));
+            finds(truth(true), is_not_too_large(low(a), low(b)));
+            let whole = mul(truncate(a, 4 * w), truncate(b, 4 * w));
+            finds(truth(true), eq(truncate(high, 4 * w), lshr(whole, 2 * half)));
+            // Without what the lower half of `mid` carries it is another number.
+            let wrong = add(add(mul(up(a), up(b)), up(mid)), up(mul(low(a), up(b))));
+            assert!(!is_found(eq(truncate(wrong, 4 * w), lshr(whole, 2 * half))));
+        });
+    }
 }
 
 #[test]

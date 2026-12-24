@@ -128,7 +128,9 @@ there is nobody to choose, so there a result that depends on it is refused.
 3. **Arithmetic** is done with whole numbers (`linear/`). A word is a sum of numbers that are not
    known, and where it can wrap, one of these says how often. What the premise says are sums that
    are at most zero: `i < n` is `i - n + 1`. Each number has a room, from the least to the most,
-   which one such sum after another makes smaller. Then the simplex method takes them all
+   which one such sum after another makes smaller. A product of sums is the sum of the products,
+   so the upper half of `a * b` that is made of four smaller ones is seen to be that, as long as
+   nothing reaches 2 to the 127th. Then the simplex method takes them all
    together, first for one case and then for the other where a number can be one of two. When
    they contradict each other the sum of them that shows it is computed again, so no answer
    depends on the search. When they do not, the point that was found is a guess at an input.

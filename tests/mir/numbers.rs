@@ -58,6 +58,29 @@ pub fn fahrenheit_cannot_prove_this(c: i32) -> i32 { c * 9 / 5 + 32 }
     );
 }
 
+/// The upper half of a product as it is made without a wider type.
+#[test]
+fn a_product_is_the_sum_of_products_of_halves() {
+    let high = |low: &str| {
+        format!(
+            "(a: u64, b: u64) -> u64 {{
+    let (a1, a0) = (a >> 32, a & 0xffff_ffff);
+    let (b1, b0) = (b >> 32, b & 0xffff_ffff);
+    let mid = a1 * b0 + (a0 * b0 >> 32);
+    let low = a0 * b1 + {low};
+    a1 * b1 + (mid >> 32) + (low >> 32)
+}}"
+        )
+    };
+    let contract = "spec! {
+    requires: a < 1 << 63 && b < 1 << 63,
+    ensures: ret as u128 == a as u128 * b as u128 >> 64,
+}
+pub fn high";
+    let (right, wrong) = (high("(mid & 0xffff_ffff)"), high("0"));
+    told_apart(&format!("{contract}{right}\n{contract}_cannot_prove_this{wrong}\n"));
+}
+
 #[test]
 fn a_product_of_two_words_is_whole_in_128_bits() {
     told_apart(

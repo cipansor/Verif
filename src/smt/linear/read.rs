@@ -130,7 +130,10 @@ impl<'t> Reader<'t> {
                 }
                 false => [a, b].iter().for_each(|x| self.is_set(&x.sum, false)),
             },
-            (Op::Ult, Some((a, b))) => self.compare(&a.sum, &b.sum, yes),
+            (Op::Ult, Some(two)) => {
+                let (a, b) = self.without_division(n.a, n.b).unwrap_or(two);
+                self.compare(&a.sum, &b.sum, yes);
+            }
             (Op::Slt, Some(_)) => {
                 let (a, b) = (self.signed(n.a), self.signed(n.b));
                 if let (Some(a), Some(b)) = (a, b) {
@@ -268,6 +271,9 @@ impl<'t> Reader<'t> {
     /// The quotient of [`Self::over`], as the same sum however it was written.
     fn quotient(&mut self, a: &Part, by: i128) -> Option<Part> {
         let (from, to) = (a.room.0.div_euclid(by), a.room.1.div_euclid(by));
+        if from == to {
+            return Some(Part::number(from));
+        }
         // `(60 * x + y) / 60` is `x + y / 60`.
         let mut whole = Sum::number(a.sum.plus.div_euclid(by));
         whole.of = a.sum.of.iter().map(|(x, n)| (*x, n / by)).filter(|(_, n)| *n != 0).collect();
@@ -278,11 +284,15 @@ impl<'t> Reader<'t> {
             self.narrow(&mut all);
             return Some(all);
         }
-        // `(x / 60 + 1) / 60` is `(x + 60) / 3600`.
-        if let [(x, 1)] = a.sum.of[..] {
+        // `(x / 60 + y) / 60` is `(x + 60 * y) / 3600`.
+        for &(x, _) in a.sum.of.iter().filter(|(_, n)| *n == 1) {
             if let Is::Over(inner, first) = self.system.is[x as usize].clone() {
-                let inner = self.anywhere(inner.plus(a.sum.plus.checked_mul(first)?)?);
-                return self.over(&inner, by.checked_mul(first)?);
+                let others = a.sum.and(&Sum::atom(x), -1)?;
+                let mut inner = self.anywhere(inner.and(&others, first)?);
+                let times = |n: i128| n.checked_mul(first);
+                inner.room.0 = inner.room.0.max(times(a.room.0)?);
+                inner.room.1 = inner.room.1.min(times(a.room.1)?.checked_add(first - 1)?);
+                return self.over(&inner, times(by)?);
             }
         }
         if to.checked_sub(from)? == 1 {
@@ -402,7 +412,23 @@ impl<'t> Reader<'t> {
                 sum = sum.and(&both, n.checked_mul(m)?)?;
             }
         }
+        if p.of.len() > 1 || q.of.len() > 1 {
+            // Of `a % 60 * b` more is known than of `a * b` and of `a / 60 * b`.
+            self.bound(&sum, a, b);
+        }
         Some(Part { sum, room: ends(a.room, b.room)? })
+    }
+
+    /// Say how large the product of two sums is, by how large they are.
+    ///
+    /// `(a - from) * (b - from)` is not below zero, and so on for each end of both rooms.
+    fn bound(&mut self, of: &Sum, a: &Part, b: &Part) {
+        let ((p, q), (r, s)) = (a.room, b.room);
+        for (u, v, sign) in [(p, r, -1), (q, s, -1), (p, s, 1), (q, r, 1)] {
+            let less = of.and(&b.sum, -u).and_then(|x| x.and(&a.sum, -v));
+            let all = less.and_then(|x| x.plus(u.checked_mul(v)?));
+            self.system.say(all.and_then(|x| x.times(sign)));
+        }
     }
 
     /// The product of two atoms.
@@ -410,14 +436,10 @@ impl<'t> Reader<'t> {
         if let Some(known) = self.known.get(&Is::Product(x, y)) {
             return Some(Sum::atom(*known));
         }
-        let ((a, b), (c, d)) = (self.system.rooms[x as usize], self.system.rooms[y as usize]);
-        let of = self.atom(Is::Product(x, y), ends((a, b), (c, d))?).0.sum;
-        // `(x - a) * (y - c)` is not below zero, and so on for each end of both rooms.
-        for (u, v, sign) in [(a, c, -1), (b, d, -1), (a, d, 1), (b, c, 1)] {
-            let less = of.and(&Sum::atom(y), -u).and_then(|s| s.and(&Sum::atom(x), -v));
-            let all = less.and_then(|s| s.plus(u.checked_mul(v)?));
-            self.system.say(all.and_then(|s| s.times(sign)));
-        }
+        let one = |x: Atom| Part { sum: Sum::atom(x), room: self.system.rooms[x as usize] };
+        let (a, b) = (one(x), one(y));
+        let of = self.atom(Is::Product(x, y), ends(a.room, b.room)?).0.sum;
+        self.bound(&of, &a, &b);
         Some(of)
     }
 
@@ -447,6 +469,11 @@ impl<'t> Reader<'t> {
                 let signed = self.signed(n.a)?;
                 return self.low(signed, w);
             }
+            Op::Ult => {
+                let two = self.without_division(n.a, n.b);
+                let (a, b) = two.or_else(|| Some((self.of(n.a)?, self.of(n.b)?)))?;
+                return self.is_below(&a, &b).map(Part::condition);
+            }
             Op::Var => return None,
             _ => {}
         }
@@ -470,7 +497,6 @@ impl<'t> Reader<'t> {
                 let product = self.product(&a, &b)?;
                 self.low(product, w)
             }
-            Op::Ult => self.is_below(&a, &second(self)?).map(Part::condition),
             Op::Eq => {
                 let b = second(self)?;
                 let (below, above) = (self.is_below(&a, &b)?, self.is_below(&b, &a)?);
@@ -558,14 +584,32 @@ impl<'t> Reader<'t> {
         }
     }
 
+    /// `x / b < a` is `x < a * b`, by zero as well: a quotient by zero is the largest number,
+    /// and a product with it is none that anything is below. So is asked if `a * b` fits.
+    fn without_division(&mut self, quotient: Id, a: Id) -> Option<(Part, Part)> {
+        let n = self.terms.node(quotient);
+        if n.op != Op::UDiv || self.terms.value(n.b).is_some() {
+            return None;
+        }
+        let (a, b) = (self.of(a)?, self.of(n.b)?);
+        let product = self.product(&a, &b)?;
+        if self.terms.value(n.a).is_some_and(|x| i128::try_from(x).is_err()) {
+            // It is larger than all that there is a number for here.
+            return Some((Part::number(1), Part::number(0)));
+        }
+        Some((self.of(n.a)?, product))
+    }
+
     /// A quotient or a remainder where what it is divided by is not a constant.
     fn divided(&mut self, id: Id, a: &Part, b: &Part) -> Option<Part> {
         let quotient = self.terms.op(id) == Op::UDiv;
+        let least = if quotient { a.room.0 / b.room.1.max(1) } else { 0 };
         if b.room.0 < 1 && quotient {
-            return None;
+            // It is the largest number where it is by zero.
+            return self.within(id, (least, i128::MAX));
         }
         // The remainder by zero is what was divided.
-        let x = self.within(id, (0, a.room.1))?;
+        let x = self.within(id, (least, a.room.1))?;
         self.system.say(x.sum.and(&a.sum, -1));
         if b.room.0 < 1 {
             return Some(x);
