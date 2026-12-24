@@ -173,6 +173,7 @@ programs that were wrong for one reason.
 | 131 | A slice of a struct with a reference in it could have `usize::MAX` elements, so `words.len() + 1` was said to overflow | false refutation | `a_slice_has_no_more_elements_than_memory_has_room_for` (`tests/mir/sequences.rs`) | `a07a46f` | 2026-12-24 |
 | 132 | A type parameter with the name of a type of the crate, as in `fn f<Item: Limit>()` beside a `struct Item`, was taken for that type | false proof | `a_type_parameter_is_not_the_type_with_its_name` (`tests/mir/found.rs`) | `0c77049` | 2026-12-24 |
 | 133 | `ensures: x[0] == 7` held of a function that fills a slice with sevens, whatever its length, and `ret[0] == ret[0]` of any slice at all. Of an empty one there is no `x[0]`: a subscript that is a constant was not asked to be in range | false proof | `a_clause_that_names_an_element_needs_there_to_be_one` (`tests/mir/found.rs`) | `ed3f288` | 2026-12-24 |
+| 134 | With an empty `any: &[char]`, `s.starts_with(any)` was true of every text, and in Rust it is false: a list of characters as a pattern is any one of them, and was compared as if it were a text | false proof | `a_list_of_characters_is_not_the_text_of_them` (`tests/mir/found.rs`) | `8acdb3a` | 2026-12-24 |
 
 ## What this says about a proof
 
