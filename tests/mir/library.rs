@@ -20,7 +20,7 @@ pub fn concat(a: &[u8], b: &[u8]) -> Vec<u8> {
     v
 }
 spec! {
-    requires: a.len() <= 1000 && b.len() <= 1000 && a.len() > 0,
+    requires: a.len() <= 1000 && b.len() <= 1000 && a.len() > 0 && b.len() > 0,
     ensures: ret[0] == b[0],
 }
 pub fn concat_cannot_prove_this(a: &[u8], b: &[u8]) -> Vec<u8> {

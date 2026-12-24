@@ -119,11 +119,10 @@ impl Eval<'_, '_> {
             v => return Err(self.not_a(i, &v, "a number")),
         };
         let len = self.s.cx.settled(seq.len);
-        // An element past the end is no value in particular, so a clause that names one holds
-        // only if it would hold whatever it were. Where it is known to be past the end, the
-        // clause has to say itself that it is not reached.
+        // In Rust it panics past the end. What a sequence was filled with is known there too,
+        // so it is not enough that a clause would hold of any element.
         let known = constant(len);
-        if constant(at_word).is_none_or(|i| known.is_some_and(|n| i >= n)) {
+        if constant(at_word).zip(known).is_none_or(|(i, n)| i >= n) {
             let bound = match known {
                 Some(n) if constant(at_word).is_none() => n.to_string(),
                 _ => format!("{}.len()", show(e)),

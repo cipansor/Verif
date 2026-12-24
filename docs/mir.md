@@ -116,7 +116,8 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
   integer methods [below](#the-standard-library).
 - **Arithmetic** is that of the types. Where the code would panic, the clause does not hold:
   `ret == (a + b) / 2` fails for two large `u32`, and `ret as u64 == (a as u64 + b as u64) / 2`
-  says what was meant. An index out of range is reported too.
+  says what was meant. An element that may not be there has no value either, so say that it is:
+  `ret.is_empty() || ret[0] == 7`.
 
 ## Loops
 

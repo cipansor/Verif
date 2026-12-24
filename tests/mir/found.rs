@@ -559,3 +559,31 @@ pub fn a_call_cannot_prove_this(x: &Wrap<Other>) -> u32 { x.both() }
 "#,
     );
 }
+
+#[test]
+fn a_clause_that_names_an_element_needs_there_to_be_one() {
+    none_is_proved(
+        r#"
+spec! { requires: true, ensures: ret[0] == ret[0] }
+pub fn whatever_it_is(s: &[u8]) -> &[u8] { s }
+spec! { requires: true, ensures: x[0] == 7 }
+pub fn filled(x: &mut [u8]) { x.fill(7); }
+spec! { requires: n < 100, ensures: ret[3] == 7 }
+pub fn a_vec(n: usize) -> Vec<u8> { vec![7; n] }
+spec! { requires: true, ensures: x[0] < 9 || true }
+pub fn on_the_left(x: &[u8]) {}
+spec! { requires: x[0] == 1, ensures: x[0] == 1 }
+pub fn required(x: &[u8]) {}
+"#,
+    );
+    told_apart(
+        r#"
+spec! { requires: true, ensures: x.is_empty() || x[0] == 7 }
+pub fn filled(x: &mut [u8]) { x.fill(7); }
+spec! { requires: x.len() > 3, ensures: x[3] == 7 }
+pub fn long_enough(x: &mut [u8]) { x.fill(7); }
+spec! { requires: x.len() > 3, ensures: x[3] == 8 }
+pub fn long_enough_cannot_prove_this(x: &mut [u8]) { x.fill(7); }
+"#,
+    );
+}

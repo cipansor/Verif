@@ -14507,10 +14507,7 @@ pub fn array_iter_any_gt_tripwire(xs: &[u8; 4]) -> bool {
 
 spec! {
     requires: v.len() <= 4,
-    requires: v[0] <= 10,
-    requires: v[1] <= 10,
-    requires: v[2] <= 10,
-    requires: v[3] <= 10,
+    requires: v.iter().all(|x| *x <= 10),
     ensures: true,
 }
 /// A *symbolic-length* sum is unrolled to a bound the precondition must prove
