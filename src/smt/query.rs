@@ -32,7 +32,7 @@ pub fn prove_equiv(a: Pred, b: Pred) -> Verdict {
     prove(iff(a, b))
 }
 
-/// [`prove_implies`] and [`find_model`] for a caller with a clock, which give up at a time.
+/// The same for a caller with a clock, which give up at a time.
 #[cfg(feature = "std")]
 pub(crate) mod until {
     use super::*;
@@ -49,6 +49,11 @@ pub(crate) mod until {
 
     pub(crate) fn find_model(p: Pred, deadline: Option<Instant>) -> Verdict {
         with_engine(|e| e.find(p.0, &budget(deadline)))
+    }
+
+    /// Whether there is an input for `p`. `None` when that was not decided.
+    pub(crate) fn is_possible(p: Pred, deadline: Option<Instant>) -> Option<bool> {
+        with_engine(|e| e.is_possible(p.0, &budget(deadline)))
     }
 }
 

@@ -50,6 +50,8 @@ mod ops;
 mod pins;
 mod polynomial;
 mod query;
+#[cfg(feature = "std")]
+mod recall;
 mod semantics;
 #[cfg(feature = "std")]
 mod simplify;

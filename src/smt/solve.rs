@@ -13,7 +13,7 @@ use crate::smt::verdict::{Cex, Verdict};
 const MOST_ROUNDS: usize = 200;
 
 /// For which inputs a one-bit term has the value that was looked for.
-enum Found {
+pub(super) enum Found {
     All,
     None,
     /// For some, and the engine's `model` is one.
@@ -50,7 +50,7 @@ impl Engine {
     }
 
     /// Look for an input that makes `p` be `want`.
-    fn search(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
+    pub(super) fn search(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
         if p < FIRST {
             return Found::Unknown(match p {
                 ILL_FORMED => Why::IllFormed,
@@ -253,7 +253,7 @@ impl Engine {
     }
 
     /// Whether running the formula on the input that was found gives what was looked for.
-    fn is_input(&mut self, p: Id, want: bool) -> bool {
+    pub(super) fn is_input(&mut self, p: Id, want: bool) -> bool {
         self.evaluate(|e, i| Some(e.model[i as usize]));
         self.result(p) == Some(u128::from(want))
     }

@@ -16,7 +16,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Index, Loc, Owner, Seq, Slot, Step, Target, Value, constant};
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{BinOp, Int, Ty};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Var};
 
 /// The most values that are copied one by one.
 const MAX_COPIED: u64 = 64;
@@ -744,7 +744,7 @@ impl<'a> Machine<'_, 'a> {
             Some(true) => self.memory_if(st, case, "a box is made of what was freed"),
             _ => match loc.slot {
                 Slot::Local { .. } => self.memory_if(st, case, "a box is made of a variable"),
-                _ if self.find(smt::and(st.path, case)) != Verdict::Unsat => {
+                _ if !self.never(smt::and(st.path, case)) => {
                     self.unknown("whether a raw pointer is one that a box gave away");
                 }
                 _ => {}
@@ -813,7 +813,7 @@ impl<'a> Machine<'_, 'a> {
                 self.memory_if(st, past, "a length is set that is more than the capacity");
                 st.assume(smt::not(past));
                 let more = smt::ult(len, new);
-                if self.find(smt::and(st.path, more)) != Verdict::Unsat {
+                if !self.never(smt::and(st.path, more)) {
                     let mut longer = st.clone();
                     longer.assume(more);
                     if !self.is_filled(&longer, *slot, len, new) {
@@ -854,7 +854,7 @@ impl<'a> Machine<'_, 'a> {
         };
         let right = smt::and(smt::eq_const(cursor.at, 0), smt::eq(room, had));
         let right = smt::and(right, smt::ule(len, s.len));
-        if self.prove(st.path, right) != Verdict::Valid {
+        if !self.always(st.path, right) {
             return refuse("where the parts are not known to be those that the `Vec` had");
         }
         st.mem.note_spare(of.slot, usize_word(0), s.len);

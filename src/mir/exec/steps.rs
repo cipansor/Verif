@@ -15,7 +15,7 @@ use crate::mir::exec::loops::LoopContract;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Loc, constant};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Var};
 
 const MOST: u128 = u64::MAX as u128;
 
@@ -194,7 +194,7 @@ impl<'a> Machine<'_, 'a> {
                     let enough = |n: &u64| {
                         let all = smt::mul(*down, smt::word((*n).into(), 128));
                         let over = smt::ult(all, smt::truncate(steps, 128));
-                        self.find(smt::and(st.path, over)) == Verdict::Unsat
+                        self.never(smt::and(st.path, over))
                     };
                     // Of one that is not bounded at all it is asked once.
                     enough(ENOUGH.last()?).then_some(())?;
@@ -308,7 +308,7 @@ impl<'a> Machine<'_, 'a> {
         };
         back.iter().all(|st| {
             let after = self.left(st, of);
-            after.is_some_and(|after| self.prove(st.path, smt::ule(after, now)).is_proved())
+            after.is_some_and(|after| self.always(st.path, smt::ule(after, now)))
         })
     }
 
@@ -317,9 +317,9 @@ impl<'a> Machine<'_, 'a> {
         let mut each = Vec::new();
         for (st, after) in back.iter().zip(after) {
             let down = smt::sub(now, *after);
-            if self.prove(st.path, smt::eq_const(down, 1)).is_proved() {
+            if self.always(st.path, smt::eq_const(down, 1)) {
                 each.push(smt::word(1, 128));
-            } else if self.prove(st.path, smt::ult(*after, now)).is_proved() {
+            } else if self.always(st.path, smt::ult(*after, now)) {
                 each.push(down);
             } else {
                 return None;
@@ -347,7 +347,7 @@ impl<'a> Machine<'_, 'a> {
             let mut st = st.clone();
             let after = self.loop_measure(frame, contract, &mut st)?;
             let Some(down) = after.and_then(|after| now.down_to(after)) else { return Ok(None) };
-            each.push(match self.prove(st.path, smt::eq_const(down, 1)).is_proved() {
+            each.push(match self.always(st.path, smt::eq_const(down, 1)) {
                 true => smt::word(1, 128),
                 false => down,
             });

@@ -134,7 +134,12 @@ there is nobody to choose, so there a result that depends on it is refused.
 5. **A decision diagram** is made of the rest. It is one and the same for equal functions, so a
    true formula ends as the constant. It is fast for sums, comparisons and masks.
 6. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
-   the same circuits, which are written once.
+   the same circuits, which are written once. Its first try is what these give for one input, all
+   zeros, so that it begins with values that belong together.
+
+Most questions of the frontend are whether a path can be taken, and the next one is about the same
+path and a little more. The answers to those are kept, and an input that was found for one is
+tried on the next before anything is searched (`recall.rs`).
 
 Every table has a fixed size and every loop a bound. At the bound the answer is `Unknown`, and
 never a guess. An input that is found is put into the formula with ordinary arithmetic before

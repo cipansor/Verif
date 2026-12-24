@@ -415,15 +415,24 @@ impl<'a> Symbols<'a> {
 
     /// Whether something cannot be, as far as a few facts about it tell. This is for a path
     /// that is not worth following: what holds there is proved with all of them.
-    pub(crate) fn is_ruled_out(&self, question: Pred, ask: &dyn Fn(Pred) -> Verdict) -> bool {
+    pub(crate) fn is_ruled_out(&self, question: Pred, ask: &dyn Fn(Pred) -> Option<bool>) -> bool {
+        self.cannot_be(question, ask, FEW_ROUNDS)
+    }
+
+    /// Whether something cannot be, as far as all facts about it tell that [`Self::decide`]
+    /// uses. `ask` puts what it is given beside the question, and says whether that can be.
+    pub(crate) fn is_never(&self, question: Pred, ask: &dyn Fn(Pred) -> Option<bool>) -> bool {
+        self.cannot_be(question, ask, ROUNDS)
+    }
+
+    fn cannot_be(&self, question: Pred, ask: &dyn Fn(Pred) -> Option<bool>, rounds: usize) -> bool {
         let mut known = smt::truth(true);
         let mut budget = MAX_INSTANCES;
-        for round in 0..=FEW_ROUNDS {
+        for round in 0..=rounds {
             match ask(known) {
-                Verdict::Unsat => return true,
-                Verdict::Unknown => return false,
-                _ if round == FEW_ROUNDS => return false,
-                _ => {}
+                Some(false) => return true,
+                Some(true) if round < rounds => {}
+                _ => return false,
             }
             let none = self.quantifiers.borrow().all.is_empty() && self.sums.borrow().is_empty();
             if self.placed.borrow().is_empty() && none {

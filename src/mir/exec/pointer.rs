@@ -17,7 +17,7 @@ use crate::mir::exec::value::{
     Cursor, Index, Loc, Owner, Seq, Slot, Step, Target, Value, View, constant,
 };
 use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
-use crate::smt::{self, Pred, Shift, Var, Verdict};
+use crate::smt::{self, Pred, Shift, Var};
 use std::rc::Rc;
 
 impl Symbols<'_> {
@@ -520,7 +520,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// Say that something is not known, unless it cannot happen.
     pub(crate) fn unless(&mut self, st: &State, when: Pred, why: &str) {
-        if self.find(smt::and(st.path, when)) != Verdict::Unsat {
+        if !self.never(smt::and(st.path, when)) {
             self.unknown(why);
         }
     }
@@ -602,7 +602,7 @@ impl<'a> Machine<'_, 'a> {
         if !put && st.mem.room(of.slot).is_some() && of.path.is_empty() {
             let written = units(len, per);
             let known = smt::and(outside(written), fits(end));
-            if self.find(smt::and(st.path, known)) != Verdict::Unsat
+            if !self.never(smt::and(st.path, known))
                 && (per > 1 || !self.is_filled(st, of.slot, c.at, smt::add(c.at, n)))
             {
                 self.unknown(BEHIND);
@@ -639,7 +639,7 @@ impl<'a> Machine<'_, 'a> {
         let inside = |x: Var, y: Var, (start, n): (Var, Var)| {
             smt::and(smt::ule(start, x), smt::ule(smt::sub(y, start), n))
         };
-        let shown = |p: Pred| self.prove(st.path, p) == Verdict::Valid;
+        let shown = |p: Pred| self.always(st.path, p);
         if put.iter().any(|r| shown(inside(from, to, *r))) {
             return true;
         }
@@ -733,7 +733,7 @@ impl<'a> Machine<'_, 'a> {
                 let some = smt::and(case, smt::not(smt::eq_const(n, 0)));
                 match constant(address) {
                     Some(0) => self.memory_if(st, some, "a null pointer is moved"),
-                    _ if self.find(smt::and(st.path, some)) != Verdict::Unsat => {
+                    _ if !self.never(smt::and(st.path, some)) => {
                         return Err(unknown());
                     }
                     _ => {}
@@ -760,7 +760,7 @@ impl<'a> Machine<'_, 'a> {
         if by.wrapping || !strict {
             // It can be anywhere, and may come back.
             let leaves = smt::and(smt::and(st.path, case), smt::not(smt::ule(next, end)));
-            strict = self.find(leaves) == Verdict::Unsat;
+            strict = self.never(leaves);
         }
         if !by.wrapping {
             let ahead = smt::ule(n, smt::sub(end, c.at));

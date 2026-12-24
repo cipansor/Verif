@@ -74,7 +74,7 @@ fn a_query_ends_when_its_time_does() {
     with_fresh(|| {
         // The factors of a product of two primes.
         let factor = || truncate(var(32), 64);
-        let hard = not(eq(mul(factor(), factor()), word(3221225473 * 2863311551, 64)));
+        let hard = not(eq(mul(factor(), factor()), word(3518319173 * 2654435789, 64)));
         let start = std::time::Instant::now();
         let soon = start + std::time::Duration::from_millis(50);
         let v = crate::smt::until::prove_implies(truth(true), hard, Some(soon));

@@ -29,7 +29,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Seq, Value};
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{Int, Ty};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Var};
 
 /// `None` for a call no model answers.
 pub(crate) type Model = Option<Result<Returns, Stuck>>;
@@ -292,9 +292,7 @@ impl<'a> Machine<'_, 'a> {
         match self.apply(st, cond, f, args, &Ty::Bool, depth)? {
             Value::Bool(p) => Ok(smt::and(cond, p)),
             // The call was found to be unreachable, or never to return.
-            Value::Unknown if self.find(smt::and(st.path, cond)) == Verdict::Unsat => {
-                Ok(smt::truth(false))
-            }
+            Value::Unknown if self.never(smt::and(st.path, cond)) => Ok(smt::truth(false)),
             _ => Err("a closure's result is not known".into()),
         }
     }

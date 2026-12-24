@@ -286,7 +286,7 @@ impl<'a> Machine<'_, 'a> {
             if self.out_of_budget() {
                 return Ok(());
             }
-            if self.prove(st.path, need.cond) != Verdict::Valid {
+            if !self.always(st.path, need.cond) {
                 return Err(format!(
                     "the precondition does not imply {}, and a clause means nothing without it",
                     need.what
@@ -296,7 +296,7 @@ impl<'a> Machine<'_, 'a> {
         if self.out_of_budget() {
             return Ok(());
         }
-        if !promises.requires.is_empty() && self.find(st.path) == Verdict::Unsat {
+        if !promises.requires.is_empty() && self.never(st.path) {
             self.oblige(ObligationKind::VacuousPrecondition, Verdict::Unsat);
             return Ok(());
         }
@@ -443,7 +443,7 @@ impl<'a> Machine<'_, 'a> {
     /// Whether what a clause needs holds on a path.
     pub(crate) fn meaningful(&self, path: Pred, needs: &[Need]) -> Result<(), Stuck> {
         for need in needs {
-            if self.prove(path, need.cond) != Verdict::Valid {
+            if !self.always(path, need.cond) {
                 return Err(format!(
                     "{} does not follow on this path, and a clause means nothing without it",
                     need.what

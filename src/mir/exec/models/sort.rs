@@ -11,7 +11,7 @@ use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Index, Seq, Target, Value, constant};
 use crate::mir::parse::{BinOp, Ty};
-use crate::smt::{self, Pred, Verdict};
+use crate::smt::{self, Pred};
 
 /// The most elements that are sorted, by comparing each with each.
 const MAX_SORTED: u64 = 8;
@@ -142,7 +142,7 @@ impl Machine<'_, '_> {
         }
         let name = c.method();
         self.panic_if(st, surely, format!("the closure of `{name}` panics"));
-        if self.find(smt::and(st.path, maybe)) != Verdict::Unsat {
+        if !self.never(smt::and(st.path, maybe)) {
             return Err("it can panic for two elements that may not be compared".into());
         }
         // Most closures order whatever they get, and others only what is there.
@@ -155,7 +155,7 @@ impl Machine<'_, '_> {
                 for k in others(i).filter(|k| *k != j) {
                     total = smt::and(total, goes_through(at(i, j), at(j, k), at(i, k)));
                 }
-                if self.find(smt::and(st.path, smt::not(total))) != Verdict::Unsat {
+                if !self.never(smt::and(st.path, smt::not(total))) {
                     return Ok(false);
                 }
             }
@@ -172,7 +172,7 @@ impl Machine<'_, '_> {
         let [Ok(xy), Ok(yx), Ok(yz), Ok(xz)] = all else { return false };
         let total = smt::and(is_turned(&xy, &yx), goes_through(&xy, &yz, &xz));
         let panics = [&xy, &yx, &yz, &xz].map(|c| c.panics);
-        self.find(smt::not(smt::or(smt::any(&panics), total))) == Verdict::Unsat
+        self.never(smt::not(smt::or(smt::any(&panics), total)))
     }
 
     /// How `x` compares with `y`.

@@ -184,6 +184,16 @@ impl Solver {
         (v as u32) << 1
     }
 
+    /// Whether a literal is tried as true first.
+    pub(super) fn is_likely(&self, l: Lit) -> bool {
+        u32::from(self.phase[var(l)]) == l & 1
+    }
+
+    /// Try this value of a literal first.
+    pub(crate) fn prefer(&mut self, l: Lit, value: bool) {
+        self.phase[var(l)] = u8::from(!value) ^ (l & 1) as u8;
+    }
+
     pub(crate) fn is_set(&self, l: Lit) -> bool {
         self.value[l as usize] == YES
     }

@@ -390,7 +390,7 @@ impl<'a> Machine<'_, 'a> {
             // everything after the call would hold because it is never reached.
             let after = self.find(smt::and(st.path, post.yes));
             match after {
-                Verdict::Unsat if self.find(st.path) == Verdict::Unsat => return Ok(Vec::new()),
+                Verdict::Unsat if self.never(st.path) => return Ok(Vec::new()),
                 Verdict::Unsat => {
                     self.oblige(ObligationKind::CalleeDiverges, after);
                     return Ok(Vec::new());

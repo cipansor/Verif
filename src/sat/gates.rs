@@ -24,6 +24,18 @@ impl Solver {
             return self.output[slot] as Lit;
         }
         let out = self.fresh();
+        // The first try is what the gates give for the input that is tried first.
+        let [p, t, e] = [a, b, c].map(|l| self.is_likely(l));
+        self.prefer(
+            out,
+            match kind {
+                Kind::And => p && t,
+                Kind::Xor => p ^ t,
+                Kind::Ite => (p && t) || (!p && e),
+                Kind::Sum => p ^ t ^ e,
+                Kind::Majority => (p && t) || (p && e) || (t && e),
+            },
+        );
         clauses(self, [a, b, c, out]);
         self.gate[slot] = key;
         self.output[slot] = u64::from(self.stamp) << 32 | u64::from(out);

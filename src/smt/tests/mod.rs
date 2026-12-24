@@ -6,6 +6,10 @@ mod facts;
 mod queries;
 // These make more terms than the smaller tables hold, and are about the same code.
 #[cfg(feature = "std")]
+mod random;
+#[cfg(feature = "std")]
+mod recall;
+#[cfg(feature = "std")]
 mod rules;
 #[cfg(feature = "std")]
 mod simplify;

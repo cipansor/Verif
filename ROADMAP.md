@@ -12,9 +12,9 @@ Each item says how to see that it is done.
 
 | | functions |
 | --- | --- |
-| proved to be free of panics | 527 |
+| proved to be free of panics | 528 |
 | an input that panics, for a function that says nothing of it | 266 |
-| not decided | 1605 |
+| not decided | 1604 |
 
 So a fifth of what such crates have is proved. Most of the rest needs a method of a type parameter,
 a pointer that came from elsewhere, or which elements of an array were written. The reasons in the

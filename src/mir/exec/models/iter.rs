@@ -17,7 +17,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Elements, EnumValue, Iter, Seq, Step, Target, Value, constant};
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{BinOp, Int, Num, Real, Ty};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Var};
 
 /// The most items one consumer pulls.
 const MAX_ITEMS: usize = 64;
@@ -664,7 +664,7 @@ impl<'a> Machine<'_, 'a> {
                 None => {
                     open += 1;
                     let more = smt::and(p.some, goes_on);
-                    if self.find(smt::and(st.path, more)) == Verdict::Unsat {
+                    if self.never(smt::and(st.path, more)) {
                         return Ok(());
                     }
                     if open > MAX_OPEN {

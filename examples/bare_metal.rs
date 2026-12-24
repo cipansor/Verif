@@ -46,7 +46,7 @@ pub fn too_much() -> Verdict {
     smt::with_fresh(|| {
         // Whether a number is the product of two others.
         let factor = || smt::truncate(var(32), 64);
-        (factor() * factor()).ne(word(3_221_225_473 * 2_863_311_551, 64)).prove()
+        (factor() * factor()).ne(word(3_518_319_173 * 2_654_435_789, 64)).prove()
     })
 }
 

@@ -10,7 +10,7 @@ use crate::mir::exec::machine::Machine;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
 use crate::mir::parse::{Const, Int, Operand, Rvalue, Stmt};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Var};
 
 /// The most numbers that are looked at, of those that the loop changes and of all.
 const MAX_CHANGED: usize = 8;
@@ -261,7 +261,7 @@ impl<'a> Machine<'_, 'a> {
     fn keeps(&self, fact: &Fact, first: &State, now: &State) -> bool {
         self.says(fact, first, now).is_some_and(|p| match smt::truth_of(p) {
             Some(b) => b,
-            None => self.find(smt::and(now.path, smt::not(p))) == Verdict::Unsat,
+            None => self.never(smt::and(now.path, smt::not(p))),
         })
     }
 

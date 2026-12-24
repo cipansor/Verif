@@ -11,7 +11,7 @@ use crate::mir::exec::value::{
     Contents, Elements, Index, Iter, Rest, Seq, Step, Target, Value, constant,
 };
 use crate::mir::parse::{BinOp, Int, Ty};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Var};
 use std::rc::Rc;
 
 /// The longest appended text that is copied byte by byte.
@@ -285,7 +285,7 @@ impl<'a> Machine<'_, 'a> {
         if self.cx.layouts.size(elem).is_some() {
             return self.panic_if(st, too_many, "capacity overflow");
         }
-        if self.find(smt::and(st.path, too_many)) != Verdict::Unsat {
+        if !self.never(smt::and(st.path, too_many)) {
             self.unknown(format!(
                 "whether that many values of `{}` fit into memory, since its size is not known",
                 elem.label()

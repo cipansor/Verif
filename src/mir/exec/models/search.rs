@@ -14,7 +14,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{EnumValue, Index, Loc, Seq, Target, Value};
 use crate::mir::parse::{BinOp, Int};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -45,12 +45,12 @@ impl Machine<'_, '_> {
             Err(why) => return refuse(&format!("by a closure that cannot be followed: {why}")),
         };
         st.absorb(self.cx);
-        if self.find(smt::and(st.path, smt::not(quiet))) != Verdict::Unsat {
+        if !self.never(smt::and(st.path, smt::not(quiet))) {
             return refuse("by a closure that can panic for an element");
         }
         let in_order = self.in_order(&st, c, &s, len, &ask)?;
         st.absorb(self.cx);
-        if self.find(smt::and(st.path, smt::not(in_order))) != Verdict::Unsat {
+        if !self.never(smt::and(st.path, smt::not(in_order))) {
             let why = "of a slice that may not be in order, and then the result means nothing";
             self.unsaid.push((smt::and(st.path, smt::not(in_order)), c.refuse(why)));
         }

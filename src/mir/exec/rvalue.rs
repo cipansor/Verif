@@ -11,7 +11,7 @@ use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{
     BinOp, Const, Int, Operand, Place, Proj, Real, Rvalue, Ty, USIZE_WIDTH, UnOp,
 };
-use crate::smt::{self, Var, Verdict};
+use crate::smt::{self, Var};
 use std::rc::Rc;
 
 /// The longest `[value; n]` or byte literal kept element by element.
@@ -420,7 +420,7 @@ impl<'a> Machine<'_, 'a> {
                     (Value::Bool(p), Value::Unknown) | (Value::Unknown, Value::Bool(p)),
                 ) = (op, (&a, &b))
                 {
-                    let never = self.find(smt::and(st.path, *p)) == Verdict::Unsat;
+                    let never = self.never(smt::and(st.path, *p));
                     return Ok(if never { Value::Bool(smt::truth(false)) } else { Value::Unknown });
                 }
                 let (a, b) = (self.untagged(a, of_a), self.untagged(b, of_b));

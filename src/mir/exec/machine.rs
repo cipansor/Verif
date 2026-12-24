@@ -218,7 +218,21 @@ impl<'m, 'a> Machine<'m, 'a> {
     /// Whether a path need not be followed, because no input takes it.
     pub(crate) fn is_dead(&self, path: Pred) -> bool {
         let deadline = self.clock.map(|c| c.deadline());
-        self.cx.is_ruled_out(path, &|known| smt::until::find_model(smt::and(path, known), deadline))
+        let ask = |known| smt::until::is_possible(smt::and(path, known), deadline);
+        self.cx.is_ruled_out(path, &ask)
+    }
+
+    /// Whether [`Self::find`] finds that there is no input. This is much faster where there
+    /// is one, since one that was found for something else can do.
+    pub(crate) fn never(&self, path: Pred) -> bool {
+        let deadline = self.clock.map(|c| c.deadline());
+        let ask = |known| smt::until::is_possible(smt::and(path, known), deadline);
+        self.cx.is_never(path, &ask)
+    }
+
+    /// Whether [`Self::prove`] proves `goal`, for one who needs no input for which it is wrong.
+    pub(crate) fn always(&self, path: Pred, goal: Pred) -> bool {
+        self.never(smt::and(path, smt::not(goal)))
     }
 
     /// Report a panic reachable under `when`, and go on assuming it did not happen.
@@ -353,7 +367,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                 continue;
             };
             // Of two that one input can take, neither is the only one.
-            if self.find(smt::and(last.state.path, flow.state.path)) != Verdict::Unsat {
+            if !self.never(smt::and(last.state.path, flow.state.path)) {
                 out.extend([Flow { unchecked: false, ..flow }, last]);
                 continue;
             }
@@ -577,7 +591,7 @@ impl<'m, 'a> Machine<'m, 'a> {
     }
 
     fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State, bound: Option<u32>) {
-        if self.find(st.path) == Verdict::Unsat {
+        if self.never(st.path) {
             return;
         }
         if let Some(bound) = bound {

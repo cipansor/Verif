@@ -25,6 +25,9 @@ pub(crate) struct Engine {
     /// The one the last query found: each variable the formula has, in order, with its number.
     #[cfg(feature = "std")]
     pub(super) found: Vec<(u32, u128)>,
+    /// What was found out about questions that only need a yes or no.
+    #[cfg(feature = "std")]
+    pub(super) asked: crate::smt::recall::Asked,
     /// Why the last query was not answered.
     pub(super) why: Option<Why>,
 }
@@ -73,6 +76,8 @@ impl Engine {
                 model: Table::new(0),
                 #[cfg(feature = "std")]
                 found: Vec::new(),
+                #[cfg(feature = "std")]
+                asked: crate::smt::recall::Asked::new(),
                 why: None,
             }
         }
@@ -81,6 +86,10 @@ impl Engine {
     fn reset(&mut self) {
         self.terms.reset(next_era(self.terms.era));
         self.diagram.reset();
+        #[cfg(feature = "std")]
+        {
+            self.asked = crate::smt::recall::Asked::new();
+        }
     }
 }
 
