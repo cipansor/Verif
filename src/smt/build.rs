@@ -6,7 +6,7 @@
 //! constants never reaches a circuit.
 
 use crate::smt::arena::{Terms, mask};
-use crate::smt::limits::{MAX_SPINE, MAX_STEP_BITS};
+use crate::smt::limits::{MAX_CHOICES, MAX_SPINE, MAX_STEP_BITS};
 use crate::smt::semantics::{apply, signed};
 use crate::smt::term::{FIRST, Id, NONE, Node, Op};
 
@@ -193,13 +193,23 @@ impl Terms {
         if m == 1 && left.contains(&b) {
             return Some(a);
         }
-        // `p && (p || q)` is `p`.
+        // `p && (p || q)` is `p`, and `p && (!p || q)` is `p && q`.
         let other = if op == Op::And { Op::Or } else { Op::And };
-        for (x, y) in [(a, b), (b, a)] {
+        for (x, y, known) in [(a, b, left), (b, a, right)] {
+            let n = self.node(y);
+            if n.op != other {
+                continue;
+            }
             let mut within = [0; MAX_SPINE];
             let k = self.spine(other, y, &mut within);
-            if k > 1 && within[..k].contains(&x) {
+            if within[..k].iter().any(|p| known.contains(p)) {
                 return Some(x);
+            }
+            let denied = |t: &Self, p: Id| known.iter().any(|&q| t.negates(p, q));
+            for (p, q) in [(n.a, n.b), (n.b, n.a)] {
+                if denied(self, p) {
+                    return Some(self.binary(op, x, q));
+                }
             }
         }
         None
@@ -489,6 +499,9 @@ impl Terms {
         if let Some((p, t, e)) = self.choice(a) {
             return Some(self.chosen(p, t == y, e == y));
         }
+        if let Some(found) = self.one_of_few(a, y) {
+            return Some(found);
+        }
         if let Some((x, by_sign)) = self.widened(a) {
             let v = self.width(x);
             let short = y & mask(v);
@@ -509,6 +522,43 @@ impl Terms {
         };
         let undo = self.low(undo, w);
         Some(self.binary(Op::Eq, na.a, undo))
+    }
+
+    /// `if p { 0 } else if q { 1 } else { 2 } == 1`, which is `!p && q`. For a few numbers: of
+    /// a long table every question would be a new one.
+    fn one_of_few(&mut self, a: Id, y: u128) -> Option<Id> {
+        let mut steps = [(0, false); MAX_CHOICES];
+        let mut at = a;
+        for k in 0..MAX_CHOICES {
+            let n = self.node(at);
+            if n.op != Op::Ite {
+                return None;
+            }
+            // Where the branch that is a number is the one that is asked for.
+            let (number, last) = match (self.value(n.b), self.value(n.c)) {
+                (Some(t), Some(e)) => (t, Some(e)),
+                (Some(t), None) => (t, None),
+                (None, Some(e)) => {
+                    let not = self.not(n.a);
+                    steps[k] = (not, e == y);
+                    at = n.b;
+                    continue;
+                }
+                (None, None) => return None,
+            };
+            steps[k] = (n.a, number == y);
+            let Some(last) = last else {
+                at = n.c;
+                continue;
+            };
+            let mut found = self.truth(last == y);
+            for &(p, is) in steps[..=k].iter().rev() {
+                let is = self.truth(is);
+                found = self.ite(p, is, found);
+            }
+            return Some(found);
+        }
+        None
     }
 
     fn below(&mut self, a: Id, b: Id, y: Option<u128>, w: u8) -> Option<Id> {

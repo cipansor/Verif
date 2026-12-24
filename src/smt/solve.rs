@@ -5,7 +5,7 @@ use crate::smt::apart::Products;
 use crate::smt::blast::Bits;
 use crate::smt::engine::{Engine, Why};
 use crate::smt::gates::{FALSE, TRUE};
-use crate::smt::limits::EFFORT;
+use crate::smt::limits::{EFFORT, MAX_TRIED, MOST_TRIED};
 use crate::smt::term::{FIRST, FULL, ILL_FORMED, Id, Op, Term};
 use crate::smt::verdict::{Cex, Verdict};
 
@@ -69,15 +69,16 @@ impl Engine {
             return self.checked(p, want, found);
         }
         #[cfg(feature = "std")]
-        let found = self.search_smaller(p, want, budget);
+        let found = self.search_smaller(p, want, budget, true);
         #[cfg(not(feature = "std"))]
-        let found = self.effort(p, want, budget);
+        let found = self.by_trying(p, want).unwrap_or_else(|| self.effort(p, want, budget));
         self.checked(p, want, found)
     }
 
-    /// Look for an input of a question that is made smaller first.
+    /// Look for an input of a question that is made smaller first. `tries` is off for a test of
+    /// what is done with a question that has too many inputs.
     #[cfg(feature = "std")]
-    fn search_smaller(&mut self, p: Id, want: bool, budget: &Budget) -> Found {
+    fn search_smaller(&mut self, p: Id, want: bool, budget: &Budget, tries: bool) -> Found {
         let (before, ill_formed) = (self.terms.len, self.terms.ill_formed);
         let asked = if want { p } else { self.terms.not(p) };
         let (q, gone) = self.simplify(asked);
@@ -88,7 +89,8 @@ impl Engine {
             Some(_) => Found::All,
             None => {
                 self.cone.collect(&self.terms, [q].into_iter());
-                self.effort(q, true, budget)
+                let tried = if tries { self.by_trying(q, true) } else { None };
+                tried.unwrap_or_else(|| self.effort(q, true, budget))
             }
         };
         let found = match found {
@@ -104,6 +106,66 @@ impl Engine {
         self.terms.ill_formed = ill_formed;
         self.cone.collect(&self.terms, [p].into_iter());
         found
+    }
+
+    /// Try every input there is, where there are few. `None` where there are more.
+    ///
+    /// Nothing about a term makes this harder but its size, and a circuit of a division or of
+    /// a floating point operation is large for one input as well.
+    fn by_trying(&mut self, p: Id, want: bool) -> Option<Found> {
+        // Each variable, and how many of its bits something reads.
+        let mut vars = [(0u32, 0u8); MOST_TRIED];
+        let mut n = 0;
+        for i in 0..self.cone.len() {
+            let node = self.terms.node(self.cone.get(i));
+            if node.op == Op::Var {
+                *vars.get_mut(n)? = (self.cone.get(i), 0);
+                n += 1;
+                continue;
+            }
+            for x in node.operands() {
+                if let Some(var) = vars[..n].iter_mut().find(|(v, _)| *v == x) {
+                    let w = self.terms.width(x);
+                    let read = if node.op == Op::Resize { node.width.min(w) } else { w };
+                    var.1 = var.1.max(read);
+                }
+            }
+        }
+        // The question can be a variable.
+        vars[..n].iter_mut().filter(|(v, _)| *v == p).for_each(|v| v.1 = 1);
+        let vars = &vars[..n];
+        let bits: u32 = vars.iter().map(|(_, bits)| u32::from(*bits)).sum();
+        if bits > MOST_TRIED as u32 || self.cone.len() << bits > MAX_TRIED {
+            return None;
+        }
+        let place = |k: u32, e: &mut Engine| {
+            let mut left = k;
+            for &(v, bits) in vars {
+                let index = e.terms.node(v).a as usize;
+                e.model[index] = u128::from(left) & crate::smt::arena::mask(bits.max(1));
+                left = left.checked_shr(bits.into()).unwrap_or(0);
+            }
+        };
+        let (mut hit, mut missed) = (None, false);
+        for k in 0..1u32 << bits {
+            place(k, self);
+            match self.is_input(p, want) {
+                true if hit.is_none() => hit = Some(k),
+                true => {}
+                false => missed = true,
+            }
+            if hit.is_some() && missed {
+                break;
+            }
+        }
+        Some(match hit {
+            None => Found::None,
+            Some(_) if !missed => Found::All,
+            Some(k) => {
+                place(k, self);
+                Found::Some
+            }
+        })
     }
 
     /// Put both engines on a question that is not a constant, for longer and longer.
@@ -179,9 +241,10 @@ impl Engine {
         &mut self,
         p: Id,
         budget: &Budget,
+        tries: bool,
     ) -> (Option<bool>, std::vec::Vec<u128>) {
         self.cone.collect(&self.terms, [p].into_iter());
-        let found = match self.search_smaller(p, true, budget) {
+        let found = match self.search_smaller(p, true, budget, tries) {
             Found::All | Found::Some => Some(true),
             Found::None => Some(false),
             Found::Unknown(_) => None,

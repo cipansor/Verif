@@ -152,6 +152,88 @@ fn a_choice_means_what_it_says() {
     }
 }
 
+/// `if p { 0 } else if q { 1 } else { 2 } == 1`, with the numbers on either side, and more of
+/// them than are looked through.
+#[test]
+fn a_question_about_one_of_a_few_numbers_means_what_it_says() {
+    let mut k = Known::new(2);
+    let leaves = k.leaves();
+    let (x, y) = (leaves[0], leaves[1]);
+    let numbers = &leaves[2..];
+    let mut conditions = Vec::new();
+    for (op, a, b) in [(Op::Eq, x, numbers[0]), (Op::Ult, x, y), (Op::Eq, y, numbers[1])] {
+        let p = k.check(op, 1, [a, b, 0]);
+        conditions.extend([p, k.check(Op::Not, 1, [p, 0, 0])]);
+    }
+    let mut chains: Vec<Id> = numbers.to_vec();
+    for depth in 1..=6 {
+        let mut next = Vec::new();
+        for (i, &rest) in chains.iter().enumerate() {
+            for (j, &p) in conditions.iter().enumerate() {
+                let number = numbers[(i + j) % numbers.len()];
+                let of = if (i + j / 2) % 2 == 0 { [p, number, rest] } else { [p, rest, number] };
+                next.push(k.check(Op::Ite, 2, of));
+            }
+        }
+        next.sort_unstable();
+        next.dedup();
+        for &chain in &next {
+            for &number in numbers {
+                let is = k.check(Op::Eq, 1, [chain, number, 0]);
+                k.check(Op::Ult, 1, [chain, number, 0]);
+                // The numbers are gone from the question. Where the chain is short, it is one
+                // about the conditions.
+                if depth <= 3 {
+                    let n = k.terms.node(is);
+                    assert!(n.op != Op::Eq || n.a != chain && n.b != chain, "{n:?}");
+                }
+            }
+        }
+        chains = next.into_iter().step_by(1 + 4 * usize::from(depth > 1)).collect();
+    }
+}
+
+/// What a chain of conditions says about one more: `p && q && (!p || r)`.
+#[test]
+fn chains_of_conditions_mean_what_they_say() {
+    let mut k = Known::new(2);
+    let leaves = k.leaves();
+    let (x, y) = (leaves[0], leaves[1]);
+    let mut some = Vec::new();
+    for (op, a, b) in [(Op::Eq, x, leaves[3]), (Op::Ult, x, y), (Op::Eq, y, leaves[2])] {
+        let p = k.check(op, 1, [a, b, 0]);
+        some.extend([p, k.check(Op::Not, 1, [p, 0, 0])]);
+    }
+    for (op, other) in [(Op::And, Op::Or), (Op::Or, Op::And)] {
+        let (mut chains, mut parts) = (Vec::new(), Vec::new());
+        for &p in &some {
+            for &q in &some {
+                chains.push(k.check(op, 1, [p, q, 0]));
+                parts.push(k.check(other, 1, [p, q, 0]));
+            }
+        }
+        for &part in &parts.clone() {
+            parts.extend(some.iter().map(|&p| k.check(other, 1, [part, p, 0])));
+        }
+        parts.sort_unstable();
+        parts.dedup();
+        for &chain in chains.iter().chain(&some) {
+            for &part in &parts {
+                k.check(op, 1, [chain, part, 0]);
+                k.check(op, 1, [part, chain, 0]);
+            }
+        }
+        // And it is used.
+        let [p, not_p, q, ..] = some[..] else { unreachable!() };
+        let known = k.check(op, 1, [p, q, 0]);
+        let part = k.check(other, 1, [not_p, some[4], 0]);
+        let told = k.check(op, 1, [known, some[4], 0]);
+        assert_eq!(k.check(op, 1, [known, part, 0]), told);
+        let part = k.check(other, 1, [p, some[4], 0]);
+        assert_eq!(k.check(op, 1, [known, part, 0]), known);
+    }
+}
+
 #[test]
 fn a_change_of_width_means_what_it_says() {
     for w in 1..=2 {

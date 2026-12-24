@@ -47,11 +47,22 @@ pub(crate) const EFFORT: [(u32, u64); 1] = [(1 << 17, 1)];
 #[cfg(feature = "std")]
 pub(crate) const EFFORT: [(u32, u64); 2] = [(1 << 13, 50), (1 << 18, 1)];
 
+/// The most bits of the input that are tried one after another, and how many terms may be
+/// computed for that in all.
+pub(crate) const MOST_TRIED: usize = 16;
+#[cfg(not(feature = "std"))]
+pub(crate) const MAX_TRIED: usize = 1 << 16;
+#[cfg(feature = "std")]
+pub(crate) const MAX_TRIED: usize = 1 << 21;
+
 /// How many variables deep a diagram may be.
 pub(crate) const MAX_DEPTH: usize = 1 << 12;
 
 /// How many conjuncts are looked through for one that decides a new one.
 pub(crate) const MAX_SPINE: usize = 16;
+
+/// How many choices between numbers are looked through for the one that is asked for.
+pub(crate) const MAX_CHOICES: usize = 4;
 
 /// How many bits of a number may be set for a sum with it to be multiplied out.
 pub(crate) const MAX_STEP_BITS: u32 = 2;

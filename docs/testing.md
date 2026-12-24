@@ -28,20 +28,23 @@ proof** is no answer where there was one before. The tests are arranged by who e
 what the right answer is.
 
 **Rust says what a formula means.** `tests/formulas.rs` makes random formulas over every
-operation and evaluates each on every input with Rust's own arithmetic. The proofs, the
-models, the evaluator and the exported SMT-LIB text all have to agree with it. Formulas of up
-to 128 bits, where not every input can be tried, are compared with z3. `tests/float.rs` compares
-floating point with that of the processor, and a format of 8 bits for every two numbers.
+operation and evaluates each on every input with Rust's own arithmetic. The engine tries every
+input itself where there are few, so half of the formulas have the same inputs as a part of
+larger ones, which is for the diagrams and the solver. The proofs, the models, the evaluator and
+the exported SMT-LIB text all have to agree with it. Formulas of up to 128 bits, where not every
+input can be tried, are compared with z3. `tests/float.rs` compares floating point with that of
+the processor, and a format of 8 bits for every two numbers.
 
 **Running a program says what it does.** `tests/programs.rs` does the same with programs, for
-the weakest preconditions. For Rust functions, five files in `tests/mir/` write programs at
+the weakest preconditions. For Rust functions, six files in `tests/mir/` write programs at
 random, compile and run them, and make a contract of what they returned: `random.rs` those with
-bytes and what is made of them, `numbers.rs` those with integers of every width, `chains.rs` those with iterators, `heaps.rs` those that move and free boxes, and
-`cursors.rs` those that walk through memory with raw pointers. The true contract must not be
-refuted, and that it returns something else must not be proved. Neither may a program of
-`cursors.rs` that ends with something undefined. Most of what was wrong lately was found this way. The rest of `tests/mir/` has
-sources with contracts that are known to hold or not, and a counterexample is written as a
-`#[test]` and has to fail when it is run.
+bytes and what is made of them, `numbers.rs` those with integers of every width, `floats.rs`
+those with floating point, `chains.rs` those with iterators, `heaps.rs` those that move and free
+boxes, and `cursors.rs` those that walk through memory with raw pointers. The true contract must
+not be refuted, and that it returns something else must not be proved. Neither may a program of
+`cursors.rs` that ends with something undefined. Most of what was wrong lately was found this
+way. The rest of `tests/mir/` has sources with contracts that are known to hold or not, and a
+counterexample is written as a `#[test]` and has to fail when it is run.
 
 **The compiler says what a function is.** `verif` reads the MIR as text, and the text is not a
 stable format. `tools/mir-oracle` links a nightly compiler, takes the same functions out of it

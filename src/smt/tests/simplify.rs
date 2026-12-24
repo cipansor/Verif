@@ -79,7 +79,7 @@ fn a_smaller_question_has_the_same_answers() {
             let terms = term_count();
             let (found, input) = with_engine(|e| {
                 let id = e.terms.open(p.0);
-                e.smaller_for_test(id, &Budget::default())
+                e.smaller_for_test(id, &Budget::default(), round % 2 == 0)
             });
             assert_eq!(term_count(), terms);
             match found {
@@ -96,6 +96,48 @@ fn a_smaller_question_has_the_same_answers() {
         });
     }
     assert!(kinds.iter().all(|k| *k > 500), "{kinds:?}");
+}
+
+/// `10 <= x && x <= 13` leaves two bits of `x` open, whichever way the ends are compared.
+#[test]
+fn what_is_in_a_short_range_is_found_by_its_low_bits() {
+    let mut r = Random(0x2545_f491_4f6c_dd1d);
+    let mut kinds = [0; 2];
+    for round in 0..500 {
+        with_fresh(|| {
+            let (x, y) = (var(7), var(7));
+            let mut p = r.fact(&[x, y], 2);
+            for v in [x, y] {
+                let (from, len) = (r.below(128) as u8, r.below(9) as u8);
+                let to = (from + len) % 128;
+                let of = |k: u8| word(k.into(), 7);
+                // Where the range goes over an end there is nothing in it.
+                let both = match r.below(4) {
+                    0 => and(ule(of(from), v), ule(v, of(to))),
+                    1 => and(sle(of(from), v), slt(v, of(to))),
+                    2 => and(ult(of(from), v), ult(v, of(to))),
+                    _ => and(not(slt(v, of(from))), not(slt(of(to), v))),
+                };
+                p = and(both, p);
+            }
+            let holds = |k: u128| evaluate_pred(p, |i| Some(k >> (7 * i) & 127)).unwrap();
+            let (found, input) = with_engine(|e| {
+                let id = e.terms.open(p.0);
+                e.smaller_for_test(id, &Budget::default(), round % 2 == 0)
+            });
+            match found.unwrap_or_else(|| panic!("round {round}: no answer")) {
+                true => {
+                    kinds[0] += 1;
+                    assert!(holds(input[0] | input[1] << 7), "round {round}: {input:?}");
+                }
+                false => {
+                    kinds[1] += 1;
+                    assert!(!(0..1 << 14).any(holds), "round {round}");
+                }
+            }
+        });
+    }
+    assert!(kinds.iter().all(|k| *k > 100), "{kinds:?}");
 }
 
 /// What a loop leaves is an equation, and what it says about a product then holds of all.

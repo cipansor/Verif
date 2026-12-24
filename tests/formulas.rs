@@ -119,6 +119,20 @@ const X: u8 = 5;
 const Y: u8 = 3;
 const INPUTS: u64 = 1 << (X + Y);
 
+/// The width of a variable that an input is only a part of. A question about eight bits is
+/// answered by trying all of them, and one about these is for the diagram and the solver.
+const WIDE: u8 = 40;
+
+/// An input that is made of a variable, the same as the variable where that has no more bits.
+fn part_of(z: Var, w: u8) -> Var {
+    smt::truncate(smt::bxor(z, smt::lshr(z, 20)), w)
+}
+
+/// [`part_of`] of a number.
+fn part(z: u128, w: u8) -> u128 {
+    low(z ^ z >> 20, w)
+}
+
 struct Maker {
     r: Random,
     x: Var,
@@ -238,10 +252,13 @@ fn sweep(seeds: std::ops::Range<u64>) {
     for seed in seeds {
         smt::with_fresh(|| {
             let r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-            let mut m = Maker { r, x: smt::var(X), y: smt::var(Y) };
+            let wide = seed / 3 % 2 == 1;
+            let vars = if wide { [WIDE; 2] } else { [X, Y] }.map(smt::var);
+            let [x, y] = if wide { [part_of(vars[0], X), part_of(vars[1], Y)] } else { vars };
+            let mut m = Maker { r, x, y };
             let depth = 2 + (seed % 3) as u32;
             let p = m.truth(depth);
-            let text = Query::new(&[m.x, m.y], p.term).to_smtlib2();
+            let text = Query::new(&vars, p.term).to_smtlib2();
             let shown = || format!("seed {seed}\n{text}");
             let exported = smtlib::read(&text);
 
@@ -253,8 +270,8 @@ fn sweep(seeds: std::ops::Range<u64>) {
                 }
                 // The text asserts the opposite of the goal.
                 let named = |n: &str| match n {
-                    "x0_5" => u128::from(i) & 31,
-                    "x1_3" => u128::from(i) >> X,
+                    "x0_5" | "x0_40" => u128::from(i) & 31,
+                    "x1_3" | "x1_40" => u128::from(i) >> X,
                     _ => panic!("{n} is no variable of {}", shown()),
                 };
                 assert_eq!(exported.holds(&named), !want, "at {i} {}", shown());
@@ -263,7 +280,8 @@ fn sweep(seeds: std::ops::Range<u64>) {
             always += usize::from(all);
             never += usize::from(none);
             let at = |c: smt::Cex| {
-                p.of[(c.value_of(0).unwrap_or(0) | c.value_of(1).unwrap_or(0) << X) as usize]
+                let of = |v, w| part(c.value_of(v).unwrap_or(0), w);
+                p.of[(of(0, X) | of(1, Y) << X) as usize]
             };
             match prove(p.term) {
                 Verdict::Valid => assert!(all, "{}", shown()),

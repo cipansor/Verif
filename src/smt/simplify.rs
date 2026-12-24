@@ -10,7 +10,7 @@
 //! solver sees bits, and it takes it very long to see that two chains of additions are the
 //! same.
 
-use crate::smt::arena::Terms;
+use crate::smt::arena::{Terms, mask};
 use crate::smt::engine::Engine;
 use crate::smt::term::{FIRST, Id, Op};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +20,10 @@ use std::vec::Vec;
 const ROUNDS: usize = 16;
 /// How large a term a variable is replaced by.
 const MOST_PARTS: usize = 256;
+
+/// How many bits a range has that does not begin at zero. A larger one costs an addition
+/// that it is not worth.
+const MOST_ABOVE: u8 = 10;
 
 /// Variables that are gone, each with what it is.
 pub(super) type Gone = Vec<(Id, Id)>;
@@ -32,7 +36,10 @@ impl Engine {
         let mut gone = Gone::new();
         for _ in 0..ROUNDS {
             let facts = self.terms.conjuncts(p);
-            let known = self.equations(&facts);
+            let mut known = self.equations(&facts);
+            if known.is_empty() {
+                known = self.ranges(&facts);
+            }
             let next = self.apply(&facts, &known);
             if next < FIRST {
                 break;
@@ -75,6 +82,74 @@ impl Engine {
                 used.extend(vars);
                 out.push((v, is));
                 break;
+            }
+        }
+        out
+    }
+
+    /// Variables of which the facts leave only so many low bits open, each with those bits.
+    /// `x < 4` leaves two of them, and `10 <= x && x <= 13` too, above ten.
+    ///
+    /// Only where that is half of the bits at most. What is there of a sum of two variables is
+    /// harder to see where one of them lacks a few bits, and little is gained by it.
+    ///
+    /// Each value is of its variable. Where the facts hold, it is the variable, and any number
+    /// that is put into it gives one within the range.
+    fn ranges(&mut self, facts: &[Id]) -> Gone {
+        // From where to where, without a sign and with the highest bit turned over.
+        let mut found: BTreeMap<Id, [(u128, u128); 2]> = BTreeMap::new();
+        for &fact in facts {
+            let n = self.terms.node(fact);
+            let (of, yes) = match n.op {
+                Op::Not => (self.terms.node(n.a), false),
+                _ => (n, true),
+            };
+            if !matches!(of.op, Op::Ult | Op::Slt) {
+                continue;
+            }
+            let w = self.terms.width(of.a);
+            let by_sign = of.op == Op::Slt;
+            let turned = |v: u128| if by_sign { v ^ 1 << (w - 1) } else { v };
+            let (v, constant, first) = match (self.terms.value(of.a), self.terms.value(of.b)) {
+                (None, Some(c)) => (of.a, turned(c), true),
+                (Some(c), None) => (of.b, turned(c), false),
+                _ => continue,
+            };
+            if self.terms.op(v) != Op::Var {
+                continue;
+            }
+            let all = (0, mask(w));
+            let range = &mut found.entry(v).or_insert([all; 2])[usize::from(by_sign)];
+            // `v < c`, `v >= c`, `c < v` and `c >= v`.
+            match (first, yes) {
+                (true, true) => range.1 = range.1.min(constant.saturating_sub(1)),
+                (true, false) => range.0 = range.0.max(constant),
+                (false, true) => range.0 = range.0.max(constant.saturating_add(1)),
+                (false, false) => range.1 = range.1.min(constant),
+            }
+        }
+        let mut out = Gone::new();
+        for (v, [plain, signed]) in found {
+            let w = self.terms.width(v);
+            let span = |(from, to): (u128, u128)| to.checked_sub(from);
+            // Nothing is in a range that ends before it begins, which is for others to find.
+            let (Some(a), Some(b)) = (span(plain), span(signed)) else { continue };
+            let from = if a <= b { plain.0 } else { signed.0 ^ 1 << (w - 1) };
+            let bits = (128 - a.min(b).leading_zeros()) as u8;
+            if bits > w / 2 || (from != 0 && bits > MOST_ABOVE) {
+                continue;
+            }
+            let from = self.terms.number(from, w);
+            let is = match bits {
+                0 => from,
+                _ => {
+                    let low = self.terms.resize(v, bits);
+                    let low = self.terms.resize(low, w);
+                    self.terms.binary(Op::Add, low, from)
+                }
+            };
+            if is != v {
+                out.push((v, is));
             }
         }
         out
