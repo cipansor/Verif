@@ -5,6 +5,7 @@
 //! sums (`src/mir/exec/models/open.rs`, `src/mir/exec/sums.rs`).
 
 use crate::support::{none_is_proved, told_apart};
+use std::fmt::Write as _;
 
 /// `any`, `all`, `find` and `position` give what the first item that passes makes of them.
 #[test]
@@ -573,6 +574,51 @@ spec! { ensures: ret == 2 }
 pub fn both_cannot_prove_this(xs: &[u8; 2], ys: &[u8; 1]) -> u32 {
     let mut n = 0;
     let _ = ys.iter().map(|x| { n += 1; *x }).zip(xs).count();
+    n
+}
+"#,
+    );
+}
+
+/// One that has none left may drop some before it finds that out, or be known to have none and
+/// not be asked. `std` does the one here and the other there, so nothing may depend on it.
+#[test]
+fn what_is_dropped_at_the_end_is_not_known() {
+    let consumers = [
+        ("xs: &[u8; 3]", "xs.iter().map(F).skip(5).zip(xs).fold(0, |a, _| a)"),
+        ("xs: &[u8; 3]", "xs.iter().map(F).skip(1).step_by(2).zip(xs).fold(0, |a, _| a)"),
+        ("xs: &[u8; 4]", "xs.iter().map(F).step_by(2).zip([0u8; 2]).fold(0, |a, _| a)"),
+        ("xs: &[u8; 4]", "[0u8; 3].iter().zip(xs.iter().map(F).step_by(2)).fold(0, |a, _| a)"),
+        ("xs: &[u8; 3]", "xs.iter().map(F).skip(5).take(2).fold(0, |a, _| a)"),
+        ("xs: Vec<u8>", "xs.into_iter().map(F).skip(5).collect::<Vec<_>>().len()"),
+    ];
+    let mut source = String::new();
+    for (i, (argument, items)) in consumers.iter().enumerate() {
+        let items = items.replace('F', "|x| { n += 1; x }");
+        let len = if argument.ends_with("4]") { 4 } else { 3 };
+        for n in 0..5 {
+            write!(
+                source,
+                "spec! {{ requires: xs.len() == {len}, ensures: ret == {n} }}
+pub fn f{i}_{n}({argument}) -> u32 {{ let mut n = 0; let _: usize = {items}; n }}
+"
+            )
+            .unwrap();
+        }
+    }
+    none_is_proved(&source);
+    told_apart(
+        r#"
+spec! { requires: xs.len() > 1, ensures: ret == 3 }
+pub fn enough(xs: &[u8; 3]) -> u32 {
+    let mut n = 0;
+    let _ = xs.iter().map(|x| { n += 1; *x }).skip(1).take(2).count();
+    n
+}
+spec! { requires: xs.len() > 1, ensures: ret == 2 }
+pub fn enough_cannot_prove_this(xs: &[u8; 3]) -> u32 {
+    let mut n = 0;
+    let _ = xs.iter().map(|x| { n += 1; *x }).skip(1).take(2).count();
     n
 }
 "#,

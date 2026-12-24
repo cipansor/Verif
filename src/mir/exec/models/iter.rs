@@ -780,11 +780,8 @@ impl<'a> Machine<'_, 'a> {
                 Pulled { item, ..p }
             }
             Iter::Rev(inner) => self.pull_back(st, inner, depth, name)?,
-            Iter::Skip(inner, n) => {
-                let k = std::mem::replace(n, usize_word(0));
-                self.skip(st, inner, k, depth, name)?;
-                self.pull(st, inner, depth, name)?
-            }
+            Iter::Skip(inner, n) if constant(*n) == Some(0) => self.pull(st, inner, depth, name)?,
+            Iter::Skip(..) | Iter::Zip(..) => self.pull_to_end(st, it, depth, name)?,
             Iter::Take(inner, n) => match constant(*n) {
                 Some(0) => Pulled::none(),
                 Some(k) => {
@@ -819,12 +816,6 @@ impl<'a> Machine<'_, 'a> {
                 let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
                 self.if_reached(st, p.some, item)
             }
-            // The second is asked only when the first had one.
-            Iter::Zip(a, b) => {
-                let p = self.pull_first(st, a, b, depth, name)?;
-                let q = self.pull_where(st, p.some, b, depth, name)?;
-                Pulled { some: q.some, item: Value::tuple(vec![p.item, q.item]) }
-            }
             // The second is asked only when the first had none left.
             Iter::Chain(a, b) => {
                 let p = self.pull(st, a, depth, name)?;
@@ -855,46 +846,70 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
-    /// The next item of the first iterator of a `zip`.
+    /// The next item of a `zip` or a `skip`.
     ///
-    /// Whether it is asked for one when the second has none left is not documented, and `std`
-    /// does it with one version and one consumer and not with the next. So it has to make no
-    /// difference.
-    fn pull_first(
+    /// Whether one that has none left asks what is inside is not documented, and `std` does it
+    /// with one version and one consumer and not with the next: where it knows how many there
+    /// are, it stops there. So an iterator inside that still has an item, or one that drops some
+    /// before it finds that there is none, has to make no difference.
+    fn pull_to_end(
         &mut self,
         st: &mut State,
         it: &mut Iter,
-        second: &Iter,
         depth: u32,
         name: &str,
     ) -> Result<Pulled, Stuck> {
-        let (mark, before, first) = (self.mark(), st.clone(), it.clone());
-        let pulled = self.pull(st, it, depth, name);
+        let (mark, before, whole) = (self.mark(), st.clone(), it.clone());
+        let pulled = self.ask(st, it, depth, name);
         if pulled.is_ok() && !self.is_noticed(&mark, &before.mem, st) {
             return pulled;
         }
         let after = self.mark();
-        let has = self.pull(&mut before.clone(), &mut second.clone(), depth, name);
+        let has = self.ask(&mut before.clone(), &mut uncalled(&whole), depth, name);
         let has = has.map_or(smt::truth(false), |p| p.some);
         let mut ended = before.clone();
         ended.assume(smt::not(has));
         let is_asked = !self.is_dead(ended.path)
-            && (self.pull(&mut ended, &mut first.clone(), depth, name).is_err()
+            && (self.ask(&mut ended, &mut whole.clone(), depth, name).is_err()
                 || self.is_noticed(&after, &before.mem, &ended));
         self.forget(&after);
-        if is_asked || pulled.is_err() {
-            self.forget(&mark);
-            // What it does as long as the second has more is certain.
-            let mut inside = before;
-            inside.assume(has);
-            let sure = self.attempt(|m| m.pull(&mut inside, &mut first.clone(), depth, name));
-            sure.map_err(|(why, _)| why)?;
-            return Err(format!(
-                "`{name}` where the first iterator of a `zip` can panic or write for an item \
-                 that the second has none for"
-            ));
+        if !is_asked {
+            return pulled;
         }
-        pulled
+        self.forget(&mark);
+        // What it does as long as there is an item is certain.
+        let mut inside = before;
+        inside.assume(has);
+        let sure = self.attempt(|m| m.ask(&mut inside, &mut whole.clone(), depth, name));
+        sure.map_err(|(why, _)| why)?;
+        Err(format!(
+            "`{name}` where the end of a `zip` or a `skip` can be noticed: a closure inside can \
+             panic or write for an item that nothing comes of"
+        ))
+    }
+
+    /// Ask what is inside of a `zip` or a `skip`.
+    fn ask(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        depth: u32,
+        name: &str,
+    ) -> Result<Pulled, Stuck> {
+        match it {
+            Iter::Skip(inner, n) => {
+                let k = std::mem::replace(n, usize_word(0));
+                self.skip(st, inner, k, depth, name)?;
+                self.pull(st, inner, depth, name)
+            }
+            // The second is asked only when the first had one.
+            Iter::Zip(a, b) => {
+                let p = self.pull(st, a, depth, name)?;
+                let q = self.pull_where(st, p.some, b, depth, name)?;
+                Ok(Pulled { some: q.some, item: Value::tuple(vec![p.item, q.item]) })
+            }
+            it => self.pull(st, it, depth, name),
+        }
     }
 
     /// The next item of an iterator that is asked for one only where `when` holds.
@@ -1321,4 +1336,20 @@ fn destroys(name: &str) -> Stuck {
 
 fn unknown(name: &str) -> Stuck {
     format!("`{name}` on a range whose ends are not known")
+}
+
+/// An iterator with as many items, whatever they are, that calls no closure to make them.
+fn uncalled(it: &Iter) -> Iter {
+    let inner = |i: &Iter| Box::new(uncalled(i));
+    match it {
+        Iter::Map(i, _) | Iter::Copied(i) | Iter::Enumerate(i, _) => uncalled(i),
+        Iter::Rev(i) => Iter::Rev(inner(i)),
+        Iter::Skip(i, n) => Iter::Skip(inner(i), *n),
+        Iter::Take(i, n) => Iter::Take(inner(i), *n),
+        Iter::StepBy(i, step, first) => Iter::StepBy(inner(i), *step, *first),
+        Iter::Zip(a, b) => Iter::Zip(inner(a), inner(b)),
+        Iter::Chain(a, b) => Iter::Chain(inner(a), inner(b)),
+        // How many these have depends on what they are.
+        it => it.clone(),
+    }
 }

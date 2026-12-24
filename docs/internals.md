@@ -101,9 +101,9 @@ it that were left. This needs closures that only compute something, which is fou
 each and looking at the memory afterwards.
 
 Where closures write or panic it matters which items are asked for, and the documentation does
-not always say. `std` may ask the first iterator of a `zip` once more than it has to, or not, and
-from the back it asks a longer one for items that nobody gets. What is not documented has to make
-no difference, or the function is refused.
+not always say. `std` may ask what is inside of a `zip` or a `skip` once more than it has to, or
+not, and from the back it asks a longer one for items that nobody gets. What is not documented has
+to make no difference, or the function is refused.
 
 **A sort** of a few elements is not run, since how the library does it is not documented. What
 it leaves is one of the orders that the elements can be in, chosen by the comparisons, and those
