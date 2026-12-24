@@ -587,3 +587,26 @@ pub fn long_enough_cannot_prove_this(x: &mut [u8]) { x.fill(7); }
 "#,
     );
 }
+
+/// A `&[char]` as a pattern is one of the characters in it, and of none there is none.
+#[test]
+fn a_list_of_characters_is_not_the_text_of_them() {
+    none_is_proved(
+        r#"
+spec! { requires: true, ensures: ret }
+pub fn in_front(s: &str) -> bool { let any: &[char] = &[]; s.starts_with(any) }
+spec! { requires: true, ensures: ret }
+pub fn at_the_end(s: &str) -> bool { let any: &[char] = &[]; s.ends_with(any) }
+spec! { requires: true, ensures: s.ends_with(any) }
+pub fn in_a_contract(s: &str, any: &[char; 0]) {}
+"#,
+    );
+    told_apart(
+        r#"
+spec! { requires: true, ensures: ret && s.starts_with("") }
+pub fn an_empty_text(s: &str) -> bool { s.starts_with("") }
+spec! { requires: true, ensures: ret }
+pub fn a_text_cannot_prove_this(s: &str) -> bool { s.starts_with("a") }
+"#,
+    );
+}

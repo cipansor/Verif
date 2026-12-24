@@ -5,7 +5,7 @@ use crate::mir::contract::eval::{Eval, Known, Scope, Term, Truth, USIZE, is_true
 use crate::mir::exec::{
     EnumDef, Index, Memory, Number, Property, Range, Seq, Step, Symbols, Value, compare, constant,
 };
-use crate::mir::parse::{BinOp, Int, Num};
+use crate::mir::parse::{BinOp, Int, Num, Ty};
 use crate::smt::{self, Pred, Var};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -227,6 +227,9 @@ impl Eval<'_, '_> {
             ("is_sorted", []) => self.sorted(of),
             ("starts_with" | "ends_with", [p]) => {
                 let ((k, a), (l, b)) = (self.sequence(of)?, self.sequence(p)?);
+                if b.elem == Ty::Char && a.elem == Ty::U8 {
+                    return Err(format!("`{}` is any of several characters, not a text", show(p)));
+                }
                 let cx = self.s.cx;
                 let (m_len, n) = (cx.settled(a.len), cx.settled(b.len));
                 let fits = smt::ule(n, m_len);

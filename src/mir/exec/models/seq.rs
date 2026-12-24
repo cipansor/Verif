@@ -194,6 +194,10 @@ impl<'a> Machine<'_, 'a> {
             }
             "starts_with" | "ends_with" => {
                 let Value::Seq(part) = self.follow(&st, &c.arg(1)) else { return None };
+                // A `[char]` is no text, but any one of the characters in it.
+                if part.elem == Ty::Char && s.elem == Ty::U8 {
+                    return None;
+                }
                 let n = self.cx.settled(part.len);
                 let from = match c.method() {
                     "starts_with" => usize_word(0),
