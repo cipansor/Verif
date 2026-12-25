@@ -35,7 +35,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// The raw pointer that an argument of a `*const T` is, where a reference was given.
-    fn as_pointer(&self, st: &mut State, v: &Value) -> Option<Target> {
+    pub(super) fn as_pointer(&self, st: &mut State, v: &Value) -> Option<Target> {
         match self.cx.force(v) {
             Value::Ptr(at) => Some(at),
             Value::Ref(at) => match self.raw(st, &at) {
@@ -80,7 +80,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Read a value through a raw pointer.
-    fn read_through(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
+    pub(super) fn read_through(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
         if self.is_empty_type(ty) {
             return self.cx.given(ty, "");
         }
@@ -91,7 +91,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Write a value through a raw pointer. What was there is not dropped.
-    fn write_through(
+    pub(super) fn write_through(
         &mut self,
         st: &mut State,
         at: &Target,

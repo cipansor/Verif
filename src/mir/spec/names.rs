@@ -4,7 +4,7 @@
 //! answer is a bug. What it cannot follow (a glob over another crate, a macro's items, a
 //! `cfg` nothing decides) is [`Res::Unknown`], which every caller refuses.
 
-use crate::mir::parse::path::{type_args, type_head};
+use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Int, Ty, split_top_level};
 use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::krate::*;
@@ -296,6 +296,12 @@ impl Crate {
                                 found.extend(here.into_iter().map(|(r, p)| (r, sure(p))));
                             }
                             Glob::Pending | Glob::Module(_) | Glob::Variants => {}
+                            Glob::External(p) if brings(p, name) => {
+                                // Those that are certainly there were found the first time.
+                                if sure || u.presence != Presence::Yes {
+                                    found.push((Res::External(format!("{p}::{name}")), u.presence));
+                                }
+                            }
                             Glob::External(p) => open |= !harmless(p, name),
                             Glob::Unknown => open = true,
                         }
@@ -524,6 +530,13 @@ fn other(space: Space) -> Space {
 /// but for the `Result`s of `io`, `fmt` and `thread`.
 fn harmless(glob: &str, name: &str) -> bool {
     glob.contains("::prelude") || (is_std(glob) && name != "Result" && prelude(name).is_some())
+}
+
+/// Whether a module of the library certainly has this name in it. What begins like this is only
+/// the names of vectors and of what is done with them.
+fn brings(glob: &str, name: &str) -> bool {
+    let of_vectors = std_path(glob).is_some_and(|m| matches!(m, "arch::x86_64" | "arch::x86"));
+    of_vectors && name.starts_with("__m")
 }
 
 /// A reader of constant expressions.

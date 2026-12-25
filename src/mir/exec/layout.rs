@@ -10,6 +10,7 @@
 //! out of an opaque value.
 
 use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::models::vector::is_module_of_vectors;
 use crate::mir::exec::promised::Promised;
 use crate::mir::exec::value::Grant;
 use crate::mir::link::Bindings;
@@ -565,9 +566,14 @@ impl<'a> Layouts<'a> {
     }
 
     /// What is in one of the library's wrappers that have the same bytes as what is in them.
+    /// A vector of x86 is 128 bits, and any of them are one.
     pub(crate) fn wrapped(&self, ty: &Ty) -> Option<Ty> {
         const SAME: [&str; 3] = ["MaybeUninit", "ManuallyDrop", "MaybeDangling"];
         let Ty::Other(name) = ty else { return None };
+        if let Some(module) = name.strip_suffix("__m128i") {
+            let is = is_module_of_vectors(module.trim_end_matches("::")) && !self.declares(name);
+            return is.then(|| Int::U128.ty());
+        }
         self.is_library(name, "mem", &SAME).then(|| type_args(name).into_iter().next())?
     }
 

@@ -11,6 +11,7 @@ use crate::mir::exec::cfg::{Cfg, successors};
 use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::layout::{RecordDef, Shape, ty_label, type_name};
 use crate::mir::exec::machine::Machine;
+use crate::mir::exec::models::vector::is_vector_function;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::{narrow, number, plus, times};
@@ -160,7 +161,9 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => {}
         }
-        if type_name(&c.call.ret).is_some_and(|t| t.contains("fmt::") && t.contains("Argument")) {
+        if type_name(&c.call.ret).is_some_and(|t| t.contains("fmt::") && t.contains("Argument"))
+            || is_vector_function(c)
+        {
             return Some(Work::Nothing);
         }
         let ty = c.path.self_ty.as_ref()?;

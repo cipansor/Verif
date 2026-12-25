@@ -677,6 +677,7 @@ and what would have to be a valid `bool` or `char`.
 another one, and what is no value of the type is reported: `transmute::<u8, bool>(x)` needs an
 `x < 2`. Between types that differ only in a lifetime or in what `MaybeUninit` and `ManuallyDrop`
 wrap, the value stays what it is, and between types that are laid out alike it has the same parts.
+So have numbers that are of another size, as in `transmute::<[u8; 4], u32>(x)`.
 Any other `transmute`, and a read of a field of a `union`, leaves the function `incomplete`.
 
 A clause can compare raw pointers, and use `is_null()`, `add(n)`, `sub(n)`, `offset_from(q)`,
@@ -918,6 +919,10 @@ included. A call to one that is not on this list is `incomplete`.
   tuple, a sequence and the like. Where nothing but the library is in it, it does not panic, and with
   a type parameter in it it does what [such code](#code-that-the-caller-brings) does. With a type
   of the crate that has a `PartialEq` or a `Debug` that somebody wrote, it is refused in there.
+- **The vectors of SSE2**, which every x86-64 machine has: what `core::arch::x86_64` has for an
+  `__m128i`, from `_mm_loadu_si128` and `_mm_set1_epi8` over arithmetic, comparisons and shifts to
+  `_mm_movemask_epi8`. A vector is its 128 bits. Floating point in vectors is not there, and
+  neither are the instructions that only some machines have, as AVX2.
 - **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::forget`,
   `mem::size_of` and `mem::align_of` of any type, `cmp::min`, `cmp::max`, `Default`, `Clone`,
   `PhantomData`, and the arguments of a `panic!`. Where rustc lays a type out as it likes, only

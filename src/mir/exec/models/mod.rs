@@ -21,6 +21,7 @@ mod seq;
 mod slices;
 mod sort;
 mod text;
+pub(crate) mod vector;
 mod write;
 
 use crate::mir::exec::call::{Call, Passed, Returns};
@@ -87,6 +88,9 @@ impl<'a> Machine<'_, 'a> {
             return Some(done);
         }
         if let Some(done) = self.pointer_function(st.clone(), &c) {
+            return Some(done);
+        }
+        if let Some(done) = self.vector_function(st.clone(), &c) {
             return Some(done);
         }
         let ty = c.path.self_ty.as_ref()?;

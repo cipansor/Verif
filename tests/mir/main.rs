@@ -91,5 +91,6 @@ mod texts;
 mod traits;
 mod unsafe_code;
 mod vecs;
+mod vectors;
 mod verdicts;
 mod words;

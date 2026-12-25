@@ -200,6 +200,15 @@ impl Layouts<'_> {
     }
 }
 
+/// The number of a type with these bits.
+fn number(bits: Var, ty: &Ty) -> Value {
+    match (Int::of(ty), Real::of(ty)) {
+        (Some(int), _) => Value::Word(bits, int),
+        (_, Some(real)) => Value::Float(Float::of(bits, real)),
+        _ => Value::Unknown,
+    }
+}
+
 /// How many bits a number has, where any bits are one.
 pub(crate) fn plain_width(ty: &Ty) -> Option<u8> {
     let int = Int::of(ty).filter(|i| *i != Int::Char).map(|i| i.width());
@@ -389,8 +398,48 @@ impl Symbols<'_> {
     /// they are, or that these are a value of it.
     pub(crate) fn regrouped_value(&self, v: &Value, from: &Ty, to: &Ty) -> Option<Value> {
         let (had, seen) = (self.layouts.parts(from)?, self.layouts.parts(to)?);
-        let of = self.layouts.regrouped(&had, &seen).filter(|_| had.count == seen.count)?;
-        Some(self.seen_element(&of, Index::At(0), None, &|_, _| v.clone()))
+        match self.layouts.regrouped(&had, &seen).filter(|_| had.count == seen.count) {
+            Some(of) => Some(self.seen_element(&of, Index::At(0), None, &|_, _| v.clone())),
+            None => self.repacked(v, &had, &seen),
+        }
+    }
+
+    /// Numbers as others of another size, out of the bytes that they are in memory.
+    fn repacked(&self, v: &Value, had: &Parts, seen: &Parts) -> Option<Value> {
+        let (have, want) = (plain_width(&had.part)?, plain_width(&seen.part)?);
+        let bits = |parts: &Parts, width: u8| parts.count * u64::from(width);
+        let same = had.whole && seen.whole && bits(had, have) == bits(seen, want);
+        if !same || had.uninit || cfg!(target_endian = "big") {
+            return None;
+        }
+        let all: Option<Vec<Var>> = self.take_apart(v, had).iter().map(|v| self.bits(v)).collect();
+        let all = all?;
+        let parts: Vec<Var> = match have < want {
+            // The first is in the lowest bits.
+            true => all
+                .chunks((want / have).into())
+                .map(|few| {
+                    few.iter().rev().fold(smt::word(0, want), |high, low| {
+                        smt::bor(smt::shl(high, have.into()), smt::truncate(*low, want))
+                    })
+                })
+                .collect(),
+            false => {
+                let part = |x: Var, k: u8| smt::truncate(smt::lshr(x, (k * want).into()), want);
+                all.iter().flat_map(|x| (0..have / want).map(move |k| part(*x, k))).collect()
+            }
+        };
+        let mut parts = parts.into_iter().map(|x| number(x, &seen.part));
+        Some(self.put_together(seen, &mut parts))
+    }
+
+    /// The bits of a number.
+    fn bits(&self, v: &Value) -> Option<Var> {
+        match self.force(v) {
+            Value::Word(x, _) => Some(x),
+            Value::Float(f) => self.exact_bits(&f),
+            _ => None,
+        }
     }
 
     /// A number as one of another type with the same bits, or a value as one of a type that
@@ -419,16 +468,7 @@ impl Symbols<'_> {
             }
             _ => {}
         }
-        let bits = match self.force(v) {
-            Value::Word(x, _) => Some(x),
-            Value::Float(f) => self.exact_bits(&f),
-            _ => None,
-        };
-        match (bits, Int::of(to), Real::of(to)) {
-            (Some(x), Some(int), _) => Value::Word(x, int),
-            (Some(x), _, Some(real)) => Value::Float(Float::of(x, real)),
-            _ => Value::Unknown,
-        }
+        self.bits(v).map_or(Value::Unknown, |x| number(x, to))
     }
 
     /// The parts that a value begins with, each as it is there.

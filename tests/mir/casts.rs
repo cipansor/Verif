@@ -308,3 +308,58 @@ pub fn after_cannot_prove_this(p: &Loose) -> bool {
         assert!(!matches!(outcome, FnOutcome::Failed { .. }), "`{name}` may hold: {outcome}");
     }
 }
+
+/// The first byte is the lowest one on every machine that these tests run on.
+#[cfg(target_endian = "little")]
+#[test]
+fn numbers_are_made_of_others_that_are_wider_or_narrower() {
+    told_apart(
+        r#"
+use std::mem::transmute;
+#[repr(C)] pub struct Rgba { r: u8, g: u8, b: u8, a: u8 }
+
+spec! { ensures: ret == x[0] as u32 | (x[1] as u32) << 8 | (x[2] as u32) << 16 | (x[3] as u32) << 24 }
+pub fn of_bytes(x: [u8; 4]) -> u32 { unsafe { transmute(x) } }
+spec! { ensures: ret[0] as u64 | (ret[1] as u64) << 32 == x }
+pub fn to_halves(x: u64) -> [u32; 2] { unsafe { transmute(x) } }
+spec! { ensures: ret[1] == (x[1] & 0xffff) as i16 && ret[2] == (x[1] >> 16) as i16 }
+pub fn in_between(x: [u32; 2]) -> [i16; 4] {
+    let x: [i16; 4] = unsafe { transmute(x) };
+    [x[0], x[2], x[3], x[1]]
+}
+spec! { ensures: ret.g == (x >> 8) as u8 && ret.a == (x >> 24) as u8 }
+pub fn to_fields(x: u32) -> Rgba { unsafe { transmute(x) } }
+spec! { ensures: ret[1] == x >> 32 && ret[0] == x & 0xffff_ffff }
+pub fn of_a_float(x: u64) -> [u64; 2] {
+    let halves: [f32; 2] = unsafe { transmute(x) };
+    [halves[0].to_bits() as u64, halves[1].to_bits() as u64]
+}
+
+spec! { ensures: ret == x[3] as u32 | (x[2] as u32) << 8 | (x[1] as u32) << 16 | (x[0] as u32) << 24 }
+pub fn of_bytes_cannot_prove_this(x: [u8; 4]) -> u32 { unsafe { transmute(x) } }
+spec! { ensures: ret[1] as u64 | (ret[0] as u64) << 32 == x }
+pub fn to_halves_cannot_prove_this(x: u64) -> [u32; 2] { unsafe { transmute(x) } }
+spec! { ensures: ret.a == (x >> 8) as u8 }
+pub fn to_fields_cannot_prove_this(x: u32) -> Rgba { unsafe { transmute(x) } }
+"#,
+    );
+    none_is_proved(
+        r#"
+use std::mem::{MaybeUninit, transmute};
+use std::num::NonZeroU16;
+#[repr(C)] #[derive(Clone, Copy)] pub struct Gap { a: u8, b: u16 }
+spec! { ensures: true }
+pub fn truths_cannot_prove_this(x: u32) -> [bool; 4] { unsafe { transmute(x) } }
+spec! { ensures: true }
+pub fn letters_cannot_prove_this(x: u64) -> [char; 2] { unsafe { transmute(x) } }
+spec! { ensures: true }
+pub fn not_zero_cannot_prove_this(x: u32) -> [NonZeroU16; 2] { unsafe { transmute(x) } }
+spec! { ensures: true }
+pub fn unwritten_cannot_prove_this(x: [MaybeUninit<u8>; 4]) -> u32 { unsafe { transmute(x) } }
+spec! { ensures: true }
+pub fn a_gap_cannot_prove_this(x: Gap) -> u32 { unsafe { transmute(x) } }
+spec! { ensures: ret.0 == x as u32 }
+pub fn any_order_cannot_prove_this(x: u64) -> (u32, u32) { unsafe { transmute(x) } }
+"#,
+    );
+}
