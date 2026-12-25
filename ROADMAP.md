@@ -61,8 +61,9 @@ everything is decided. The gap is in what can be read and not in what can be pro
 13. **An invariant with a sum or a quantifier, guessed**: that `t` is the sum of what was read, or
     that everything before `i` was looked at.
 14. **The rest of what a macro can make**: a function inside the body of another one, a `$p:pat` or
-    `$s:stmt`, a macro that is called by a path, and two closures of one macro, which the MIR
-    prints alike. A contract on one of those is reported as not checked.
+    `$s:stmt`, and a macro that is called by a path. A contract on one of those is reported as not
+    checked. Closures that a repetition in a macro writes into one function print alike in the MIR,
+    and a function that calls one is `incomplete`.
 
 ## Trust
 

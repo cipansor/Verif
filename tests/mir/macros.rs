@@ -7,7 +7,7 @@
 //!
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does.
 
-use crate::support::{Dice, Files, SPEC, probe_opts, rustc, sweep, told_apart};
+use crate::support::{Dice, Files, SPEC, probe_opts, rustc, sweep, told_apart, verify_src};
 use std::fmt::Write;
 use std::process::Command;
 use verif::mir::spec;
@@ -405,4 +405,46 @@ fn random_macros_expand_to_what_rustc_says() {
     assert!(wrong.is_empty(), "seed {seed}: {} of {read}\n{}", wrong.len(), wrong.join("\n\n"));
     eprintln!("seed {seed}: {read} of {compiled} expanded, of {cases} made");
     assert!(compiled * 5 > cases && read * 4 > compiled * 3, "{read} of {compiled} of {cases}");
+}
+
+/// rustc names the type of a closure by where it is written, which for those of a macro is one
+/// place for all of them. The numbers differ, so to take one for another is to be wrong.
+#[test]
+fn closures_that_a_macro_writes_are_told_apart() {
+    let src = r#"
+#[derive(Clone, Copy)] pub struct A<T>(T, T);
+#[derive(Clone, Copy)] pub struct B<T>(T, T);
+macro_rules! imp { ($($t:ident $f:ident $g:ident $h:ident $k:expr, $w:expr;)*) => { $(
+impl<T: Copy> $t<T> {
+  fn map<U>(self, f: impl Fn(T) -> U) -> $t<U> { $t(f(self.0), f(self.1)) } }
+impl $t<u8> {
+  spec! { ensures: ret.0 == self.0 / $k && ret.1 == self.1 / $k }
+  pub fn part(self) -> Self { self.map(|x| x / $k) }
+  spec! { ensures: ret.0 == self.0 / $w }
+  pub fn part_cannot_prove_this(self) -> Self { self.map(|x| x / $k) }
+  spec! { ensures: ret == self.0 / $k }
+  pub const fn fixed(self) -> u8 { let _ = &|x: u8| x / $k; self.0 / $k }
+}
+spec! { ensures: ret == a.wrapping_add($k) }
+pub fn $f(a: u8) -> u8 { let f = |x: u8| { let g = |y: u8| y.wrapping_add($k); g(x) }; f(a) }
+spec! { ensures: ret == a.wrapping_add($w) }
+pub fn $g(a: u8) -> u8 { let f = |x: u8| { let g = |y: u8| y.wrapping_add($k); g(x) }; f(a) }
+spec! { ensures: ret as u32 == x.iter().filter(|v| **v == $k).count() as u32 }
+pub fn $h(x: [u8; 4]) -> usize { x.iter().filter(|v| **v == $k).count() }
+)* } }
+imp! { A fa fa_cannot_prove_this ha 1, 2; B fb fb_cannot_prove_this hb 2, 1; }
+"#;
+    told_apart(&format!("{SPEC}{src}"));
+}
+
+/// The dump does not say which is which of two that one function makes at one place.
+#[test]
+fn two_closures_of_one_function_at_one_place_are_not() {
+    let src = r#"
+macro_rules! two { ($($k:expr),*) => { [$({ let f = |x: u8| x / $k; f(8) }),*] } }
+/// ensures: ret[0] == 8 && ret[1] == 4
+pub fn both() -> [u8; 2] { two!(1, 2) }
+"#;
+    let Some(o) = verify_src("both", src) else { return };
+    assert!(o.to_string().contains("which of the closures at one place"), "{o}");
 }

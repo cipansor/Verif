@@ -1,5 +1,6 @@
 //! From a whole dump to its functions and constants.
 
+use crate::mir::parse::closures::tell_apart;
 use crate::mir::parse::constant::parse_const;
 use crate::mir::parse::ir::{
     At, Binding, Block, ConstDef, ConstItem, LocalIdx, MirFn, MirProgram, Operand, Stmt, Term,
@@ -11,15 +12,23 @@ use crate::mir::parse::text::{find_top_level_colon, matching_paren, split_top_le
 use crate::mir::parse::ty::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// rustc prints a second body for a function that it also evaluates at compile time, under
+/// this line. It is a copy of one printed already.
+pub(super) const COPY: &str = "// MIR FOR CTFE";
+
+/// Where the argument list of `NAME(_1: T, …) -> R {` opens: at the first parenthesis that a
+/// local or a closing one follows. A type in the path may hold others.
+pub(super) fn arguments_from(rest: &str) -> Option<usize> {
+    rest.match_indices('(').map(|(i, _)| i).find(|&i| {
+        let after = rest[i + 1..].trim_start();
+        after.starts_with('_') || after.starts_with(')') || after.starts_with("mut _")
+    })
+}
+
 /// `fn NAME(_1: T, …) -> R {`
 fn parse_fn_header(line: &str) -> Option<MirFn> {
     let rest = line.trim_end().strip_prefix("fn ")?;
-    // The argument list opens at the first parenthesis a local or a closing
-    // parenthesis follows; a type in the path may hold others.
-    let open = rest.match_indices('(').map(|(i, _)| i).find(|&i| {
-        let after = rest[i + 1..].trim_start();
-        after.starts_with('_') || after.starts_with(')') || after.starts_with("mut _")
-    })?;
+    let open = arguments_from(rest)?;
     let close = matching_paren(rest, open)?;
     let ret_ty = match rest[close + 1..].trim().strip_prefix("->") {
         Some(r) => Ty::parse(r.trim().trim_end_matches('{').trim()),
@@ -40,7 +49,7 @@ fn parse_fn_header(line: &str) -> Option<MirFn> {
 ///
 /// `NAME` may hold an `<impl at f.rs:1:2: 1:9>`, so the type starts at the last `: `
 /// before a `=` that is outside it.
-fn parse_const_header<'t>(line: &'t str, word: &str) -> Option<(&'t str, Ty, &'t str)> {
+pub(super) fn parse_const_header<'t>(line: &'t str, word: &str) -> Option<(&'t str, Ty, &'t str)> {
     let rest = line.trim_end().strip_prefix(word)?;
     let (head, body) = rest.split_once(" = ")?;
     let from = head.rfind("<impl at ").map_or(0, |i| i + head[i..].find('>').unwrap_or(0));
@@ -50,7 +59,7 @@ fn parse_const_header<'t>(line: &'t str, word: &str) -> Option<(&'t str, Ty, &'t
 
 /// The word before the name of a constant. A `const { … }` has none, and is the
 /// `{constant#0}` of the function that it is in.
-fn const_word(line: &str) -> &'static str {
+pub(super) fn const_word(line: &str) -> &'static str {
     let nameless = line.split_once("::{constant#").is_some_and(|(_, rest)| {
         let number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
         number.starts_with("}: ") && number.ends_with(" = {")
@@ -94,15 +103,14 @@ fn split_place<'t>(line: &'t str, files: &mut Vec<String>) -> (&'t str, At) {
 /// Parse every function and constant in a dump.
 pub fn parse_program(text: &str) -> MirProgram {
     let mut prog = MirProgram::default();
+    let text = &*tell_apart(text);
     let lines: Vec<(&str, At)> = text.lines().map(|l| split_place(l, &mut prog.files)).collect();
     let mut i = 0;
-    // rustc prints a second body for a function it also evaluates at compile time,
-    // under this marker. It is a copy of one printed already.
     let mut ctfe_copy = false;
     while i < lines.len() {
         let line = lines[i].0;
         i += 1;
-        if line.trim() == "// MIR FOR CTFE" {
+        if line.trim() == COPY {
             ctfe_copy = true;
             continue;
         }

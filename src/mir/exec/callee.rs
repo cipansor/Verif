@@ -128,7 +128,8 @@ impl<'a> Linked<'a> {
         let (written, bound) = self.closure(ty);
         match self.by_first(written) {
             [body] => Ok(self.instance(*body, bound)),
-            _ => Err(format!("the body of `{written}` is not in the dump")),
+            [] => Err(format!("the body of `{written}` is not in the dump")),
+            _ => Err(format!("which of the closures at one place `{written}` is, is not known")),
         }
     }
 
