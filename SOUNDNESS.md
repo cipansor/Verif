@@ -191,6 +191,7 @@ programs that were wrong for one reason.
 | 149 | `move |_| { n += 1; n }` found `n` as it was in the beginning at each call of a `map`, a `position` or a `from_fn` | false proof | `a_closure_goes_on_where_the_last_call_left_it` (`tests/mir/closures.rs`) | `9116a7c` | 2026-12-25 |
 | 150 | `d.q()` of a `T: Q` or a `&dyn Q` ran the body of an `impl<U: Copy> Q for U` in the crate, though the type can have a `Q` of its own | false proof | `an_impl_for_any_type_is_not_that_of_a_type_which_is_not_known` (`tests/mir/promised.rs`) | `afcfd82` | 2026-12-25 |
 | 151 | after `p.as_ptr() as usize` of a `&[u8; 4]`, or one look through the pointer, `*(p.as_ptr() as *const u16)` was taken to be aligned | false proof | `an_address_is_aligned_as_the_type_that_it_is_the_address_of` (`tests/mir/casts.rs`) | `0e5a2e6` | 2026-12-25 |
+| 152 | a `*const [MaybeUninit<u8>]` that was cast to a `*const [u8]` was read as if something had been written there, and `Vec::from_raw_parts` made a `Vec<u8>` of the parts of a `Vec<MaybeUninit<u8>>` | false proof | `what_was_never_written_is_not_read_as_a_row` (`tests/mir/casts.rs`) | `21068ab` | 2026-12-25 |
 
 ## What this says about a proof
 
