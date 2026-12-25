@@ -200,6 +200,7 @@ programs that were wrong for one reason.
 | 158 | a method of an `Option` or a `Result` that throws a value away (`ok_or`, `map_or`, `xor`, `zip`, `filter`, `insert`, and others) did not run its destructor, so that one that panics was not seen | false proof | `what_an_option_throws_away_is_dropped` (`tests/mir/drops.rs`) | `50c0ff5` | 2026-12-25 |
 | 159 | a box that a closure or an iterator holds was not freed when the library drops that, so that a pointer to what was in it could still be read | false proof | `what_the_library_frees_is_gone` (`tests/mir/unsafe_code.rs`) | `50c0ff5` | 2026-12-25 |
 | 160 | one of two boxes, of which only one had a place of its own, came out as a box of which nothing is known, and dropping that freed neither: a pointer into `x.unwrap_or(b)` could be read after it was gone | false proof | `random_owners_are_freed_when_the_machine_frees_them` (`tests/mir/owners.rs`) | `50c0ff5` | 2026-12-25 |
+| 161 | the address of a struct that rustc lays out was any number, so that `p as usize % 8 == 0` was refuted for a `#[repr(align(8))]` one and for a `(u64, u8)`, and so was a read of a field that rustc happens to align further | false refutation | `an_address_is_a_multiple_of_what_its_type_asks_for` (`tests/mir/casts.rs`) | `f5bd336` | 2026-12-25 |
 
 ## What this says about a proof
 
