@@ -1,6 +1,6 @@
 //! One function against its contract.
 
-use crate::mir::exec;
+use crate::mir::exec::{self, Subject};
 use crate::mir::link::Linked;
 use crate::mir::parse::At;
 use crate::mir::parse::path::readable;
@@ -46,7 +46,6 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
     // the engine questions too.
     let options = of.options();
     let skip = |reason: String| FnOutcome::Skipped { reason };
-    let f = env.at(of.body);
     if let Some(reason) = env.specs.unreadable() {
         return skip(reason);
     }
@@ -58,10 +57,76 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
         // Dropping it would check the function without a claim its author wrote.
         return skip(format!("line {line}: {text}"));
     }
-    let report = match exec::verify_fn(env, f, claim.as_ref(), options) {
-        Ok(report) => report,
-        Err(reason) => return skip(reason),
+    let run = |subject: &Subject<'_>, options| match exec::verify_fn(
+        env,
+        subject,
+        claim.as_ref(),
+        options,
+    ) {
+        Ok(report) => outcome(env, &report),
+        Err(reason) => skip(reason),
     };
+    let whole = run(&Subject::of(env, of.body), options);
+    if matches!(whole, FnOutcome::Verified { .. } | FnOutcome::Failed { .. }) {
+        return whole;
+    }
+    // What was not decided for whatever its types are can be for each that there is.
+    let choices = match env.choices(&exec::Layouts::new(&env.specs.krate), of.body) {
+        Ok(choices) => choices,
+        Err(why) => return also(whole, why),
+    };
+    let options = of.options();
+    let (mut proved, mut left) = ((0, 0), None);
+    for c in &choices {
+        match run(&Subject::with(env, of.body, c), options) {
+            FnOutcome::Verified { obligations, panics_ruled_out } => {
+                proved = (proved.0 + obligations, proved.1 + panics_ruled_out);
+            }
+            FnOutcome::Failed { kind, detail, clause, at } if c.sure => {
+                let detail = format!("with {}: {detail}", c.label);
+                return FnOutcome::Failed { kind, detail, clause, at };
+            }
+            FnOutcome::Failed { kind, detail, .. } => {
+                let why = format!(
+                    "with {}, which may not be types that it asks for, there is this: {kind}, \
+                     {detail}",
+                    c.label
+                );
+                left.get_or_insert(FnOutcome::Incomplete {
+                    reasons: vec![Reason { why, at: Vec::new() }],
+                });
+            }
+            FnOutcome::Incomplete { mut reasons } => {
+                for r in &mut reasons {
+                    r.why = format!("with {}: {}", c.label, r.why);
+                }
+                left.get_or_insert(FnOutcome::Incomplete { reasons });
+            }
+            FnOutcome::Skipped { reason } => {
+                left.get_or_insert(skip(format!("with {}: {reason}", c.label)));
+            }
+        }
+    }
+    match (choices.is_empty(), left) {
+        (true, _) => whole,
+        (_, Some(left)) => left,
+        (_, None) => FnOutcome::Verified { obligations: proved.0, panics_ruled_out: proved.1 },
+    }
+}
+
+/// An outcome with one more reason, where it has some.
+fn also(outcome: FnOutcome, why: String) -> FnOutcome {
+    match outcome {
+        FnOutcome::Incomplete { mut reasons } => {
+            reasons.push(Reason { why, at: Vec::new() });
+            FnOutcome::Incomplete { reasons }
+        }
+        outcome => outcome,
+    }
+}
+
+/// What a report comes to.
+fn outcome(env: &Linked<'_>, report: &exec::MirReport) -> FnOutcome {
     // A definite failure outranks what was left undecided: a counterexample is a
     // result.
     if let Some(ob) = report.first_failure() {
@@ -72,7 +137,7 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
             at: sites(env, &ob.at),
         };
     }
-    let reasons = reasons(env, &report);
+    let reasons = reasons(env, report);
     if !reasons.is_empty() {
         return FnOutcome::Incomplete { reasons };
     }

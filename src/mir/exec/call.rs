@@ -1,8 +1,9 @@
 //! Calls: by running the callee, by a model of it, or by what its contract promises.
 
-use crate::mir::contract::{Clause, Measure};
+use crate::mir::contract::{Clause, Measure, Words};
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
 use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::closed::Written;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
@@ -199,8 +200,8 @@ impl<'a> Machine<'_, 'a> {
             params.push((name.clone(), ty));
         }
         let promises = self.root.promises.clone();
-        let consts = self.root.consts.clone();
-        Some(self.assume_contract(st.clone(), c, &promises, &consts, &params, Some(measure)))
+        let words = self.root.words.clone();
+        Some(self.assume_contract(st.clone(), c, &promises, &words, &params, Some(measure)))
     }
 
     /// Answer a call to a function whose body is not here by its contract.
@@ -241,8 +242,8 @@ impl<'a> Machine<'_, 'a> {
             .map(|(n, _)| n.clone())
             .chain(["ret".to_string(), "result".to_string()])
             .collect();
-        let consts = self.contract_consts(&clauses, &known, (f.scope, &f.generics), false)?;
-        self.assume_contract(st, c, &promises, &consts, &params, None)
+        let words = self.words(&clauses, &known, Written::for_a_function(f), false)?;
+        self.assume_contract(st, c, &promises, &words, &params, None)
     }
 
     /// Whether everything a callee can write through this type is what one `&mut` in
@@ -303,7 +304,7 @@ impl<'a> Machine<'_, 'a> {
         mut st: State,
         c: &Call,
         promises: &Promises,
-        consts: &BTreeMap<String, Value>,
+        words: &Words,
         params: &[(String, Ty)],
         measure: Option<Measure>,
     ) -> Result<Returns, Stuck> {
@@ -335,7 +336,7 @@ impl<'a> Machine<'_, 'a> {
         let taken = says.next().map(|_| self.cx.hidden(64));
         let names = |entry: Option<_>| {
             let steps = taken.filter(|_| entry.is_some());
-            Names { values: &values, unclear: &none, consts, entry, steps }
+            Names { values: &values, unclear: &none, words, entry, steps }
         };
 
         self.passes_invariants(&st, &c.args, params)?;

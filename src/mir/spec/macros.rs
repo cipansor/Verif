@@ -27,6 +27,10 @@ pub(super) struct Macro {
     rules: Option<Vec<Rule>>,
     /// Every name in it.
     pub(super) words: BTreeSet<String>,
+    /// Those that a `!` follows.
+    pub(super) calls: BTreeSet<String>,
+    /// Whether it calls a macro whose name is a parameter.
+    pub(super) calls_what_it_is_given: bool,
 }
 
 #[derive(Debug)]
@@ -147,8 +151,13 @@ impl Macro {
     ) -> Macro {
         let (from, to) = (open + 1, t.close(open));
         let words = (from..to).filter_map(|i| t.ident(i)).map(str::to_string).collect();
+        let calls = (from..to).filter(|&i| t.ident(i).is_some() && t.text(i + 1) == "!");
+        let given = |i: &usize| t.text(i - 1) == "$";
+        let calls_what_it_is_given = calls.clone().any(|i| given(&i));
+        let calls = calls.filter(|i| !given(i)).filter_map(|i| t.ident(i));
+        let calls = calls.map(str::to_string).collect();
         let rules = if sure { rules(t, from, to) } else { None };
-        Macro { name: name.to_string(), exported, rules, words }
+        Macro { name: name.to_string(), exported, rules, words, calls, calls_what_it_is_given }
     }
 
     /// What it expands to on the tokens between the brackets at `open`.

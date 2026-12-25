@@ -120,7 +120,12 @@ pub fn parse_program(text: &str) -> MirProgram {
             prog.statics.push(ConstDef { name: name.to_string(), item });
             continue;
         }
-        let Some((name, ty, body)) = parse_const_header(line, "const ") else { continue };
+        let Some((name, ty, body)) = parse_const_header(line, "const ") else {
+            if ["fn ", "const "].iter().any(|w| line.starts_with(w)) {
+                prog.unread.push(line.to_string());
+            }
+            continue;
+        };
         let item = match body.strip_prefix("const ") {
             Some(value) => ConstItem::Value(parse_const(value.trim_end_matches(';'))),
             None if body == "{" => {
@@ -128,7 +133,10 @@ pub fn parse_program(text: &str) -> MirProgram {
                 i = parse_fn_body(&lines, i, &mut f);
                 ConstItem::Body(Box::new(f))
             }
-            None => continue,
+            None => {
+                prog.unread.push(line.to_string());
+                continue;
+            }
         };
         prog.consts.push(ConstDef { name: name.to_string(), item });
     }

@@ -53,6 +53,18 @@ impl Instances {
         }
     }
 
+    /// The number of the body that one of these was made of.
+    pub(super) fn body_of(&self, f: &MirFn) -> Option<usize> {
+        let mut at = self.first.get();
+        while let Some(i) = at {
+            if std::ptr::eq(&i.f, f) {
+                return Some(i.body);
+            }
+            at = i.next.get();
+        }
+        None
+    }
+
     pub(super) fn bindings(&self, n: usize) -> Option<Bindings> {
         let mut at = self.first.get()?;
         for _ in 0..n {

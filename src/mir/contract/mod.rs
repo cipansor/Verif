@@ -21,7 +21,7 @@ mod parse;
 mod tests;
 
 pub(crate) use ast::Expr;
-pub(crate) use eval::{Measure, Need, Scope, Truth, show};
+pub(crate) use eval::{ByBound, Measure, Need, Scope, Truth, Words, show};
 pub(crate) use parse::parse;
 
 /// A contract clause and what it was read as.

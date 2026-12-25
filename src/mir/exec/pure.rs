@@ -8,6 +8,7 @@
 //!
 //! The closures of an iterator with any number of items are run like this as well.
 
+use crate::mir::contract::ByBound;
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::Machine;
@@ -64,14 +65,27 @@ const MAX_BLOCKS: usize = 2000;
 /// How many answers are remembered. A clause is read several times.
 const REMEMBERED: usize = 64;
 
+/// Which function of the crate a contract means by a name.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Meant<'t> {
+    Path,
+    /// The method of a value of this type.
+    MethodOf(&'t Ty),
+    /// The method that this type has by a trait.
+    OfATrait(&'t Ty, &'t ByBound),
+}
+
 impl<'a> Symbols<'a> {
     /// The body behind a function that a contract names, or behind a method of a type.
-    pub(crate) fn function(&self, name: &str, of: Option<&Ty>) -> Result<&'a MirFn, String> {
+    pub(crate) fn function(&self, name: &str, of: Meant<'_>) -> Result<&'a MirFn, String> {
         let other = || format!("a contract cannot call `{name}`");
         let (env, _) = self.code.ok_or_else(other)?;
         let found = match of {
-            Some(ty) => env.method(&self.layouts, ty, name),
-            None => env.resolve(&self.layouts, name),
+            Meant::Path => env.resolve(&self.layouts, name),
+            Meant::MethodOf(ty) => env.method(&self.layouts, ty, name),
+            Meant::OfATrait(ty, a) => {
+                env.trait_method(&self.layouts, ty, a.of, a.args.as_deref(), name)
+            }
         };
         match found {
             Resolved::Body(i, bound) => Ok(env.instance(i, bound)),
@@ -128,7 +142,7 @@ impl<'a> Symbols<'a> {
             f = self.force(&mem.read_target(self, at));
         }
         let body = match &f {
-            Value::Fn(name) => match self.function(name, None) {
+            Value::Fn(name) => match self.function(name, Meant::Path) {
                 Ok(f) => f,
                 Err(why) => {
                     let (env, _) = self.code.ok_or("there is no code")?;

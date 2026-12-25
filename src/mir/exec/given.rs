@@ -134,7 +134,7 @@ impl Symbols<'_> {
 impl Machine<'_, '_> {
     /// Make what the precondition says is behind the raw pointers that the function is given.
     pub(super) fn make_given(&mut self, clauses: &[Clause]) -> Result<(), String> {
-        if self.root.consts.contains_key("valid()") {
+        if self.root.words.consts.contains_key("valid()") {
             // The crate has a function of this name.
             return Ok(());
         }

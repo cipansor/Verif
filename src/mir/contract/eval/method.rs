@@ -85,9 +85,15 @@ impl Eval<'_, '_> {
                 _ => Err(refuse()),
             };
         }
-        if let Some(k) = self.own_method(e, m, args)? {
-            return Ok(k);
+        match self.own_method(e, m, args)? {
+            Some(k) => Ok(k),
+            None => self.of_library(e, m, args),
         }
+    }
+
+    /// A method that a type of the library has.
+    pub(super) fn of_library(&self, e: &Expr, m: &str, args: &[Expr]) -> Result<Known, String> {
+        let refuse = || self.no_method(e, m);
         let outer = self.computed.replace(false);
         let k = match self.term(e, None)? {
             Term::Is(k) => k,

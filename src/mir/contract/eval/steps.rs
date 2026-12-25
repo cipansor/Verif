@@ -38,7 +38,7 @@ impl Eval<'_, '_> {
         let given = smt::truth(true);
         Ok(match e {
             Expr::Steps => {
-                if self.s.consts.contains_key("steps()") {
+                if self.s.words.consts.contains_key("steps()") {
                     return Err("`steps()` is a function of the crate, and how many steps there \
                                 were by now, and what is meant is not known"
                         .into());

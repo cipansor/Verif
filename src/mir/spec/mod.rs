@@ -28,12 +28,14 @@
 //! * `read` walks the items of every file and records them in `krate`.
 //! * `macros` says which items a `macro_rules!` macro of the crate makes.
 //! * `names` finds the declaration a path means, the way Rust does.
+//! * `bounds` says who can write an `impl` of a trait.
 //! * `clause` reads what a contract says.
 //!
 //! What cannot be read is never passed over in silence. A clause that is not one makes its
 //! function refused, a contract that belongs to no function is reported, and a type whose
 //! fields are not certain is one nothing is known about.
 
+pub(crate) mod bounds;
 mod cfg;
 mod clause;
 mod contract;

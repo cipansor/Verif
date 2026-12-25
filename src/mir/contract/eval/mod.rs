@@ -7,6 +7,9 @@ mod place;
 mod range;
 mod shape;
 mod steps;
+mod types;
+
+pub(crate) use types::{ByBound, Words};
 
 use crate::mir::contract::ast::{Expr, Pattern};
 use crate::mir::contract::eval::number::{decimal, literal, same_type, takes_the_cast};
@@ -25,7 +28,7 @@ pub(crate) struct Scope<'s, 'a> {
     pub(crate) names: &'s BTreeMap<String, Value>,
     /// Names that stand for nothing here, and why.
     pub(crate) unclear: &'s BTreeMap<String, String>,
-    pub(crate) consts: &'s BTreeMap<String, Value>,
+    pub(crate) words: &'s Words,
     pub(crate) now: &'s Memory,
     /// What `old(..)` reads: what the names stood for at entry, and the memory then.
     pub(crate) entry: Option<(&'s BTreeMap<String, Value>, &'s Memory)>,

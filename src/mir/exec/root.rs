@@ -1,8 +1,9 @@
 //! One function against its contract.
 
-use crate::mir::contract::{Clause, Measure, Need, Scope, Truth};
+use crate::mir::contract::{Clause, Measure, Need, Scope, Truth, Words};
 use crate::mir::exec::attempts::Mode;
 use crate::mir::exec::budget::TimeBudget;
+use crate::mir::exec::closed::{Subject, Written};
 use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{Layouts, Shape};
 use crate::mir::exec::loops::Loops;
@@ -12,10 +13,10 @@ use crate::mir::exec::obligation::{MirReport, ObligationKind};
 use crate::mir::exec::state::{Frame, Region, State};
 use crate::mir::exec::symbols::{Show, Symbols};
 use crate::mir::exec::value::{Loc, Maker, Slot, Value};
-use crate::mir::link::{Claim, Linked};
+use crate::mir::link::{Bindings, Claim, Linked};
 use crate::mir::parse::{Int, MirFn, Ty};
 use crate::mir::spec::FnContract;
-use crate::mir::spec::krate::{Generic, ScopeId};
+use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Pred, Var, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -80,8 +81,14 @@ pub(crate) struct Root<'a> {
     pub(crate) param_names: Vec<String>,
     /// Its const parameters. They are inputs like the arguments: any value of the type.
     pub(crate) params: BTreeMap<String, Value>,
-    /// The constants its contract names.
-    pub(crate) consts: BTreeMap<String, Value>,
+    /// What its type parameters stand for, where it is run for one choice of them.
+    pub(crate) bindings: Bindings,
+    /// Its source.
+    pub(crate) source: Option<&'a SourceFn>,
+    /// Names of those that are not in its source.
+    named: BTreeSet<String>,
+    /// What the words of its contract stand for.
+    pub(crate) words: Words,
     pub(crate) entry: Memory,
     /// Its `decreases:` measure at entry.
     pub(crate) measure: Option<Measure>,
@@ -95,9 +102,12 @@ impl<'a> Root<'a> {
             args: BTreeMap::new(),
             param_names: Vec::new(),
             params: BTreeMap::new(),
-            consts: BTreeMap::new(),
+            words: Words::default(),
             entry,
             measure: None,
+            bindings: Bindings::new(),
+            source: None,
+            named: BTreeSet::new(),
         }
     }
 }
@@ -108,7 +118,7 @@ pub(crate) struct Names<'n> {
     pub(crate) values: &'n BTreeMap<String, Value>,
     /// Names that stand for nothing here, and why.
     pub(crate) unclear: &'n BTreeMap<String, String>,
-    pub(crate) consts: &'n BTreeMap<String, Value>,
+    pub(crate) words: &'n Words,
     /// The names and the memory that `old(..)` reads.
     pub(crate) entry: Option<(&'n BTreeMap<String, Value>, &'n Memory)>,
     /// What `steps()` is, where it is something.
@@ -127,27 +137,27 @@ pub struct RunOptions {
 /// contract cannot be checked at all.
 pub(crate) fn run_fn(
     env: &Linked<'_>,
-    f: &MirFn,
+    of: &Subject<'_>,
     claim: Option<&Claim<'_>>,
     options: RunOptions,
     mode: Mode,
 ) -> Result<MirReport, String> {
     let promises = claim.map(|c| Promises::read(c.contract)).transpose()?.unwrap_or_default();
-    let root = Root::new(Some(f), promises, Memory::default());
+    let f = of.f;
+    let mut root = Root::new(Some(f), promises, Memory::default());
+    (root.bindings, root.source) = (of.bindings.clone(), of.source);
+    root.named = of.named.clone();
     let first_free = f.arg_locals.iter().max().map_or(1, |l| l + 1);
     let mut cx = Symbols::new(Layouts::new(&env.specs.krate), first_free);
     cx.code = Some((env, options.overflow_checks));
     cx.minds_buffers = env.minds_buffers;
-    if let Some(body) = env.number(f) {
-        let params = env.params(body);
-        if let Some(p) = params.iter().find(|p| cx.layouts.is_ambiguous(p)) {
-            return Err(format!(
-                "its type parameter `{p}` has the name of a type, and the MIR does not say which \
-                 of the two is meant; another name for the parameter is all that it needs"
-            ));
-        }
-        cx.type_params = params.into_iter().map(str::to_string).collect();
+    if let Some(p) = of.params.iter().find(|p| cx.layouts.is_ambiguous(p)) {
+        return Err(format!(
+            "its type parameter `{p}` has the name of a type, and the MIR does not say which \
+             of the two is meant; another name for the parameter is all that it needs"
+        ));
     }
+    cx.type_params = of.params.clone();
     if let Some(claim) = claim {
         cx.breaks = env.broken(claim)?;
     }
@@ -157,7 +167,7 @@ pub(crate) fn run_fn(
     }
     let mut m = Machine::new(env, &cx, root, options.clock, options.overflow_checks);
     m.mode = mode;
-    m.verify(f, claim)?;
+    m.verify(of, claim)?;
     m.sound_invariants()?;
     Ok(m.report)
 }
@@ -179,7 +189,8 @@ pub(crate) fn each_of(
 }
 
 impl<'a> Machine<'_, 'a> {
-    fn verify(&mut self, f: &'a MirFn, claim: Option<&Claim<'_>>) -> Result<(), String> {
+    fn verify(&mut self, of: &Subject<'a>, claim: Option<&Claim<'_>>) -> Result<(), String> {
+        let f = of.f;
         if self.out_of_budget() {
             return Ok(());
         }
@@ -225,7 +236,7 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
         }
-        for (name, ty) in self.env.number(f).map_or(Vec::new(), |i| self.env.const_params(i)) {
+        for (name, ty) in &of.consts {
             let value = match self.env.is_constant_too(name) {
                 false => self.cx.handed(ty, name),
                 true => Value::Unknown,
@@ -250,10 +261,9 @@ impl<'a> Machine<'_, 'a> {
             .chain(["ret".to_string(), "result".to_string()])
             .collect();
         if let Some(c) = claim {
-            let mine = self.env.number(f).and_then(|i| self.env.source(i));
-            let mine = mine.is_some_and(|s| std::ptr::eq(s, c.source));
-            let place = (c.source.scope, c.source.generics.as_slice());
-            self.root.consts = self.contract_consts(&clauses, &known, place, mine)?;
+            let mine = of.source.is_some_and(|s| std::ptr::eq(s, c.source));
+            let place = Written::for_a_function(c.source);
+            self.root.words = self.words(&clauses, &known, place, mine)?;
         }
 
         self.make_given(&promises.requires).map_err(|e| format!("unreadable `requires`: {e}"))?;
@@ -422,7 +432,7 @@ impl<'a> Machine<'_, 'a> {
     ) -> Names<'n> {
         let values = &self.root.args;
         let entry = entry.map(|mem| (values, mem));
-        Names { values, unclear: none, consts: &self.root.consts, entry, steps: None }
+        Names { values, unclear: none, words: &self.root.words, entry, steps: None }
     }
 
     pub(crate) fn scope<'s>(
@@ -431,8 +441,8 @@ impl<'a> Machine<'_, 'a> {
         now: &'s Memory,
         ret: Option<&'s Value>,
     ) -> Scope<'s, 'a> {
-        let Names { values: names, unclear, consts, entry, steps } = names;
-        Scope { cx: self.cx, names, unclear, consts, now, entry, ret, steps }
+        let Names { values: names, unclear, words, entry, steps } = names;
+        Scope { cx: self.cx, names, unclear, words, now, entry, ret, steps }
     }
 
     /// When every one of these clauses is true, and what they need to mean anything.
@@ -477,17 +487,25 @@ impl<'a> Machine<'_, 'a> {
         Ok(())
     }
 
-    /// The constants these clauses name, looked up from the scope that they are written in,
-    /// under the parameters declared with them. `mine` when they are about the function that
-    /// is verified, whose own parameters have a value.
-    pub(crate) fn contract_consts(
+    /// What the words of these clauses stand for where they are written. `mine` when they are
+    /// about the function that is verified, whose own parameters have a value.
+    pub(crate) fn words(
         &mut self,
         clauses: &[&Clause],
         known: &BTreeSet<String>,
-        (scope, generics): (ScopeId, &[Generic]),
+        by: Written<'_>,
         mine: bool,
-    ) -> Result<BTreeMap<String, Value>, String> {
-        let mut out = BTreeMap::new();
+    ) -> Result<Words, String> {
+        let Written { scope, generics, .. } = by;
+        let called: BTreeSet<&str> = clauses.iter().flat_map(|c| c.expr.methods()).collect();
+        let bound = clauses.iter().flat_map(|c| c.expr.bound());
+        let own = mine.then_some(&self.root.bindings);
+        let mut words = match mine && !called.is_empty() {
+            true => self.env.typed(&by, &called, own),
+            false => Words::default(),
+        };
+        bound.for_each(|n| drop(words.types.remove(n)));
+        let out = &mut words.consts;
         for name in clauses.iter().flat_map(|c| c.expr.calls()) {
             if let Some(f) = self.env.contract_fn(scope, name) {
                 out.insert(format!("{name}()"), Value::Fn(f.into()));
@@ -499,13 +517,14 @@ impl<'a> Machine<'_, 'a> {
             }
             // A parameter hides a constant of its name.
             let params = &self.env.specs.krate.const_params(scope);
-            let own = generics.iter().any(|g| g.name == name);
+            let own = generics.iter().any(|g| g.name == name) || self.root.named.contains(name);
             if own || params.iter().any(|(n, _)| *n == name) {
                 let value = self.root.params.get(name).filter(|_| mine);
                 out.insert(name.to_string(), value.cloned().unwrap_or(Value::Unknown));
                 continue;
             }
-            match self.env.contract_const(&self.cx.layouts, scope, name) {
+            let of = self.root.source.filter(|_| mine).map(|f| (f, &self.root.bindings));
+            match self.env.contract_const(&self.cx.layouts, scope, name, of) {
                 Ok(Some(c)) => {
                     out.insert(name.to_string(), self.defined(c));
                 }
@@ -518,6 +537,6 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
         }
-        Ok(out)
+        Ok(words)
     }
 }

@@ -6,6 +6,7 @@
 //! that fits two bodies is refused. Picking one would check the caller against code
 //! it may not run.
 
+use crate::mir::exec::closed::through;
 use crate::mir::exec::layout::{Layouts, type_name};
 use crate::mir::link::{Bindings, Definition, Linked};
 use crate::mir::parse::path::{
@@ -419,21 +420,36 @@ impl<'a> Linked<'a> {
         let krate = &self.specs.krate;
         let has =
             |t: usize| krate.fns.iter().any(|f| f.owner == Owner::Trait(t) && f.name == method);
-        let mut found = Vec::new();
-        for (t, def) in krate.traits.iter().enumerate().filter(|(t, _)| has(*t)) {
-            // Which of several `impl`s a parameter picks is not for a contract to say.
-            if !def.params.is_empty() || def.path.is_empty() {
-                continue;
-            }
-            call.trait_path = Some(krate.traits[t].path.clone());
-            let own = Resolved::only(self.methods(layouts, &call));
-            found.extend(own.or_else(|| self.default_body(layouts, &call)));
-        }
-        match (found.len(), found.pop()) {
-            (0, _) => Resolved::Elsewhere,
-            (1, Some(one)) => one,
+        let all = (0..krate.traits.len()).filter(|t| has(*t));
+        let all = all.map(|t| self.trait_method(layouts, ty, t, None, method));
+        let mut found = all.filter(|r| !matches!(r, Resolved::Elsewhere));
+        match (found.next(), found.next()) {
+            (None, _) => Resolved::Elsewhere,
+            (Some(one), None) => one,
             _ => Resolved::Unsure("names more than one function of this crate"),
         }
+    }
+
+    /// The method that a type has by a trait of the crate, for these arguments of the trait or
+    /// else the only ones that there are for the type.
+    pub(crate) fn trait_method(
+        &self,
+        layouts: &Layouts<'_>,
+        ty: &Ty,
+        t: usize,
+        args: Option<&[Ty]>,
+        method: &str,
+    ) -> Resolved {
+        let def = &self.specs.krate.traits[t];
+        let args = args.map(<[Ty]>::to_vec).or_else(|| match def.params.is_empty() {
+            true => Some(Vec::new()),
+            // Which of several `impl`s a parameter picks is not for a contract to say.
+            false => layouts.only_impl(t, ty),
+        });
+        let (false, Some(args)) = (def.path.is_empty(), args) else { return Resolved::Elsewhere };
+        let call = CalleeName { method: method.into(), ..through(ty, def.path.clone(), args) };
+        let own = Resolved::only(self.methods(layouts, &call));
+        own.or_else(|| self.default_body(layouts, &call)).unwrap_or(Resolved::Elsewhere)
     }
 
     /// The path of the item of another crate that a contract written in `scope` means by a
@@ -445,12 +461,14 @@ impl<'a> Linked<'a> {
         }
     }
 
-    /// The constant a contract written in `scope` means by a path.
+    /// The constant a contract written in `scope` means by a path. Where it is that of a
+    /// function which is run for one choice of its types, `of` is the function and the choice.
     pub(crate) fn contract_const(
         &self,
         layouts: &Layouts<'_>,
         scope: usize,
         path: &str,
+        of: Option<(&SourceFn, &Bindings)>,
     ) -> Result<Option<Definition<'a>>, ()> {
         let krate = &self.specs.krate;
         match krate.resolve(scope, path, Space::Values) {
@@ -461,11 +479,22 @@ impl<'a> Linked<'a> {
             _ => {}
         }
         let Some((ty, item)) = path.rsplit_once("::") else { return Ok(None) };
-        let ty = krate.ty(&Ty::parse(ty), scope, &[]);
+        let own = of.map_or(&[][..], |(f, _)| &f.generics);
+        let ty = krate.ty(&Ty::parse(ty), scope, own);
         if matches!(&ty, Ty::Other(n) if n.starts_with('?')) {
             return Ok(None);
         }
         let mut call = CalleeName::parse(item);
+        if let (Ty::Other(name), Some((f, bindings))) = (&ty, of) {
+            if let Some(chosen) = bindings.get(name) {
+                // `T::MAX` is that of a trait that is asked of `T`, though `u8` has its own.
+                let Some(by) = self.trait_with_const(f, name, item) else { return Ok(None) };
+                let given = |t: &Ty| t.substitute(&|n| bindings.get(n).cloned());
+                call = through(chosen, by.0, by.1.iter().map(given).collect());
+                call.method = item.to_string();
+                return self.associated(layouts, &call);
+            }
+        }
         call.self_ty = Some(ty);
         self.associated(layouts, &call)
     }

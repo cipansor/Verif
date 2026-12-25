@@ -22,7 +22,7 @@ Part of the [`verif` README](../README.md).
 │   ├── exhaustive.rs   trying every input
 │   ├── macros.rs       `spec!`, `contract!` and `verify!`
 │   ├── mir/            verification of Rust functions (needs `std`)
-│   │   ├── spec/       the source: contracts, layouts, names, `cfg`
+│   │   ├── spec/       the source: contracts, layouts, names, `cfg`, macros, and who can name what
 │   │   ├── parse/      the MIR that `rustc` prints
 │   │   ├── link/       which body and which contract a call is about
 │   │   ├── contract/   the expressions of a contract, and their meaning

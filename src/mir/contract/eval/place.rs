@@ -46,7 +46,7 @@ impl Eval<'_, '_> {
                 return Ok(Known::plain(v));
             }
         }
-        if let Some(v) = self.s.consts.get(n) {
+        if let Some(v) = self.s.words.consts.get(n) {
             let exact = v.word().is_some_and(|x| smt::const_of(x).is_some());
             return Ok(Known { exact, ..Known::plain(v.clone()) });
         }

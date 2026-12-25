@@ -38,9 +38,9 @@ cargo run --release --features std --bin cargo-verif -- verif probe.rs --edition
   1.85, on stable and on nightly.
 - `VERIF_RANDOM_SEED=7 VERIF_RANDOM_CASES=500` sweeps the random programs (`random::`), numbers
   (`numbers::`), floating point (`floats::`), chains of iterators (`chains::`), heaps (`heaps::`),
-  raw pointers (`cursors::`), running time (`rounds::`) and structs with an invariant (`keepers::`)
-  further than the suite does. Do that after a change to `src/mir/exec/` or `src/mir/contract/`; it has found more than
-  any review.
+  raw pointers (`cursors::`), running time (`rounds::`), structs with an invariant (`keepers::`)
+  and generic functions (`kinds::`) further than the suite does. Do that after a change to
+  `src/mir/exec/` or `src/mir/contract/`; it has found more than any review.
 - `VERIF_TIME_BUDGET_MS=0` takes the time limit away.
 
 ## Where a change goes

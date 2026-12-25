@@ -713,6 +713,8 @@ pub struct MirProgram {
     pub addresses: BTreeMap<String, Option<String>>,
     /// The files that the statements are from.
     pub files: Vec<String>,
+    /// The first line of each function and constant that could not be read.
+    pub unread: Vec<String>,
 }
 
 impl MirProgram {

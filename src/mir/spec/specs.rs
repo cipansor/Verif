@@ -93,7 +93,7 @@ impl Specs {
 }
 
 /// The traits `#[derive]` knows by itself.
-const DERIVED: [(&str, &str); 9] = [
+pub(super) const DERIVED: [(&str, &str); 9] = [
     ("Clone", "clone"),
     ("Copy", "marker"),
     ("Debug", "fmt"),
@@ -117,7 +117,7 @@ impl Crate {
         // `Self` in a type's own declaration is that type.
         let field = |ty: &Ty, scope: ScopeId, path: &str, params: &[Generic]| {
             let mut known = params.to_vec();
-            known.push(Generic { name: "Self".into(), constant: None });
+            known.push(Generic { name: "Self".into(), constant: None, bounds: Vec::new() });
             let own = |n: &str| (n == "Self").then(|| itself(path, params));
             self.ty(ty, scope, &known).substitute(&own)
         };
@@ -195,7 +195,7 @@ impl Crate {
         self.generics(scope).into_iter().map(|p| p.name.as_str())
     }
 
-    fn generics(&self, mut scope: ScopeId) -> Vec<&Generic> {
+    pub(crate) fn generics(&self, mut scope: ScopeId) -> Vec<&Generic> {
         let mut out = Vec::new();
         loop {
             let s = &self.scopes[scope];
@@ -227,6 +227,12 @@ impl SourceFn {
             && compatible(&self.ret, ret)
     }
 
+    pub(crate) fn sure(&self) -> bool {
+        self.presence == Presence::Yes
+    }
+}
+
+impl ImplDef {
     pub(crate) fn sure(&self) -> bool {
         self.presence == Presence::Yes
     }

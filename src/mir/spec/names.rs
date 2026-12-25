@@ -112,6 +112,12 @@ impl Crate {
         self.path(scope, &segments, space, false, None)
     }
 
+    /// What an import by name brings in.
+    pub(super) fn import(&self, scope: ScopeId, u: &Use, space: Space) -> Res {
+        let path: Vec<&str> = u.path.iter().map(String::as_str).collect();
+        self.path(scope, &path, space, true, None)
+    }
+
     fn path(&self, scope: ScopeId, path: &[&str], space: Space, import: bool, via: Via<'_>) -> Res {
         if via.is_some_and(|t| t.len > MAX_DEPTH) {
             return Res::Unknown;
@@ -247,8 +253,7 @@ impl Crate {
 
     /// What one glob import is over, by what is known of the others.
     fn glob(&self, scope: ScopeId, i: usize) -> Glob {
-        let path: Vec<&str> = self.scopes[scope].uses[i].path.iter().map(String::as_str).collect();
-        match self.path(scope, &path, Space::Types, true, None) {
+        match self.import(scope, &self.scopes[scope].uses[i], Space::Types) {
             Res::Item(Item::Module(m)) => Glob::Module(m),
             Res::Item(Item::Enum(_)) => Glob::Variants,
             Res::External(p) => Glob::External(p),
@@ -350,7 +355,7 @@ impl Crate {
         let s = &self.scopes[module];
         let mut named = s.names.get(name).into_iter().flatten().filter(|n| n.item.is_in(space));
         let mut used = s.uses.iter().filter(|u| u.name.as_deref().is_none_or(|n| n == name));
-        named.all(|n| n.private) && used.all(|u| u.private)
+        named.all(|n| n.sight == Sight::Module) && used.all(|u| u.sight == Sight::Module)
     }
 
     /// The crate's own path of a type, trait or constant.

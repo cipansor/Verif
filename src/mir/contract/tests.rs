@@ -4,7 +4,7 @@
 //! asks it about expressions nobody chose. The tables name the cases by hand, and cover
 //! what a contract adds to Rust.
 
-use super::{Clause, Need, Scope, Truth};
+use super::{Clause, Need, Scope, Truth, Words};
 use crate::mir::exec::{Index, Layouts, Memory, Symbols, Value};
 use crate::mir::parse::Ty;
 use crate::mir::spec::Specs;
@@ -66,13 +66,13 @@ fn meaning<R>(
         let mut names: BTreeMap<_, _> =
             NAMES.iter().map(|(n, ty)| (n.to_string(), cx.any(&Ty::parse(ty), n))).collect();
         let ret = names.remove("ret");
-        let (consts, unclear) = (BTreeMap::new(), BTreeMap::new());
+        let (words, unclear) = (Words::default(), BTreeMap::new());
         let mem = Memory::default();
         let scope = Scope {
             cx: &cx,
             names: &names,
             unclear: &unclear,
-            consts: &consts,
+            words: &words,
             now: &mem,
             entry: Some((&names, &mem)),
             ret: ret.as_ref(),

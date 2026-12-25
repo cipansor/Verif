@@ -3,6 +3,7 @@
 //! Each case is a source text and what it declares, written the short way the helpers
 //! here print it, so a table row can be read beside the code it is about.
 
+mod bounds;
 mod contracts;
 mod files;
 mod layouts;

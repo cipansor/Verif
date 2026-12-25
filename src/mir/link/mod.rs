@@ -22,6 +22,7 @@ use crate::mir::spec::krate::{Generic, Item, LoopDef, Owner, Place, Pos, SourceF
 use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::{FnContract, Specs};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// What each type and const parameter of a function stands for in one call.
 pub(crate) type Bindings = BTreeMap<String, Ty>;
@@ -70,6 +71,8 @@ pub(crate) struct Linked<'a> {
     /// Whether some function has a raw pointer or asks for a capacity. Where none does, it is
     /// of no matter to which buffer the elements of a `Vec` are in.
     pub(crate) minds_buffers: bool,
+    /// The traits whose every `impl` is known.
+    closed: OnceLock<BTreeSet<usize>>,
 }
 
 impl<'a> Linked<'a> {
@@ -109,6 +112,7 @@ impl<'a> Linked<'a> {
             files: prog.files.iter().map(|f| places.files(f)).collect(),
             by_name,
             instances: Instances::default(),
+            closed: OnceLock::new(),
             minds_buffers: prog.fns.iter().any(MirFn::minds_buffers)
                 || krate.fns.iter().any(|f| {
                     let of_loops = f.loops.iter().map(|l| &l.contract);
@@ -160,10 +164,16 @@ impl<'a> Linked<'a> {
     /// The function of the dump that a body is, or is a copy of with its parameters filled
     /// in.
     pub(crate) fn origin(&self, f: &MirFn) -> Option<usize> {
-        self.number(f).or(match self.printed(&f.name) {
+        let known = self.number(f).or(match self.printed(&f.name) {
             [only] => Some(*only),
             _ => None,
-        })
+        });
+        known.or_else(|| self.instances.body_of(f))
+    }
+
+    /// The traits whose every `impl` is known, which `find` says once.
+    pub(crate) fn closed_traits(&self, find: impl Fn() -> BTreeSet<usize>) -> &BTreeSet<usize> {
+        self.closed.get_or_init(find)
     }
 
     /// The source of a function of the dump.

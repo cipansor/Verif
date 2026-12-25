@@ -31,8 +31,10 @@ everything is decided. The gap is in what can be read and not in what can be pro
    that is found behind another one, and of one that is passed to a function without a body.
 2. **Dropping a value of a type parameter**, which can run anything. What it cannot do is change
    what it has no reference to.
-3. **Methods of a type parameter without a contract.** `S::borrow()` of a private trait with one
-   or two implementations: run each of them. *Done when* `heapless::Vec::push` is decided.
+3. **More of a type parameter with [few types](docs/mir.md#a-type-parameter-with-few-types).** A
+   private trait with an `impl` for whatever has another one, and a `T: Clone` or `T: Ord` without a
+   contract, of which only what the trait promises is known.
+   *Done when* `heapless::Vec::push` is decided.
 4. **Time that grows with the length of a function, and no faster.** That is so of checks in a row,
    which mostly follow from what the function requires and what was tested last. Where a question
    needs arithmetic with more than that, the path that leads to it is still read from the start,
@@ -52,13 +54,15 @@ everything is decided. The gap is in what can be read and not in what can be pro
     `sin` and the like as numbers in a range that holds on every platform.
 11. **More words in a contract**: the order that a struct of the crate derives, `then` of an
     `Ordering`, and `u32::from_le_bytes`.
-
 12. **Running time of what is in a sequence**: `v.iter().map(|x| x.len()).sum()` as a size, for a
     function that goes over all the elements of all the elements, and a bound with a logarithm.
     *Done when* `--linear` finds one for a `&[Vec<u8>]`, and `steps: 2 * s.len().ilog2()` is
     decided for a binary search.
 13. **An invariant with a sum or a quantifier, guessed**: that `t` is the sum of what was read, or
     that everything before `i` was looked at.
+14. **The rest of what a macro can make**: a function inside the body of another one, a `$p:pat` or
+    `$s:stmt`, a macro that is called by a path, and two closures of one macro, which the MIR
+    prints alike. A contract on one of those is reported as not checked.
 
 ## Trust
 

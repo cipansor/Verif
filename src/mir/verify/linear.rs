@@ -4,9 +4,9 @@
 //! together. The bounds that are tried are clauses as somebody could have written them, over
 //! those names, and are proved like any other.
 
-use crate::mir::exec::{self, Layouts, Shape};
+use crate::mir::exec::{self, Layouts, Shape, Subject};
 use crate::mir::link::{Claim, Linked};
-use crate::mir::parse::{Int, MirFn, Ty};
+use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::verify::function::{Check, reasons};
 use crate::mir::verify::report::Reason;
@@ -62,17 +62,17 @@ impl Sizes {
         }
     }
 
-    fn of(env: &Linked<'_>, body: usize, f: &MirFn, claim: &Claim<'_>) -> Sizes {
+    fn of(env: &Linked<'_>, subject: &Subject<'_>, claim: &Claim<'_>) -> Sizes {
         let of = Layouts::new(&env.specs.krate);
         let mut out = Sizes::default();
         let params = claim.source.params.iter().flatten();
-        for (p, l) in params.zip(&f.arg_locals) {
-            if let (Some(name), Some(ty)) = (&p.name, f.ty_of(*l)) {
+        for (p, l) in params.zip(&subject.f.arg_locals) {
+            if let (Some(name), Some(ty)) = (&p.name, subject.f.ty_of(*l)) {
                 out.add(&of, ty, name, false, 0);
             }
         }
-        let consts = env.const_params(body).into_iter();
-        out.lens.extend(consts.filter(|(_, ty)| **ty == Ty::Usize).map(|(n, _)| n.to_string()));
+        let consts = subject.consts.iter().filter(|(_, ty)| *ty == Ty::Usize);
+        out.lens.extend(consts.map(|(n, _)| n.clone()));
         out
     }
 
@@ -102,11 +102,13 @@ impl Sizes {
     }
 }
 
+fn why(why: String) -> Vec<Reason> {
+    vec![Reason { why, at: Vec::new() }]
+}
+
 /// A bound on the steps of a function that is right already, or why none was found. `None` for
 /// one whose contract says a bound itself.
 pub(super) fn bound(env: &Linked<'_>, check: Check) -> Result<Option<String>, Vec<Reason>> {
-    let f = env.at(check.body);
-    let why = |why: String| vec![Reason { why, at: Vec::new() }];
     let own = env.claim(check.body).map_err(why)?;
     let empty = FnContract::default();
     let claim = match (&own, env.source(check.body)) {
@@ -119,7 +121,46 @@ pub(super) fn bound(env: &Linked<'_>, check: Check) -> Result<Option<String>, Ve
     if claim.contract.ensures.iter().any(|e| e.contains("steps()")) {
         return Ok(None);
     }
-    let sizes = Sizes::of(env, check.body, f, &claim);
+    let whole = of_one(env, &check, &Subject::of(env, check.body), &claim);
+    if whole.is_ok() {
+        return whole.map(Some);
+    }
+    // What is not known of every type can be of each that there is.
+    let choices = env.choices(&Layouts::new(&env.specs.krate), check.body).unwrap_or_default();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for c in &choices {
+        let mut subject = Subject::with(env, check.body, c);
+        // No clause that somebody writes can name these.
+        subject.named = c.own.iter().map(|g| g.name.clone()).collect();
+        match of_one(env, &check, &subject, &claim) {
+            Ok(bound) => match found.iter_mut().find(|(b, _)| *b == bound) {
+                Some((_, with)) => with.push_str(&format!(", {}", c.label)),
+                None => found.push((bound, c.label.clone())),
+            },
+            Err(mut reasons) => {
+                reasons.iter_mut().for_each(|r| r.why = format!("with {}: {}", c.label, r.why));
+                return Err(reasons);
+            }
+        }
+    }
+    match found.as_slice() {
+        [] => whole.map(Some),
+        [(bound, _)] => Ok(Some(bound.clone())),
+        all => {
+            let all = all.iter().map(|(bound, with)| format!("{bound} with {with}"));
+            Ok(Some(all.collect::<Vec<_>>().join("; ")))
+        }
+    }
+}
+
+/// The same with the types of the function as they are.
+fn of_one(
+    env: &Linked<'_>,
+    check: &Check,
+    subject: &Subject<'_>,
+    claim: &Claim<'_>,
+) -> Result<String, Vec<Reason>> {
+    let sizes = Sizes::of(env, subject, claim);
     let bounds = sizes.bounds();
     let clause = |bound: &String| format!("steps() <= {bound}");
     // What the function gives back was asked before. Only where it calls itself is it needed.
@@ -141,14 +182,14 @@ pub(super) fn bound(env: &Linked<'_>, check: Check) -> Result<Option<String>, Ve
         let claim = Claim { contract: &contract, ..claim.clone() };
         let found = smt::with_fresh(|| {
             let options = check.options();
-            exec::find_bound(env, f, &claim, options, &clauses).map(|r| match r {
+            exec::find_bound(env, subject, &claim, options, &clauses).map(|r| match r {
                 Ok(i) => Ok(set[i].clone()),
                 Err(report) => Err(reasons(env, &report)),
             })
         });
         match found {
             Err(e) => return Err(why(e)),
-            Ok(Ok(bound)) => return Ok(Some(bound)),
+            Ok(Ok(bound)) => return Ok(bound),
             Ok(Err(reasons)) => last = reasons,
         }
     }
@@ -159,8 +200,9 @@ pub(super) fn bound(env: &Linked<'_>, check: Check) -> Result<Option<String>, Ve
     // The lowest over all there is. An input that takes longer shows where to look.
     let low = &bounds[bounds.len().saturating_sub(LINES.len())];
     contract.ensures.push(clause(low));
-    let claim = Claim { contract: &contract, ..claim };
-    if let Some(input) = smt::with_fresh(|| exec::find_slow(env, f, &claim, check.options())) {
+    let claim = Claim { contract: &contract, ..claim.clone() };
+    if let Some(input) = smt::with_fresh(|| exec::find_slow(env, subject, &claim, check.options()))
+    {
         // What is in a sequence is long, and seldom what matters.
         let short: Vec<&str> = input.split(", ").filter(|v| !v.contains('[')).collect();
         let short = if short.is_empty() { input.clone() } else { short.join(", ") };

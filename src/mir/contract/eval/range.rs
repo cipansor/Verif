@@ -1,7 +1,9 @@
 //! What a clause says of every number in a range, or of every element of a sequence.
 
 use crate::mir::contract::ast::{Expr, Pattern};
-use crate::mir::contract::eval::{Eval, Known, Scope, Term, Truth, USIZE, is_true, show, single};
+use crate::mir::contract::eval::{
+    Eval, Known, Scope, Term, Truth, USIZE, Words, is_true, show, single,
+};
 use crate::mir::exec::{
     EnumDef, Index, Memory, Number, Property, Range, Seq, Step, Symbols, Value, compare, constant,
 };
@@ -62,7 +64,7 @@ impl Walk {
 struct Kept {
     names: BTreeMap<String, Value>,
     unclear: BTreeMap<String, String>,
-    consts: BTreeMap<String, Value>,
+    words: Words,
     now: Memory,
     entry: Option<(BTreeMap<String, Value>, Memory)>,
     ret: Option<Value>,
@@ -77,7 +79,7 @@ impl Kept {
             cx,
             names: &self.names,
             unclear: &self.unclear,
-            consts: &self.consts,
+            words: &self.words,
             now: &self.now,
             entry: self.entry.as_ref().map(|(names, mem)| (names, mem)),
             ret: self.ret.as_ref(),
@@ -133,7 +135,7 @@ impl Eval<'_, '_> {
         Kept {
             names: self.s.names.clone(),
             unclear: self.s.unclear.clone(),
-            consts: self.s.consts.clone(),
+            words: self.s.words.clone(),
             now: self.s.now.clone(),
             entry: self.s.entry.map(|(names, mem)| (names.clone(), mem.clone())),
             ret: self.s.ret.cloned(),

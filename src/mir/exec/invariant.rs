@@ -10,8 +10,9 @@
 //! A function that is only called there says `breaks: Stack`, and neither gets the invariant
 //! nor owes it. It must not be one that somebody else can call.
 
-use crate::mir::contract::{Clause, Expr, Need, Scope, Truth, show};
+use crate::mir::contract::{Clause, Expr, Need, Scope, Truth, Words, show};
 use crate::mir::exec::callee::{CalleeName, Resolved};
+use crate::mir::exec::closed::Written;
 use crate::mir::exec::layout::{Layouts, RecordDef, Shape, ty_label};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
@@ -44,7 +45,7 @@ pub(crate) struct Promise {
     /// The struct, as a report calls it.
     pub(crate) of: String,
     clauses: Vec<Clause>,
-    consts: BTreeMap<String, Value>,
+    words: Words,
 }
 
 /// A clause as it is written, when it is true, and what it needs to mean something.
@@ -72,8 +73,8 @@ impl<'a> Symbols<'a> {
         let mut m = Machine::new(env, self, root, None, overflow_checks);
         let known = BTreeSet::from(["self".to_string()]);
         let all: Vec<&Clause> = clauses.iter().collect();
-        let place = (item.scope, item.params.as_slice());
-        let mut consts = m.contract_consts(&all, &known, place, false)?;
+        let place = Written::over_a_struct(item);
+        let mut words = m.words(&all, &known, place, false)?;
         for (param, arg) in item.params.iter().zip(&def.args) {
             let Some(int) = param.constant.as_ref().and_then(Int::of) else { continue };
             let value = match Len::parse(&ty_label(arg)) {
@@ -81,7 +82,7 @@ impl<'a> Symbols<'a> {
                 Some(len) if int == Int::Usize => self.array_len(&len).map(Value::usize),
                 _ => None,
             };
-            if let (Some(of), Some(value)) = (consts.get_mut(&param.name), value) {
+            if let (Some(of), Some(value)) = (words.consts.get_mut(&param.name), value) {
                 *of = value;
             }
         }
@@ -92,10 +93,10 @@ impl<'a> Symbols<'a> {
             let found = env.associated(&self.layouts, &call);
             let found = found.map_err(|()| format!("`{name}` could not be told from another"))?;
             if let Some(found) = found {
-                consts.insert(name.to_string(), m.defined(found));
+                words.consts.insert(name.to_string(), m.defined(found));
             }
         }
-        Ok(Promise { of: tail(&item.path).to_string(), clauses, consts })
+        Ok(Promise { of: tail(&item.path).to_string(), clauses, words })
     }
 
     /// Whether the function says that it breaks the invariant of this struct.
@@ -112,7 +113,7 @@ impl<'a> Symbols<'a> {
             cx: self,
             names: &names,
             unclear: &none,
-            consts: &p.consts,
+            words: &p.words,
             now: mem,
             entry: None,
             ret: None,
@@ -243,7 +244,7 @@ pub(crate) fn unreadable(env: &Linked<'_>, item: &StructDef) -> Option<String> {
     }
     let mut cx = Symbols::new(Layouts::new(&env.specs.krate), 1);
     cx.code = Some((env, true));
-    for p in item.params.iter().filter(|p| p.constant.is_some()) {
+    for p in item.params.iter().filter(|p| p.constant == Some(Ty::Usize)) {
         cx.counts.borrow_mut().insert(p.name.clone(), cx.hidden(USIZE_WIDTH));
     }
     let args: Vec<&str> = item.params.iter().map(|p| p.name.as_str()).collect();

@@ -17,6 +17,7 @@ mod budget;
 mod call;
 mod callee;
 mod cfg;
+mod closed;
 mod constants;
 mod cost;
 mod destructor;
@@ -47,12 +48,14 @@ mod value;
 
 pub(crate) use attempts::{find_bound, find_slow, verify_fn};
 pub use budget::{DEFAULT_TIME_BUDGET, TimeBudget, time_budget_from_env};
+pub(crate) use closed::Subject;
 pub(crate) use root::RunOptions;
 
 pub(crate) use arith::{binary, compare, overflow_pred};
 pub(crate) use layout::{EnumDef, Layouts, RecordDef, Shape};
 pub(crate) use memory::Memory;
 pub(crate) use obligation::MirReport;
+pub(crate) use pure::Meant;
 pub(crate) use quantifier::{Property, Range};
 pub(crate) use rvalue::convert;
 pub(crate) use sums::Term as Number;

@@ -315,6 +315,51 @@ pub fn both(a: &dyn Sensor, b: &dyn Sensor) -> u16 {
 }
 ```
 
+### A type parameter with few types
+
+A trait that code outside of the crate cannot name has all of its `impl`s in the crate. A generic
+function that asks for it is checked once for each of them, with the body that the `impl` has, and
+nothing has to be said about the trait:
+
+```rust
+mod sealed {
+    pub trait Width: Copy {
+        const MAX: u32;
+        fn wide(self) -> u32;
+    }
+
+    impl Width for u8 {
+        const MAX: u32 = 255;
+        fn wide(self) -> u32 {
+            self as u32
+        }
+    }
+
+    impl Width for u16 {
+        const MAX: u32 = 65_535;
+        fn wide(self) -> u32 {
+            self as u32
+        }
+    }
+}
+
+/// ensures: ret == a.wide() + b.wide() && ret <= 2 * W::MAX
+pub fn total<W: sealed::Width>(a: W, b: W) -> u32 {
+    a.wide() + b.wide()
+}
+```
+
+A contract calls the methods of the trait and names its constants as the function does: `a.wide()`
+is that of `Width`, whatever else a type has that is called so. A method that the trait provides is
+checked for each type that does not have its own. The report says for
+which type something is wrong: ``with `W` = `u16`: …``.
+
+That needs every type to be known for certain. A trait that is `pub` all the way up, or that is
+exported again by a `pub use`, has types that nobody here has seen, and so has one with an
+`impl<T: Other> Tr for T`. What is asked of the parameter besides, as in `W: Width + Hash`, is
+looked up for each type, and where it is not certain that the type has it, a counterexample is
+reported as undecided. More than 64 ways to choose the types are not tried.
+
 ### Recursion
 
 A function that calls itself is proved by induction if it has a `decreases` clause, a number
@@ -485,7 +530,9 @@ proves it:
 ```
 
 A function that has a reason to take longer says so with a `steps` of its own, and is measured
-by that. With `--all-functions` it is every function of the crate.
+by that. With `--all-functions` it is every function of the crate. A generic function that is
+checked [for each of a few types](#a-type-parameter-with-few-types) has a bound for each, if there
+is none for all of them.
 
 What the number means:
 

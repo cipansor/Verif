@@ -11,8 +11,9 @@
 //! whether an assignment, a callee, a closure or `Vec::push` made it, so none can be
 //! missed by not being listed here.
 
-use crate::mir::contract::{Clause, Measure, Truth};
+use crate::mir::contract::{Clause, Measure, Truth, Words};
 use crate::mir::exec::budget::path_budget;
+use crate::mir::exec::closed::Written;
 use crate::mir::exec::infer::Guesses;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
@@ -22,7 +23,7 @@ use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
 use crate::mir::parse::{At, Int, LocalIdx, MirFn, Operand, Stmt, Term};
 use crate::mir::spec::FnContract;
-use crate::mir::spec::krate::{Generic, LoopDef, ScopeId, SourceFn};
+use crate::mir::spec::krate::{LoopDef, SourceFn};
 use crate::smt::{self, Pred, Verdict};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,8 +45,8 @@ pub(crate) struct LoopContract {
     variant: Option<Clause>,
     /// How many times to go round it when it is run.
     pub(crate) unwind: Option<u32>,
-    /// The constants the clauses name.
-    consts: BTreeMap<String, Value>,
+    /// What the words of the clauses stand for.
+    words: Words,
     /// The variables that can be named above the loop. `None` when the dump has no scopes.
     names: Option<Visible>,
     /// For a `for` loop over a range or an `enumerate()`: what its variable is called, and
@@ -128,7 +129,8 @@ impl<'a> Machine<'_, 'a> {
             if !promises.invariants.is_empty() && promises.unwind.is_some() {
                 return Err(refused("a loop with an `invariant:` is not unwound"));
             }
-            let c = self.loop_contract(frame, promises, (l.scope, &[]), header, Some(l))?;
+            let c =
+                self.loop_contract(frame, promises, Written::over_a_loop(s, l), header, Some(l))?;
             if out.insert(header, c).is_some() {
                 return Err(refused("another contract is about the same loop"));
             }
@@ -139,7 +141,7 @@ impl<'a> Machine<'_, 'a> {
                     "an `invariant:` was declared but no loop was found to attach it to".into()
                 );
             };
-            let place = (s.scope, s.generics.as_slice());
+            let place = Written::for_a_function(s);
             let c = self.loop_contract(frame, promises.clone(), place, header, None)?;
             if out.insert(header, c).is_some() {
                 return Err("both the function and its first loop have an `invariant:`".into());
@@ -166,7 +168,7 @@ impl<'a> Machine<'_, 'a> {
         &mut self,
         frame: &Frame<'a>,
         p: Promises,
-        place: (ScopeId, &[Generic]),
+        place: Written<'_>,
         header: usize,
         written: Option<&LoopDef>,
     ) -> Result<Rc<LoopContract>, String> {
@@ -174,11 +176,11 @@ impl<'a> Machine<'_, 'a> {
         let f = frame.f;
         let bound = f.debug_bindings.iter().map(|b| &b.name);
         let known: BTreeSet<String> = f.local_names.values().chain(bound).cloned().collect();
-        let consts = self.contract_consts(&clauses, &known, place, frame.call == 0)?;
+        let words = self.words(&clauses, &known, place, frame.call == 0)?;
         let Promises { invariants, variant, unwind, .. } = p;
         let (names, counter) = self.names_at(frame, header, written);
         let inferred = false;
-        let c = LoopContract { invariants, variant, unwind, consts, names, counter, inferred };
+        let c = LoopContract { invariants, variant, unwind, words, names, counter, inferred };
         Ok(Rc::new(c))
     }
 
@@ -466,8 +468,8 @@ impl<'a> Machine<'_, 'a> {
         if let Some(now) = now {
             st.assume(smt::ule(first, now));
         }
-        let consts = &contract.consts;
-        let names = Names { values: &values, unclear: &unclear, consts, entry, steps };
+        let words = &contract.words;
+        let names = Names { values: &values, unclear: &unclear, words, entry, steps };
         // Where they are not counted what is said of them is of no use.
         let said = contract.invariants.iter();
         let said = said.filter(|c| steps.is_some() || !c.expr.counts_steps());
@@ -497,8 +499,8 @@ impl<'a> Machine<'_, 'a> {
         let Some(clause) = &contract.variant else { return Ok(None) };
         let (values, unclear) = self.variables(frame, contract, st, smt::truth(true));
         let entry = Some((&frame.loops.args, &frame.loops.entry));
-        let consts = &contract.consts;
-        let names = Names { values: &values, unclear: &unclear, consts, entry, steps: None };
+        let words = &contract.words;
+        let names = Names { values: &values, unclear: &unclear, words, entry, steps: None };
         let (measure, needs) = self
             .scope(names, &st.mem, None)
             .measure(&clause.expr)

@@ -7,7 +7,7 @@ use crate::mir::exec::state::{Region, State};
 use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
 use crate::mir::parse::path::{split_last, std_path, type_head};
-use crate::mir::parse::{ConstItem, MirFn, Ty};
+use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
 use crate::smt;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -18,6 +18,10 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn named_constant(&mut self, name: &str) -> Value {
         if let Some(v) = self.root.params.get(name) {
             return self.cx.force(v);
+        }
+        // One of the function that is verified, in what its contract calls.
+        if let Some(n) = self.cx.counts.borrow().get(name) {
+            return Value::Word(*n, Int::Usize);
         }
         // What is known of a size is to be known on every path that asks for it.
         if let Some(v) = self.size_constant(name) {

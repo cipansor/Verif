@@ -30,6 +30,16 @@ which nothing is known. The dump prints what is in the `impl`s that a macro make
 name, for they are all in one place. It goes through the crate in the order that the reader
 does, so where both have as many of them, the first is the first.
 
+**A generic function is run as it is written, or once for each type that it can have.** What is
+true of it with a type of which nothing is known is true for all of them, and most of the time that
+is enough. A call of a method of the trait leads nowhere then. If the trait cannot be named outside
+of the crate, `src/mir/exec/closed.rs` puts each type that has it in the place of the parameter. Which
+types those are must not be guessed: one that is missed is a false proof. Whether a trait can be
+named is read in the source, through each `pub use`. That no `impl` was overlooked is what the dump
+says, for it has a body for everything that an `impl` has to have, whoever wrote that `impl`: a macro
+of the crate, a procedural one or a `derive`. Only where a trait asks for nothing does all of the
+source have to be understood.
+
 **A function is run with unknown inputs.** `src/mir/exec/` holds for each variable a value with
 the shape of its type, whose numbers are formulas, and for each path the conditions that it
 took. Where the MIR asserts something, the question to the engine is whether the path can get

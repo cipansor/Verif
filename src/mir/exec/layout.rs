@@ -951,6 +951,21 @@ impl<'a> Layouts<'a> {
         hits
     }
 
+    /// The arguments of a trait of the crate in the only `impl` of it that a type can have.
+    pub(crate) fn only_impl(&self, t: usize, ty: &Ty) -> Option<Vec<Ty>> {
+        let ty = self.normal(ty);
+        let mut hits = self.krate.impls.iter().filter_map(|b| {
+            let of = b.of.as_ref().filter(|of| of.id == TraitId::Local(t))?;
+            let mut bound = Bindings::new();
+            self.unify(&b.ty, &b.params, &ty, &mut bound).then_some((of, b, bound))
+        });
+        let (Some((of, b, bound)), None) = (hits.next(), hits.next()) else { return None };
+        let known = |g: &Generic| bound.contains_key(&g.name);
+        let args = of.args.iter().map(|a| a.substitute(&|n| bound.get(n).cloned()));
+        // One that only the trait's argument says, as in `impl<U> Tr<U> for S`.
+        b.params.iter().all(known).then(|| args.collect())
+    }
+
     /// What an `impl`'s parameters are when it is the one a path goes through, or `None`
     /// when it is another type's or another trait's.
     fn applies(&self, block: &ImplDef, path: &CalleeName) -> Option<Bindings> {
@@ -1044,7 +1059,13 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    fn unify_all(&self, have: &[Ty], params: &[Generic], tys: &[Ty], bound: &mut Bindings) -> bool {
+    pub(crate) fn unify_all(
+        &self,
+        have: &[Ty],
+        params: &[Generic],
+        tys: &[Ty],
+        bound: &mut Bindings,
+    ) -> bool {
         have.len() == tys.len()
             && have.iter().zip(tys).all(|(h, t)| self.unify(h, params, t, bound))
     }

@@ -2,15 +2,15 @@
 
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::{Eval, Known, Term, USIZE, show};
-use crate::mir::exec::{Target, Value};
+use crate::mir::exec::{Meant, Target, Value};
 use crate::mir::parse::{Int, MirFn, Ty};
 use crate::smt::{self, Pred};
 
 impl<'a> Eval<'_, 'a> {
     /// `f(x)`
     pub(super) fn call(&self, path: &str, args: &[Expr]) -> Result<Known, String> {
-        let f = match self.s.consts.get(&format!("{path}()")) {
-            Some(Value::Fn(name)) => self.s.cx.function(name, None),
+        let f = match self.s.words.consts.get(&format!("{path}()")) {
+            Some(Value::Fn(name)) => self.s.cx.function(name, Meant::Path),
             None if path == "valid" => return self.valid(args),
             _ => return Err(format!("a contract cannot call `{path}`")),
         }?;
@@ -60,19 +60,18 @@ impl<'a> Eval<'_, 'a> {
             return Ok(None);
         }
         let Term::Is(k) = self.term(of, None)? else { return Ok(None) };
-        let ty = match self.settled(&k) {
-            Value::Record(def, _) if !def.name.is_empty() && !def.is_std() => def.ty(),
-            Value::Enum(x) if !x.def.is_std() => x.def.ty(),
-            Value::Tag(def, _) if !def.is_std() => def.ty(),
-            _ => return Ok(None),
-        };
-        match self.s.cx.function(m, Some(&ty)) {
-            Ok(f) => {
+        match self.body_of(of, m, args, &self.settled(&k)) {
+            Ok(None) => Ok(None),
+            Ok(Some(f)) => {
                 let name = format!("{}.{m}", show(of));
                 self.run(f, &name, Some(k), args).map(Some)
             }
             // What every type has: a copy of a value is the value.
-            Err(_) if args.is_empty() && matches!(m, "clone" | "borrow" | "to_owned") => {
+            Err(_)
+                if args.is_empty()
+                    && matches!(m, "clone" | "borrow" | "to_owned")
+                    && !self.s.words.asked.iter().any(|a| a.method == m) =>
+            {
                 Ok(Some(Known { value: self.settled(&k), fields: false, ..k }))
             }
             Err(why) => Err(why),

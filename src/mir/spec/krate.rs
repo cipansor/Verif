@@ -33,6 +33,8 @@ pub(crate) struct Crate {
     pub(crate) strays: Vec<Stray>,
     /// Functions with a contract that a `cfg` leaves out of this build.
     pub(crate) left_out: Vec<Stray>,
+    /// The names of its macros.
+    pub(crate) macros: BTreeSet<String>,
     /// What may be made by the macros that were not expanded.
     pub(crate) not_seen: NotSeen,
     /// True before the 2018 edition, whose paths start elsewhere.
@@ -50,6 +52,12 @@ pub(crate) struct NotSeen {
     pub(crate) calls: BTreeSet<String>,
     /// Every name in what they were given, and in those of them that are the crate's.
     pub(crate) words: BTreeSet<String>,
+    /// Whether there is a call of a macro that another crate defines.
+    pub(crate) others: bool,
+    /// Whether there is a `#[derive]` or an attribute that is another crate's macro.
+    pub(crate) attributes: bool,
+    /// Whether there is a file or a module that could not be read.
+    pub(crate) files: bool,
 }
 
 /// Somewhere in the source.
@@ -85,6 +93,19 @@ pub(crate) struct Scope {
 pub(crate) struct Generic {
     pub(crate) name: String,
     pub(crate) constant: Option<Ty>,
+    /// The traits that a type for it has.
+    pub(crate) bounds: Vec<TraitRef>,
+}
+
+/// Who can name something, by what is written before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sight {
+    /// There is no `pub` of any kind, so a glob import elsewhere does not see it.
+    Module,
+    /// Some of the crate, by a `pub(…)`.
+    Crate,
+    /// Everybody who can name what it is in.
+    Everyone,
 }
 
 /// One item a name stands for.
@@ -92,8 +113,7 @@ pub(crate) struct Generic {
 pub(crate) struct Named {
     pub(crate) item: Item,
     pub(crate) presence: Presence,
-    /// True without a `pub` of any kind, so a glob import elsewhere does not see it.
-    pub(crate) private: bool,
+    pub(crate) sight: Sight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +135,7 @@ pub(crate) struct Use {
     pub(crate) path: Vec<String>,
     pub(crate) name: Option<String>,
     pub(crate) presence: Presence,
-    pub(crate) private: bool,
+    pub(crate) sight: Sight,
     /// What a glob is over, once [`Crate::follow_globs`] has found it.
     pub(crate) glob: Glob,
 }
@@ -165,6 +185,8 @@ pub(crate) struct SourceFn {
     pub(crate) loops: Vec<LoopDef>,
     /// Its own type and const parameters, in order.
     pub(crate) generics: Vec<Generic>,
+    /// The traits that its `where` asks of `Self`.
+    pub(crate) of_self: Vec<TraitRef>,
     /// `None` when the parameter list has something in it this reader does not know.
     pub(crate) params: Option<Vec<Param>>,
     pub(crate) ret: Ty,
@@ -269,6 +291,10 @@ pub(crate) struct VariantDef {
 pub(crate) struct TraitDef {
     pub(crate) path: String,
     pub(crate) params: Vec<Generic>,
+    /// The scope inside of it.
+    pub(crate) scope: ScopeId,
+    /// The traits that what has this one has too.
+    pub(crate) supers: Vec<TraitRef>,
 }
 
 /// An `impl` block, or the one a `#[derive]` stands for.
@@ -277,6 +303,7 @@ pub(crate) struct ImplDef {
     /// Where rustc says it is: its first word, or the derived trait's name.
     pub(crate) at: Place,
     pub(crate) scope: ScopeId,
+    pub(crate) presence: Presence,
     /// The path of what it is written in.
     pub(crate) within: String,
     pub(crate) params: Vec<Generic>,
@@ -297,6 +324,17 @@ pub(crate) struct TraitRef {
     pub(crate) path: String,
     pub(crate) args: Vec<Ty>,
     pub(crate) id: TraitId,
+}
+
+impl TraitRef {
+    /// What is not asked of a type parameter: that its types have a size.
+    pub(crate) const UNSIZED: &str = "?Sized";
+    /// Something that is asked of a type parameter and is no trait with its arguments.
+    pub(crate) const OTHER: &str = "?";
+
+    pub(crate) fn named(path: &str) -> TraitRef {
+        TraitRef { path: path.to_string(), args: Vec::new(), id: TraitId::Unknown }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

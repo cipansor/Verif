@@ -6,11 +6,11 @@
 //! the answer.
 
 use crate::mir::exec::cfg::Cfg;
+use crate::mir::exec::closed::Subject;
 use crate::mir::exec::machine::{TOO_MANY_PATHS, TOO_MANY_ROUNDS};
 use crate::mir::exec::obligation::{MirReport, Obligation};
 use crate::mir::exec::root::{RunOptions, run_fn};
 use crate::mir::link::{Claim, Linked};
-use crate::mir::parse::MirFn;
 use crate::smt::{self, Verdict};
 
 /// How a function is run.
@@ -47,7 +47,7 @@ const GUESS: u32 = 3;
 
 struct Attempts<'e, 'a> {
     env: &'e Linked<'a>,
-    f: &'e MirFn,
+    of: &'e Subject<'a>,
     claim: Option<&'e Claim<'e>>,
     options: RunOptions,
     /// Clauses of which one is enough. Empty when all that is said has to hold.
@@ -58,23 +58,23 @@ struct Attempts<'e, 'a> {
 /// checked at all.
 pub(crate) fn verify_fn(
     env: &Linked<'_>,
-    f: &MirFn,
+    of: &Subject<'_>,
     claim: Option<&Claim<'_>>,
     options: RunOptions,
 ) -> Result<MirReport, String> {
-    Attempts { env, f, claim, options, any_of: &[] }.run()
+    Attempts { env, of, claim, options, any_of: &[] }.run()
 }
 
 /// The first of some clauses that holds whenever the function returns, or what there is to
 /// say when none was shown to. The contract has them all, and none of them may be assumed.
 pub(crate) fn find_bound(
     env: &Linked<'_>,
-    f: &MirFn,
+    of: &Subject<'_>,
     claim: &Claim<'_>,
     options: RunOptions,
     clauses: &[String],
 ) -> Result<Result<usize, MirReport>, String> {
-    let attempts = Attempts { env, f, claim: Some(claim), options, any_of: clauses };
+    let attempts = Attempts { env, of, claim: Some(claim), options, any_of: clauses };
     let report = attempts.run()?;
     Ok(attempts.first_that_holds(&report).ok_or(report))
 }
@@ -82,11 +82,11 @@ pub(crate) fn find_bound(
 /// An input of a few that is given more steps than the contract says, as a report shows it.
 pub(crate) fn find_slow(
     env: &Linked<'_>,
-    f: &MirFn,
+    of: &Subject<'_>,
     claim: &Claim<'_>,
     options: RunOptions,
 ) -> Option<String> {
-    let report = Attempts { env, f, claim: Some(claim), options, any_of: &[] }.takes_longer()?;
+    let report = Attempts { env, of, claim: Some(claim), options, any_of: &[] }.takes_longer()?;
     report.first_failure().map(Obligation::failure_detail)
 }
 
@@ -153,17 +153,16 @@ impl Attempts<'_, '_> {
     fn attempt(&self, mode: Mode, options: RunOptions) -> Result<MirReport, String> {
         // Nothing of an earlier run is asked about any more.
         smt::reset();
-        run_fn(self.env, self.f, self.claim, options, mode)
+        run_fn(self.env, self.of, self.claim, options, mode)
     }
 
     /// Whether the function has a loop that nothing is written over.
     fn has_bare_loop(&self) -> bool {
-        let written = self.env.origin(self.f).and_then(|i| self.env.source(i));
-        let written = written.map_or(0, |s| s.loops.len());
+        let written = self.of.source.map_or(0, |s| s.loops.len());
         let own = self.claim.map(|c| c.contract);
         let written = written + usize::from(own.is_some_and(|c| !c.invariants.is_empty()));
         let bounded = own.is_some_and(|c| c.unwind.is_some());
-        !bounded && Cfg::new(self.f).headers().len() > written
+        !bounded && Cfg::new(self.of.f).headers().len() > written
     }
 
     /// The report with the invariants guessed that are not written, where that is a proof.

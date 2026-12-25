@@ -152,6 +152,26 @@ impl Expr {
         out
     }
 
+    /// The methods the expression calls.
+    pub(crate) fn methods(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        self.visit(&mut |e| {
+            if let Expr::Method(_, m, _) = e {
+                out.push(m.as_str());
+            }
+        });
+        out
+    }
+
+    /// Every name that a pattern in the expression has.
+    pub(crate) fn bound(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        self.visit(&mut |e| {
+            e.patterns().iter().for_each(|p| p.visit(&mut |n| out.push(n), &mut |_| {}))
+        });
+        out
+    }
+
     /// Every name the expression mentions, and every name a pattern in it does.
     pub(crate) fn names(&self) -> Vec<&str> {
         let mut out = Vec::new();
