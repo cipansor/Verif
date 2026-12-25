@@ -195,6 +195,7 @@ programs that were wrong for one reason.
 | 153 | `transmute::<&[u8], &[i8]>` gave numbers that are never negative, and a `u8` became a `bool`, a `u32` a `char` and an address a `&T` whatever the bits were | false proof | `bytes_are_only_made_a_value_that_there_is` (`tests/mir/casts.rs`) | `3ad1e93` | 2026-12-25 |
 | 154 | a field of a `union` that was written as another one was a value of its own type, so `ensures: true` of a `bool` made of any byte was proved | false proof | `what_is_read_out_of_a_union_is_not_known` (`tests/mir/casts.rs`) | `c89d8fc` | 2026-12-25 |
 | 155 | the address of a field had nothing to do with that of its struct, so that `&s.b` is four bytes after `&s` in a `#[repr(C)]` struct was refuted | false refutation | `a_field_is_where_its_struct_has_it` (`tests/mir/casts.rs`) | `16bab9e` | 2026-12-25 |
+| 156 | a contract about a type called `Vec`, `String` or `Box` in a crate with `#![no_std]`, where it is of a dependency and does something else | false proof | `what_is_called_as_the_library_calls_it_is_not_always_the_library` (`tests/mir/found.rs`) | `dd082a8` | 2026-12-25 |
 
 ## What this says about a proof
 
