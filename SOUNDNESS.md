@@ -176,6 +176,7 @@ programs that were wrong for one reason.
 | 134 | With an empty `any: &[char]`, `s.starts_with(any)` was true of every text, and in Rust it is false: a list of characters as a pattern is any one of them, and was compared as if it were a text | false proof | `a_list_of_characters_is_not_the_text_of_them` (`tests/mir/found.rs`) | `8acdb3a` | 2026-12-24 |
 | 135 | With three items, `xs.iter().map(f).skip(5).zip(ys).fold(..)` was proved to run `f` three times, and it runs never: `std` knows how many items there are and does not ask at the end, for `zip`, `take` and a `collect` in place, and what `skip` and `step_by` drop on the way there is not made | false proof | `what_is_dropped_at_the_end_is_not_known` (`tests/mir/iterators.rs`) | `a971089` | 2026-12-24 |
 | 136 | `xs.as_ptr().cast_mut().write(0)` for a `xs: &[u32]` was `verified`: a raw pointer led to a place, and nothing said that the way there went over a `&`, behind which nothing may be written. The same for a variable that is not `mut`, and for a `&` that `transmute` makes a `&mut` | false proof | `what_a_shared_reference_leads_to_is_not_written` (`tests/mir/pointers.rs`) | `f913c73` | 2026-12-25 |
+| 137 | `unsafe { *p.add(4); }` on an array of four was proved: rustc prints the MIR after some optimization, also for a debug build, and a read whose value nothing uses was gone by then | false proof | `what_is_read_for_nothing_is_read` (`tests/mir/unsafe_code.rs`) | `ccb242b` | 2026-12-25 |
 
 ## What this says about a proof
 
