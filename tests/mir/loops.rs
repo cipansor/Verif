@@ -434,3 +434,90 @@ pub fn moved_in_part_cannot_prove_this(n: u32) -> u32 {
 "#,
     );
 }
+
+/// The place of something that a loop came across stays below the one that it is at, whether it
+/// is kept in a number, in a smaller one, or in an option.
+#[test]
+fn a_place_that_a_loop_remembers_is_in_the_slice() {
+    told_apart(
+        r#"
+spec! { requires: !s.is_empty(), ensures: ret < s.len() }
+pub fn largest(s: &[u8]) -> usize {
+    let mut m = 0;
+    for i in 0..s.len() { if s[i] > s[m] { m = i; } }
+    m
+}
+spec! { ensures: ret < s.len() }
+pub fn largest_cannot_prove_this(s: &[u8]) -> usize {
+    let mut m = 0;
+    for i in 0..s.len() { if s[i] > s[m] { m = i; } }
+    m
+}
+
+spec! { ensures: ret.0 != ret.1 }
+pub fn two(s: &[u8]) -> (u8, u8) {
+    let (mut m, mut n) = (0, 1);
+    for (i, &b) in s.iter().enumerate().take(255).skip(2) {
+        if b < 7 { n = m; m = u8::try_from(i).unwrap(); } else if b < 9 { n = i as u8; }
+    }
+    (m, n)
+}
+spec! { ensures: ret.0 != ret.1 }
+pub fn two_cannot_prove_this(s: &[u8]) -> (u8, u8) {
+    let (mut m, mut n) = (0, 1);
+    for (i, &b) in s.iter().enumerate().take(255) {
+        if b < 7 { n = m; m = u8::try_from(i).unwrap(); } else if b < 9 { n = i as u8; }
+    }
+    (m, n)
+}
+
+spec! { ensures: ret.is_none_or(|i| i < s.len()) }
+pub fn last(s: &[u8], x: u8) -> Option<usize> {
+    let mut r = None;
+    for (i, &b) in s.iter().enumerate() { if b == x { r = Some(i); } }
+    r
+}
+spec! { ensures: ret.is_none_or(|i| i > 0) }
+pub fn last_cannot_prove_this(s: &[u8], x: u8) -> Option<usize> {
+    let mut r = None;
+    for (i, &b) in s.iter().enumerate() { if b == x { r = Some(i); } }
+    r
+}
+
+spec! { ensures: ret.is_none_or(|i| i > 0 && i <= s.len()) }
+pub fn behind(s: &[u8]) -> Option<usize> {
+    let mut r = None;
+    for i in 0..s.len() { if s[i] == b'.' { r = Some(i + 1); } }
+    r
+}
+spec! { ensures: ret.is_none_or(|i| i < s.len()) }
+pub fn behind_cannot_prove_this(s: &[u8]) -> Option<usize> {
+    let mut r = None;
+    for i in 0..s.len() { if s[i] == b'.' { r = Some(i + 1); } }
+    r
+}
+
+spec! { ensures: ret.len() <= s.len() }
+pub fn word(s: &[u8]) -> &[u8] {
+    let mut best: Option<(usize, usize)> = None;
+    let mut from = 0;
+    for i in 0..s.len() {
+        if s[i] == b' ' {
+            if best.is_none_or(|(a, b)| i - from > b - a) { best = Some((from, i)); }
+            from = i + 1;
+        }
+    }
+    match best { Some((a, b)) => &s[a..b], None => s }
+}
+spec! { ensures: ret.len() <= s.len() }
+pub fn word_cannot_prove_this(s: &[u8]) -> &[u8] {
+    let mut best: Option<(usize, usize)> = None;
+    let mut from = 0;
+    for i in 0..s.len() {
+        if s[i] == b' ' { best = Some((from + 1, i)); from = i + 1; }
+    }
+    match best { Some((a, b)) => &s[a..b], None => s }
+}
+"#,
+    );
+}

@@ -132,8 +132,10 @@ listed, and a write through three references and a `push` is found as an assignm
 
 **An invariant that nobody wrote is guessed and then proved.** `src/mir/exec/infer.rs` takes the
 numbers that a loop changes and everything simple that could be true of them: that one only goes up,
-is at most another one, goes as fast, gets what another one loses, or stops at a constant that the
-function compares something with. How many elements are in front of a raw pointer is such a number,
+is less than another one or at most as much, is never the same as another one, goes as fast, gets
+what another one loses, or stops at a constant that the function compares something with. The number
+in a `Some` is one as well, for as long as it is there, and so is the one that `enumerate` gives
+next. How many elements are in front of a raw pointer is such a number,
 so that `while p < end` stays inside of the slice. A slice has two, how long it is and how much is
 in front of it, for a loop that makes it shorter: `rest = &rest[1..]`. Where such a variable leads
 is kept as any part of the sequence that it was in, when every round leaves it in there, and

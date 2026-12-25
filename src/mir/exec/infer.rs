@@ -6,6 +6,7 @@
 //! that it does not keep are left out, until it keeps all that are left. They hold in every
 //! round then, like an invariant that was written.
 
+use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
@@ -20,16 +21,36 @@ const MAX_LIMITS: usize = 6;
 /// The most guesses about one loop.
 const MAX_GUESSES: usize = 96;
 
-/// A number that a state has, by the place where it is: a word, how many elements there are, what
-/// an iterator went over already, or how many there are in front of a raw pointer. A slice has
-/// two of them.
+/// A number that a state has, by the place where it is.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Number {
     at: Loc,
-    /// The type, and none for the items of an iterator.
-    int: Option<Int>,
+    of: Of,
+}
+
+/// What it is there. A slice has two of them, and so has an iterator.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Of {
+    /// A word, how many elements there are, or how many are in front of a raw pointer.
+    Value(Int),
     /// How many elements there are in front of a slice, and not how many it has.
-    front: bool,
+    Front,
+    /// What an iterator went over already. Only another one can be compared with it.
+    Gone,
+    /// The number that its next item will have, if it counts them. More than any other one where
+    /// there is none.
+    Next,
+}
+
+impl Number {
+    /// The type that it has, if it has one.
+    fn int(&self) -> Option<Int> {
+        match self.of {
+            Of::Value(int) => Some(int),
+            Of::Front | Of::Next => Some(Int::Usize),
+            Of::Gone => None,
+        }
+    }
 }
 
 /// Where a number that a loop changes may stop.
@@ -43,7 +64,7 @@ pub(crate) enum Limit {
 impl Limit {
     fn int(&self) -> Option<Int> {
         match self {
-            Limit::Number(n) => n.int,
+            Limit::Number(n) => n.int(),
             Limit::Constant(_, int) => Some(*int),
         }
     }
@@ -52,8 +73,12 @@ impl Limit {
 /// Something about the numbers of one state, and of the one that the loop was reached in.
 #[derive(Clone, Debug, PartialEq)]
 enum Fact {
-    /// The first is at most the second.
+    /// The first is less than the second, or at most as much.
+    Below(Number, Number),
     AtMost(Number, Number),
+    /// They are not the same.
+    Differ(Number, Number),
+    NotZero(Number),
     /// It is no less than at first, or no more.
     Grew(Number),
     Shrank(Number),
@@ -67,6 +92,21 @@ enum Fact {
     DownTo(Number, Limit),
     /// The value there has the invariant of its type.
     Holds(Loc),
+    /// That is so if the enum there is that variant.
+    When(Loc, u32, Box<Fact>),
+}
+
+impl Fact {
+    /// What can still be so where this is not: what is not less than another one can be the same.
+    fn weaker(&self) -> Option<Fact> {
+        match self {
+            Fact::Below(x, y) => Some(Fact::AtMost(x.clone(), y.clone())),
+            Fact::When(at, variant, fact) => {
+                Some(Fact::When(at.clone(), *variant, Box::new(fact.weaker()?)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The guesses about one loop that nothing spoke against by now.
@@ -81,17 +121,25 @@ impl<'a> Machine<'_, 'a> {
     /// The value of a number in a state, in 128 bits, so that the least of its type is zero.
     pub(crate) fn number_in(&self, st: &State, n: &Number) -> Option<Var> {
         let v = self.cx.force(&st.mem.read(self.cx, &n.at));
-        match (v, n.int) {
-            (Value::Word(v, int), Some(as_)) if int == as_ => Some(unsigned(v, int)),
-            (Value::Seq(s), Some(Int::Usize)) => Some(smt::truncate(s.len, 128)),
-            (Value::Ref(Target::At(to)), Some(Int::Usize)) => {
-                let part = self.cx.span(&st.mem, &to)?;
-                Some(smt::truncate(if n.front { part.from } else { part.len }, 128))
+        match (v, n.of) {
+            (Value::Word(v, int), Of::Value(as_)) if int == as_ => Some(unsigned(v, int)),
+            (Value::Seq(s), Of::Value(Int::Usize)) => Some(smt::truncate(s.len, 128)),
+            (Value::Ref(Target::At(to)), Of::Value(Int::Usize)) => {
+                Some(smt::truncate(self.cx.span(&st.mem, &to)?.len, 128))
             }
-            (Value::Ptr(Target::At(to)), Some(Int::Usize)) => {
+            (Value::Ref(Target::At(to)), Of::Front) => {
+                Some(smt::truncate(self.cx.span(&st.mem, &to)?.from, 128))
+            }
+            (Value::Ptr(Target::At(to)), Of::Value(Int::Usize)) => {
                 Some(smt::truncate(to.cursor()?.1.at, 128))
             }
-            (v, None) => {
+            (Value::Iter(it), Of::Next) => {
+                let next = next_number(&it)?;
+                // Where there is none, no other one was given behind it.
+                let none = smt::eq_const(self.positions_left(st, &it)?, 0);
+                Some(smt::ite(none, smt::word(1 << 66, 128), next))
+            }
+            (v, Of::Gone) => {
                 let it = self.as_iter(v).filter(|it| !matches!(it, Iter::At(_)))?;
                 let left = self.positions_left(st, &it)?;
                 Some(smt::sub(smt::word(1 << 65, 128), left))
@@ -102,13 +150,13 @@ impl<'a> Machine<'_, 'a> {
 
     /// The number at a place, if there is one.
     pub(crate) fn number_at(&self, st: &State, at: &Loc) -> Option<Number> {
-        let int = match self.cx.force(&st.mem.read(self.cx, at)) {
-            Value::Word(_, int) if int != Int::Char && int.width() <= 64 => Some(int),
-            Value::Seq(_) | Value::Ptr(_) | Value::Ref(_) => Some(Int::Usize),
-            Value::Iter(_) | Value::Record(..) => None,
+        let of = match self.cx.force(&st.mem.read(self.cx, at)) {
+            Value::Word(_, int) if int != Int::Char && int.width() <= 64 => Of::Value(int),
+            Value::Seq(_) | Value::Ptr(_) | Value::Ref(_) => Of::Value(Int::Usize),
+            Value::Iter(_) | Value::Record(..) => Of::Gone,
             _ => return None,
         };
-        let n = Number { at: at.clone(), int, front: false };
+        let n = Number { at: at.clone(), of };
         self.number_in(st, &n).map(|_| n)
     }
 
@@ -122,7 +170,7 @@ impl<'a> Machine<'_, 'a> {
                     continue;
                 };
                 let is_slice = matches!(self.cx.force(&st.mem.read(self.cx, &at)), Value::Ref(_));
-                let front = is_slice.then(|| Number { front: true, ..n.clone() });
+                let front = is_slice.then(|| Number { of: Of::Front, ..n.clone() });
                 out.extend([n].into_iter().chain(front));
             }
         }
@@ -143,7 +191,7 @@ impl<'a> Machine<'_, 'a> {
                 if out.len() >= MAX_NUMBERS {
                     return out;
                 }
-                if let Some(n) = self.number_at(st, &at).filter(|n| n.int.is_some()) {
+                if let Some(n) = self.number_at(st, &at).filter(|n| n.of != Of::Gone) {
                     if !out.contains(&n) {
                         out.push(n);
                     }
@@ -206,6 +254,12 @@ impl<'a> Machine<'_, 'a> {
         changed: &[Loc],
     ) {
         let mut mine = self.numbers_of(before, changed);
+        // Where a range begins says as much as how many numbers of it are gone.
+        let start = |n: &Number| n.at.step(Step::Field(0));
+        let is_said = |n: &Number| n.of == Of::Gone && mine.iter().any(|m| m.at == start(n));
+        let said: Vec<Number> =
+            mine.iter().filter(|n| self.is_range(before, n) && is_said(n)).cloned().collect();
+        mine.retain(|n| !said.contains(n));
         mine.truncate(MAX_CHANGED);
         let near = self.numbers_near(frame, before);
         let mut all = Vec::new();
@@ -226,12 +280,36 @@ impl<'a> Machine<'_, 'a> {
                 all.push(Fact::Returned(y.clone(), x.clone()));
             }
         }
-        for x in mine.iter().filter(|x| x.int.is_some()) {
-            for y in near.iter().filter(|y| *y != x && y.int == x.int) {
-                all.push(Fact::AtMost(x.clone(), y.clone()));
-                if !mine.contains(y) {
-                    all.push(Fact::AtMost(y.clone(), x.clone()));
+        let next = mine.iter().map(|n| Number { of: Of::Next, ..n.clone() });
+        let next: Vec<Number> = next.filter(|n| self.number_in(before, n).is_some()).collect();
+        let near: Vec<&Number> = near.iter().chain(&next).collect();
+        for x in mine.iter().filter(|x| x.of != Of::Gone) {
+            for y in near.iter().filter(|y| **y != x) {
+                let mut pairs = Vec::new();
+                if can_be_compared(x, y) {
+                    pairs.push((x, *y));
+                    if !mine.contains(y) {
+                        pairs.push((y, x));
+                    }
                 }
+                for (x, y) in pairs {
+                    all.push(Fact::Below(x.clone(), y.clone()));
+                }
+            }
+        }
+        let held = self.numbers_held(before, changed);
+        for (at, variant, x) in &held {
+            let beside = held.iter().filter(|(a, v, y)| a == at && v == variant && y != x);
+            let known = near.iter().copied().chain(beside.map(|(.., y)| y));
+            let known = known.filter(|y| can_be_compared(x, y));
+            let below = known.map(|y| Fact::Below(x.clone(), y.clone()));
+            for fact in below.chain([Fact::NotZero(x.clone())]) {
+                all.push(Fact::When(at.clone(), *variant, Box::new(fact)));
+            }
+        }
+        for (i, x) in mine.iter().enumerate().filter(|(_, x)| matches!(x.of, Of::Value(_))) {
+            for y in mine[i + 1..].iter().filter(|y| y.of == x.of) {
+                all.push(Fact::Differ(x.clone(), y.clone()));
             }
         }
         // One that went up and not down can only be stopped above, and the other way round.
@@ -241,7 +319,7 @@ impl<'a> Machine<'_, 'a> {
             if !up && !only(x, Fact::Shrank, Fact::Grew) {
                 continue;
             }
-            for limit in limits.iter().filter(|l| l.int() == x.int) {
+            for limit in limits.iter().filter(|l| l.int() == x.int()) {
                 all.push(match up {
                     true => Fact::UpTo(x.clone(), limit.clone()),
                     false => Fact::DownTo(x.clone(), limit.clone()),
@@ -253,14 +331,51 @@ impl<'a> Machine<'_, 'a> {
 
     fn take_up(&self, guesses: &mut Guesses, before: &State, all: Vec<Fact>) {
         for fact in all {
-            let known = guesses.facts.contains(&fact) || guesses.wrong.contains(&fact);
-            if !known && guesses.facts.len() < MAX_GUESSES {
-                match self.keeps(&fact, before, before) {
-                    true => guesses.facts.push(fact),
-                    false => guesses.wrong.push(fact),
+            let mut next = Some(fact);
+            while let Some(fact) = next.take() {
+                if guesses.wrong.contains(&fact) {
+                    next = fact.weaker();
+                } else if !guesses.facts.contains(&fact) && guesses.facts.len() < MAX_GUESSES {
+                    if self.keeps(&fact, before, before) {
+                        guesses.facts.push(fact);
+                    } else {
+                        next = fact.weaker();
+                        guesses.wrong.push(fact);
+                    }
                 }
             }
         }
+    }
+
+    /// The numbers in the variants of the enums that a loop changes, as the `i` of a `Some(i)`.
+    fn numbers_held(&self, st: &State, changed: &[Loc]) -> Vec<(Loc, u32, Number)> {
+        let mut out = Vec::new();
+        for at in changed.iter().filter(|l| l.slot != Slot::Steps) {
+            let Value::Enum(e) = self.cx.force(&st.mem.read(self.cx, at)) else { continue };
+            for (variant, v) in (0..).zip(&e.def.variants) {
+                let mut open = vec![(at.step(Step::Payload(variant)), v.payload.clone(), 0)];
+                while let Some((within, def, depth)) = open.pop() {
+                    for (i, field) in (0..).zip(&def.fields) {
+                        let part = within.step(Step::Field(i));
+                        match self.cx.layouts.shape(&field.ty) {
+                            Shape::Int(int) if int != Int::Char && int.width() <= 64 => {
+                                let n = Number { at: part, of: Of::Value(int) };
+                                out.push((at.clone(), variant, n));
+                            }
+                            Shape::Record(def) if depth < 2 => open.push((part, def, depth + 1)),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        out.truncate(MAX_CHANGED);
+        out
+    }
+
+    fn is_range(&self, st: &State, n: &Number) -> bool {
+        let v = self.cx.force(&st.mem.read(self.cx, &n.at));
+        matches!(v, Value::Record(def, _) if def.name == "std::ops::Range")
     }
 
     /// The same for the invariant of each struct that the loop changes something in.
@@ -280,7 +395,20 @@ impl<'a> Machine<'_, 'a> {
         let two = |n: &Number| Some((self.number_in(first, n)?, self.number_in(now, n)?));
         Some(match fact {
             Fact::Holds(at) => self.cx.keeps_its_own(&now.mem, at)?,
+            Fact::When(at, variant, fact) => {
+                let Value::Enum(e) = self.cx.force(&now.mem.read(self.cx, at)) else { return None };
+                let is = e.is(*variant)?;
+                match smt::truth_of(is) {
+                    Some(false) => smt::truth(true),
+                    _ => smt::or(smt::not(is), self.says(fact, first, now)?),
+                }
+            }
+            Fact::Below(x, y) => smt::ult(self.number_in(now, x)?, self.number_in(now, y)?),
             Fact::AtMost(x, y) => smt::ule(self.number_in(now, x)?, self.number_in(now, y)?),
+            Fact::NotZero(x) => smt::not(smt::eq_const(self.number_in(now, x)?, 0)),
+            Fact::Differ(x, y) => {
+                smt::not(smt::eq(self.number_in(now, x)?, self.number_in(now, y)?))
+            }
             Fact::Grew(x) => {
                 let (first, now) = two(x)?;
                 smt::ule(first, now)
@@ -352,4 +480,32 @@ fn unsigned(v: Var, int: Int) -> Var {
         false => v,
     };
     smt::truncate(v, 128)
+}
+
+/// Whether both are numbers of one type, or the second an index and the first one without a sign,
+/// which can have been made of such an index.
+fn can_be_compared(x: &Number, y: &Number) -> bool {
+    match (x.int(), y.int()) {
+        (Some(x), Some(y)) => x == y || (y == Int::Usize && !x.is_signed()),
+        _ => false,
+    }
+}
+
+/// The number that an iterator with an `enumerate` in it gives its next item, in 128 bits.
+fn next_number(it: &Iter) -> Option<Var> {
+    match it {
+        Iter::Enumerate(_, n) => Some(smt::truncate(*n, 128)),
+        // Those that are dropped are counted too.
+        Iter::Skip(it, n) => Some(smt::add(next_number(it)?, smt::truncate(*n, 128))),
+        Iter::Take(it, _)
+        | Iter::StepBy(it, ..)
+        | Iter::Copied(it)
+        | Iter::Map(it, _)
+        | Iter::Filter(it, _)
+        | Iter::FilterMap(it, _)
+        | Iter::TakeWhile(it, ..)
+        | Iter::SkipWhile(it, _)
+        | Iter::Zip(it, _) => next_number(it),
+        _ => None,
+    }
 }
