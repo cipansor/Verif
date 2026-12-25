@@ -491,7 +491,7 @@ impl Machine<'_, '_> {
         });
         let Ok(Some((value, until))) = found else { return Ok(None) };
         let left = match until {
-            None => Some(Iter::Queue(Vec::new())),
+            None => Some(Iter::nothing()),
             Some(n) => self.cx.behind(&it, n, &after.mem),
         };
         *st = after;

@@ -41,7 +41,8 @@ enum Work {
     /// So many steps.
     Is(Var),
     /// What an iterator goes over while it looks for the next item, and what it calls.
-    Next(Iter),
+    /// With how many items `nth` leaves out before.
+    Next(Iter, Option<Var>),
 }
 
 /// What dropping a value of a type takes.
@@ -72,8 +73,12 @@ impl<'a> Machine<'_, 'a> {
                 match &work {
                     Some(Work::Nothing | Work::Calls) => {}
                     Some(Work::Is(n)) => self.takes(now, *n),
-                    Some(Work::Next(it)) => {
-                        let n = self.next_takes(&st, now, it, &c.arg(0));
+                    Some(Work::Next(it, before)) => {
+                        let n = self.next_takes(&st, now, it, *before, &c.arg(0));
+                        let n = n.map(|(n, is_known)| match is_known {
+                            true => n,
+                            false => self.no_more_than(number(0), n, not_known(call)),
+                        });
                         self.takes_or_not_known(now, n, call);
                     }
                     None => self.takes_or_not_known(now, None, call),
@@ -88,8 +93,7 @@ impl<'a> Machine<'_, 'a> {
         match n {
             Some(n) => self.takes(st, n),
             None => {
-                let why = format!("how many steps `{}` takes is not known", call.name);
-                self.takes_unknown(st, why);
+                self.takes_unknown(st, not_known(call));
             }
         }
     }
@@ -296,11 +300,8 @@ impl<'a> Machine<'_, 'a> {
                 let args = type_args(&ty_label(c.path.self_ty.as_ref()?));
                 self.is_plain(args.last()?.referent(), 0).then_some(Work::Nothing)
             }
-            "next" | "next_back" => Some(Work::Next(it(self)?)),
-            "nth" => {
-                let each = 1 + self.closures_take(st, &it(self)?)?;
-                Some(Work::Is(times(plus(c.arg(1).word()?, number(1)), each)))
-            }
+            "next" | "next_back" => Some(Work::Next(it(self)?, None)),
+            "nth" => Some(Work::Next(it(self)?, Some(c.arg(1).word()?))),
             "all" | "any" | "count" | "find" | "fold" | "for_each" | "last" | "max" | "min"
             | "max_by" | "max_by_key" | "min_by" | "min_by_key" | "position" | "product"
             | "sum" | "collect" => {
@@ -329,11 +330,19 @@ impl<'a> Machine<'_, 'a> {
         Some(Work::Is(times(narrow(self.positions_left(st, it)?), each)))
     }
 
-    /// What it took to get the next item.
-    fn next_takes(&self, before: &State, now: &State, it: &Iter, at: &Value) -> Option<Var> {
+    /// What it took to get the next item, or the most that it can have taken, and which.
+    fn next_takes(
+        &self,
+        before: &State,
+        now: &State,
+        it: &Iter,
+        nth: Option<Var>,
+        at: &Value,
+    ) -> Option<(Var, bool)> {
         let each = self.closures_take(before, it)?;
         if !looks_for(before, it, self) {
-            return Some(number(each));
+            let n = nth.map(|n| times(plus(n, number(1)), each + 1));
+            return Some((n.unwrap_or(number(each)), true));
         }
         let first = self.positions_left(before, it)?;
         let left = match self.follow(now, at) {
@@ -341,7 +350,7 @@ impl<'a> Machine<'_, 'a> {
             v => self.as_iter(v).and_then(|it| self.positions_left(now, &it)),
         };
         let over = left.map_or(first, |left| smt::sub(first, left));
-        Some(times(narrow(over), each + 1))
+        Some((times(narrow(over), each + 1), left.is_some()))
     }
 
     fn seq_work(&self, st: &State, c: &StdCall<'_>, elem: &Ty) -> Option<Work> {
@@ -566,7 +575,13 @@ impl<'a> Machine<'_, 'a> {
         let less = |a: Var, b: Var| smt::ite(smt::ult(a, b), a, b);
         Some(match it {
             Iter::Elements { len, front, back, .. } => {
-                wide(smt::sub(smt::sub(*len, *front), *back))
+                let left = smt::sub(smt::sub(*len, *front), *back);
+                // One that was asked for more than it had is behind its end.
+                let is_behind = smt::ult(*len, smt::add(*front, *back));
+                match st.mem.steps() {
+                    Some(_) => wide(smt::ite(is_behind, number(0), left)),
+                    None => wide(left),
+                }
             }
             Iter::Range(v) => self.numbers_left(v)?,
             Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
@@ -591,12 +606,20 @@ impl<'a> Machine<'_, 'a> {
                 Some(left) => less(left, wide(*n)),
                 None => wide(*n),
             },
+            // One of them can go over many before the other one is asked again.
+            Iter::Zip(a, b) if looks_for(st, a, self) || looks_for(st, b, self) => {
+                smt::add(self.positions_left(st, a)?, self.positions_left(st, b)?)
+            }
             Iter::Zip(a, b) => match (self.positions_left(st, a), self.positions_left(st, b)) {
                 (Some(a), Some(b)) => less(a, b),
                 (a, b) => a.or(b)?,
             },
             Iter::Chain(a, b) => smt::add(self.positions_left(st, a)?, self.positions_left(st, b)?),
-            Iter::Queue(items) => smt::word(items.len() as u128, 128),
+            Iter::Queue(q) if q.items.is_empty() => smt::word(0, 128),
+            Iter::Queue(q) => {
+                let gone = q.gone.as_ref()?;
+                smt::sub(smt::sub(gone.all, gone.front), gone.back)
+            }
             Iter::Lost => return None,
         })
     }
@@ -622,9 +645,11 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// What one position takes in the closures of an iterator.
-    fn closures_take(&self, st: &State, it: &Iter) -> Option<u64> {
+    pub(crate) fn closures_take(&self, st: &State, it: &Iter) -> Option<u64> {
         Some(match it {
-            Iter::Elements { .. } | Iter::Range(_) | Iter::Queue(_) | Iter::Lost => 0,
+            Iter::Elements { .. } | Iter::Range(_) | Iter::Lost => 0,
+            Iter::Queue(q) if q.items.is_empty() => 0,
+            Iter::Queue(q) => q.gone.as_ref()?.each,
             Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
                 Value::Iter(it) => self.closures_take(st, &it)?,
                 _ => 0,
@@ -854,10 +879,24 @@ fn looks_for(st: &State, it: &Iter, m: &Machine<'_, '_>) -> bool {
         Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => {
             looks_for(st, i, m)
         }
-        Iter::Take(i, _) | Iter::StepBy(i, ..) | Iter::TakeWhile(i, ..) | Iter::Front(i, _) => {
-            looks_for(st, i, m)
-        }
+        Iter::Take(i, _) | Iter::TakeWhile(i, ..) | Iter::Front(i, _) => looks_for(st, i, m),
+        // Those between are asked for one by one, and thrown away.
+        Iter::StepBy(i, ..) => looks_for(st, i, m) || !jumps(i),
         Iter::Zip(a, b) | Iter::Chain(a, b) => looks_for(st, a, m) || looks_for(st, b, m),
+    }
+}
+
+fn not_known(call: &Call) -> String {
+    format!("how many steps `{}` takes is not known", call.name)
+}
+
+/// Whether an iterator gets behind any number of items at once.
+fn jumps(it: &Iter) -> bool {
+    match it {
+        Iter::Elements { .. } | Iter::Range(_) => true,
+        Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Take(i, _) => jumps(i),
+        Iter::Skip(i, _) | Iter::StepBy(i, ..) => jumps(i),
+        _ => false,
     }
 }
 

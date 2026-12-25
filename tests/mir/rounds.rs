@@ -64,7 +64,7 @@ impl Writer<'_> {
 
     fn piece(&mut self, deep: usize) {
         let i = self.name('i');
-        let (head, moves, uses) = match self.dice.roll(13) {
+        let (head, moves, uses) = match self.dice.roll(16) {
             0 | 1 => (format!("for {i} in s {{"), String::new(), format!("t ^= *{i} as usize;")),
             2 | 3 => (format!("for {i} in 0..n {{"), String::new(), format!("t ^= {i};")),
             4 => {
@@ -100,6 +100,23 @@ impl Writer<'_> {
             9 => {
                 self.line(deep, &format!("let {i} = Heavy(t as u8);"));
                 self.line(deep, &format!("if {i}.0 == 1 {{ t ^= 1; }}"));
+                return;
+            }
+            10..=12 => {
+                // Each item that a closure is asked about is one step, and the call is one.
+                let items = self.dice.pick(&[
+                    "filter(|x| { TICK TICK **x > 1 })",
+                    "filter(|x| { TICK TICK **x > 1 }).skip(1)",
+                    "filter_map(|x| { TICK TICK if *x == 0 { None } else { Some(x) } })",
+                    "map(|x| { TICK TICK x }).step_by(3)",
+                    "rev().filter(|x| { TICK TICK **x == 1 })",
+                ]);
+                self.line(deep, &format!("let mut {i} = s.iter().{items};"));
+                for _ in 0..1 + self.dice.roll(3) {
+                    let end = self.dice.pick(&["next()", "next()", "nth(1)", "by_ref().last()"]);
+                    let uses = "map_or(0, |x| { TICK *x as usize + n })";
+                    self.line(deep, &format!("t ^= {i}.{end}.{uses};"));
+                }
                 return;
             }
             _ => {

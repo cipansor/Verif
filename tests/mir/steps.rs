@@ -267,6 +267,76 @@ pub fn slow_forever(n: u32) -> u32 {
     );
 }
 
+/// An iterator that looks for its next item goes over all that are in front of it, whether they
+/// were all looked at beforehand or not.
+#[test]
+fn what_an_iterator_leaves_out_takes_time() {
+    told_apart(
+        r#"
+spec! { requires: xs.len() == 12, steps: 24 }
+pub fn next(xs: &[u8]) -> bool { xs.iter().filter(|x| **x > 5).next().is_some() }
+spec! { requires: xs.len() == 12, steps: 23 }
+pub fn next_cannot_prove_this(xs: &[u8]) -> bool { xs.iter().filter(|x| **x > 5).next().is_some() }
+
+spec! { requires: xs.len() == 12, steps: 24 }
+pub fn nth(xs: &[u8]) -> bool { xs.iter().filter(|x| **x > 5).nth(1).is_some() }
+spec! { requires: xs.len() == 12, steps: 23 }
+pub fn nth_cannot_prove_this(xs: &[u8]) -> bool { xs.iter().filter(|x| **x > 5).nth(1).is_some() }
+
+spec! { requires: xs.len() == 12 && xs[0] > 5 && xs[1] > 5, steps: 4 }
+pub fn two(xs: &[u8]) { let mut i = xs.iter().filter(|x| **x > 5); i.next(); i.next(); }
+spec! { requires: xs.len() == 12 && xs[0] > 5 && xs[1] > 5, steps: 3 }
+pub fn two_cannot_prove_this(xs: &[u8]) {
+    let mut i = xs.iter().filter(|x| **x > 5);
+    i.next();
+    i.next();
+}
+
+spec! { requires: xs.len() == 12 && xs[11] > 5 && xs[9] > 5 && xs[10] == 0, steps: 6 }
+pub fn back(xs: &[u8]) { let mut i = xs.iter().filter(|x| **x > 5); i.next_back(); i.next_back(); }
+spec! { requires: xs.len() == 12 && xs[11] > 5 && xs[9] > 5 && xs[10] == 0, steps: 5 }
+pub fn back_cannot_prove_this(xs: &[u8]) {
+    let mut i = xs.iter().filter(|x| **x > 5);
+    i.next_back();
+    i.next_back();
+}
+
+// None is looked at twice.
+spec! { requires: xs.len() == 12, steps: 24 }
+pub fn ends(xs: &[u8]) {
+    let mut i = xs.iter().filter(|x| **x > 5);
+    i.next();
+    i.next_back();
+    i.next();
+}
+spec! { requires: xs.len() == 12, steps: 23 }
+pub fn ends_cannot_prove_this(xs: &[u8]) {
+    let mut i = xs.iter().filter(|x| **x > 5);
+    i.next();
+    i.next_back();
+    i.next();
+}
+
+// A slice gets behind any number of elements at once, and a closure is asked about each.
+spec! { requires: xs.len() == 40, steps: 5 }
+pub fn step(xs: &[u8]) -> Option<&u8> { let mut i = xs.iter().step_by(20); i.next(); i.next() }
+spec! { requires: xs.len() == 40, steps: 5 }
+pub fn step_cannot_prove_this(xs: &[u8]) -> Option<&u8> {
+    let mut i = xs.iter().map(|x| x).step_by(20);
+    i.next();
+    i.next()
+}
+
+spec! { requires: xs.len() <= 40 && ys.len() <= 3, steps: 90 }
+pub fn pairs(xs: &[u8], ys: &[u8]) -> usize { xs.iter().filter(|x| **x > 5).zip(ys).count() }
+spec! { requires: xs.len() <= 40 && ys.len() <= 3, steps: 9 }
+pub fn pairs_cannot_prove_this(xs: &[u8], ys: &[u8]) -> usize {
+    xs.iter().filter(|x| **x > 5).zip(ys).count()
+}
+"#,
+    );
+}
+
 /// So is that of a `Drop` of the crate, which nothing in the text shows.
 #[test]
 fn the_time_at_the_end_of_a_scope_is_counted() {

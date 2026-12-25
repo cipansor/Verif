@@ -98,7 +98,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// A number of steps that is at least the one and at most the other.
-    fn no_more_than(&mut self, least: Var, most: Var, why: String) -> Var {
+    pub(crate) fn no_more_than(&mut self, least: Var, most: Var, why: String) -> Var {
         let all = self.cx.hidden(1).eq_val(1);
         self.unsaid.push((all, why));
         smt::ite(all, most, least)

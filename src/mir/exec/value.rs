@@ -692,12 +692,42 @@ pub(crate) enum Iter {
     /// Without those that were dropped, and the position of each that was asked for.
     Kept(Box<Iter>, Picks),
     /// The items still to come, each with the condition under which it is one.
-    Queue(Vec<(Pred, Value)>),
+    Queue(Queue),
     /// Stopped by a consumer that quits early, at a place that depends on the input.
     Lost,
 }
 
+/// An item with the condition under which it is one.
+pub(crate) type Perhaps = (Pred, Value);
+
+/// The items of an iterator that were all worked out at once.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Queue {
+    /// Each with whether it is there and was not taken yet.
+    pub(crate) items: Vec<Perhaps>,
+    /// What it takes to come to them, where steps are counted and it is known.
+    pub(crate) gone: Option<Gone>,
+}
+
+/// The positions that items were found at, in 128 bits.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Gone {
+    pub(crate) all: Var,
+    /// How many are gone over with each item, from the front.
+    pub(crate) with: Vec<Var>,
+    /// How many were by now, from either end.
+    pub(crate) front: Var,
+    pub(crate) back: Var,
+    /// What the closures take for each.
+    pub(crate) each: u64,
+}
+
 impl Iter {
+    /// One with no items left.
+    pub(crate) fn nothing() -> Iter {
+        Iter::Queue(Queue::default())
+    }
+
     /// Whether an item is taken from an iterator that stays in its place.
     pub(crate) fn is_borrowed(&self) -> bool {
         let asks = self.clone().asks_mut().into_iter().flatten().any(|i| i.is_borrowed());

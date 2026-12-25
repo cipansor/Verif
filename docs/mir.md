@@ -553,6 +553,8 @@ What the number means:
 - A library function counts for as many elements as it looks at when it takes longest: `contains`
   for all of them, a binary search for 64. For one whose cost is not known here no bound is
   proved.
+- `next` and `nth` of a `filter`, and of what else leaves items out, count for all that they go
+  over, and `step_by` for those between, unless it is a slice or a range that it steps through.
 - `push` counts for nothing, and neither does allocating. A `Vec` moves its elements when it
   grows, which is as much work as the elements that were added, all of them together.
 - Whatever the types say is a constant: copying a `[u8; 4096]` is one thing to do. In

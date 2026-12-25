@@ -14,7 +14,9 @@ use crate::mir::exec::models::seq::needs_length;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Elements, EnumValue, Iter, Seq, Step, Target, Value, constant};
+use crate::mir::exec::value::{
+    Elements, EnumValue, Gone, Iter, Perhaps, Queue, Seq, Step, Target, Value, constant,
+};
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{BinOp, Int, Num, Real, Ty};
 use crate::smt::{self, Pred, Var};
@@ -30,11 +32,17 @@ const MAX_OPEN: usize = 16;
 struct Pulled {
     some: Pred,
     item: Value,
+    /// How many positions are left behind it, where steps are counted and it is known.
+    left: Option<Var>,
 }
 
 impl Pulled {
+    fn new(some: Pred, item: Value) -> Pulled {
+        Pulled { some, item, left: None }
+    }
+
     fn none() -> Pulled {
-        Pulled { some: smt::truth(false), item: Value::Unknown }
+        Pulled::new(smt::truth(false), Value::Unknown)
     }
 
     /// Whether there is an item, when that is the same for every input.
@@ -337,7 +345,7 @@ impl<'a> Machine<'_, 'a> {
                 let n = self.remaining(&it).expect("just asked");
                 self.discards_all(&it, c.name())?;
                 // Through a `&mut` it is not consumed, only emptied.
-                it = Iter::Queue(Vec::new());
+                it = Iter::nothing();
                 Value::usize(n)
             }
             "count" => {
@@ -459,7 +467,7 @@ impl<'a> Machine<'_, 'a> {
                 let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
                 self.discards_all(&it, c.name())?;
                 let p = self.pull_back(&mut st, &mut it, depth, c.name())?;
-                it = Iter::Queue(Vec::new());
+                it = Iter::nothing();
                 Value::some(&def, p.some, p.item)
             }
             "last" | "max" | "min" => {
@@ -542,7 +550,7 @@ impl<'a> Machine<'_, 'a> {
             }
             "collect" => {
                 let Shape::Vec(elem) = self.cx.layouts.shape(&c.call.ret) else { return Ok(None) };
-                let all = std::mem::replace(&mut it, Iter::Queue(Vec::new()));
+                let all = std::mem::replace(&mut it, Iter::nothing());
                 self.gathered(&mut st, all, elem, depth, c.name())?
             }
             _ => return Ok(None),
@@ -644,10 +652,11 @@ impl<'a> Machine<'_, 'a> {
                 return Err(format!("`{name}` ran out of time"));
             }
             let goes_on = smt::not(stopped);
-            let p = match self.remaining(&next) {
+            let mut p = match self.remaining(&next) {
                 Some(_) => self.pull(st, &mut next, depth, name)?,
                 None => self.ask_where(st, goes_on, &mut next, depth, name)?,
             };
+            p.left = st.mem.steps().and_then(|_| self.positions_left(st, &next));
             *it = match smt::truth_of(goes_on) {
                 Some(true) => next.clone(),
                 _ => self.moved(goes_on, next.clone(), it),
@@ -709,7 +718,7 @@ impl<'a> Machine<'_, 'a> {
             Iter::At(place) => {
                 let there = self.there(st, place).ok_or("an iterator that is not known")?;
                 let there = self.taken(st, &there, whole)?;
-                self.leave(st, place, if whole { Iter::Queue(Vec::new()) } else { Iter::Lost })?;
+                self.leave(st, place, if whole { Iter::nothing() } else { Iter::Lost })?;
                 there
             }
             Iter::Elements { .. } | Iter::Range(_) | Iter::Queue(_) | Iter::Lost => it.clone(),
@@ -763,7 +772,7 @@ impl<'a> Machine<'_, 'a> {
                 let some = smt::ult(smt::add(*front, *back), *len);
                 let item = self.cx.element_at(of, *front);
                 *front = smt::add(*front, usize_word(1));
-                Pulled { some, item }
+                Pulled::new(some, item)
             }
             Iter::Range(v) => self.range_next(v, false).ok_or_else(|| unknown(name))?,
             Iter::At(place) => self.pull_there(st, place, false, depth, name)?,
@@ -801,7 +810,7 @@ impl<'a> Machine<'_, 'a> {
                 let arg = self.borrowed(&p.item);
                 let some = self.test(st, p.some, &f, vec![arg], depth)?;
                 *ended = smt::or(*ended, smt::and(p.some, smt::not(some)));
-                Pulled { some, item: p.item }
+                Pulled::new(some, p.item)
             }
             Iter::StepBy(inner, step, first) => {
                 if !std::mem::take(first) {
@@ -823,14 +832,14 @@ impl<'a> Machine<'_, 'a> {
                 }
                 let q = self.pull_where(st, smt::not(p.some), b, depth, name)?;
                 let item = self.replaced(q.some, p.some, p.item, &q.item);
-                Pulled { some: smt::or(p.some, q.some), item }
+                Pulled::new(smt::or(p.some, q.some), item)
             }
             // Which item comes next depends on the input.
             Iter::Filter(..) | Iter::FilterMap(..) | Iter::SkipWhile(..) => {
                 self.queue(st, it, false, depth, name)?;
                 self.pull(st, it, depth, name)?
             }
-            Iter::Queue(items) => self.take_first(items.iter_mut()),
+            Iter::Queue(q) => self.take_first(q, false),
             Iter::Front(..) | Iter::Past(..) | Iter::Kept(..) | Iter::Lost => {
                 return Err(stopped(name));
             }
@@ -841,7 +850,7 @@ impl<'a> Machine<'_, 'a> {
     fn if_reached(&self, st: &State, some: Pred, item: Value) -> Pulled {
         match item == Value::Unknown && self.is_dead(smt::and(st.path, some)) {
             true => Pulled::none(),
-            false => Pulled { some, item },
+            false => Pulled::new(some, item),
         }
     }
 
@@ -905,7 +914,7 @@ impl<'a> Machine<'_, 'a> {
             Iter::Zip(a, b) => {
                 let p = self.pull(st, a, depth, name)?;
                 let q = self.pull_where(st, p.some, b, depth, name)?;
-                Ok(Pulled { some: q.some, item: Value::tuple(vec![p.item, q.item]) })
+                Ok(Pulled::new(q.some, Value::tuple(vec![p.item, q.item])))
             }
             it => self.pull(st, it, depth, name),
         }
@@ -948,7 +957,7 @@ impl<'a> Machine<'_, 'a> {
             Ok(vec![(st, Value::unit())])
         })?;
         let Some(p) = pulled else { return Ok(Pulled::none()) };
-        Ok(Pulled { some: smt::and(when, p.some), item: p.item })
+        Ok(Pulled::new(smt::and(when, p.some), p.item))
     }
 
     /// An iterator that went on where the condition holds, and stayed where it does not.
@@ -973,7 +982,7 @@ impl<'a> Machine<'_, 'a> {
                 let some = smt::ult(smt::add(*front, *back), *len);
                 *back = smt::add(*back, usize_word(1));
                 let at = smt::sub(*len, *back);
-                Pulled { some, item: self.cx.element_at(of, at) }
+                Pulled::new(some, self.cx.element_at(of, at))
             }
             Iter::Range(v) => self.range_next(v, true).ok_or_else(|| unknown(name))?,
             Iter::At(place) => self.pull_there(st, place, true, depth, name)?,
@@ -986,10 +995,10 @@ impl<'a> Machine<'_, 'a> {
                 let left = self.remaining(inner).ok_or_else(|| needs_length(name))?;
                 let at = smt::sub(smt::add(*n, left), usize_word(1));
                 let p = self.pull_back(st, inner, depth, name)?;
-                Pulled { item: Value::tuple(vec![Value::usize(at), p.item]), some: p.some }
+                Pulled::new(p.some, Value::tuple(vec![Value::usize(at), p.item]))
             }
             Iter::Rev(inner) => self.pull(st, inner, depth, name)?,
-            Iter::Queue(items) => self.take_first(items.iter_mut().rev()),
+            Iter::Queue(q) => self.take_first(q, true),
             Iter::Map(inner, f) => {
                 let p = self.pull_back(st, inner, depth, name)?;
                 let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
@@ -1038,10 +1047,16 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         let (mark, before, all) = (self.mark(), st.clone(), it.clone());
+        let takes = st.mem.steps().and(self.positions_left(st, it)).zip(self.closures_take(st, it));
         let kept = self.attempt(|m| m.items(st, it, false, depth, name));
-        let kept = kept.map_err(|(why, _)| why)?;
+        let (items, left) = kept.map_err(|(why, _)| why)?;
         if !self.is_noticed(&mark, &before.mem, st) {
-            *it = Iter::Queue(kept);
+            let gone = takes.and_then(|(all, each)| {
+                let with = left.into_iter().map(|left| Some(smt::sub(all, left?)));
+                let (front, back) = (smt::word(0, 128), smt::word(0, 128));
+                Some(Gone { all, with: with.collect::<Option<_>>()?, front, back, each })
+            });
+            *it = Iter::Queue(Queue { items, gone });
             return Ok(());
         }
         self.forget(&mark);
@@ -1055,7 +1070,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Every item of an iterator that drops some, each with whether it is there, or those up
-    /// to the `first` that is.
+    /// to the `first` that is. Then how many positions are left behind each.
     fn items(
         &mut self,
         st: &mut State,
@@ -1063,11 +1078,12 @@ impl<'a> Machine<'_, 'a> {
         first: bool,
         depth: u32,
         name: &str,
-    ) -> Result<Vec<(Pred, Value)>, Stuck> {
-        let mut kept = Vec::new();
+    ) -> Result<(Vec<Perhaps>, Vec<Option<Var>>), Stuck> {
+        let (mut kept, mut left) = (Vec::new(), Vec::new());
         let mut any = smt::truth(false);
-        let mut keep = |there: Pred, item: Value| {
+        let mut keep = |there: Pred, item: Value, behind: Option<Var>| {
             kept.push((there, item));
+            left.push(behind);
             any = smt::or(any, there);
             if first { any } else { smt::truth(false) }
         };
@@ -1075,7 +1091,7 @@ impl<'a> Machine<'_, 'a> {
             Iter::Filter(inner, f) => self.each(st, inner, depth, name, |m, st, p| {
                 m.discards(&p, name)?;
                 let arg = m.borrowed(&p.item);
-                Ok(keep(m.test(st, p.some, f, vec![arg], depth)?, p.item))
+                Ok(keep(m.test(st, p.some, f, vec![arg], depth)?, p.item, p.left))
             })?,
             Iter::FilterMap(inner, f) => self.each(st, inner, depth, name, |m, st, p| {
                 let made = m.apply(st, p.some, f, vec![p.item.clone()], &untyped(), depth)?;
@@ -1084,7 +1100,7 @@ impl<'a> Machine<'_, 'a> {
                     Some(false) => (smt::truth(false), Value::Unknown),
                     _ => made.ok_or_else(|| format!("`{name}` over items not known"))?,
                 };
-                Ok(keep(smt::and(p.some, some), item))
+                Ok(keep(smt::and(p.some, some), item, p.left))
             })?,
             Iter::SkipWhile(inner, f) => {
                 let mut begun = smt::truth(false);
@@ -1094,25 +1110,41 @@ impl<'a> Machine<'_, 'a> {
                     let asked = smt::and(p.some, smt::not(begun));
                     let still = m.test(st, asked, f, vec![arg], depth)?;
                     begun = smt::or(begun, smt::and(asked, smt::not(still)));
-                    Ok(keep(smt::and(p.some, begun), p.item))
+                    Ok(keep(smt::and(p.some, begun), p.item, p.left))
                 })?;
             }
-            it => self.each(st, it, depth, name, |_, _, p| Ok(keep(p.some, p.item)))?,
+            it => self.each(st, it, depth, name, |_, _, p| Ok(keep(p.some, p.item, p.left)))?,
         }
-        Ok(kept)
+        Ok((kept, left))
     }
 
     /// Take the first item that is there; the others stay.
-    fn take_first<'i>(&self, items: impl Iterator<Item = &'i mut (Pred, Value)>) -> Pulled {
+    fn take_first(&self, q: &mut Queue, back: bool) -> Pulled {
         let mut some = smt::truth(false);
         let mut item = Value::Unknown;
-        for (is, v) in items {
+        let mut with = smt::word(0, 128);
+        let n = q.items.len();
+        for k in 0..n {
+            let k = if back { n - 1 - k } else { k };
+            let (is, v) = &mut q.items[k];
             item = self.cx.select(some, &item, v);
+            if let Some(gone) = &q.gone {
+                with = smt::ite(some, with, gone.with[k]);
+            }
             let earlier = some;
             some = smt::or(some, *is);
             *is = smt::and(*is, earlier);
         }
-        Pulled { some, item }
+        if let Some(gone) = &mut q.gone {
+            // Where there is none they went over all that were left.
+            if back {
+                let from = smt::add(smt::sub(gone.all, with), smt::word(1, 128));
+                gone.back = smt::ite(some, from, smt::sub(gone.all, gone.front));
+            } else {
+                gone.front = smt::ite(some, with, smt::sub(gone.all, gone.back));
+            }
+        }
+        Pulled::new(some, item)
     }
 
     /// Pull and forget `n` items.
@@ -1200,7 +1232,7 @@ impl<'a> Machine<'_, 'a> {
             parts[0] = Value::Word(step(start, smt::add(start, one)), int);
             start
         };
-        Some(Pulled { some, item: Value::Word(item, int) })
+        Some(Pulled::new(some, Value::Word(item, int)))
     }
 
     /// How many items are left, where reaching them runs nothing.
