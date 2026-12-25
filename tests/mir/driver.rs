@@ -136,6 +136,22 @@ fn every_method_has_a_name_of_its_own() {
     }
 }
 
+/// Where the traits of two modules have one name, their paths tell the methods apart, and not
+/// the lines that they are in.
+#[test]
+fn a_method_is_called_by_the_whole_path_of_its_trait() {
+    let Some(_) = rustc() else { return };
+    let of = |m: &str, n: u8| {
+        format!(
+            "pub mod {m} {{ pub trait L {{ fn len(&self) -> u8; }}\n\
+             impl L for u8 {{\n    /// ensures: ret == {n}\n    fn len(&self) -> u8 {{ 1 }}\n}} }}\n"
+        )
+    };
+    let files = Files::new(&[("f.rs", &(of("a", 1) + &of("b", 2)))]);
+    let all = verdicts(&files.verify("f.rs", &probe_opts()));
+    assert_eq!(all, ["<u8 as a::L>::len: verified", "<u8 as b::L>::len: failed"]);
+}
+
 /// The number of threads and the time a verdict takes do not show in a report.
 #[test]
 fn the_functions_of_a_file_can_be_checked_at_once() {

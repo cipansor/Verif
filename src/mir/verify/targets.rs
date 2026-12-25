@@ -246,15 +246,21 @@ fn names(env: &Linked<'_>, body: usize) -> Vec<String> {
     let b = &env.specs.krate.impls[i];
     let mut out = vec![f.name.clone(), format!("{}::{}", b.label, f.name)];
     // With the type as it is written, and the trait with its arguments: one impl of a trait
-    // for `Vec<u8>` and another for `Vec<u16>`, or of `From<u8>` and `From<u16>`.
-    let trait_ = b.of.as_ref().map(|of| match of.args.is_empty() {
-        true => format!(" as {}", of.path),
-        false => {
-            let args: Vec<String> = of.args.iter().map(Ty::label).collect();
-            format!(" as {}<{}>", of.path, args.join(", "))
+    // for `Vec<u8>` and another for `Vec<u16>`, or of `From<u8>` and `From<u16>`. Then with the
+    // whole path of the trait: `u8` can have the `Tr` of two modules.
+    if let Some(of) = &b.of {
+        let whole = match of.id {
+            TraitId::Local(t) => env.specs.krate.traits[t].path.as_str(),
+            _ => of.path.as_str(),
+        };
+        let args: Vec<String> = of.args.iter().map(Ty::label).collect();
+        let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+        for path in [&of.path, whole].into_iter().take(1 + usize::from(whole != of.path)) {
+            out.push(format!("<{} as {path}{args}>::{}", b.ty.label(), f.name));
         }
-    });
-    out.push(format!("<{}{}>::{}", b.ty.label(), trait_.unwrap_or_default(), f.name));
+    } else {
+        out.push(format!("<{}>::{}", b.ty.label(), f.name));
+    }
     out.push(env.at(body).name.clone());
     out
 }
