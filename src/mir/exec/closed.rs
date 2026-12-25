@@ -131,9 +131,9 @@ struct Candidate {
 
 /// A type parameter, with what is asked of it.
 #[derive(Clone, Debug)]
-struct Param {
-    name: String,
-    bounds: Vec<Bound>,
+pub(super) struct Param {
+    pub(super) name: String,
+    pub(super) bounds: Vec<Bound>,
     /// Whether all that is asked is in `bounds`.
     whole: bool,
     /// Whether it can stand for a `dyn Tr`.
@@ -239,7 +239,7 @@ impl Linked<'_> {
     }
 
     /// The type parameters in effect in a scope and those declared in it.
-    fn asked_in(&self, scope: ScopeId, own: &[Generic]) -> Vec<Param> {
+    pub(super) fn asked_in(&self, scope: ScopeId, own: &[Generic]) -> Vec<Param> {
         let krate = &self.specs.krate;
         let one = |g: &Generic, own: &[Generic]| {
             let asked = krate.asked(&g.bounds, scope, own);
@@ -640,7 +640,7 @@ fn is_plain(path: &str) -> bool {
 }
 
 /// Whether an `impl` is of its trait for every type that has some other one.
-fn is_blanket(b: &ImplDef) -> bool {
+pub(crate) fn is_blanket(b: &ImplDef) -> bool {
     matches!(&b.ty, Ty::Other(n) if b.params.iter().any(|p| p.name == *n))
 }
 

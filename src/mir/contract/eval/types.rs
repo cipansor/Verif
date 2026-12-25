@@ -44,13 +44,10 @@ impl<'a> Eval<'_, 'a> {
         v: &Value,
     ) -> Result<Option<&'a MirFn>, String> {
         let (cx, words) = (self.s.cx, self.s.words);
-        let declared = match v {
-            Value::Record(def, _) if !def.name.is_empty() && !def.is_std() => Some(def.ty()),
-            Value::Enum(x) if !x.def.is_std() => Some(x.def.ty()),
-            Value::Tag(def, _) if !def.is_std() => Some(def.ty()),
-            Value::Unknown => return Ok(None),
-            _ => None,
-        };
+        if matches!(v, Value::Unknown) {
+            return Ok(None);
+        }
+        let declared = declared(v);
         let own = |ty: &Ty| cx.function(m, Meant::MethodOf(ty)).map(Some);
         let of_the_type = || declared.as_ref().map_or(Ok(None), own);
         let written = self.written(x).map(through);
@@ -95,6 +92,48 @@ impl<'a> Eval<'_, 'a> {
         }
     }
 
+    /// Refuses `x.m()` where `x` is a pointer that can have a method `m` itself. Rust asks `&S`
+    /// before `S`, and a contract has the value that a reference leads to.
+    pub(super) fn nothing_before(
+        &self,
+        x: &Expr,
+        m: &str,
+        v: &Value,
+        body: Option<&MirFn>,
+    ) -> Result<(), String> {
+        let (cx, words) = (self.s.cx, self.s.words);
+        let mut before = Vec::new();
+        let mut last = self.written(x);
+        let sure = last.is_some();
+        while let Some(to) = last.as_ref().and_then(|t| cx.layouts.leads_to(t)) {
+            before.extend(last.replace(to));
+        }
+        // `S::m(&self)` takes a `&S` as it is, and Rust asks for what does that first.
+        let as_it_is = match body {
+            Some(f) => {
+                let refs = |t: &Ty| std::iter::successors(Some(t), |t| behind(t)).count();
+                let stands_for = match &last {
+                    Some(Ty::Other(p)) => words.params.get(p).and_then(Option::as_ref),
+                    _ => None,
+                };
+                cx.parameters(f).first().map(refs) > Some(stands_for.map_or(1, refs))
+            }
+            None => !matches!(v, Value::Word(..) | Value::Bool(_) | Value::Float(_)),
+        };
+        if sure && as_it_is && matches!(before.as_slice(), [Ty::Ref { mutable: false, .. }]) {
+            return Ok(());
+        }
+        let found = match sure {
+            true => before.iter().find(|ty| cx.may_have(ty, m)).map(Ty::label),
+            false => cx.pointer_with(declared(v).or_else(|| simple(v)).as_ref(), m),
+        };
+        found.map_or(Ok(()), |ty| {
+            Err(format!(
+                "`{ty}` can have a method `{m}` too, and Rust asks that before what it leads to"
+            ))
+        })
+    }
+
     /// The type of an expression where the contract is written, if that is certain.
     fn written(&self, e: &Expr) -> Option<Ty> {
         let layouts = &self.s.cx.layouts;
@@ -126,6 +165,24 @@ impl<'a> Eval<'_, 'a> {
             }
             _ => None,
         }
+    }
+}
+
+/// What a reference leads to.
+fn behind(ty: &Ty) -> Option<&Ty> {
+    match ty {
+        Ty::Ref { to, .. } => Some(to),
+        _ => None,
+    }
+}
+
+/// The type of a value that the crate declares.
+fn declared(v: &Value) -> Option<Ty> {
+    match v {
+        Value::Record(def, _) if !def.name.is_empty() && !def.is_std() => Some(def.ty()),
+        Value::Enum(x) if !x.def.is_std() => Some(x.def.ty()),
+        Value::Tag(def, _) if !def.is_std() => Some(def.ty()),
+        _ => None,
     }
 }
 

@@ -100,6 +100,22 @@ impl<'a> Symbols<'a> {
         f.arg_locals.iter().map(|l| ty(*l)).collect()
     }
 
+    /// Whether a type can have a method of this name by a trait that the crate implements.
+    pub(crate) fn may_have(&self, ty: &Ty, method: &str) -> bool {
+        self.code.is_some_and(|(env, _)| env.may_have(&self.layouts, ty, method))
+    }
+
+    /// A pointer to a type, or to any where it is not known, that can have such a method.
+    pub(crate) fn pointer_with(&self, to: Option<&Ty>, method: &str) -> Option<String> {
+        let (env, _) = self.code?;
+        let Some(to) = to else { return env.any_pointer_with(method) };
+        let lent = |to: &Ty, mutable| Ty::Ref { to: Box::new(to.clone()), mutable };
+        let boxed = Ty::Other(format!("Box<{}>", to.label()));
+        let shared = lent(to, false);
+        let all = [lent(&shared, false), lent(&boxed, false), lent(to, true), boxed, shared];
+        all.iter().rev().find(|ty| env.may_have(&self.layouts, ty, method)).map(Ty::label)
+    }
+
     /// A value as an argument of a type, behind a reference where the type is one.
     fn passed(&self, v: Value, ty: &Ty, mem: &Memory) -> Value {
         let v = self.force(&v);

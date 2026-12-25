@@ -6,15 +6,18 @@
 //! that fits two bodies is refused. Picking one would check the caller against code
 //! it may not run.
 
-use crate::mir::exec::closed::through;
+use crate::mir::exec::closed::{is_blanket, through};
 use crate::mir::exec::layout::{Layouts, type_name};
 use crate::mir::link::{Bindings, Definition, Linked};
 use crate::mir::parse::path::{
     impl_types, is_path_suffix, split_as, split_last, tail, type_args, type_head,
 };
 use crate::mir::parse::{MirFn, Ty};
-use crate::mir::spec::krate::{Item, Owner, SourceFn, TraitId};
+use crate::mir::spec::krate::{ImplDef, Item, Owner, SourceFn, TraitId};
 use crate::mir::spec::names::{Res, Space};
+
+/// How far what an `impl` asks of its parameters is followed.
+const MAX_ASKED: usize = 4;
 
 /// A printed callee, taken apart.
 #[derive(Clone, Debug)]
@@ -442,6 +445,65 @@ impl<'a> Linked<'a> {
             (Some(one), None) => one,
             _ => Resolved::Unsure("names more than one function of this crate"),
         }
+    }
+
+    /// The `impl`s that give their type a method of this name by a trait.
+    fn with_method(&self, method: &str) -> impl Iterator<Item = &'a ImplDef> {
+        let krate = &self.specs.krate;
+        let owners: Vec<Owner> =
+            krate.fns.iter().filter(|f| f.name == method).map(|f| f.owner).collect();
+        krate.impls.iter().enumerate().filter_map(move |(i, b)| {
+            let provided = match b.of.as_ref()?.id {
+                TraitId::Local(t) => owners.contains(&Owner::Trait(t)),
+                _ => false,
+            };
+            (provided || owners.contains(&Owner::Impl(i))).then_some(b)
+        })
+    }
+
+    /// Whether a type can have a method of this name by an `impl` of a trait.
+    pub(crate) fn may_have(&self, layouts: &Layouts<'_>, ty: &Ty, method: &str) -> bool {
+        self.with_method(method).any(|b| self.may_be_for(layouts, b, ty, MAX_ASKED))
+            || self.has_one_unread(method)
+    }
+
+    /// Whether there is a method of this name in an `impl` that the source was not read to have.
+    fn has_one_unread(&self, method: &str) -> bool {
+        self.prog.fns.iter().enumerate().any(|(i, f)| {
+            let (of, name) = split_last(&f.name);
+            name == method && of.ends_with('>') && self.block(i).is_none()
+        })
+    }
+
+    /// Such an `impl` for a pointer, or for anything.
+    pub(crate) fn any_pointer_with(&self, method: &str) -> Option<String> {
+        let pointer = |ty: &Ty| match ty {
+            Ty::Ref { .. } => true,
+            Ty::Other(n) => matches!(tail(type_head(n)), "Box" | "Rc" | "Arc"),
+            _ => false,
+        };
+        let mut all = self.with_method(method);
+        let known = all.find(|b| is_blanket(b) || pointer(&b.ty)).map(|b| b.ty.label());
+        known.or_else(|| self.has_one_unread(method).then(|| "&_".to_string()))
+    }
+
+    /// Whether an `impl` can be for a type, by what it asks of its parameters.
+    fn may_be_for(&self, layouts: &Layouts<'_>, b: &ImplDef, ty: &Ty, more: usize) -> bool {
+        let Some(bound) = layouts.bound_by(b, ty) else { return false };
+        let krate = &self.specs.krate;
+        more == 0
+            || self.asked_in(b.scope, &b.params).iter().all(|p| match bound.get(&p.name) {
+                Some(ty) if !layouts.is_open(ty) => p.bounds.iter().all(|asked| match asked.id {
+                    TraitId::Local(t) => krate.impls.iter().any(|b| {
+                        // One of a trait that is not known can be of this one.
+                        let id = b.of.as_ref().map(|of| &of.id);
+                        id.is_some_and(|id| [TraitId::Local(t), TraitId::Unknown].contains(id))
+                            && self.may_be_for(layouts, b, ty, more - 1)
+                    }),
+                    _ => true,
+                }),
+                _ => true,
+            })
     }
 
     /// The method that a type has by a trait of the crate, for these arguments of the trait or

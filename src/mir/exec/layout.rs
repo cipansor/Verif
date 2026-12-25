@@ -685,6 +685,15 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// The type that a reference or a `Box` leads to.
+    pub(crate) fn leads_to(&self, ty: &Ty) -> Option<Ty> {
+        match (ty, self.shape(ty)) {
+            (Ty::Ref { to, .. }, _) => Some((**to).clone()),
+            (_, Shape::Box(to)) => Some(to),
+            _ => None,
+        }
+    }
+
     /// Whether there can be a `Box` in a value of this type that is not behind a pointer.
     pub(crate) fn owns_a_box(&self, ty: &Ty) -> bool {
         !self.holds_only(ty, &mut BTreeSet::new(), &|s| !matches!(s, Shape::Box(_)))
@@ -1068,6 +1077,17 @@ impl<'a> Layouts<'a> {
     ) -> bool {
         have.len() == tys.len()
             && have.iter().zip(tys).all(|(h, t)| self.unify(h, params, t, bound))
+    }
+
+    /// What the parameters of an `impl` are for a type, if it is for that.
+    pub(crate) fn bound_by(&self, b: &ImplDef, ty: &Ty) -> Option<Bindings> {
+        let mut bound = Bindings::new();
+        self.unify(&b.ty, &b.params, &self.normal(ty), &mut bound).then_some(bound)
+    }
+
+    /// Whether a type is a parameter, or one that is not known.
+    pub(crate) fn is_open(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Other(n) if n.starts_with(['<', '?', '{']) || n.contains(' ') || self.is_loose(n))
     }
 
     /// Whether a type of the source can be what the dump prints as `printed`. True when

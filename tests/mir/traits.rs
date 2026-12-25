@@ -2,7 +2,8 @@
 
 use crate::support::probe_opts;
 use crate::support::{
-    outcome, pick, rustc, told_apart, verify_all_outcomes, verify_realistic, verify_src,
+    Files, none_is_proved, outcome, pick, rustc, told_apart, verify_all_outcomes, verify_realistic,
+    verify_src,
 };
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
@@ -1307,4 +1308,89 @@ fn an_inherited_contract_means_the_methods_of_the_trait() {
              fn c_cannot_prove_this(self) -> u32 { u8::count_ones(self) }
          }",
     );
+}
+
+/// Rust asks `&S` for a method before it asks `S`, and a contract has the value that `&S` leads
+/// to: `s.n()` was that of `S`, for a function that returns something else than `s.n()` in Rust.
+/// `S::m(&self)` takes the `&S` as it is, so that one is certain.
+#[test]
+fn a_method_that_a_reference_can_have_is_not_that_of_what_it_leads_to() {
+    let types = "
+         #[derive(Clone, Copy)]
+         pub struct S(u8);
+         pub trait Tr { fn n(self) -> u8; fn m(&self) -> u8; }
+         impl Tr for S { fn n(self) -> u8 { 2 } fn m(&self) -> u8 { 2 } }
+         impl Tr for &S { fn n(self) -> u8 { 3 } fn m(&self) -> u8 { 3 } }
+         impl Tr for Box<S> { fn n(self) -> u8 { 4 } fn m(&self) -> u8 { 4 } }
+         pub trait Ones { fn count_ones(self) -> u32; fn len(&self) -> usize; }
+         impl Ones for &u8 { fn count_ones(self) -> u32 { 77 } fn len(&self) -> usize { 9 } }
+         impl Ones for &[u8] { fn count_ones(self) -> u32 { 77 } fn len(&self) -> usize { 9 } }
+         trait Shape: Copy { fn w(&self) -> u8; }
+         impl Shape for S { fn w(&self) -> u8 { self.0 } }
+         impl Shape for u8 { fn w(&self) -> u8 { *self } }
+         trait Ext: Shape { fn twice(self) -> u8; }
+         impl<T: Shape> Ext for T { fn twice(self) -> u8 { self.w() } }
+         trait Any: Copy { fn size(self) -> usize; }
+         impl<T: Copy> Any for T { fn size(self) -> usize { size_of::<T>() } }
+    ";
+    let not_certain = "
+         spec! { ensures: ret == s.n() }
+         pub fn a_cannot_prove_this(s: &S) -> u8 { let _ = s; 2 }
+         spec! { ensures: ret == s.m() }
+         pub fn b_cannot_prove_this(s: &&S) -> u8 { let _ = s; 2 }
+         spec! { ensures: ret == s.m() }
+         pub fn c_cannot_prove_this(s: Box<S>) -> u8 { let _ = s; 2 }
+         spec! { requires: xs.len() == 1, ensures: ret == xs[0].n() }
+         pub fn d_cannot_prove_this(xs: &[&S]) -> u8 { let _ = xs; 2 }
+         spec! { ensures: ret == xs.iter().all(|x| x.n() == 2) }
+         pub fn e_cannot_prove_this(xs: &[S; 1]) -> bool { let _ = xs; true }
+         spec! { ensures: ret == x.count_ones() }
+         pub fn f_cannot_prove_this(x: &u8) -> u32 { (*x).count_ones() }
+         spec! { ensures: ret == xs.len() }
+         pub fn g_cannot_prove_this(xs: &&[u8]) -> usize { (**xs).len() }
+         spec! { ensures: ret == s.size() }
+         pub fn i_cannot_prove_this(s: &S) -> usize { let _ = s; 1 }
+    ";
+    none_is_proved(&format!("{types}{not_certain}"));
+    let certain = "
+         spec! { ensures: ret == s.n() }
+         pub fn a(s: S) -> u8 { s.n() }
+         spec! { ensures: ret == s.n() }
+         pub fn a_cannot_prove_this(s: S) -> u8 { (&s).n() }
+         spec! { ensures: ret == s.m() }
+         pub fn b(s: &S) -> u8 { s.m() }
+         spec! { ensures: ret == s.m() }
+         pub fn b_cannot_prove_this(s: &S) -> u8 { (&s).m() }
+         spec! { requires: xs.len() == 1, ensures: ret == xs[0].n() }
+         pub fn d(xs: &[S]) -> u8 { xs[0].n() }
+         spec! { ensures: ret == x.count_ones() }
+         pub fn f(x: u8) -> u32 { x.count_ones() }
+         spec! { ensures: ret == xs.len() }
+         pub fn g(xs: &[u8]) -> usize { xs.len() }
+         spec! { ensures: ret == s.twice() }
+         pub fn h(s: &S) -> u8 { s.twice() }
+         spec! { ensures: ret == s.size() }
+         pub fn i(s: S) -> usize { s.size() }
+    ";
+    told_apart(&format!("{types}{certain}"));
+}
+
+/// An `impl` for a reference can be in a file that was not read.
+#[test]
+fn a_method_of_an_impl_that_was_not_read_is_noticed() {
+    let Some(_) = rustc() else { return };
+    let source = "macro_rules! spec { ($($t:tt)*) => {} }\n\
+                  #[derive(Clone, Copy)] pub struct S(u8);\n\
+                  pub trait Tr { fn n(self) -> u8; }\n\
+                  impl Tr for S { fn n(self) -> u8 { 2 } }\n\
+                  mod inner { include!(\"more.in\"); }\n\
+                  spec! { ensures: ret == s.n() }\n\
+                  pub fn a(s: &S) -> u8 { let _ = s; 2 }\n\
+                  spec! { ensures: ret == s.n() }\n\
+                  pub fn b(s: S) -> u8 { s.n() }\n";
+    let more = "impl super::Tr for &super::S { fn n(self) -> u8 { 3 } }";
+    let files = Files::new(&[("f.rs", source), ("more.in", more)]);
+    let report = files.verify("f.rs", &probe_opts());
+    let of = |name: &str| pick(&report.outcomes, name).is_verified();
+    assert_eq!((of("a"), of("b")), (false, true));
 }

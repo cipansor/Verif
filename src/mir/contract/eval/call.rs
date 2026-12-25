@@ -60,7 +60,10 @@ impl<'a> Eval<'_, 'a> {
             return Ok(None);
         }
         let Term::Is(k) = self.term(of, None)? else { return Ok(None) };
-        match self.body_of(of, m, args, &self.settled(&k)) {
+        let value = self.settled(&k);
+        let body = self.body_of(of, m, args, &value);
+        self.nothing_before(of, m, &value, body.as_ref().ok().copied().flatten())?;
+        match body {
             Ok(None) => Ok(None),
             Ok(Some(f)) => {
                 let name = format!("{}.{m}", show(of));

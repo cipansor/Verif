@@ -350,8 +350,10 @@ pub fn total<W: sealed::Width>(a: W, b: W) -> u32 {
 ```
 
 A contract calls the methods of the trait and names its constants as the function does: `a.wide()`
-is that of `Width`, whatever else a type has that is called so. A method that the trait provides is
-checked for each type that does not have its own. The report says for
+is that of `Width`, whatever else a type has that is called so. Rust asks `&S` for a method before
+it asks `S`: where a trait has an `impl` for a reference or a `Box` too, `s.m()` is refused unless it
+is certain which of them is meant. A method that the trait provides is checked for each type that
+does not have its own. The report says for
 which type something is wrong: ``with `W` = `u16`: …``.
 
 That needs every type to be known for certain. A trait that is `pub` all the way up, or that is
