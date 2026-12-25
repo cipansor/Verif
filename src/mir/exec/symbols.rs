@@ -52,6 +52,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) sums: RefCell<Sums>,
     /// How many calls were numbered. The function being verified is 0.
     calls: Cell<u32>,
+    /// How deep the values are that are being compared, and how many pairs there were.
+    pub(super) compared: Cell<(u32, u32)>,
     /// What a contract that calls a function of the crate runs, and whether the build has
     /// its overflow checks on.
     pub(crate) code: Option<(&'a Linked<'a>, bool)>,
@@ -169,6 +171,7 @@ impl<'a> Symbols<'a> {
             quantifiers: RefCell::default(),
             sums: RefCell::default(),
             calls: Cell::new(1),
+            compared: Cell::default(),
             code: None,
             answers: RefCell::default(),
             lengths: RefCell::default(),

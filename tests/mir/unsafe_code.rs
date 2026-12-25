@@ -742,3 +742,53 @@ pub fn perhaps() -> usize { size_of::<Perhaps>() }
 "#,
     );
 }
+
+/// What the compiler is told to take as true is known after it, and has to be shown before.
+#[test]
+fn what_the_compiler_is_promised_has_to_hold() {
+    told_apart(
+        r#"
+use std::hint::{assert_unchecked, unreachable_unchecked};
+/// requires: n < xs.len()
+/// ensures: ret == xs[n]
+pub fn index(xs: &[u8], n: usize) -> u8 { unsafe { assert_unchecked(n < xs.len()) }; xs[n] }
+/// requires: n <= xs.len()
+/// ensures: true
+pub fn index_cannot_prove_this(xs: &[u8], n: usize) -> u8 {
+    unsafe { assert_unchecked(n < xs.len()) };
+    if n < xs.len() { xs[n] } else { 0 }
+}
+/// ensures: ret == a / 2
+pub fn arm(a: u8) -> u8 {
+    match a % 2 { 0 => a / 2, 1 => a >> 1, _ => unsafe { unreachable_unchecked() } }
+}
+/// ensures: true
+pub fn arm_cannot_prove_this(a: u8) -> u8 {
+    match a % 3 { 0 => a / 2, 1 => a >> 1, _ => unsafe { unreachable_unchecked() } }
+}
+/// requires: a.is_some() && b.is_ok()
+/// ensures: Some(ret.0) == a && Ok(ret.1) == b
+pub fn good(a: Option<u8>, b: Result<u8, u16>) -> (u8, u8) {
+    unsafe { (a.unwrap_unchecked(), b.unwrap_unchecked()) }
+}
+/// requires: a.is_some()
+/// ensures: true
+pub fn good_cannot_prove_this(a: Option<u8>, b: Result<u8, u16>) -> (u8, u8) {
+    unsafe { (a.unwrap_unchecked(), b.unwrap_unchecked()) }
+}
+/// requires: b.is_err()
+/// ensures: Err(ret) == b
+pub fn bad(b: Result<u8, u16>) -> u16 { unsafe { b.unwrap_err_unchecked() } }
+/// ensures: true
+pub fn bad_cannot_prove_this(b: Result<u8, u16>) -> u16 { unsafe { b.unwrap_err_unchecked() } }
+"#,
+    );
+    // One of the crate that has the name promises nothing.
+    none_is_proved(
+        r#"
+mod own { pub unsafe fn assert_unchecked(_: bool) {} }
+/// ensures: ret < 20
+pub fn of_the_crate(a: u8) -> u8 { unsafe { own::assert_unchecked(a < 20) }; a }
+"#,
+    );
+}

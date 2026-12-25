@@ -458,6 +458,10 @@ impl<'m, 'a> Machine<'m, 'a> {
             match s {
                 Stmt::Nop => {}
                 Stmt::Dead(local) => flow.state.mem.bury(self.cx, frame.local(*local).slot),
+                Stmt::Assume(cond) => match self.operand(frame, &flow.state, cond) {
+                    Value::Bool(holds) => self.takes_as_true(&mut flow.state, holds),
+                    _ => return Err("an `assume` of what is not known".into()),
+                },
                 Stmt::Unknown(text) => return Err(format!("unmodelled statement: {text}")),
                 Stmt::Assign(dest, rv) => {
                     if let Rvalue::Repeat(_, len @ Len::Param(_)) = rv {

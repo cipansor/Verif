@@ -130,6 +130,11 @@ impl<'a> Machine<'_, 'a> {
             }
             ("char" | "", "from_digit") => self.digit(st, c),
             ("hint" | "", "spin_loop") => Some(Value::unit()),
+            ("hint" | "", "assert_unchecked") => {
+                let Value::Bool(holds) = self.cx.force(&c.arg(0)) else { return None };
+                self.takes_as_true(st, holds);
+                Some(Value::unit())
+            }
             // Which instructions there are is for the machine that it runs on to say.
             (m, _) if m.starts_with("std_detect::") && m.ends_with("::__is_feature_detected") => {
                 let name = c.name().to_string();

@@ -48,7 +48,9 @@ fn outline_of(body: &Body) -> Vec<String> {
             let line = match &s.kind {
                 StatementKind::Assign(p, r) => format!("{} = {}", l.place(p), l.rvalue(r)),
                 StatementKind::SetDiscriminant { .. } => "?".into(),
-                StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(_)) => "?".into(),
+                StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(o)) => {
+                    format!("assume {}", l.operand(o))
+                }
                 StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(_)) => "?".into(),
                 _ => continue,
             };

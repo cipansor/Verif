@@ -10,13 +10,14 @@
 
 use crate::mir::contract::ByBound;
 use crate::mir::exec::callee::Resolved;
-use crate::mir::exec::layout::Shape;
+use crate::mir::exec::layout::{Shape, type_name};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::root::{Promises, Root};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{Index, Loc, Target, Value};
+use crate::mir::parse::path::type_head;
 use crate::mir::parse::{MirFn, Ty};
 use crate::smt::{self, Pred};
 use std::cell::RefCell;
@@ -110,6 +111,88 @@ impl<'a> Symbols<'a> {
     /// Whether a type of the crate can have a `PartialEq` that somebody wrote.
     pub(crate) fn compares_itself(&self, name: &str) -> bool {
         self.does_itself(name, ("PartialEq", "eq"))
+    }
+
+    /// Whether a type of the crate can have an order that somebody wrote.
+    pub(crate) fn orders_itself(&self, ty: &Ty) -> bool {
+        let name = type_head(type_name(ty).unwrap_or_default());
+        self.does_itself(name, ("PartialOrd", "partial_cmp"))
+            || self.does_itself(name, ("Ord", "cmp"))
+    }
+
+    /// Whether a value of such a type comes before another one and whether it is level with it,
+    /// where every way to ask that has one answer.
+    pub(crate) fn level_itself(
+        &self,
+        ty: &Ty,
+        a: &Value,
+        b: &Value,
+        mem: &Memory,
+    ) -> Option<(Pred, Pred)> {
+        let name = type_name(ty)?;
+        let method = |tr: &str, m: &str| {
+            self.function(&format!("<{name} as std::cmp::{tr}>::{m}"), Meant::Path).ok()
+        };
+        let more =
+            [("PartialOrd", &["lt", "le", "gt", "ge"][..]), ("Ord", &["max", "min", "clamp"])];
+        if more.iter().any(|(tr, all)| all.iter().any(|m| method(tr, m).is_some())) {
+            return None;
+        }
+        let told = |f: &'a MirFn| {
+            let answer = self.answer(Code::Body(f), vec![a.clone(), b.clone()], mem, false).ok()?;
+            answer.panics.is_empty().then(|| self.force(&answer.value))
+        };
+        let read = |v: &Value| match self.force(v) {
+            Value::Enum(e) => Some((e.is(0)?, e.is(1)?)),
+            _ => None,
+        };
+        let Value::Enum(some) = told(method("PartialOrd", "partial_cmp")?)? else { return None };
+        if smt::truth_of(some.is(1)?) != Some(true) {
+            return None;
+        }
+        let (less, equal) = read(some.payload.get(&1)?.first()?)?;
+        match method("Ord", "cmp") {
+            Some(f) => {
+                let (l, e) = read(&told(f)?)?;
+                let same = smt::and(smt::iff(less, l), smt::iff(equal, e));
+                (smt::truth_of(same) == Some(true)).then_some((less, equal))
+            }
+            None if self.does_itself(type_head(name), ("Ord", "cmp")) => None,
+            None => Some((less, equal)),
+        }
+    }
+
+    /// `a == b` of a type whose `PartialEq` somebody may have written, by the code of it, and
+    /// `None` for one that is compared part by part.
+    pub(crate) fn equals_itself(
+        &self,
+        ty: &Ty,
+        a: &Value,
+        b: &Value,
+        mem: &Memory,
+    ) -> Result<Option<Pred>, String> {
+        let name = type_name(ty).unwrap_or_default();
+        if !self.compares_itself(type_head(name)) {
+            return Ok(None);
+        }
+        let refuse = |why: &str| format!("`{name}` has a `PartialEq` of its own{why}");
+        let method =
+            |m: &str| self.function(&format!("<{name} as std::cmp::PartialEq>::{m}"), Meant::Path);
+        let f = method("eq").map_err(|_| refuse(", so compare its parts"))?;
+        // `!=` asks for that one.
+        if method("ne").is_ok() {
+            return Err(refuse(" with a `ne`, so compare its parts"));
+        }
+        let args = vec![a.clone(), b.clone()];
+        let answer = self.answer(Code::Body(f), args, mem, false)?;
+        // There may be nothing to compare, as in two `Option`s, and then nothing panics.
+        if !answer.panics.is_empty() {
+            return Err(refuse(" that can panic, so compare its parts"));
+        }
+        match self.force(&answer.value) {
+            Value::Bool(p) => Ok(Some(p)),
+            _ => Err(refuse(", and what it says is not known")),
+        }
     }
 
     /// Whether what a trait of the library does for a type can be code that somebody wrote.

@@ -2,7 +2,7 @@
 
 use crate::mir::exec::arith::{binary, overflow_pred};
 use crate::mir::exec::float::{self, Float};
-use crate::mir::exec::layout::{RecordDef, Shape};
+use crate::mir::exec::layout::{EnumDef, RecordDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::pointer::NOWHERE;
 use crate::mir::exec::state::{Frame, State};
@@ -580,19 +580,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn untagged(&self, v: Value, int: Option<Int>) -> Value {
         let Value::Tag(def, tag) = v else { return v };
         let int = int.unwrap_or(Int::Isize);
-        let w = int.width();
-        let plain = def.variants.iter().enumerate().all(|(i, v)| v.discriminant == i as i128);
-        let word = if plain {
-            smt::truncate(tag, w)
-        } else {
-            let mut all = def.variants.iter().enumerate().rev();
-            let last = all.next().map_or(0, |(_, v)| v.discriminant);
-            all.fold(smt::word(int.bits(last), w), |rest, (i, v)| {
-                let is = smt::eq_const(tag, i as u128);
-                smt::ite(is, smt::word(int.bits(v.discriminant), w), rest)
-            })
-        };
-        Value::Word(word, int)
+        Value::Word(discriminant(&def, tag, int), int)
     }
 
     /// Whether an operand is a raw pointer.
@@ -716,6 +704,20 @@ impl<'a> Machine<'_, 'a> {
             _ => Value::Unknown,
         }
     }
+}
+
+/// The discriminant of the variant that has this tag, as an integer of a type.
+pub(crate) fn discriminant(def: &EnumDef, tag: Var, int: Int) -> Var {
+    let w = int.width();
+    if def.variants.iter().enumerate().all(|(i, v)| v.discriminant == i as i128) {
+        return smt::truncate(tag, w);
+    }
+    let mut all = def.variants.iter().enumerate().rev();
+    let last = all.next().map_or(0, |(_, v)| v.discriminant);
+    all.fold(smt::word(int.bits(last), w), |rest, (i, v)| {
+        let is = smt::eq_const(tag, i as u128);
+        smt::ite(is, smt::word(int.bits(v.discriminant), w), rest)
+    })
 }
 
 /// `x as int`: the source's sign decides what fills the new bits.

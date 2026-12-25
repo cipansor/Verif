@@ -6,7 +6,7 @@ use crate::mir::contract::eval::range::iterates;
 use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show, single};
 use crate::mir::exec::float::Float;
 use crate::mir::exec::{
-    EnumDef, EnumValue, Index, Seq, Shape, Step, Target, Value, compare, constant,
+    EnumDef, EnumValue, Index, Seq, Shape, Step, Target, Trust, Value, compare, constant,
 };
 use crate::mir::intrinsics::{self, BoolKind, Intrinsic, Outcome};
 use crate::mir::parse::{BinOp, Int, Num, Ty};
@@ -159,9 +159,8 @@ impl Eval<'_, '_> {
     fn ordered(&self, k: &Known, x: &Value, y: &Expr, m: &str) -> Result<Known, String> {
         let y = self.like(y, x)?;
         let (cx, other) = (self.s.cx, self.settled(&y));
-        let is = |op| cx.order(self.memory(), x, &other, op);
-        let (Some(less), Some(equal)) = (is(BinOp::Lt), is(BinOp::Eq)) else {
-            return Err("only values of the library's types can be ordered here".into());
+        let Some((less, equal)) = cx.level_by(self.memory(), x, &other, Trust::Any) else {
+            return Err("values that have no order, or one of their own, cannot be ordered".into());
         };
         let order = Value::ordering(less, equal);
         let value = match m {

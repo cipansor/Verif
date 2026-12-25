@@ -8,13 +8,13 @@
 use crate::mir::exec::call::Call;
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::cfg::{Cfg, successors};
-use crate::mir::exec::layout::{Shape, ty_label, type_name};
+use crate::mir::exec::layout::{RecordDef, Shape, ty_label, type_name};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::{narrow, number, plus, times};
 use crate::mir::exec::value::{Iter, Target, Value, constant};
-use crate::mir::parse::path::{std_path, type_args};
+use crate::mir::parse::path::{std_path, tail, type_args};
 use crate::mir::parse::{Callee, Len, MirFn, Place, Rvalue, Stmt, Term, Ty};
 use crate::smt::{self, Var};
 use std::collections::BTreeMap;
@@ -119,7 +119,7 @@ impl<'a> Machine<'_, 'a> {
             )
             | ("iter" | "", "once" | "repeat_n")
             | ("convert", "identity")
-            | ("hint" | "", "black_box" | "spin_loop")
+            | ("hint" | "", "black_box" | "spin_loop" | "assert_unchecked")
             | ("char" | "", "from_digit")
             | ("alloc", "exchange_malloc")
             | ("boxed", _) => return Some(Work::Nothing),
@@ -181,9 +181,23 @@ impl<'a> Machine<'_, 'a> {
                     self.is_plain(held.first()?.referent(), 0).then_some(Work::Nothing)
                 }
                 // What is given up is dropped by the function itself.
-                "is_some" | "is_none" | "is_ok" | "is_err" | "as_ref" | "as_mut" | "as_deref"
-                | "iter" | "iter_mut" | "take" | "replace" | "unwrap" | "expect" | "map"
-                | "and_then" | "unwrap_unchecked" => Some(Work::Calls),
+                "is_some"
+                | "is_none"
+                | "is_ok"
+                | "is_err"
+                | "as_ref"
+                | "as_mut"
+                | "as_deref"
+                | "iter"
+                | "iter_mut"
+                | "take"
+                | "replace"
+                | "unwrap"
+                | "expect"
+                | "map"
+                | "and_then"
+                | "unwrap_unchecked"
+                | "unwrap_err_unchecked" => Some(Work::Calls),
                 _ => (self.glue(ty, 0) != Glue::Long).then_some(Work::Calls),
             },
             Shape::Record(def) if def.is_std() => {
@@ -208,10 +222,14 @@ impl<'a> Machine<'_, 'a> {
                 if self.is_plain(held, 0) {
                     return Some(Work::Nothing);
                 }
+                let by = asked_by(name)?;
+                if !long(held) {
+                    return self.compared_takes(held, by, 0).map(|n| Work::Is(number(n)));
+                }
                 let (a, b) = (self.len_of(st, &c.arg(0))?, self.len_of(st, &c.arg(1))?);
-                let elem = self.element(held)?;
+                let each = self.compared_takes(&self.element(held)?, by, 0)?;
                 let less = smt::ite(smt::ult(a, b), a, b);
-                self.is_plain(&elem, 0).then_some(Work::Is(less))
+                Some(Work::Is(times(less, each + 1)))
             }
             ("ToOwned" | "ToString", _) if long(held) => {
                 self.each_clone(self.len_of(st, &c.arg(0))?, &self.element(held)?)
@@ -469,6 +487,36 @@ impl<'a> Machine<'_, 'a> {
         self.one_named(&format!("<{} as std::cmp::Ord>::cmp", ty_label(ty)), 0)
     }
 
+    /// The most that the library's comparison of two values takes, by a method that is asked of
+    /// each value of the crate's types in them.
+    fn compared_takes(&self, ty: &Ty, by: (&str, &str), depth: u32) -> Option<u64> {
+        if self.is_plain(ty, 0) {
+            return Some(0);
+        }
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let each = |t: &Ty| self.compared_takes(t, by, depth + 1);
+        let all = |def: &RecordDef| {
+            let mut fields = def.fields.iter();
+            fields.try_fold(0u64, |all, f| all.checked_add(each(&f.ty)?))
+        };
+        match self.cx.layouts.shape(ty) {
+            Shape::Pointer { to, raw: false, .. } | Shape::Box(to) => each(&to),
+            Shape::Array(t, Len::Is(n)) => each(&t)?.checked_add(1)?.checked_mul(n),
+            Shape::Record(def) if def.name.is_empty() || def.is_std() => all(&def),
+            Shape::Enum(def) if def.is_std() => {
+                let mut variants = def.variants.iter();
+                variants.try_fold(0u64, |most, v| Some(most.max(all(&v.payload)?)))
+            }
+            Shape::Record(_) | Shape::Enum(_) => self.one_named(
+                &format!("<{} as std::cmp::{}>::{}", ty_label(ty), by.0, by.1),
+                depth + 1,
+            ),
+            _ => None,
+        }
+    }
+
     /// How many elements a sequence has, behind whatever it stands behind.
     fn len_of(&self, st: &State, v: &Value) -> Option<Var> {
         match self.follow(st, v) {
@@ -624,6 +672,10 @@ impl<'a> Machine<'_, 'a> {
                     depth: 0,
                 };
                 let path = CalleeName::parse(name);
+                let of = path.trait_path.as_deref().map(tail).and_then(asked_by);
+                if let (Some(by), Some(ty)) = (of, &path.self_ty) {
+                    return self.compared_takes(ty.referent(), by, depth + 1);
+                }
                 let nowhere = State::new(smt::truth(true), Default::default());
                 match self.work(&nowhere, &StdCall { call: &call, path })? {
                     Work::Nothing => Some(0),
@@ -812,4 +864,14 @@ fn looks_for(st: &State, it: &Iter, m: &Machine<'_, '_>) -> bool {
 /// Whether a function on a raw pointer can go over more than one value.
 fn moves_many(method: &str) -> bool {
     method.starts_with("copy") || method.contains("drop") || method == "write_bytes"
+}
+
+/// The method by which a comparison of the library asks for that of a part.
+fn asked_by(tr: &str) -> Option<(&'static str, &'static str)> {
+    Some(match tr {
+        "PartialEq" => ("PartialEq", "eq"),
+        "PartialOrd" => ("PartialOrd", "partial_cmp"),
+        "Ord" => ("Ord", "cmp"),
+        _ => return None,
+    })
 }

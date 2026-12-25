@@ -456,6 +456,12 @@ impl<'a> Machine<'_, 'a> {
         self.oblige(ObligationKind::Memory { message: message.into() }, verdict);
     }
 
+    /// Go on where the program promised the compiler that something holds.
+    pub(crate) fn takes_as_true(&mut self, st: &mut State, holds: Pred) {
+        self.memory_if(st, smt::not(holds), "an assumption that does not hold");
+        st.assume(holds);
+    }
+
     /// Report a pointer to what is not there any more.
     pub(crate) fn still_there(&mut self, st: &State, at: &Target, message: &str) {
         for (case, loc) in at.cases() {

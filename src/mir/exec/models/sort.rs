@@ -10,7 +10,7 @@ use crate::mir::exec::models::numeric::one;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Index, Seq, Target, Value, constant};
-use crate::mir::parse::{BinOp, Ty};
+use crate::mir::parse::Ty;
 use crate::smt::{self, Pred};
 
 /// The most elements that are sorted, by comparing each with each.
@@ -179,9 +179,7 @@ impl Machine<'_, '_> {
     fn compared(&self, st: &State, order: &Order, x: &Value, y: &Value) -> Result<Compared, Stuck> {
         let unknown = || "of elements with no order that is known".to_string();
         let by_type = |x: &Value, y: &Value| {
-            let less = self.order(st, x, y, BinOp::Lt).ok_or_else(unknown)?;
-            let equal = self.order(st, x, y, BinOp::Eq).ok_or_else(unknown)?;
-            Ok::<_, Stuck>((less, equal))
+            self.cx.level(&st.mem, x, y).ok_or_else(|| Stuck::from(unknown()))
         };
         let any = |panics: Vec<(Pred, String)>| {
             panics.into_iter().fold(smt::truth(false), |any, (p, _)| smt::or(any, p))

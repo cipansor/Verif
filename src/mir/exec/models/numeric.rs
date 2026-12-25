@@ -6,6 +6,7 @@ use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::layout::{EnumDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::{Model, StdCall};
+use crate::mir::exec::order::Trust;
 use crate::mir::exec::rvalue::convert;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{EnumValue, Index, Value, constant};
@@ -252,8 +253,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// `a.cmp(&b)`.
     pub(crate) fn ordering(&self, st: &State, a: &Value, b: &Value) -> Option<Value> {
-        let less = self.order(st, a, b, BinOp::Lt)?;
-        let equal = self.order(st, a, b, BinOp::Eq)?;
+        let (less, equal) = self.cx.level_by(&st.mem, a, b, Trust::Any)?;
         Some(Value::ordering(less, equal))
     }
 
@@ -294,7 +294,7 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => return None,
         };
-        let p = self.order(&st, &a, &b, op)?;
+        let p = self.cx.order_by(&st.mem, &a, &b, op, Trust::Any)?;
         Some(Ok(vec![(st, Value::Bool(p))]))
     }
 

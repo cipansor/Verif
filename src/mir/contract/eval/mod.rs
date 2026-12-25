@@ -13,7 +13,7 @@ pub(crate) use types::{ByBound, Words};
 
 use crate::mir::contract::ast::{Expr, Pattern};
 use crate::mir::contract::eval::number::{decimal, literal, same_type, takes_the_cast};
-use crate::mir::exec::{Memory, Step, Symbols, Value, compare, constant, float};
+use crate::mir::exec::{Memory, Step, Symbols, Trust, Value, compare, constant, float};
 use crate::mir::parse::{BinOp, Int, Num, Real};
 use crate::smt::{self, Pred, Var};
 use std::cell::{Cell, RefCell};
@@ -422,11 +422,13 @@ impl<'s, 'a> Eval<'s, 'a> {
                         return Err(self.not_a(e, v, "a value of the other side's type"));
                     }
                 }
-                let same = self.equal(&x, &y)?;
                 match op {
-                    BinOp::Eq => same,
-                    BinOp::Ne => smt::not(same),
-                    _ => return Err(format!("`{}` has no order a contract can use", show(ea))),
+                    BinOp::Eq => self.equal(&x, &y)?,
+                    BinOp::Ne => smt::not(self.equal(&x, &y)?),
+                    _ => {
+                        let p = self.s.cx.order_by(self.memory(), &x, &y, op, Trust::Any);
+                        p.ok_or_else(|| format!("`{}` has no order a contract can use", show(ea)))?
+                    }
                 }
             }
         };

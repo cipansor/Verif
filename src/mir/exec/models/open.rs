@@ -763,13 +763,12 @@ impl Machine<'_, '_> {
                     let (key, mem, top) = (key.clone(), o.mem.clone(), best.value.clone());
                     Rc::new(move |cx, k| {
                         let i = key(cx, k)?;
-                        let than = |op| {
-                            let p = cx.order(&mem, &i.value, &top, op);
-                            p.ok_or_else(|| "an item with no known order".to_string())
-                        };
-                        let past = than(if max { BinOp::Gt } else { BinOp::Lt })?;
+                        let level = cx.level(&mem, &i.value, &top);
+                        let (less, equal) =
+                            level.ok_or_else(|| "an item with no known order".to_string())?;
+                        let past = if max { smt::not(smt::or(less, equal)) } else { less };
                         let beside = if max { smt::ult(at, k) } else { smt::ult(k, at) };
-                        let ends = smt::or(past, smt::and(beside, than(BinOp::Eq)?));
+                        let ends = smt::or(past, smt::and(beside, equal));
                         Ok(Tested { ends: smt::and(i.kept, ends), panics: Vec::new() })
                     })
                 };

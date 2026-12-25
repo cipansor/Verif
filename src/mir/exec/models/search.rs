@@ -13,7 +13,7 @@ use crate::mir::exec::quantifier::{Property, Relation};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{EnumValue, Index, Loc, Seq, Target, Value};
-use crate::mir::parse::{BinOp, Int};
+use crate::mir::parse::Int;
 use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -140,8 +140,8 @@ impl Machine<'_, '_> {
                 let x = c.arg(1);
                 Rc::new(move |cx, i| {
                     let e = element(cx, i);
-                    let is = |op| cx.order(&mem, &e, &x, op).ok_or_else(no_order);
-                    Ok(Place { less: is(BinOp::Lt)?, equal: is(BinOp::Eq)?, panics: never })
+                    let (less, equal) = cx.level(&mem, &e, &x).ok_or_else(no_order)?;
+                    Ok(Place { less, equal, panics: never })
                 })
             }
             "partition_point" => {
@@ -165,8 +165,8 @@ impl Machine<'_, '_> {
                 let (told, key) = (told(c.arg(2), mem.clone()), c.arg(1));
                 Rc::new(move |cx, i| {
                     let (of, panics) = told(cx, i)?;
-                    let is = |op| cx.order(&mem, &of, &key, op).ok_or_else(no_order);
-                    Ok(Place { less: is(BinOp::Lt)?, equal: is(BinOp::Eq)?, panics })
+                    let (less, equal) = cx.level(&mem, &of, &key).ok_or_else(no_order)?;
+                    Ok(Place { less, equal, panics })
                 })
             }
             _ => return None,

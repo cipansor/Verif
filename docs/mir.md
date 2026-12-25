@@ -140,8 +140,14 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
 - **Literals** are Rust's: `0xFF_u8`, `1e-3_f64`, `'a'`, `b'a'`, `"text"`, `b"bytes"`.
 - **`valid(p, n)`** in a `requires` says that a raw pointer leads to `n` values:
   [below](#a-pointer-that-a-function-is-given).
-- **Orders**: `ret == a.cmp(&b)`, `a.cmp(&b).is_lt()`, of numbers and what the library makes of
-  them.
+- **`==`** of a type of the crate is the code of its `PartialEq`: what `#[derive]` makes compares
+  the parts, and what somebody wrote is run, within an `Option`, a tuple or a sequence as well. It is
+  refused where it can panic, writes something, or has a `!=` of its own.
+- **Orders**: `a < b`, `ret == a.cmp(&b)`, `a.cmp(&b).is_lt()`. What `#[derive]` orders goes by its
+  parts, and an enum by its discriminants first. An order that somebody wrote is run for `<` and
+  `cmp`, if both say the same. `max`, `sort` and `binary_search` do not take one, because nothing
+  says that it is an order.
+- **`as`** of an enum with no fields is its discriminant: `ret == level as u8`.
 - **`sum`, `count`, `min`, `max`, `position`** of an iterator are numbers as in Rust, with no
   bound on how many items there are: `ret == xs.iter().filter(|x| **x > t).count()`.
 - **Functions** of the crate that only compute something can be called, and so can the
@@ -637,6 +643,11 @@ a raw pointer is run where it is called, so what counts there is the pointer tha
 the clause. Two `*const` can lead to one place, so nothing may be written behind one, and a
 function that does is `incomplete`. What is behind a `*mut` is apart from everything else.
 
+### What the compiler is promised
+
+`assert_unchecked(c)`, `unreachable_unchecked()`, and `unwrap_unchecked` of an `Option` or a
+`Result` have to be shown to be right, as an `unwrap` has. What they promise is known from there on.
+
 ### What is not looked at
 
 Not checked is that references are apart from each other, which a `&mut` made from a raw pointer
@@ -775,7 +786,8 @@ included. A call to one that is not on this list is `incomplete`.
 - **`Ordering`**: `is_lt` and its like, `reverse`, `then`, `then_with`.
 - **`Option` and `Result`**: `?`, `unwrap` and `expect` with their variants, `is_some` and the
   like, `map`, `map_err`, `map_or`, `and_then`, `or`, `or_else`, `xor`, `filter`, `ok`, `err`,
-  `ok_or`, `take`, `replace`, `copied`, `cloned`, `as_ref`, `as_mut`, `as_deref`.
+  `ok_or`, `take`, `replace`, `copied`, `cloned`, `as_ref`, `as_mut`, `as_deref`,
+  `unwrap_unchecked`, `unwrap_err_unchecked`.
 - **Slices, arrays, `&str`, `Vec`, `String`**: `len`, `is_empty`, indexing with a number or a
   range, `get`, `first`, `last`, `split_at`, `split_first`, `split_last`, `swap`, `fill`,
   `split_at_checked`, `first_chunk`, `last_chunk`, `split_first_chunk`, `split_last_chunk`,

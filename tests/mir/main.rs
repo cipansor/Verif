@@ -68,6 +68,7 @@ mod loop_contracts;
 mod loops;
 mod macros;
 mod numbers;
+mod orders;
 mod places;
 mod pointers;
 mod products;

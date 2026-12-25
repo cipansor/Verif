@@ -151,7 +151,14 @@ impl<'a> Machine<'_, 'a> {
                 self.panic_if(&mut st, is_good, format!("`{}` on an `Ok` value", c.name()));
                 bad
             }
-            "unwrap_unchecked" => return Ok(None),
+            "unwrap_unchecked" => {
+                self.takes_as_true(&mut st, is_good);
+                good
+            }
+            "unwrap_err_unchecked" => {
+                self.takes_as_true(&mut st, is_bad);
+                bad
+            }
             "unwrap_or" => self.cx.select(is_good, &good, &c.arg(1)),
             "unwrap_or_default" => {
                 let default = self

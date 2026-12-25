@@ -1,17 +1,22 @@
 //! What it takes for one value to equal another, or to come before it.
 
 use crate::mir::exec::arith::{binary, compare};
-use crate::mir::exec::layout::REVERSE;
+use crate::mir::exec::layout::{EnumDef, REVERSE, Shape};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::quantifier::{Property, Range, Relation};
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Index, Seq, Value, constant};
-use crate::mir::parse::BinOp;
+use crate::mir::exec::value::{EnumValue, Index, Seq, Target, Value, constant};
+use crate::mir::parse::{BinOp, Ty};
 use crate::smt::{self, Pred, Var};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// The longest sequences that are compared element by element.
 const MAX_COMPARED: u64 = 64;
+/// How deep values are compared, and how many pairs of them. One of a type that holds itself has
+/// no end where nothing is known of it.
+const MAX_DEEP: u32 = 64;
+const MAX_PAIRS: u32 = 10_000;
 
 impl Symbols<'_> {
     /// The value behind any number of references, to look at. A value that is behind none is
@@ -24,56 +29,127 @@ impl Symbols<'_> {
         v
     }
 
-    /// The order of two numbers, two `bool`s, two of the library's enums, two sequences or
-    /// two tuples. `None` for what the crate compares itself, and for what has no order.
+    /// How two values compare, of the library's types or of those that the crate declares.
+    /// `None` for what has no order, or one that somebody wrote: nothing says that it is one.
     pub(crate) fn order(&self, mem: &Memory, a: &Value, b: &Value, op: BinOp) -> Option<Pred> {
-        let look = |v: &Value| self.follow(mem, &mem.opened(self, v.clone()));
-        let (a, b) = (look(a), look(b));
+        self.order_by(mem, a, b, op, Trust::Derived)
+    }
+
+    /// `a < b` and its like, which an order that somebody wrote also has an answer to.
+    pub(crate) fn order_by(
+        &self,
+        mem: &Memory,
+        a: &Value,
+        b: &Value,
+        op: BinOp,
+        trust: Trust,
+    ) -> Option<Pred> {
+        let same = || self.same(mem, a, b);
+        match op {
+            BinOp::Eq => same(),
+            BinOp::Ne => same().map(smt::not),
+            _ => match (self.looked_at(mem, a), self.looked_at(mem, b)) {
+                (a, b) if is_simple(&a) && is_simple(&b) => match binary(op, &a, &b) {
+                    Value::Bool(p) => Some(p),
+                    _ => None,
+                },
+                (a, b) => {
+                    let (less, equal) = self.level_by(mem, &a, &b, trust)?;
+                    Some(match op {
+                        BinOp::Lt => less,
+                        BinOp::Le => smt::or(less, equal),
+                        BinOp::Gt => smt::not(smt::or(less, equal)),
+                        BinOp::Ge => smt::not(less),
+                        _ => return None,
+                    })
+                }
+            },
+        }
+    }
+
+    /// The value behind references and boxes.
+    fn looked_at(&self, mem: &Memory, v: &Value) -> Value {
+        let mut v = self.force(v);
+        loop {
+            v = match v {
+                Value::Ref(at) => mem.whole(self, &mem.read_target(self, &at)),
+                Value::Boxed(held) => self.force(&held),
+                Value::Owned(..) => mem.opened(self, v),
+                v => return v,
+            }
+        }
+    }
+
+    /// What `f` finds by comparing two values, if it is not too much.
+    pub(crate) fn comparing<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        let (deep, pairs) = self.compared.get();
+        let pairs = if deep == 0 { 0 } else { pairs };
+        if deep == MAX_DEEP || pairs == MAX_PAIRS {
+            return None;
+        }
+        self.compared.set((deep + 1, pairs + 1));
+        let out = f();
+        self.compared.set((deep, self.compared.get().1));
+        Some(out)
+    }
+
+    /// `a == b`
+    fn same(&self, mem: &Memory, a: &Value, b: &Value) -> Option<Pred> {
+        self.comparing(|| self.same_parts(mem, a, b))?
+    }
+
+    /// Whether both are one part of an input that nothing has looked at, of a type of which
+    /// every value equals itself.
+    pub(crate) fn is_one_input(&self, a: &Value, b: &Value) -> bool {
+        let (Value::Lazy(a), Value::Lazy(b)) = (a, b) else { return false };
+        let equals_itself = |s: &Shape| match s {
+            Shape::Float(_) | Shape::Opaque(_) => false,
+            Shape::Pointer { raw, .. } => *raw,
+            Shape::Record(def) => !self.compares_itself(&def.name),
+            Shape::Enum(def) => !self.compares_itself(&def.name),
+            _ => true,
+        };
+        Rc::ptr_eq(&a.cell, &b.cell)
+            && self.layouts.holds_only(&a.ty, &mut BTreeSet::new(), &equals_itself)
+    }
+
+    fn same_parts(&self, mem: &Memory, a: &Value, b: &Value) -> Option<Pred> {
+        if self.is_one_input(a, b) {
+            return Some(smt::truth(true));
+        }
+        let (a, b) = (self.looked_at(mem, a), self.looked_at(mem, b));
+        let all = |xs: &[Value], ys: &[Value]| {
+            let mut pairs = xs.iter().zip(ys);
+            pairs.try_fold(smt::truth(true), |all, (x, y)| {
+                Some(smt::and(all, self.same(mem, x, y)?))
+            })
+        };
         match (&a, &b) {
-            (Value::Word(..), Value::Word(..))
-            | (Value::Float(_), Value::Float(_))
-            | (Value::Bool(_), Value::Bool(_)) => match binary(op, &a, &b) {
+            (a, b) if is_simple(a) && is_simple(b) => match binary(BinOp::Eq, a, b) {
                 Value::Bool(p) => Some(p),
                 _ => None,
             },
-            // The library's enums order by variant, then by what they hold.
-            (Value::Enum(x), Value::Enum(y)) if x.def.is_std() && x.def.name == y.def.name => {
-                let (s, t) = (x.tag?, y.tag?);
-                if x.def.is_fieldless() {
-                    return Some(compare(op, s, t, false));
+            (Value::Enum(x), Value::Enum(y)) if x.def.name == y.def.name => {
+                if let Some(same) = self.equals_itself(&x.def.ty(), &a, &b, mem).ok()? {
+                    return Some(same);
                 }
-                let mut same = smt::truth(true);
-                for (k, v) in x.def.variants.iter().enumerate() {
-                    if v.payload.fields.is_empty() {
-                        continue;
-                    }
-                    let k = k as u32;
-                    if !x.admits(k) || !y.admits(k) {
-                        continue;
-                    }
-                    let (p, q) = (x.payload.get(&k)?, y.payload.get(&k)?);
-                    for (p, q) in p.iter().zip(q) {
-                        let eq = self.order(mem, p, q, BinOp::Eq)?;
-                        same = smt::and(same, smt::implies(x.is(k)?, eq));
-                    }
+                let mut same = smt::eq(x.tag?, y.tag?);
+                for (k, p, q) in in_both(x, y) {
+                    same = smt::and(same, smt::implies(x.is(k)?, all(p?, q?)?));
                 }
-                let same = smt::and(smt::eq(s, t), same);
-                let less = || {
-                    let mut less = smt::truth(false);
-                    for k in 0..x.def.variants.len() as u32 {
-                        if !x.admits(k) || !y.admits(k) || x.def.payload_len(k) == 0 {
-                            continue;
-                        }
-                        let (p, q) = (x.payload.get(&k)?, y.payload.get(&k)?);
-                        less = smt::or(less, smt::and(x.is(k)?, self.first_less(mem, p, q)?));
-                    }
-                    let less = smt::and(smt::eq(s, t), less);
-                    // `Err` is above `Ok` and `Some` above `None`: the order of the tags.
-                    Some(smt::or(compare(BinOp::Lt, s, t, false), less))
-                };
-                by_order(op, less, same)
+                Some(same)
             }
-            (Value::Seq(x), Value::Seq(y)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+            (Value::Tag(d, x), Value::Tag(e, y)) if d.name == e.name => Some(smt::eq(*x, *y)),
+            (Value::Record(d, xs), Value::Record(e, ys))
+                if d.name == e.name && (!d.is_std() || d.name == REVERSE) =>
+            {
+                match self.equals_itself(&d.ty(), &a, &b, mem).ok()? {
+                    Some(same) => Some(same),
+                    None if xs.len() == ys.len() => all(xs, ys),
+                    None => None,
+                }
+            }
+            (Value::Seq(x), Value::Seq(y)) => {
                 let (n, m) = (self.settled(x.len), self.settled(y.len));
                 let same = match constant(n).or(constant(m)).filter(|n| *n <= MAX_COMPARED) {
                     Some(few) => {
@@ -81,7 +157,7 @@ impl Symbols<'_> {
                         for k in 0..few {
                             let at = Index::At(k);
                             let (p, q) = (self.element(x, at), self.element(y, at));
-                            same = smt::and(same, self.order(mem, &p, &q, BinOp::Eq)?);
+                            same = smt::and(same, self.same(mem, &p, &q)?);
                         }
                         same
                     }
@@ -93,69 +169,163 @@ impl Symbols<'_> {
                             Rc::new(move |cx, i| {
                                 let at = Index::of(i);
                                 let (p, q) = (cx.element(&x, at), cx.element(&y, at));
-                                cx.order(&mem, &p, &q, BinOp::Eq).ok_or_else(no_order)
+                                cx.same(&mem, &p, &q).ok_or_else(no_order)
                             }),
                         )
                         .ok()?
                     }
                 };
-                by_order(op, || None, smt::and(smt::eq(n, m), same))
+                Some(smt::and(smt::eq(n, m), same))
             }
-            // The address, and the length for those that have one.
             (Value::Ptr(x), Value::Ptr(y)) => {
                 if x == y {
-                    return Some(smt::truth(matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge)));
+                    return Some(smt::truth(true));
                 }
-                let mut lens = Vec::new();
-                for at in [x, y] {
-                    let mut thin = true;
-                    at.each(&mut |loc| thin &= loc.is_thin());
-                    if !thin {
-                        match mem.held_target(self, at) {
-                            Value::Seq(s) => lens.push(s.len),
-                            // It can be one to a `dyn Trait`.
-                            Value::Unknown => return None,
-                            _ => {}
-                        }
-                    }
-                }
-                let same = |op| self.compare_pointers(mem, op, x, y);
-                match (&lens[..], op) {
-                    ([], op) => Some(same(op)),
-                    ([a, b], BinOp::Eq) => Some(smt::and(same(op), smt::eq(*a, *b))),
-                    ([a, b], BinOp::Ne) => Some(smt::or(same(op), smt::not(smt::eq(*a, *b)))),
-                    _ => None,
-                }
-            }
-            (Value::Record(d, xs), Value::Record(e, ys))
-                if d.name == REVERSE && e.name == REVERSE =>
-            {
-                self.order(mem, ys.first()?, xs.first()?, op)
-            }
-            (Value::Record(d, xs), Value::Record(_, ys)) if d.name.is_empty() => {
-                let mut same = smt::truth(true);
-                for (x, y) in xs.iter().zip(ys) {
-                    same = smt::and(same, self.order(mem, x, y, BinOp::Eq)?);
-                }
-                by_order(op, || self.first_less(mem, xs, ys), same)
+                let same = self.compare_pointers(mem, BinOp::Eq, x, y);
+                Some(match self.lengths(mem, x, y)? {
+                    None => same,
+                    Some((a, b)) => smt::and(same, smt::eq(a, b)),
+                })
             }
             _ => None,
         }
     }
 
-    /// Whether the first of two equally long lists is less at the first place where they
-    /// differ. `None` with a floating point number among them: where one is NaN neither list
-    /// is less, and they are not equal either.
-    fn first_less(&self, mem: &Memory, xs: &[Value], ys: &[Value]) -> Option<Pred> {
-        if xs.iter().any(|x| matches!(self.follow(mem, x), Value::Float(_))) {
+    /// Whether a value comes before another one, and whether neither of them does. That is not
+    /// always when they are equal, where somebody wrote what that means.
+    pub(crate) fn level(&self, mem: &Memory, a: &Value, b: &Value) -> Option<(Pred, Pred)> {
+        self.level_by(mem, a, b, Trust::Derived)
+    }
+
+    pub(crate) fn level_by(
+        &self,
+        mem: &Memory,
+        a: &Value,
+        b: &Value,
+        trust: Trust,
+    ) -> Option<(Pred, Pred)> {
+        self.comparing(|| self.level_of_parts(mem, a, b, trust))?
+    }
+
+    fn level_of_parts(
+        &self,
+        mem: &Memory,
+        a: &Value,
+        b: &Value,
+        trust: Trust,
+    ) -> Option<(Pred, Pred)> {
+        let (a, b) = (self.looked_at(mem, a), self.looked_at(mem, b));
+        let by = |op| match binary(op, &a, &b) {
+            Value::Bool(p) => Some(p),
+            _ => None,
+        };
+        let itself = match (&a, &b) {
+            (Value::Record(d, _), Value::Record(e, _)) if d.name == e.name => d.ty(),
+            (Value::Enum(x), Value::Enum(y)) if x.def.name == y.def.name => x.def.ty(),
+            _ => Ty::Unit,
+        };
+        if self.orders_itself(&itself) {
+            return match trust {
+                Trust::Derived => None,
+                Trust::Any => self.level_itself(&itself, &a, &b, mem),
+            };
+        }
+        match (&a, &b) {
+            // Where one is NaN neither is less, and they are not equal either.
+            (Value::Float(_), _) => None,
+            (a, b) if is_simple(a) && is_simple(b) => Some((by(BinOp::Lt)?, by(BinOp::Eq)?)),
+            // By the discriminants, and then by what they hold.
+            (Value::Enum(x), Value::Enum(y)) if x.def.name == y.def.name => {
+                let (s, t) = (rank(&x.def, x.tag?), rank(&y.def, y.tag?));
+                let (mut less, mut equal) = (smt::truth(false), smt::truth(true));
+                for (k, p, q) in in_both(x, y) {
+                    let (l, e) = self.level_of_all(mem, p?, q?, trust)?;
+                    let is = x.is(k)?;
+                    less = smt::or(less, smt::and(is, l));
+                    equal = smt::and(equal, smt::implies(is, e));
+                }
+                let one = smt::eq(s, t);
+                let before = compare(BinOp::Lt, s, t, false);
+                Some((smt::or(before, smt::and(one, less)), smt::and(one, equal)))
+            }
+            (Value::Tag(d, x), Value::Tag(e, y)) if d.name == e.name => {
+                Some((compare(BinOp::Lt, rank(d, *x), rank(e, *y), false), smt::eq(*x, *y)))
+            }
+            (Value::Record(d, xs), Value::Record(e, ys))
+                if d.name == REVERSE && e.name == REVERSE =>
+            {
+                self.level_by(mem, ys.first()?, xs.first()?, trust)
+            }
+            (Value::Record(d, xs), Value::Record(e, ys)) if d.name == e.name && !d.is_std() => {
+                self.level_of_all(mem, xs, ys, trust)
+            }
+            // The one that ends first comes first, if it is the beginning of the other.
+            (Value::Seq(x), Value::Seq(y)) => {
+                let few = |s: &Seq| constant(self.settled(s.len)).filter(|n| *n <= MAX_COMPARED);
+                let (n, m) = (few(x)?, few(y)?);
+                let (mut less, mut equal) = (smt::truth(n < m), smt::truth(n == m));
+                for k in (0..n.min(m)).rev() {
+                    let (p, q) = (self.element(x, Index::At(k)), self.element(y, Index::At(k)));
+                    let (l, e) = self.level_by(mem, &p, &q, trust)?;
+                    less = smt::or(l, smt::and(e, less));
+                    equal = smt::and(e, equal);
+                }
+                Some((less, equal))
+            }
+            // The address.
+            (Value::Ptr(x), Value::Ptr(y)) => {
+                if x == y {
+                    return Some((smt::truth(false), smt::truth(true)));
+                }
+                self.lengths(mem, x, y)?.is_none().then(|| {
+                    let is = |op| self.compare_pointers(mem, op, x, y);
+                    (is(BinOp::Lt), is(BinOp::Eq))
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// How two lists compare at the first place where they differ.
+    fn level_of_all(
+        &self,
+        mem: &Memory,
+        xs: &[Value],
+        ys: &[Value],
+        trust: Trust,
+    ) -> Option<(Pred, Pred)> {
+        if xs.len() != ys.len() {
             return None;
         }
-        let mut less = smt::truth(false);
+        let (mut less, mut equal) = (smt::truth(false), smt::truth(true));
         for (x, y) in xs.iter().zip(ys).rev() {
-            let same = self.order(mem, x, y, BinOp::Eq)?;
-            less = smt::or(self.order(mem, x, y, BinOp::Lt)?, smt::and(same, less));
+            let (l, e) = self.level_by(mem, x, y, trust)?;
+            less = smt::or(l, smt::and(e, less));
+            equal = smt::and(e, equal);
         }
-        Some(less)
+        Some((less, equal))
+    }
+
+    /// The lengths that two raw pointers have besides the address, if they have some.
+    fn lengths(&self, mem: &Memory, x: &Target, y: &Target) -> Option<Option<(Var, Var)>> {
+        let mut lens = Vec::new();
+        for at in [x, y] {
+            let mut thin = true;
+            at.each(&mut |loc| thin &= loc.is_thin());
+            if !thin {
+                match mem.held_target(self, at) {
+                    Value::Seq(s) => lens.push(s.len),
+                    // It can be one to a `dyn Trait`.
+                    Value::Unknown => return None,
+                    _ => {}
+                }
+            }
+        }
+        match lens[..] {
+            [] => Some(None),
+            [a, b] => Some(Some((a, b))),
+            _ => None,
+        }
     }
 
     /// Whether an element equals a value.
@@ -165,14 +335,14 @@ impl Symbols<'_> {
             let mut any = smt::truth(false);
             for k in 0..n {
                 let e = self.element(s, Index::At(k));
-                any = smt::or(any, self.order(mem, &e, v, BinOp::Eq)?);
+                any = smt::or(any, self.same(mem, &e, v)?);
             }
             return Some(any);
         }
         let (s, v, mem) = (s.clone(), v.clone(), mem.clone());
         let other: Property = Rc::new(move |cx, i| {
             let e = cx.element(&s, Index::of(i));
-            cx.order(&mem, &e, &v, BinOp::Ne).ok_or_else(no_order)
+            cx.same(&mem, &e, &v).map(smt::not).ok_or_else(no_order)
         });
         Some(smt::not(self.throughout(0, n, other).ok()?))
     }
@@ -216,15 +386,41 @@ fn no_order() -> String {
     "values with no order that is known".into()
 }
 
-/// A comparison of two values of which it is known when they are less and when equal.
-fn by_order(op: BinOp, less: impl FnOnce() -> Option<Pred>, same: Pred) -> Option<Pred> {
-    Some(match op {
-        BinOp::Eq => same,
-        BinOp::Ne => smt::not(same),
-        BinOp::Lt => less()?,
-        BinOp::Le => smt::or(less()?, same),
-        BinOp::Gt => smt::not(smt::or(less()?, same)),
-        BinOp::Ge => smt::not(less()?),
-        _ => return None,
+/// Whose word is taken for what comes before what.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trust {
+    /// That of the library and of `#[derive]`, which is a total order.
+    Derived,
+    /// That of code as well, which need not be one.
+    Any,
+}
+
+/// Whether the comparison of a value is one operation.
+fn is_simple(v: &Value) -> bool {
+    matches!(v, Value::Word(..) | Value::Float(_) | Value::Bool(_))
+}
+
+/// What two values of one enum hold, for each variant that both can be and that holds
+/// something. `None` for what is not known.
+type Held<'v> = (u32, Option<&'v [Value]>, Option<&'v [Value]>);
+
+fn in_both<'v>(x: &'v EnumValue, y: &'v EnumValue) -> impl Iterator<Item = Held<'v>> {
+    let all = 0..x.def.variants.len() as u32;
+    all.filter(move |&k| x.admits(k) && y.admits(k) && x.def.payload_len(k) > 0).map(move |k| {
+        let of = |v: &'v EnumValue| v.payload.get(&k).map(Vec::as_slice);
+        (k, of(x), of(y))
+    })
+}
+
+/// The place of a variant among all of them by their discriminants.
+fn rank(def: &EnumDef, tag: Var) -> Var {
+    let mut all: Vec<usize> = (0..def.variants.len()).collect();
+    all.sort_by_key(|&i| def.variants[i].discriminant);
+    if all.is_sorted() {
+        return tag;
+    }
+    let w = def.tag_width();
+    all.iter().enumerate().fold(smt::word(0, w), |rest, (place, &i)| {
+        smt::ite(smt::eq_const(tag, i as u128), smt::word(place as u128, w), rest)
     })
 }

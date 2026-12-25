@@ -285,6 +285,10 @@ pub(super) fn parse_stmt_or_term(line: &str) -> Result<Stmt, Term> {
         let local = r.strip_suffix(')').and_then(parse_local);
         return Ok(local.map_or_else(|| Stmt::Unknown(t.to_string()), Stmt::Dead));
     }
+    if let Some(r) = t.strip_prefix("assume(") {
+        let cond = r.strip_suffix(')').and_then(parse_operand);
+        return Ok(cond.map_or_else(|| Stmt::Unknown(t.to_string()), Stmt::Assume));
+    }
     if let Some(r) = t.strip_prefix("goto ->") {
         return or_unknown(parse_bb_ref(r).map(Term::Goto));
     }

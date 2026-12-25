@@ -45,6 +45,21 @@ impl E {
 pub trait Size { fn size(&self) -> u8 { 1 } fn twice(&self) -> u8 { self.size().wrapping_mul(2) } }
 impl Size for Pt { fn size(&self) -> u8 { self.x } }
 impl Size for E {}
+/// The variants are not in the order of their discriminants.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Rank { High(u8) = 9, Low = 2, Mid { x: i8, y: u8 } = 5 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sign { Plus = 1, Minus = -1, Zero = 0 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pack<T> { pub t: T, pub n: i8 }
+#[derive(Clone, Copy)]
+pub struct Loose(pub u8, pub u8);
+impl PartialEq for Loose { fn eq(&self, o: &Loose) -> bool { self.0 | 1 == o.0 | 1 } }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Down(pub u8);
+impl PartialOrd for Down { fn partial_cmp(&self, o: &Down) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+impl Ord for Down { fn cmp(&self, o: &Down) -> std::cmp::Ordering { o.0.cmp(&self.0) } }
 pub fn set(p: &mut u8, v: u8) { *p = v; }
 pub fn add(p: &mut u8, v: u8) -> u8 { let old = *p; *p = old.wrapping_add(v); old }
 pub fn swap(p: &mut u8, q: &mut u8) { let t = *p; *p = *q; *q = t; }

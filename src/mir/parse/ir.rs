@@ -213,6 +213,8 @@ pub enum Stmt {
     Nop,
     /// `StorageDead`: the variable is gone, and nothing leads to it any more.
     Dead(LocalIdx),
+    /// `assume(cond)`: a program for which it does not hold is undefined.
+    Assume(Operand),
     Unknown(String),
 }
 
@@ -410,7 +412,11 @@ impl Rvalue {
 impl Stmt {
     /// Every place it names, the one it writes first.
     fn places(&self) -> Vec<&Place> {
-        let Stmt::Assign(dest, value) = self else { return Vec::new() };
+        let (dest, value) = match self {
+            Stmt::Assign(dest, value) => (dest, value),
+            Stmt::Assume(cond) => return cond.place().into_iter().collect(),
+            Stmt::Nop | Stmt::Dead(_) | Stmt::Unknown(_) => return Vec::new(),
+        };
         let of = match value {
             Rvalue::Ref(p) | Rvalue::Len(p) | Rvalue::Discriminant(p) => vec![p],
             value => value.operands().into_iter().filter_map(Operand::place).collect(),
@@ -449,6 +455,7 @@ impl MirFn {
         self.blocks.iter().flat_map(|b| {
             let of = b.stmts.iter().flat_map(|s| match s {
                 Stmt::Assign(_, value) => value.operands(),
+                Stmt::Assume(cond) => vec![cond],
                 _ => Vec::new(),
             });
             let last = match &b.term {

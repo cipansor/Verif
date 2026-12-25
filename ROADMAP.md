@@ -52,8 +52,8 @@ everything is decided. The gap is in what can be read and not in what can be pro
    time.
 10. **More of floating point.** `mul_add`, which rounds once, the sum of any number of them, and
     `sin` and the like as numbers in a range that holds on every platform.
-11. **More words in a contract**: the order that a struct of the crate derives, `then` of an
-    `Ordering`, and `u32::from_le_bytes`.
+11. **More words in a contract**: `then` of an `Ordering`, `u32::from_le_bytes`, and the operators
+    and `default` of a type of the crate.
 12. **Running time of what is in a sequence**: `v.iter().map(|x| x.len()).sum()` as a size, for a
     function that goes over all the elements of all the elements, and a bound with a logarithm.
     *Done when* `--linear` finds one for a `&[Vec<u8>]`, and `steps: 2 * s.len().ilog2()` is

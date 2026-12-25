@@ -4,7 +4,9 @@ use crate::mir::contract::ast::{Expr, Pattern};
 use crate::mir::contract::eval::number::same_type;
 use crate::mir::contract::eval::{Bound, Eval, Known, Term, Truth, USIZE, is_true, show};
 use crate::mir::exec::float::{self, Float};
-use crate::mir::exec::{EnumDef, EnumValue, Index, RecordDef, Shape, Step, Value, compare};
+use crate::mir::exec::{
+    EnumDef, EnumValue, Index, RecordDef, Shape, Step, Value, compare, constant,
+};
 use crate::mir::parse::{BinOp, Num, Ty};
 use crate::smt::{self, Pred};
 use std::rc::Rc;
@@ -272,14 +274,18 @@ impl Eval<'_, '_> {
         Ok(Some((def, k)))
     }
 
-    /// Whether two values are equal, part by part.
+    /// Whether two values are equal.
     pub(super) fn equal(&self, a: &Value, b: &Value) -> Result<Pred, String> {
+        let same = self.s.cx.comparing(|| self.equal_parts(a, b));
+        same.unwrap_or_else(|| Err("there is too much in these values to compare".into()))
+    }
+
+    fn equal_parts(&self, a: &Value, b: &Value) -> Result<Pred, String> {
         let cx = self.s.cx;
+        if cx.is_one_input(a, b) {
+            return Ok(smt::truth(true));
+        }
         let (a, b) = (self.through(a.clone()), self.through(b.clone()));
-        let own = |name: &str| match cx.compares_itself(name) {
-            true => Err(format!("`{name}` has a `PartialEq` of its own, so compare its parts")),
-            false => Ok(()),
-        };
         let differ = |x: &str, y: &str| Err(format!("a `{x}` and a `{y}` differ"));
         match (&a, &b) {
             (Value::Word(x, t), Value::Word(y, u)) => {
@@ -299,14 +305,18 @@ impl Eval<'_, '_> {
                 if d.name != e.name || xs.len() != ys.len() {
                     return differ(&d.name, &e.name);
                 }
-                own(&d.name)?;
-                self.all_equal(xs, ys)
+                match cx.equals_itself(&d.ty(), &a, &b, self.memory())? {
+                    Some(same) => Ok(same),
+                    None => self.all_equal(xs, ys),
+                }
             }
             (Value::Enum(x), Value::Enum(y)) => {
                 if x.def.name != y.def.name {
                     return differ(&x.def.name, &y.def.name);
                 }
-                own(&x.def.name)?;
+                if let Some(same) = cx.equals_itself(&x.def.ty(), &a, &b, self.memory())? {
+                    return Ok(same);
+                }
                 let unclear = "which variant a value is is not known here";
                 let (s, t) = (x.tag.ok_or(unclear)?, y.tag.ok_or(unclear)?);
                 let mut same = smt::eq(s, t);
@@ -327,7 +337,12 @@ impl Eval<'_, '_> {
                 if x.def.name != def.name {
                     return differ(&x.def.name, &def.name);
                 }
-                own(&def.name)?;
+                if cx.compares_itself(&def.name) {
+                    let k = constant(*tag).map(|k| k as u32);
+                    let k = k.ok_or_else(|| format!("`{}` compares itself", def.name))?;
+                    let other = Value::Enum(EnumValue::new(def.clone(), k, Vec::new()));
+                    return self.equal(&Value::Enum(x.clone()), &other);
+                }
                 Ok(smt::eq(x.tag.ok_or("which variant a value is is not known here")?, *tag))
             }
             (Value::Tag(d, s), Value::Tag(e, t)) if d.name == e.name => Ok(smt::eq(*s, *t)),
@@ -449,6 +464,14 @@ impl Eval<'_, '_> {
             Value::Bool(p) => match e {
                 Expr::Bool(b) => smt::iff(*p, smt::truth(*b)),
                 _ => return Err("a `bool` is matched with `true` or `false`".into()),
+            },
+            // A variant is what it is, whatever `==` says.
+            Value::Enum(x) => match e {
+                Expr::Name(n) if self.variant_of(n, &x.def).is_some() => {
+                    let k = self.variant_of(n, &x.def).expect("it is one");
+                    x.is(k).ok_or("which variant a value is is not known here")?
+                }
+                _ => self.equal(&v, &self.settled(&self.like(e, &v)?))?,
             },
             _ => self.equal(&v, &self.settled(&self.like(e, &v)?))?,
         };

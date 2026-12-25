@@ -3,7 +3,7 @@
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::{Eval, Known, show};
 use crate::mir::exec::float::{self, Float};
-use crate::mir::exec::{Value, binary, convert, overflow_pred};
+use crate::mir::exec::{EnumValue, Value, binary, convert, discriminant, overflow_pred};
 use crate::mir::parse::{BinOp, Int, Num, Ty};
 use crate::smt;
 
@@ -74,6 +74,12 @@ impl Eval<'_, '_> {
                 let w = to.width();
                 let v = smt::ite(p, smt::word(1, w), smt::word(0, w));
                 Ok(Known { value: Value::Word(v, to), ..k })
+            }
+            // Its discriminant, which is not cast to anything but an integer.
+            Value::Tag(def, tag) | Value::Enum(EnumValue { def, tag: Some(tag), .. })
+                if to != Int::Char && def.is_fieldless() =>
+            {
+                Ok(Known { value: Value::Word(discriminant(&def, tag, to), to), ..k })
             }
             v => Err(self.not_a(e, &v, "a number")),
         }

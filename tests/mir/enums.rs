@@ -1268,19 +1268,62 @@ impl Flat { pub fn cmp(&self, _: &Flat) -> bool { true } }
 pub fn a_cmp_of_the_crate(a: Flat, b: Flat) -> bool { a.0 == a.0 || b.0 == 1 }
 "#,
     );
-    // A `cmp` that a type of the crate derives is not known in a contract, floats have none,
-    // and numbers of two types are not ordered.
+    // The order of a pair is not that of its last part, floats have none, and numbers of two types
+    // are not ordered.
     none_is_proved(
         r#"
 use std::cmp::Ordering;
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub struct K(u8, u8);
 /// ensures: ret == a.cmp(&b)
-pub fn derived(a: K, b: K) -> Ordering { b.cmp(&a) }
+pub fn derived(a: K, b: K) -> Ordering { a.1.cmp(&b.1) }
 /// ensures: ret == a.cmp(&b)
 pub fn no_total_order(a: f32, b: f32) -> Ordering { a.total_cmp(&b) }
 /// ensures: ret == a.cmp(&b)
 pub fn two_types(a: u8, b: u16) -> Ordering { u16::from(a).cmp(&b) }
+"#,
+    );
+}
+
+/// `as` gives the discriminant, in the type that it is cast to.
+#[test]
+fn an_enum_is_cast_to_its_discriminant() {
+    told_apart(
+        r#"
+#[derive(Clone, Copy)]
+pub enum Level { High = 3, Low = -1, Mid = 200 }
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum Byte { A, B = 200, C }
+/// ensures: ret == a as i64
+pub fn a(a: Level) -> i64 { a as i64 }
+/// ensures: ret == a as i64
+pub fn a_cannot_prove_this(a: Level) -> i64 { a as u8 as i64 }
+/// ensures: ret == a as i8 as i32
+pub fn b(a: Byte) -> i32 { a as i8 as i32 }
+/// ensures: ret == a as i32
+pub fn b_cannot_prove_this(a: Byte) -> i32 { a as i8 as i32 }
+/// ensures: ret == (Level::Low as u8) - (Level::Mid as u8)
+pub fn c() -> u8 { 55 }
+/// ensures: ret == a.cmp(&b) as i8
+pub fn d(a: u8, b: u8) -> i8 { a.cmp(&b) as i8 }
+/// ensures: ret == a.cmp(&b) as i8
+pub fn d_cannot_prove_this(a: u8, b: u8) -> i8 { b.cmp(&a) as i8 }
+"#,
+    );
+    // One with fields has no number, and none is a `char` or an `f32`.
+    none_is_proved(
+        r#"
+#[derive(Clone, Copy)]
+pub enum Has { A(u8), B }
+#[derive(Clone, Copy)]
+pub enum One { X = 5 }
+/// ensures: ret == a as u8
+pub fn fields(a: Has) -> u8 { if let Has::A(_) = a { 0 } else { 1 } }
+/// ensures: ret == a as f32
+pub fn a_real(a: One) -> f32 { 5.0 }
+/// ensures: ret == a as char
+pub fn a_char(a: One) -> char { '\u{5}' }
 "#,
     );
 }

@@ -106,7 +106,7 @@ impl<'e, 'a> Touches<'e, 'a> {
         let (dest, value) = match s {
             Stmt::Assign(dest, value) => (dest, value),
             Stmt::Unknown(_) => return true,
-            Stmt::Nop | Stmt::Dead(_) => return false,
+            Stmt::Nop | Stmt::Dead(_) | Stmt::Assume(_) => return false,
         };
         self.reaches(f, dest)
             || match value {

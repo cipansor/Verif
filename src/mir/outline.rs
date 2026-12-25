@@ -62,6 +62,7 @@ fn lines(f: &MirFn) -> Vec<String> {
                 Stmt::Assign(p, r) => {
                     out.push(format!("bb{}: {} = {}", b.id, place(p), rvalue(r)));
                 }
+                Stmt::Assume(o) => out.push(format!("bb{}: assume {}", b.id, operand(o))),
                 Stmt::Unknown(_) => out.push(format!("bb{}: ?", b.id)),
             }
         }
