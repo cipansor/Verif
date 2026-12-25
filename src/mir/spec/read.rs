@@ -536,7 +536,13 @@ impl<'s> Items<'_, '_, 's> {
             if t.text(open) == "[" {
                 let whole = Attr { from: open + 1, to: t.close(open), present: Presence::Yes };
                 // `#![…]` is about what it stands in, not what follows.
-                if open == i + 1 {
+                if open == i + 2 {
+                    let mut inner = Vec::new();
+                    expand(self.r.cfg, t, whole, &mut inner);
+                    let no_std = |a: &Attr| matches!(t.ident(a.from), Some("no_std" | "no_core"));
+                    self.r.krate.library.no_std |=
+                        inner.iter().any(|a| no_std(a) && a.present != Presence::No);
+                } else {
                     let first = front.attrs.len();
                     expand(self.r.cfg, t, whole, &mut front.attrs);
                     for a in &front.attrs[first..] {
@@ -800,6 +806,9 @@ impl<'s> Items<'_, '_, 's> {
             }
             "extern" if t.text(k + 1) == "crate" => {
                 let krate = t.ident(k + 2).unwrap_or("").to_string();
+                let library = &mut self.r.krate.library;
+                library.has_std |= krate == "std" && presence == Presence::Yes;
+                library.has_alloc |= krate == "alloc" && presence == Presence::Yes;
                 let alias = if t.text(k + 3) == "as" { t.text(k + 4) } else { &krate };
                 let path = vec![String::new(), krate.clone()];
                 self.import(scope, path, Some(alias.to_string()), presence, sight);

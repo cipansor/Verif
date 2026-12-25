@@ -219,6 +219,18 @@ impl Files {
     pub(super) fn verify(&self, root: &str, opts: &verify::MirOptions) -> verify::FileReport {
         verify::verify_file(&self.path(root), &[], opts).expect("the files compile")
     }
+
+    /// Compile `NAME.rs` as a crate of a kind, and give the options of a crate that uses it.
+    pub(super) fn with_library(&self, name: &str, kind: &str) -> verify::MirOptions {
+        let end = if kind == "proc-macro" { "so" } else { "rlib" };
+        let library = self.path(&format!("lib{name}.{end}"));
+        let mut cmd = Command::new(rustc().expect("there is a compiler"));
+        cmd.args(["--crate-type", kind, "--edition=2021", "-o"]).arg(&library);
+        let done = cmd.arg(self.path(&format!("{name}.rs"))).status().expect("rustc runs");
+        assert!(done.success(), "{name} compiles");
+        let with = format!("{name}={}", library.display());
+        verify::MirOptions { rustc_args: vec!["--extern".into(), with], ..probe_opts() }
+    }
 }
 
 impl Drop for Files {

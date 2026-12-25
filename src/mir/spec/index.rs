@@ -6,7 +6,7 @@
 
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{std_path, tail, type_head};
-use crate::mir::spec::krate::{Crate, ImplDef, Item, Named, Owner, TraitId};
+use crate::mir::spec::krate::{Crate, ImplDef, Item, Library, Named, Owner, TraitId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Numbers of items by their names, and by what they belong to. Each list is in the order of
@@ -35,6 +35,55 @@ pub(crate) struct Index {
     /// The name of a type that is also one of a primitive type.
     primitive: Option<String>,
 }
+
+/// What `alloc` has and `core` does not.
+const ONLY_IN_ALLOC: [&str; 22] = [
+    "Arc",
+    "BTreeMap",
+    "BTreeSet",
+    "BinaryHeap",
+    "Box",
+    "Cow",
+    "FromUtf16Error",
+    "FromUtf8Error",
+    "Global",
+    "LinkedList",
+    "Rc",
+    "String",
+    "ToOwned",
+    "ToString",
+    "Vec",
+    "VecDeque",
+    "Wake",
+    "Weak",
+    "box_new",
+    "exchange_malloc",
+    "format",
+    "from_elem",
+];
+
+/// What `std` has and the other two do not.
+const ONLY_IN_STD: [&str; 19] = [
+    "BufRead",
+    "BufReader",
+    "BufWriter",
+    "Condvar",
+    "DefaultHasher",
+    "File",
+    "HashMap",
+    "HashSet",
+    "Instant",
+    "LazyLock",
+    "Mutex",
+    "Once",
+    "OnceLock",
+    "Path",
+    "PathBuf",
+    "RandomState",
+    "Read",
+    "RwLock",
+    "SystemTime",
+];
 
 /// `impl`s by the kind of their type.
 type ByKind = BTreeMap<String, Vec<usize>>;
@@ -153,6 +202,9 @@ impl Crate {
     ///
     /// rustc prints a type by the shortest end of its path that is unique in the crate,
     /// so a path is the declaration whose whole path it is, or else the one it ends.
+    ///
+    /// A `Vec` in a crate that has no `alloc` is of a crate that nothing is known of. That is
+    /// an `Err` too.
     pub(crate) fn type_named(&self, path: &str) -> Result<Option<(&str, Item)>, ()> {
         // The source reader writes `crate::T` for a `T` that is not the parameter `T`.
         let (path, whole) = match path.strip_prefix("crate::") {
@@ -169,8 +221,23 @@ impl Crate {
         match only(true)? {
             Some(hit) => Ok(Some(hit)),
             None if whole || std_path(path).is_some() => Ok(None),
-            None => only(false),
+            None => match only(false)? {
+                None if self.is_of_another(path) => Err(()),
+                hit => Ok(hit),
+            },
         }
+    }
+
+    /// Whether a name that is printed without a path, and that the crate does not declare, is of
+    /// another crate, although the standard library has one that is called so.
+    ///
+    /// rustc prints an item of any crate that this one depends on by its name alone, as long as
+    /// there is one of that name in all of them. A crate with `#![no_std]` depends on neither
+    /// `std` nor `alloc`, so what is called `Vec` there is not the library's.
+    pub(crate) fn is_of_another(&self, name: &str) -> bool {
+        let Library { no_std, has_std, has_alloc } = self.library;
+        let has_std = has_std || !no_std;
+        !has_std && (ONLY_IN_STD.contains(&name) || !has_alloc && ONLY_IN_ALLOC.contains(&name))
     }
 
     /// The structs, enums and unions whose paths are this one or end in it, with their paths.

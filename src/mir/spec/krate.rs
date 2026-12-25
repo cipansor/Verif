@@ -38,6 +38,8 @@ pub(crate) struct Crate {
     pub(crate) macros: BTreeSet<String>,
     /// What may be made by the macros that were not expanded.
     pub(crate) not_seen: NotSeen,
+    /// The crates of the standard library that it certainly has.
+    pub(crate) library: Library,
     /// True before the 2018 edition, whose paths start elsewhere.
     pub(crate) edition_2015: bool,
     /// True once the types in it are resolved.
@@ -61,6 +63,16 @@ pub(crate) struct NotSeen {
     pub(crate) attributes: bool,
     /// Whether there is a file or a module that could not be read.
     pub(crate) files: bool,
+}
+
+/// Which parts of the standard library a crate has besides `core`: `std` unless it is
+/// `#![no_std]`, and what an `extern crate` says.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Library {
+    /// Whether it is `#![no_std]`, or could be.
+    pub(crate) no_std: bool,
+    pub(crate) has_std: bool,
+    pub(crate) has_alloc: bool,
 }
 
 /// Somewhere in the source.

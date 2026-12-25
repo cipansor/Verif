@@ -89,7 +89,7 @@ impl CalleeName {
                     && own.all(|&t| krate.traits[t].path != *path)
             }
             // A bare name is the crate's own trait when it declares one.
-            None => krate.traits_ending(name).is_empty(),
+            None => krate.traits_ending(name).is_empty() && !krate.is_of_another(name),
         }
     }
 }
@@ -145,9 +145,13 @@ impl<'a> Linked<'a> {
             return found;
         }
         let call = CalleeName::parse(name);
+        let elsewhere = || match self.is_of_another(&call) {
+            true => Resolved::Unsure("is of another crate, whatever the standard library has"),
+            false => Resolved::Elsewhere,
+        };
         if call.self_ty.is_none() {
             // `f::<u8>` calls the generic body printed as `f`.
-            return free(type_head(name), &call.generics).unwrap_or(Resolved::Elsewhere);
+            return free(type_head(name), &call.generics).unwrap_or_else(elsewhere);
         }
         if let Some(found) = Resolved::only(self.methods(layouts, &call)) {
             return found;
@@ -156,7 +160,19 @@ impl<'a> Linked<'a> {
         let bare = format!("{}::{}", call.qualifier, call.method);
         free(&bare, &call.generics)
             .or_else(|| self.default_body(layouts, &call))
-            .unwrap_or(Resolved::Elsewhere)
+            .unwrap_or_else(elsewhere)
+    }
+
+    /// Whether a call names a function, a type or a trait that has the name of one of the
+    /// library, and is not that.
+    fn is_of_another(&self, call: &CalleeName) -> bool {
+        let krate = &self.specs.krate;
+        let of = match (&call.trait_path, &call.self_ty) {
+            (Some(of), _) => type_head(of),
+            (None, Some(_)) => &call.qualifier,
+            (None, None) => &call.method,
+        };
+        krate.is_of_another(of)
     }
 
     /// What a body's own parameters are bound to by a call's arguments for them.

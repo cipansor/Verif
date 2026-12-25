@@ -94,6 +94,8 @@ The MIR is text for people, and it changes. What differed between 1.85 and the n
 - a copy of a reference: `copy`, `deref_copy`, `no_retag copy`;
 - paths: `RangeInclusive<u32>` with its module or without. A type is printed by the shortest path
   that is unique in the crate, so a name gets longer when another file declares a second one.
+  What it depends on directly counts as well: in a crate with `#![no_std]` a bare `Vec` is that of
+  a dependency.
 
 `-Zunpretty=mir` alone prints a function that was optimized a little. A verifier wants
 `-Zmir-opt-level=0`: `unsafe { *p.add(4); }` behind the end of an array was proved, for there was

@@ -610,3 +610,68 @@ pub fn a_text_cannot_prove_this(s: &str) -> bool { s.starts_with("a") }
 "#,
     );
 }
+
+/// rustc prints an item of another crate by its name alone when no other item has that name, and
+/// a crate with neither `std` nor `alloc` in it can have a `Vec` that is not the library's.
+#[test]
+fn what_is_called_as_the_library_calls_it_is_not_always_the_library() {
+    if rustc().is_none() {
+        return;
+    }
+    let own = "use dep::{Box, String, ToString, Vec};
+        spec! { ensures: ret > 0 }
+        pub fn one_more_cannot_prove_this(v: &Vec<u8>) -> usize { v.len() + 1 }
+        spec! { ensures: ret == 0 }
+        pub fn a_new_one_cannot_prove_this() -> usize { Vec::<u8>::new().len() }
+        spec! { ensures: ret == 0 }
+        pub fn a_text_cannot_prove_this() -> usize { String::new().len() }
+        spec! { ensures: true }
+        pub fn a_box_cannot_prove_this() -> Box<u8> { Box::new(1) }
+        spec! { ensures: true }
+        pub fn a_trait_cannot_prove_this(x: u8) -> u32 { ToString::to_string(&x) }";
+    let of_alloc = "extern crate alloc;
+        use alloc::{boxed::Box, string::{String, ToString}, vec::Vec};
+        spec! { requires: v.len() < 9, ensures: ret > 0 }
+        pub fn one_more(v: &Vec<u8>) -> usize { v.len() + 1 }
+        spec! { ensures: ret == 0 }
+        pub fn a_new_one() -> usize { Vec::<u8>::new().len() }
+        spec! { ensures: ret == 0 }
+        pub fn a_text() -> usize { String::new().len() }
+        spec! { ensures: *ret == 1 }
+        pub fn a_box() -> Box<u8> { Box::new(1) }
+        spec! { ensures: true }
+        pub fn a_trait(x: u8) -> String { x.to_string() }";
+    // With `std` as well, there are two of each and both are printed with their paths.
+    let both = format!("{own} pub fn first(v: std::vec::Vec<u8>) -> u8 {{ v[0] }}");
+    let files = Files::new(&[
+        (
+            "dep.rs",
+            "#![no_std]
+             pub struct Vec<T>(pub Option<T>);
+             impl<T> Vec<T> {
+                 pub fn len(&self) -> usize { usize::MAX }
+                 pub fn new() -> Self { Vec(None) }
+             }
+             pub struct String;
+             impl String {
+                 pub fn len(&self) -> usize { 7 }
+                 pub fn new() -> Self { String }
+             }
+             pub struct Box<T>(pub T);
+             impl<T> Box<T> { pub fn new(_: T) -> Self { panic!() } }
+             pub trait ToString { fn to_string(&self) -> u32; }
+             impl ToString for u8 { fn to_string(&self) -> u32 { panic!() } }",
+        ),
+        ("own.rs", &format!("#![no_std]\n{SPEC}{own}")),
+        ("maybe.rs", &format!("#![cfg_attr(not(feature = \"std\"), no_std)]\n{SPEC}{own}")),
+        ("both.rs", &format!("{SPEC}{both}")),
+        ("alloc.rs", &format!("#![no_std]\n{SPEC}{of_alloc}")),
+    ]);
+    let opts = files.with_library("dep", "rlib");
+    for (file, all) in [("own.rs", 0), ("maybe.rs", 0), ("both.rs", 0), ("alloc.rs", 5)] {
+        let report = files.verify(file, &opts);
+        assert!(report.outcomes.len() >= 5, "{report}");
+        let proved = report.outcomes.iter().filter(|(_, o)| verdict(o) == "verified").count();
+        assert_eq!(proved, all, "{file}: {report}");
+    }
+}

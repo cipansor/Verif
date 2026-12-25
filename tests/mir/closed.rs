@@ -5,7 +5,6 @@
 //! which there are. What is not certain is no proof, and no counterexample either.
 
 use crate::support::{Files, SPEC, none_is_proved, probe_opts, rustc, told_apart, verdict};
-use std::process::Command;
 use verif::mir::verify::{FnOutcome, MirOptions};
 
 #[test]
@@ -185,7 +184,9 @@ fn a_type_that_nobody_saw_is_not_left_out() {
 /// An `impl` that a procedural macro writes is nowhere in the source.
 #[test]
 fn a_procedural_macro_can_add_a_type() {
-    let Some(rustc) = rustc() else { return };
+    if rustc().is_none() {
+        return;
+    }
     let source = |derive: &str| {
         format!(
             "{SPEC}
@@ -217,13 +218,7 @@ fn a_procedural_macro_can_add_a_type() {
         ("with.rs", &source("made::Tr")),
         ("without.rs", &source("Debug, Clone")),
     ]);
-    let library = files.path("libmade.so");
-    let mut cmd = Command::new(rustc);
-    cmd.args(["--crate-type=proc-macro", "--edition=2021", "-o"]).arg(&library);
-    let done = cmd.arg(files.path("made.rs")).status().expect("rustc runs");
-    assert!(done.success(), "the macro compiles");
-    let with = format!("made={}", library.display());
-    let opts = MirOptions { rustc_args: vec!["--extern".into(), with], ..probe_opts() };
+    let opts = files.with_library("made", "proc-macro");
     for (file, expected) in [("with.rs", "incomplete"), ("without.rs", "verified")] {
         let report = files.verify(file, &opts);
         assert_eq!(report.outcomes.len(), 2, "{report}");
