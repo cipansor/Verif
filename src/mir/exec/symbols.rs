@@ -13,8 +13,8 @@ use crate::mir::exec::span::Keeps;
 use crate::mir::exec::sums::Sums;
 use crate::mir::exec::text::{Byte, is_char};
 use crate::mir::exec::value::{
-    Chars, Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Pieces, Place,
-    Rest, Seq, Slot, Step, Target, Text, Value, constant,
+    Chars, Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Owner, Pieces,
+    Place, Rest, Seq, Slot, Step, Target, Text, Value, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
@@ -39,6 +39,8 @@ pub(crate) struct Symbols<'a> {
     elements: RefCell<Vec<Origin>>,
     /// What each [`Slot::Outside`] held at entry.
     outside: RefCell<Vec<Value>>,
+    /// What was in a box when it was made to be somewhere, by the number of the place.
+    born: RefCell<BTreeMap<u32, Value>>,
     /// Variable index to the source expression it stands for.
     names: RefCell<BTreeMap<u32, (String, Show)>>,
     /// Facts true of every input that the current step relied on: a tag is one of
@@ -217,6 +219,7 @@ impl<'a> Symbols<'a> {
             layouts,
             elements: RefCell::default(),
             outside: RefCell::default(),
+            born: RefCell::default(),
             names: RefCell::default(),
             facts: RefCell::default(),
             pins: RefCell::default(),
@@ -479,8 +482,24 @@ impl<'a> Symbols<'a> {
     pub(crate) fn at_entry(&self, slot: Slot) -> Option<Value> {
         match slot {
             Slot::Outside(n) => self.outside.borrow().get(n as usize).cloned(),
-            Slot::Local { .. } | Slot::Heap(_) | Slot::Nowhere(_) | Slot::Steps => None,
+            Slot::Heap(n) => self.born.borrow().get(&n).cloned(),
+            Slot::Local { .. } | Slot::Nowhere(_) | Slot::Steps => None,
         }
+    }
+
+    /// A box that is somewhere on the heap, on every path, until it is freed.
+    fn owned(&self, held: Value) -> Target {
+        let slot = self.new_heap();
+        if let Slot::Heap(n) = slot {
+            self.born.borrow_mut().insert(n, held);
+        }
+        Target::At(Loc::slot(slot))
+    }
+
+    /// Whether a value of a type can own something on the heap. What a closure holds is not in
+    /// its type.
+    pub(crate) fn may_own(&self, ty: &Ty) -> bool {
+        self.layouts.owns_heap(ty) || ty_label(ty).contains("{closure@")
     }
 
     /// The name of a new place on the heap.
@@ -1140,6 +1159,13 @@ impl<'a> Symbols<'a> {
             (Value::Boxed(x), Value::Boxed(y)) => Value::Boxed(Box::new(self.select(c, &x, &y))),
             (Value::Owned(x, k), Value::Owned(y, l)) if k == l => {
                 Value::Owned(Target::Either(c, Rc::new(x), Rc::new(y)), k)
+            }
+            // No raw pointer leads to a box that is in no place, and one can lead to the other.
+            (Value::Owned(x, Owner::Box), Value::Boxed(y)) => {
+                Value::Owned(Target::Either(c, Rc::new(x), Rc::new(self.owned(*y))), Owner::Box)
+            }
+            (Value::Boxed(x), Value::Owned(y, Owner::Box)) => {
+                Value::Owned(Target::Either(c, Rc::new(self.owned(*x)), Rc::new(y)), Owner::Box)
             }
             (Value::Tag(d, x), Value::Tag(e, y)) if d == e => Value::Tag(d, smt::ite(c, x, y)),
             (Value::Iter(x), Value::Iter(y)) => match self.select_iter(c, &x, &y) {

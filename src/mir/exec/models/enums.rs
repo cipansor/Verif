@@ -1,12 +1,13 @@
 //! `Option`, `Result` and the `?` operator.
 
 use crate::mir::exec::call::{Call, Passed, Returns};
-use crate::mir::exec::layout::{EnumDef, ty_label};
+use crate::mir::exec::closures::is_closure;
+use crate::mir::exec::layout::{EnumDef, Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{EnumValue, Step, Target, Value};
+use crate::mir::exec::value::{EnumValue, Loc, Step, Target, Value};
 use crate::mir::parse::Ty;
 use crate::smt::{self, Pred};
 use std::collections::BTreeMap;
@@ -122,26 +123,41 @@ impl<'a> Machine<'_, 'a> {
             Value::Enum(e) => Ok(e),
             _ => Err(c.refuse("with an argument whose variant is not known")),
         };
-        // What the method does with a value it does not hand back is drop it, and a
-        // destructor can panic.
         let method = c.method();
-        let discards = matches!(
-            method,
-            "unwrap_or"
-                | "unwrap_or_default"
-                | "ok"
-                | "err"
-                | "or"
-                | "and"
-                | "xor"
-                | "ok_or"
-                | "is_some_and"
-                | "is_none_or"
-                | "is_ok_and"
-                | "is_err_and"
-        );
-        if discards && place.is_none() && !self.throws_away(&mut st, ty) {
-            return Err(c.refuse("destroys a value whose destructor is not modelled"));
+        // What it neither hands back nor gives to a closure is dropped: the good value where the
+        // first condition holds, the bad one where the second does, the argument where the third.
+        let never = smt::truth(false);
+        let (gone_good, gone_bad, gone_arg) = match method {
+            "unwrap_or" | "map_or" | "or" => (never, is_bad, is_good),
+            "ok_or" | "get_or_insert" => (never, never, is_good),
+            "unwrap_or_default" | "ok" | "is_some_and" | "is_ok_and" => (never, is_bad, never),
+            "err" | "is_err_and" | "insert" => (is_good, never, never),
+            "and" => (is_good, never, is_bad),
+            "xor" | "zip" => {
+                let theirs = other(self, &st)?.is(1).ok_or_else(need)?;
+                match method {
+                    "xor" => (smt::and(is_good, theirs), never, is_good),
+                    _ => (smt::and(is_good, smt::not(theirs)), never, is_bad),
+                }
+            }
+            _ => (never, never, never),
+        };
+        // What `insert` throws away is still in its place, and owns something there.
+        let there = match (method, &place) {
+            ("insert", Some(at)) => match st.mem.moved(self.cx, at) {
+                Value::Enum(e) => e.first(s.good),
+                _ => return Err(c.refuse("on a receiver whose variant is not known")),
+            },
+            _ => good.clone(),
+        };
+        for (gone, v, k) in [(gone_good, &there, s.good), (gone_bad, &bad, s.bad)] {
+            if let Some(ty) = held(v, k).tys.first() {
+                self.discard(&mut st, gone, v, ty, c)?;
+            }
+        }
+        // A closure is let go of when the call is over.
+        if let Some(ty) = c.call.tys.get(1).filter(|ty| !is_closure(ty)) {
+            self.discard(&mut st, gone_arg, &c.arg(1), ty, c)?;
         }
         let v = match method {
             "is_some" | "is_ok" => Value::Bool(is_good),
@@ -241,6 +257,13 @@ impl<'a> Machine<'_, 'a> {
             "is_some_and" | "is_ok_and" => {
                 Value::Bool(self.test(&mut st, is_good, &c.arg(1), held(&good, s.good), depth)?)
             }
+            "is_none_or" => {
+                let holds = self.test(&mut st, is_good, &c.arg(1), held(&good, s.good), depth)?;
+                Value::Bool(smt::or(is_bad, holds))
+            }
+            "is_err_and" => {
+                Value::Bool(self.test(&mut st, is_bad, &c.arg(1), held(&bad, s.bad), depth)?)
+            }
             "and_then" => {
                 let v =
                     self.apply(&mut st, is_good, &c.arg(1), held(&good, s.good), &ret, depth)?;
@@ -258,10 +281,31 @@ impl<'a> Machine<'_, 'a> {
             }
             "filter" => {
                 let def = result.clone().ok_or_else(need)?;
-                let slot = self.cx.outside(good.clone());
-                let item = Value::Ref(Target::At(crate::mir::exec::value::Loc::slot(slot)));
-                let keep = self.test(&mut st, is_good, &c.arg(1), vec![item].into(), depth)?;
+                let item = self.lent(&good);
+                let keep = self.test(&mut st, is_good, &c.arg(1), item, depth)?;
+                let not = smt::and(is_good, smt::not(keep));
+                self.discard(&mut st, not, &good, &result_ty(1), c)?;
                 either(def, s, keep, vec![good], vec![])
+            }
+            "inspect" | "inspect_err" => {
+                let (is, v) = if method == "inspect" { (is_good, &good) } else { (is_bad, &bad) };
+                let item = self.lent(v);
+                self.apply(&mut st, is, &c.arg(1), item, &Ty::Unit, depth)?;
+                Value::Enum(e)
+            }
+            "zip" => {
+                let def = result.clone().ok_or_else(need)?;
+                let o = other(self, &st)?;
+                let both = smt::and(is_good, o.is(1).ok_or_else(need)?);
+                let Shape::Record(pair) = self.cx.layouts.shape(&result_ty(1)) else {
+                    return Ok(None);
+                };
+                either(def, s, both, vec![Value::Record(pair, vec![good, o.first(1)])], vec![])
+            }
+            "flatten" if s.good == 1 => {
+                let def = result.clone().ok_or_else(need)?;
+                let none = Value::Enum(EnumValue::new(def, 0, Vec::new()));
+                self.either_way(&st, is_good, &good, &none)
             }
             "or" => {
                 let def = result.clone().ok_or_else(need)?;
@@ -299,6 +343,58 @@ impl<'a> Machine<'_, 'a> {
                 let (is, v) = if method == "ok" { (is_good, good) } else { (is_bad, bad) };
                 either(def, &Sides { good: 1, bad: 0 }, is, vec![v], vec![])
             }
+            "insert" | "get_or_insert" | "get_or_insert_with" => {
+                let (Some(at), Some(def)) = (place, enum_def(self, ty)) else { return Ok(None) };
+                let (when, new) = match method {
+                    "insert" => (smt::truth(true), c.arg(1)),
+                    "get_or_insert" => (is_bad, c.arg(1)),
+                    _ => {
+                        let ty = def.variants[1].payload.fields[0].ty.clone();
+                        let none = Vec::new().into();
+                        (is_bad, self.apply(&mut st, is_bad, &c.arg(1), none, &ty, depth)?)
+                    }
+                };
+                let new = Value::Enum(EnumValue::new(def, 1, vec![new]));
+                self.placed_where(&mut st, when, &at, new, c)?;
+                Value::Ref(at.step(Step::Payload(1)).step(Step::Field(0)))
+            }
+            "take_if" => {
+                let (Some(at), Some(def)) = (place, enum_def(self, ty)) else { return Ok(None) };
+                let part = Value::Ref(at.step(Step::Payload(1)).step(Step::Field(0)));
+                let gone = self.test(&mut st, is_good, &c.arg(1), vec![part].into(), depth)?;
+                // The closure may have changed it.
+                let Value::Enum(now) = st.mem.moved(self.cx, &at) else { return Ok(None) };
+                let none = Value::Enum(EnumValue::new(def.clone(), 0, Vec::new()));
+                self.placed_where(&mut st, gone, &at, none, c)?;
+                either(def, s, gone, vec![now.first(1)], vec![])
+            }
+            // `Ok(None)` is what a `None` becomes, and the other way round.
+            "transpose" => {
+                let def = result.clone().ok_or_else(need)?;
+                let inner = match self.cx.force(&good) {
+                    Value::Enum(e) => e,
+                    _ if smt::truth_of(is_good) == Some(false) => {
+                        let ty = held(&good, s.good).tys.first().cloned();
+                        let def = ty.and_then(|ty| enum_def(self, &ty)).ok_or_else(need)?;
+                        EnumValue::new(def, 0, Vec::new())
+                    }
+                    _ => return Err(c.refuse("on a payload whose variant is not known")),
+                };
+                let to_result = Sides { good: 0, bad: 1 };
+                if s.good == 1 {
+                    let option = enum_def(self, &result_ty(0)).ok_or_else(need)?;
+                    let ok = inner.is(0).ok_or_else(need)?;
+                    let some = smt::and(is_good, ok);
+                    let held = Value::some(&option, some, inner.first(0));
+                    let ok = smt::or(is_bad, ok);
+                    either(def, &to_result, ok, vec![held], vec![inner.first(1)])
+                } else {
+                    let of = enum_def(self, &result_ty(1)).ok_or_else(need)?;
+                    let some = smt::or(is_bad, inner.is(1).ok_or_else(need)?);
+                    let held = either(of, &to_result, is_good, vec![inner.first(1)], vec![bad]);
+                    Value::some(&def, some, held)
+                }
+            }
             "take" | "replace" => {
                 let (Some(at), Some(def)) = (place, enum_def(self, ty)) else { return Ok(None) };
                 let new = match method {
@@ -314,6 +410,56 @@ impl<'a> Machine<'_, 'a> {
             _ => return Ok(None),
         };
         Ok(Some(vec![(st, v)]))
+    }
+
+    /// What a closure is given that gets a reference to a value which is in no place.
+    fn lent(&self, v: &Value) -> Passed {
+        let slot = self.cx.outside(v.clone());
+        vec![Value::Ref(Target::At(Loc::slot(slot)))].into()
+    }
+
+    /// Put a value in a place where `when` holds. What was there is somebody else's by then.
+    fn placed_where(
+        &mut self,
+        st: &mut State,
+        when: Pred,
+        at: &Target,
+        new: Value,
+        c: &StdCall<'_>,
+    ) -> Result<(), Stuck> {
+        let put = |m: &mut Self, mut st: State| match st.mem.put(m.cx, at, new) {
+            Ok(()) => Ok(vec![(st, Value::unit())]),
+            Err(_) => Err(c.refuse("of a place that could not be followed")),
+        };
+        self.guarded(st, when, put).map(|_| ())
+    }
+
+    /// Drop a value where `gone` holds. A destructor can panic, and change what it has a `&mut` to.
+    fn discard(
+        &mut self,
+        st: &mut State,
+        gone: Pred,
+        v: &Value,
+        ty: &Ty,
+        c: &StdCall<'_>,
+    ) -> Result<(), Stuck> {
+        if smt::truth_of(gone) == Some(false) {
+            return Ok(());
+        }
+        let owns = self.frees(ty);
+        if !owns && (self.needs_drop(ty) == Ok(false) || self.inert(v)) {
+            return Ok(());
+        }
+        let (v, ty, depth) = (v.clone(), ty.clone(), c.call.depth);
+        let run = |m: &mut Self, st| {
+            let done = m.drop_loose(st, v.clone(), &ty, depth)?;
+            let freed = |mut st: State| {
+                st.mem.free(m.cx, &v, Some(&ty), smt::truth(true), !m.cx.layouts.keeps_some(&ty));
+                (st, Value::unit())
+            };
+            Ok(done.into_iter().map(freed).collect())
+        };
+        self.guarded(st, gone, run).map(|_| ())
     }
 
     /// `Try::branch`, the first half of `x?`: go on with the value or stop with the

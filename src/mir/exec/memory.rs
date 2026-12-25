@@ -1,5 +1,6 @@
 //! What every place holds on one path.
 
+use crate::mir::exec::layout::Field;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
     Contents, EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Text, Value, constant,
@@ -9,13 +10,47 @@ use crate::smt::{self, Pred, Var};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+/// When what was in a place is not there any more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Freed {
+    pub(crate) surely: Pred,
+    /// When it can be, with where it is.
+    pub(crate) maybe: Pred,
+}
+
+impl Freed {
+    fn never() -> Freed {
+        Freed { surely: smt::truth(false), maybe: smt::truth(false) }
+    }
+
+    /// The same where `when` holds.
+    pub(crate) fn within(self, when: Pred) -> Freed {
+        Freed { surely: smt::and(when, self.surely), maybe: smt::and(when, self.maybe) }
+    }
+
+    /// When nobody can tell.
+    pub(crate) fn unsure(self) -> Pred {
+        smt::and(self.maybe, smt::not(self.surely))
+    }
+
+    fn or(self, other: Freed) -> Freed {
+        let either = |a, b| smt::or(a, b);
+        Freed { surely: either(self.surely, other.surely), maybe: either(self.maybe, other.maybe) }
+    }
+
+    /// Whether nothing can be there.
+    fn is_all(self) -> bool {
+        smt::truth_of(self.maybe) == Some(true)
+    }
+}
+
 /// The store of one path. Cloning it is cheap: a path that forks shares every value
 /// until one side writes it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Memory {
     slots: BTreeMap<Slot, Rc<Value>>,
-    /// What is not there any more, and whether that is certain.
-    freed: Rc<BTreeMap<Slot, bool>>,
+    /// What is not there any more.
+    freed: Rc<BTreeMap<Slot, Freed>>,
     /// How many elements there is room for where those of a `Vec` are.
     room: Rc<BTreeMap<Slot, Var>>,
     /// The number of the `Vec` that has the elements at a place, when it is not the first.
@@ -213,7 +248,7 @@ impl Memory {
     /// A place on the heap that nothing is in.
     fn nowhere(&mut self, cx: &Symbols<'_>) -> Loc {
         let slot = cx.new_heap();
-        Rc::make_mut(&mut self.freed).insert(slot, false);
+        self.end(slot, smt::truth(true), false);
         Loc::slot(slot)
     }
 
@@ -295,47 +330,117 @@ impl Memory {
         has
     }
 
-    /// Free what a value owns. Nothing is known through a pointer that leads there. It is not
-    /// `certain` where some of it may be left.
-    pub(crate) fn free(&mut self, cx: &Symbols<'_>, v: &Value, certain: bool) {
+    /// Free what a value of a type owns, where `when` holds. Nothing is known through a pointer
+    /// that leads there. It is not `certain` where some of it may be left.
+    pub(crate) fn free(
+        &mut self,
+        cx: &Symbols<'_>,
+        v: &Value,
+        ty: Option<&Ty>,
+        when: Pred,
+        certain: bool,
+    ) {
         if cx.heaps.get() == 0 {
             return;
         }
-        let mut all = vec![(v.clone(), certain)];
-        while let Some((v, certain)) = all.pop() {
+        let mut all = vec![(v.clone(), ty.cloned(), when, certain)];
+        while let Some((v, ty, when, certain)) = all.pop() {
+            let inner = ty.as_ref().and_then(|ty| cx.layouts.leads_to(ty));
+            let mut parts = |vs: Vec<Value>, tys: &[Field], when, certain| {
+                let ty = |i: usize| tys.get(i).map(|f| f.ty.clone());
+                all.extend(vs.into_iter().enumerate().map(|(i, v)| (v, ty(i), when, certain)));
+            };
             match v {
+                // It can be anything that is there.
+                Value::Unknown if ty.as_ref().is_none_or(|ty| cx.may_own(ty)) => {
+                    self.free_anything(cx, when);
+                }
                 Value::Owned(at, _) => {
-                    let certain = certain && matches!(at, Target::At(_));
-                    at.each(&mut |loc| {
-                        all.push((self.held(cx, loc), certain));
+                    for (case, loc) in at.cases() {
+                        let when = smt::and(when, case);
+                        all.push((self.held(cx, loc), inner.clone(), when, certain));
                         if cx.frozen.borrow().contains(&loc.slot) {
                             cx.thawed.set(true);
                         }
                         if matches!(loc.slot, Slot::Heap(_)) && loc.path.is_empty() {
-                            self.end(loc.slot, certain);
+                            self.end(loc.slot, when, certain);
                         }
-                    });
+                    }
                 }
-                Value::Boxed(v) => all.push((*v, certain)),
-                Value::Record(_, vs) | Value::Closure(_, vs) => {
-                    all.extend(vs.into_iter().map(|v| (v, certain)));
+                Value::Boxed(v) => all.push((*v, inner, when, certain)),
+                Value::Record(def, vs) => parts(vs, &def.fields, when, certain),
+                Value::Closure(name, vs) => {
+                    let tys = cx.captured.borrow().get(&*name).cloned().flatten();
+                    let ty = |i: usize| tys.as_ref().and_then(|tys| tys.get(i).cloned());
+                    let each = vs.into_iter().enumerate();
+                    all.extend(each.map(|(i, v)| (v, ty(i), when, certain)));
                 }
                 // What another variant held is somewhere else by now.
                 Value::Enum(e) => {
-                    let known = e.tag.is_some_and(|t| constant(t).is_some());
-                    let held = e.payload.iter().filter(|(k, _)| e.admits(**k));
-                    all.extend(
-                        held.flat_map(|(_, vs)| vs.iter().map(|v| (v.clone(), certain && known))),
-                    );
+                    for k in (0..e.def.variants.len() as u32).filter(|k| e.admits(*k)) {
+                        let tys = &e.def.variants[k as usize].payload.fields;
+                        let lost = || vec![Value::Unknown; tys.len()];
+                        let is = e.is(k);
+                        let when = is.map_or(when, |is| smt::and(when, is));
+                        let held = e.payload.get(&k).cloned().unwrap_or_else(lost);
+                        parts(held, tys, when, certain && is.is_some());
+                    }
                 }
                 Value::Seq(s) if s.owns() => {
-                    s.contents.map(&mut |v| {
-                        all.push((v.clone(), false));
-                        v.clone()
-                    });
+                    let elem = Some(s.elem.clone());
+                    match constant(s.len).and_then(|n| s.written(0..n)) {
+                        Some(vs) => {
+                            all.extend(vs.into_iter().map(|v| (v, elem.clone(), when, certain)));
+                        }
+                        None => {
+                            s.contents.map(&mut |v| {
+                                all.push((v.clone(), elem.clone(), when, false));
+                                v.clone()
+                            });
+                        }
+                    }
+                }
+                Value::Iter(it) => {
+                    let functions = it.functions().into_iter();
+                    let functions = functions.filter_map(|f| self.of_its_own(cx, &f, certain));
+                    all.extend(functions.map(|(f, certain)| (f, None, when, certain)));
+                    let items = it.items_left().into_iter();
+                    all.extend(items.map(|(is, v, ty)| {
+                        (v, ty, is.map_or(when, |is| smt::and(when, is)), certain && is.is_some())
+                    }));
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Free something of which nothing is known. So nothing that is on the heap is certain to be
+    /// there from now on.
+    pub(crate) fn free_anything(&mut self, cx: &Symbols<'_>, when: Pred) {
+        for slot in (1..=cx.heaps.get()).map(Slot::Heap) {
+            if cx.frozen.borrow().contains(&slot) {
+                cx.thawed.set(true);
+            }
+            self.end(slot, when, false);
+        }
+    }
+
+    /// The closure that an iterator or a function of the library has for itself. One that changes
+    /// what it holds is in a place, and a reference that somebody gave can lead to such a one too.
+    pub(crate) fn of_its_own(
+        &self,
+        cx: &Symbols<'_>,
+        f: &Value,
+        certain: bool,
+    ) -> Option<(Value, bool)> {
+        match cx.force(f) {
+            f @ (Value::Closure(..) | Value::Boxed(_)) => Some((f, certain)),
+            Value::Ref(Target::At(at)) if matches!(at.slot, Slot::Outside(_)) => {
+                let is_whole = at.path.is_empty();
+                let f = is_whole.then(|| self.held(cx, &at))?;
+                matches!(f, Value::Closure(..)).then_some((f, false))
+            }
+            _ => None,
         }
     }
 
@@ -344,18 +449,18 @@ impl Memory {
         self.freed != before.freed
     }
 
-    /// The places that a value owns and that nothing is in any more, with when it owns each.
-    pub(crate) fn freed_in(&self, cx: &Symbols<'_>, v: &Value) -> Vec<(Pred, Slot)> {
+    /// When each of the places that a value owns has nothing in it any more.
+    pub(crate) fn freed_in(&self, cx: &Symbols<'_>, v: &Value) -> Vec<Freed> {
         let mut out = Vec::new();
         let mut all = vec![(smt::truth(true), v.clone())];
         while let Some((when, v)) = all.pop() {
             match v {
                 Value::Owned(at, _) => {
                     for (case, loc) in at.cases() {
-                        let when = smt::and(when, case);
-                        match self.is_freed(loc.slot) {
-                            Some(_) => out.push((when, loc.slot)),
-                            None => all.push((when, self.held(cx, loc))),
+                        let freed = self.freed(loc.slot).within(smt::and(when, case));
+                        out.push(freed);
+                        if !self.freed(loc.slot).is_all() {
+                            all.push((smt::and(when, case), self.held(cx, loc)));
                         }
                     }
                 }
@@ -478,18 +583,23 @@ impl Memory {
 
     fn free_one(&mut self, v: &Value, certain: bool) {
         let Value::Owned(at, _) = v else { return };
-        let certain = certain && matches!(at, Target::At(_));
-        at.each(&mut |loc| {
+        for (case, loc) in at.cases() {
             if matches!(loc.slot, Slot::Heap(_)) {
-                self.end(loc.slot, certain);
+                self.end(loc.slot, case, certain);
             }
-        });
+        }
     }
 
-    /// Nothing is at a place on the heap from now on.
-    fn end(&mut self, slot: Slot, certain: bool) {
-        self.slots.remove(&slot);
-        Rc::make_mut(&mut self.freed).insert(slot, certain);
+    /// Nothing is at a place on the heap from now on, where `when` holds.
+    fn end(&mut self, slot: Slot, when: Pred, certain: bool) {
+        let surely = if certain { when } else { smt::truth(false) };
+        let now = self.freed(slot).or(Freed { surely, maybe: when });
+        if now.is_all() {
+            self.slots.remove(&slot);
+        }
+        if now != Freed::never() {
+            Rc::make_mut(&mut self.freed).insert(slot, now);
+        }
     }
 
     /// Put other elements where those of a sequence are, in the same buffer.
@@ -583,7 +693,7 @@ impl Memory {
         }
         self.slots.extend(moved);
         if found {
-            Rc::make_mut(&mut self.freed).insert(grave, true);
+            self.end(grave, smt::truth(true), true);
         }
     }
 
@@ -622,14 +732,19 @@ impl Memory {
         self.slots.keys().copied().filter(|s| matches!(s, Slot::Heap(_)))
     }
 
-    /// Whether something was there and is not any more, and whether that is certain.
-    pub(crate) fn is_freed(&self, slot: Slot) -> Option<bool> {
-        self.freed.get(&slot).copied()
+    /// When what was in a place is not there any more.
+    pub(crate) fn freed(&self, slot: Slot) -> Freed {
+        self.freed.get(&slot).copied().unwrap_or(Freed::never())
+    }
+
+    /// Whether what was in a place is there on every path.
+    pub(crate) fn is_there(&self, slot: Slot) -> bool {
+        !self.freed.contains_key(&slot)
     }
 
     /// Say that nothing is known of a place on the heap any more.
     pub(crate) fn forget_heap(&mut self, slot: Slot) {
-        self.end(slot, false);
+        self.end(slot, smt::truth(true), false);
     }
 
     /// True when something was written to a slot on this path.
@@ -648,12 +763,11 @@ impl Memory {
         let freed = match Rc::ptr_eq(&a.freed, &b.freed) {
             true => a.freed.clone(),
             false => {
-                let mut freed = (*a.freed).clone();
-                freed.iter_mut().for_each(|(s, sure)| *sure &= b.freed.get(s) == Some(&true));
-                for slot in b.freed.keys() {
-                    freed.entry(*slot).or_insert(false);
-                }
-                Rc::new(freed)
+                let of = |s: &Slot| match (a.freed(*s), b.freed(*s)) {
+                    (x, y) if x == y => (*s, x),
+                    (x, y) => (*s, x.within(c).or(y.within(smt::not(c)))),
+                };
+                Rc::new(a.freed.keys().chain(b.freed.keys()).map(of).collect())
             }
         };
         let room = match Rc::ptr_eq(&a.room, &b.room) {
@@ -696,8 +810,7 @@ impl Memory {
             }
         }
         for slot in a.slots.keys().chain(b.slots.keys()) {
-            // What only one of the two freed is there or not, and so nothing is known of it.
-            if slots.contains_key(slot) || freed.contains_key(slot) {
+            if slots.contains_key(slot) || freed.get(slot).is_some_and(|f: &Freed| f.is_all()) {
                 continue;
             }
             let of =
@@ -705,7 +818,7 @@ impl Memory {
             let merged = match (of(a), of(b)) {
                 (Some(x), Some(y)) if Rc::ptr_eq(&x, &y) => x,
                 (Some(x), Some(y)) => Rc::new(cx.select(c, &x, &y)),
-                // Written on one path only, so read on that path only.
+                // Written on one path only, or freed on the other, so read on that path only.
                 (Some(x), None) | (None, Some(x)) => x,
                 (None, None) => continue,
             };

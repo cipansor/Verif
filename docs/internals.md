@@ -70,6 +70,13 @@ pointer to it from then on. So a pointer goes on leading there when the box is m
 returned, and to nowhere when it is freed. The buffer of a `Vec` is treated alike: another one
 takes its place when the `Vec` may have grown.
 
+**What is freed is freed where a condition holds.** A box can go into a closure that `map` calls
+for a `Some` and drops for a `None`, so each place on the heap has two conditions: when it is
+freed for certain, and when it can be. What a function of the library drops is written down with
+the function: the values that it does not give back, the closures and iterators that it is given,
+and what these hold. Of a value that nothing is known of, the type says whether it can own
+something, and if so then anything on the heap can be freed with it.
+
 **A name is looked up and not searched for.** Every call, every type and every constant is found
 in the source by a name, so going over all items for each of them takes four times as long for a
 crate of twice the size. `src/mir/spec/index.rs` has the items by every end of their paths, which

@@ -30,7 +30,7 @@ impl Symbols<'_> {
     pub(crate) fn is_valid(&self, mem: &Memory, at: &Target, n: Var) -> Option<Pred> {
         let mut any = smt::truth(false);
         for (case, loc) in at.cases() {
-            if !self.given.borrow().contains(&loc.slot) || mem.is_freed(loc.slot).is_some() {
+            if !self.given.borrow().contains(&loc.slot) || !mem.is_there(loc.slot) {
                 return None;
             }
             if matches!(loc.slot, Slot::Nowhere(_)) {
@@ -55,7 +55,7 @@ impl Symbols<'_> {
                 Slot::Local { .. } | Slot::Heap(_) => mem.holds(&loc.slot),
                 Slot::Outside(_) => true,
             };
-            if !there || mem.is_freed(loc.slot).is_some() {
+            if !there || !mem.is_there(loc.slot) {
                 return None;
             }
             let one = match loc.cursor() {

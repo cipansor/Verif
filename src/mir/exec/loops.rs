@@ -312,7 +312,11 @@ impl<'a> Machine<'_, 'a> {
                 };
                 // What it owns can be somewhere else by then, or freed.
                 let any = head.mem.whole(self.cx, &now);
-                head.mem.free(self.cx, &now, false);
+                // An iterator keeps the closures that it has.
+                if !matches!(now, Value::Iter(_)) {
+                    let ty = self.type_at(frame, &head.mem, loc);
+                    head.mem.free(self.cx, &now, ty.as_ref(), smt::truth(true), false);
+                }
                 let keeps = match replaced.contains(loc) {
                     true => Keeps::Nothing,
                     false => Keeps::Shape(&head.mem),
@@ -363,8 +367,8 @@ impl<'a> Machine<'_, 'a> {
             }
             let mut settled = true;
             for st in &inner.came_back {
-                let gone: Vec<Slot> =
-                    head.mem.heap().filter(|s| st.mem.is_freed(*s).is_some()).collect();
+                let gone = |s: &Slot| st.mem.freed(*s) != head.mem.freed(*s);
+                let gone: Vec<Slot> = head.mem.heap().filter(gone).collect();
                 settled &= gone.is_empty();
                 freed.extend(gone);
                 for loc in st.mem.changes_since(self.cx, &head.mem) {

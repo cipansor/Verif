@@ -12,6 +12,7 @@ use crate::mir::exec::value::{Index, Iter, Step, Target, Value, constant};
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Place, Ty};
+use crate::smt;
 
 use std::collections::BTreeSet;
 
@@ -257,12 +258,11 @@ impl<'a> Machine<'_, 'a> {
         if self.cx.heaps.get() == 0 {
             return;
         }
-        if let Some(at) = self.locate(frame, st, place) {
-            let v = st.mem.held_target(self.cx, &at);
-            let ty = self.place_ty(frame, place);
-            let certain = ty.is_some_and(|t| !self.cx.layouts.keeps_some(&t));
-            st.mem.free(self.cx, &v, certain);
-        }
+        let ty = self.place_ty(frame, place);
+        let certain = ty.as_ref().is_some_and(|t| !self.cx.layouts.keeps_some(t));
+        let at = self.locate(frame, st, place);
+        let v = at.map_or(Value::Unknown, |at| st.mem.held_target(self.cx, &at));
+        st.mem.free(self.cx, &v, ty.as_ref(), smt::truth(true), certain);
     }
 
     /// Drop the value at a place, giving the state on every path through its

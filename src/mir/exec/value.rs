@@ -12,6 +12,7 @@ use crate::mir::parse::{Int, LocalIdx, Num, Ty};
 use crate::smt::{self, Pred, Var};
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 /// A value, or as much of one as is known.
@@ -133,6 +134,11 @@ pub(crate) enum Text {
 }
 
 impl Seq {
+    /// The elements at these places, where each is known by itself.
+    pub(crate) fn written(&self, at: Range<u64>) -> Option<Vec<Value>> {
+        at.map(|i| self.contents.written(Index::At(i)).cloned()).collect()
+    }
+
     /// The same bytes, which are UTF-8 because they are a `str` or a `String` now.
     pub(crate) fn into_text(self) -> Seq {
         match self.text {
@@ -846,6 +852,49 @@ impl Iter {
             Iter::TakeWhile(_, f, _) | Iter::SkipWhile(_, f) => Some(f),
             _ => None,
         }
+    }
+
+    /// Each function that it calls, or that one of those that it asks does.
+    pub(crate) fn functions(&self) -> Vec<Value> {
+        let mut it = self.clone();
+        let mut all: Vec<Value> = it.closure_mut().map(|f| f.clone()).into_iter().collect();
+        if let Iter::Pieces(p) = &it {
+            all.push(p.sought.clone());
+        }
+        for i in it.asks_mut().into_iter().flatten() {
+            all.extend(i.functions());
+        }
+        all
+    }
+
+    /// The items that it owns and did not give yet, with when each of them is one, as far as that
+    /// is known.
+    pub(crate) fn items_left(&self) -> Vec<(Option<Pred>, Value, Option<Ty>)> {
+        let mut all = match self {
+            Iter::Elements {
+                of: Elements::Owned(s) | Elements::Drained(s, _),
+                len,
+                front,
+                back,
+            } => {
+                let end =
+                    constant(*len).zip(constant(*back)).map(|(n, back)| n.saturating_sub(back));
+                match constant(*front).zip(end).and_then(|(from, to)| s.written(from..to)) {
+                    Some(vs) => {
+                        let ty = Some(s.elem.clone());
+                        let always = Some(smt::truth(true));
+                        vs.into_iter().map(|v| (always, v, ty.clone())).collect()
+                    }
+                    None => vec![(None, Value::Seq(s.clone()), None)],
+                }
+            }
+            Iter::Queue(q) => q.items.iter().map(|(is, v)| (Some(*is), v.clone(), None)).collect(),
+            _ => Vec::new(),
+        };
+        for i in self.clone().asks_mut().into_iter().flatten() {
+            all.extend(i.items_left());
+        }
+        all
     }
 
     /// The iterators that this one asks.

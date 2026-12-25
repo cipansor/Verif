@@ -1394,3 +1394,59 @@ pub fn beside_cannot_prove_this(x: Result<Never, u8>, y: u8) -> u8 { y }
 "#,
     );
 }
+
+#[test]
+fn an_option_is_filled_and_emptied_in_its_place() {
+    told_apart(
+        "/// ensures: ret == x.unwrap_or(4)\n\
+         pub fn filled(mut x: Option<u8>) -> u8 { *x.get_or_insert(4) }\n\
+         /// ensures: ret == 4\n\
+         pub fn filled_cannot_prove_this(mut x: Option<u8>) -> u8 { *x.get_or_insert(4) }\n\
+         /// ensures: ret == Some(5)\n\
+         pub fn set(mut x: Option<u8>) -> Option<u8> {\n    \
+             x.insert(4);\n    *x.get_or_insert_with(|| 7) += 1;\n    x\n}\n\
+         /// ensures: ret == Some(8)\n\
+         pub fn set_cannot_prove_this(mut x: Option<u8>) -> Option<u8> {\n    \
+             x.insert(4);\n    *x.get_or_insert_with(|| 7) += 1;\n    x\n}\n\
+         /// ensures: ret.0.is_some() == (x.is_some() && x.unwrap() > 3)\n\
+         /// ensures: ret.1.is_some() == (x.is_some() && x.unwrap() <= 3)\n\
+         pub fn taken(mut x: Option<u8>) -> (Option<u8>, Option<u8>) {\n    \
+             let t = x.take_if(|v| *v > 3);\n    (t, x)\n}\n\
+         /// ensures: ret.is_none_or(|v| v > 3)\n\
+         pub fn taken_cannot_prove_this(mut x: Option<u8>) -> Option<u8> {\n    \
+             x.take_if(|v| { *v = v.wrapping_add(1); *v > 3 });\n    x\n}\n",
+    );
+}
+
+#[test]
+fn an_option_in_a_result_is_turned_inside_out() {
+    told_apart(
+        "/// ensures: ret.is_err() == (x.is_some() && x.unwrap().is_err())\n\
+         /// ensures: ret.is_err() || ret.unwrap().is_some() == x.is_some()\n\
+         pub fn out(x: Option<Result<u8, u16>>) -> Result<Option<u8>, u16> { x.transpose() }\n\
+         /// ensures: ret.is_ok()\n\
+         pub fn out_cannot_prove_this(x: Option<Result<u8, u16>>) -> Result<Option<u8>, u16> {\n    \
+             x.transpose()\n}\n\
+         /// ensures: ret.is_some() == (x.is_err() || x.unwrap().is_some())\n\
+         /// ensures: ret.is_none() || ret.unwrap().is_err() == x.is_err()\n\
+         pub fn back(x: Result<Option<u8>, u16>) -> Option<Result<u8, u16>> { x.transpose() }\n\
+         /// ensures: ret.is_some()\n\
+         pub fn back_cannot_prove_this(x: Result<Option<u8>, u16>) -> Option<Result<u8, u16>> {\n    \
+             x.transpose()\n}\n\
+         /// ensures: ret.is_some() == (x.is_some() && x.unwrap().is_some() && y.is_some())\n\
+         /// ensures: ret.is_none_or(|p| Some(p.1) == y)\n\
+         pub fn both(x: Option<Option<u8>>, y: Option<u8>) -> Option<(u8, u8)> {\n    \
+             x.flatten().zip(y)\n}\n\
+         /// ensures: ret.is_some() == x.is_some()\n\
+         pub fn both_cannot_prove_this(x: Option<Option<u8>>, y: Option<u8>) -> Option<(u8, u8)> {\n    \
+             x.flatten().zip(y)\n}\n\
+         /// ensures: ret == (x.is_none() || x.unwrap() > 3)\n\
+         pub fn none_or(x: Option<u8>) -> bool { x.is_none_or(|v| v > 3) }\n\
+         /// ensures: ret == (x.is_some() && x.unwrap() > 3)\n\
+         pub fn none_or_cannot_prove_this(x: Option<u8>) -> bool { x.is_none_or(|v| v > 3) }\n\
+         /// ensures: ret == x\n\
+         pub fn shown(x: Option<u8>) -> Option<u8> { x.inspect(|v| assert!(*v < 255 || true)) }\n\
+         /// ensures: ret == x\n\
+         pub fn shown_cannot_prove_this(x: Option<u8>) -> Option<u8> { x.inspect(|v| assert!(*v < 255)) }\n",
+    );
+}

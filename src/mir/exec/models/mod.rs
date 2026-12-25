@@ -206,7 +206,8 @@ impl<'a> Machine<'_, 'a> {
                 let done = self.drop_loose(st, c.arg(0), &ty, c.call.depth);
                 Some(done.map(|sts| {
                     let gone = |mut st: State| {
-                        st.mem.free(self.cx, &c.arg(0), !self.cx.layouts.keeps_some(&ty));
+                        let certain = !self.cx.layouts.keeps_some(&ty);
+                        st.mem.free(self.cx, &c.arg(0), Some(&ty), smt::truth(true), certain);
                         (st, Value::unit())
                     };
                     sts.into_iter().map(gone).collect()
@@ -342,6 +343,7 @@ impl<'a> Machine<'_, 'a> {
         ret: &Ty,
         depth: u32,
     ) -> Result<Value, Stuck> {
+        self.spends(f, cond);
         let f = f.clone();
         let ret = ret.clone();
         self.guarded(st, cond, move |m, st| m.invoke(st, f, args, ret, depth))
@@ -357,6 +359,7 @@ impl<'a> Machine<'_, 'a> {
         depth: u32,
     ) -> Result<Pred, Stuck> {
         if smt::truth_of(cond) == Some(false) {
+            self.spends(f, cond);
             return Ok(cond);
         }
         match self.apply(st, cond, f, args, &Ty::Bool, depth)? {

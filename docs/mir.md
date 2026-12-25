@@ -892,8 +892,9 @@ included. A call to one that is not on this list is `incomplete`.
 - **`Ordering`**: `is_lt` and its like, `reverse`, `then`, `then_with`.
 - **`Option` and `Result`**: `?`, `unwrap` and `expect` with their variants, `is_some` and the
   like, `map`, `map_err`, `map_or`, `and_then`, `or`, `or_else`, `xor`, `filter`, `ok`, `err`,
-  `ok_or`, `take`, `replace`, `copied`, `cloned`, `as_ref`, `as_mut`, `as_deref`,
-  `unwrap_unchecked`, `unwrap_err_unchecked`.
+  `ok_or`, `take`, `take_if`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `zip`,
+  `flatten`, `transpose`, `inspect`, `copied`, `cloned`, `as_ref`, `as_mut`, `as_deref`,
+  `unwrap_unchecked`, `unwrap_err_unchecked`. What one of them does not give back is dropped.
 - **`&str` and `String`** hold UTF-8, whatever is in them, and are cut only between two characters:
   a range that ends inside of one panics, and `get` gives `None`. `chars` and `char_indices`,
   forwards and backwards, `bytes`, `as_str`; `contains`, `starts_with`, `ends_with`, `find`,

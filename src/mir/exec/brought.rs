@@ -193,8 +193,8 @@ impl<'a> Machine<'_, 'a> {
         self.passes_invariants(&st, v.args, &tys.collect::<Vec<_>>())?;
         self.report.brought.insert(name.to_string());
         self.at_start = false;
-        for arg in v.args {
-            st.mem.free(self.cx, arg, false);
+        for (arg, ty) in v.args.iter().zip(v.tys) {
+            st.mem.free(self.cx, arg, Some(ty), smt::truth(true), false);
         }
         if v.label.starts_with(GUESSED) {
             self.cx.begins_to_guess();
@@ -205,7 +205,7 @@ impl<'a> Machine<'_, 'a> {
         for (at, ty) in open {
             let old = self.cx.force(&st.mem.read_target(self.cx, &at));
             let owned = st.mem.held_target(self.cx, &at);
-            st.mem.free(self.cx, &owned, false);
+            st.mem.free(self.cx, &owned, Some(&ty), smt::truth(true), false);
             let any = match old {
                 // There is nothing known to begin with.
                 Value::Brought(_) => continue,
@@ -339,7 +339,7 @@ impl<'a> Machine<'_, 'a> {
         if self.copies(ty) {
             return true;
         }
-        let has_a_place = self.cx.heaps.get() > 0 && self.cx.layouts.owns_heap(ty);
+        let has_a_place = self.frees(ty);
         let clones = !has_a_place && self.clones(ty, &|ty| self.is_brought(ty));
         if clones {
             self.runs_inside(st, "clone", ty);
@@ -348,8 +348,18 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Whether values of a type can be thrown away here: when nothing runs for them, or nothing
-    /// but code that came with a type.
+    /// but code that came with a type, and none has something that a pointer can lead to.
     pub(super) fn throws_away(&mut self, st: &mut State, ty: &Ty) -> bool {
+        !self.frees(ty) && self.drops_quietly(st, ty)
+    }
+
+    /// Whether dropping a value of this type frees what a raw pointer can lead to.
+    pub(super) fn frees(&self, ty: &Ty) -> bool {
+        self.cx.heaps.get() > 0 && self.cx.may_own(ty)
+    }
+
+    /// The same for one who frees what they have.
+    pub(super) fn drops_quietly(&mut self, st: &mut State, ty: &Ty) -> bool {
         match self.dropped(ty) {
             Ok(Runs::Nothing) => true,
             Ok(Runs::Brought) => {

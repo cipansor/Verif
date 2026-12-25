@@ -127,9 +127,12 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         let known = self.with_code(c);
+        let before = self.spent.len();
         if let Some(done) = self.counted_model(st.clone(), &known) {
-            return self.lets_go(&known, done?);
+            let spent = self.spent.split_off(before);
+            return self.lets_go(&known, done?, &spent);
         }
+        self.spent.truncate(before);
         if self.owed.is_some() {
             return Err(format!("it calls `{}`, whose body is not here", c.name));
         }
@@ -462,13 +465,14 @@ impl<'a> Machine<'_, 'a> {
         let entry = st.mem.clone();
         self.at_start = false;
         // What the callee is given it can free.
-        for arg in &c.args {
-            st.mem.free(self.cx, arg, false);
+        for (i, arg) in c.args.iter().enumerate() {
+            st.mem.free(self.cx, arg, c.tys.get(i), smt::truth(true), false);
         }
         for (param, at) in &written {
             let old = st.mem.read_target(self.cx, at);
             let owned = st.mem.held_target(self.cx, at);
-            st.mem.free(self.cx, &owned, false);
+            let ty = params.iter().find(|(name, _)| name == param).map(|(_, ty)| ty);
+            st.mem.free(self.cx, &owned, ty.map(Ty::referent), smt::truth(true), false);
             // The callee can put another value there. Only a slice keeps its length.
             let any = match params.iter().find(|(name, _)| name == param) {
                 Some((_, Ty::Ref { to, .. })) if !matches!(**to, Ty::Slice(_)) => {

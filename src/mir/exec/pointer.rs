@@ -8,7 +8,7 @@
 use crate::mir::exec::arith::compare;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
-use crate::mir::exec::memory::{Memory, set_element};
+use crate::mir::exec::memory::{Freed, Memory, set_element};
 use crate::mir::exec::obligation::ObligationKind;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::sight::Sight;
@@ -630,9 +630,12 @@ impl<'a> Machine<'_, 'a> {
     /// Report a pointer to what is not there any more.
     pub(crate) fn still_there(&mut self, st: &State, at: &Target, message: &str) {
         for (case, loc) in at.cases() {
-            if st.mem.is_freed(loc.slot) == Some(true) {
-                self.memory_if(st, case, message);
-            }
+            self.none_gone(
+                st,
+                st.mem.freed(loc.slot).within(case),
+                message,
+                "whether what is used was freed",
+            );
         }
     }
 
@@ -749,16 +752,15 @@ impl<'a> Machine<'_, 'a> {
             self.memory_if(st, smt::and(when, null), "a null pointer is looked through");
             return self.unless(st, smt::and(when, smt::not(null)), NOWHERE);
         }
-        match self.is_gone(st, loc.slot) {
-            Some(true) => {
-                let what = "a raw pointer is used after what it pointed at was freed";
-                return self.memory_if(st, when, what);
-            }
-            Some(false) => {
-                let what = "a raw pointer is used after what it points at was freed";
-                return self.unless(st, when, what);
-            }
-            None => {}
+        let freed = self.gone(st, loc.slot);
+        let (surely, maybe) = (
+            "a raw pointer is used after what it pointed at was freed",
+            "a raw pointer is used after what it points at was freed",
+        );
+        self.none_gone(st, freed.within(when), surely, maybe);
+        let when = smt::and(when, smt::not(freed.maybe));
+        if smt::truth_of(when) == Some(false) {
+            return;
         }
         // The `Vec` can be shorter than it was when the pointer into an element was made.
         if let (Some(_), Some(Step::Elem(first)), true) =
@@ -890,14 +892,15 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
-    /// Whether what was in a place is not there any more, and whether that is certain.
-    fn is_gone(&self, st: &State, slot: Slot) -> Option<bool> {
+    /// When what was in a place is not there any more.
+    fn gone(&self, st: &State, slot: Slot) -> Freed {
         match slot {
             // The calls of a run that asked for this one are not known here.
             Slot::Local { call, .. } if !st.mem.holds(&slot) => {
-                Some(call >= self.first_call && !self.active.contains(&call))
+                let surely = call >= self.first_call && !self.active.contains(&call);
+                Freed { surely: smt::truth(surely), maybe: smt::truth(true) }
             }
-            slot => st.mem.is_freed(slot),
+            slot => st.mem.freed(slot),
         }
     }
 
@@ -962,7 +965,9 @@ impl<'a> Machine<'_, 'a> {
             let bytes = usize_word(size.ok_or_else(unknown)?);
             return Ok(self.cx.nowhere(shift(address, smt::mul(n, bytes))));
         }
-        if loc.path.last() == Some(&Step::Recast) || self.is_gone(st, loc.slot).is_some() {
+        if loc.path.last() == Some(&Step::Recast)
+            || smt::truth_of(self.gone(st, loc.slot).maybe) != Some(false)
+        {
             return Err(unknown());
         }
         let (of, c) = match loc.cursor() {
@@ -1045,11 +1050,16 @@ impl<'a> Machine<'_, 'a> {
         if self.cx.heaps.get() == 0 {
             return;
         }
-        for (case, slot) in st.mem.freed_in(self.cx, v) {
-            match st.mem.is_freed(slot) {
-                Some(true) => self.memory_if(st, case, message),
-                _ => self.unless(st, case, "whether what is owned was freed already"),
-            }
+        for freed in st.mem.freed_in(self.cx, v) {
+            self.none_gone(st, freed, message, "whether what is owned was freed already");
+        }
+    }
+
+    /// Report that something is not there any more, or that this is not known.
+    fn none_gone(&mut self, st: &State, freed: Freed, message: &str, open: &str) {
+        self.memory_if(st, freed.surely, message);
+        if smt::truth_of(freed.maybe) != Some(false) {
+            self.unless(st, freed.unsure(), open);
         }
     }
 

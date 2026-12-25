@@ -5,12 +5,15 @@
 //! `call_once`, or was given to a function of the library, is dropped with all that it owns.
 
 use crate::mir::exec::call::{Call, Returns};
+use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::destructor::Runs;
+use crate::mir::exec::layout::ty_label;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Elements, Iter, Loc, Step, Target, Value};
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{split_last, tail, type_head};
+use crate::smt::{self, Pred};
 use std::borrow::Cow;
 
 /// The functions that put a value somewhere or give it back as it is, by the type or module
@@ -25,6 +28,53 @@ const STORES: [(&str, &[&str]); 8] = [
     ("iter", &["once"]),
     ("ptr", &["write"]),
 ];
+
+/// Those that do so with a value which is no closure, and those whose model drops what it does
+/// not keep. Every other one that is given a value with a destructor is taken to drop it.
+const KEEPS: [(&str, &[&str]); 11] = [
+    ("Box", &["pin", "into_raw", "leak", "into_inner"]),
+    ("Vec", &["into_boxed_slice", "leak"]),
+    ("String", &["into_bytes", "into_boxed_str", "from_utf8", "from_utf8_unchecked"]),
+    ("array", &["map"]),
+    ("slice", &["into_vec"]),
+    ("boxed", &["box_assume_init_into_vec_unsafe"]),
+    ("ptr", &["write_unaligned", "write_volatile", "replace"]),
+    ("NonNull", &["write", "write_unaligned", "write_volatile", "replace"]),
+    ("mem", &["swap", "transmute"]),
+    ("convert", &["identity"]),
+    ("hint", &["black_box"]),
+];
+
+/// The traits whose methods hand on what they get, or give it to an iterator, which says itself
+/// what it drops.
+const HANDS_ON: [&str; 15] = [
+    "Iterator",
+    "IntoIterator",
+    "DoubleEndedIterator",
+    "Extend",
+    "FromIterator",
+    "From",
+    "Into",
+    "TryFrom",
+    "TryInto",
+    "Try",
+    "Add",
+    "FromResidual",
+    "FnOnce",
+    "FnMut",
+    "Fn",
+];
+
+/// The traits whose methods are answered for an iterator.
+const ITERATES: [&str; 4] =
+    ["Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator"];
+/// How deep a function is looked for in what a call gives back.
+const MAX_IN: u32 = 8;
+
+/// Whether a type is that of a closure.
+pub(super) fn is_closure(ty: &Ty) -> bool {
+    ty_label(ty).starts_with("{closure@")
+}
 
 impl<'a> Machine<'_, 'a> {
     /// The type of a closure that is a value of its own, or is in a box, and what it holds.
@@ -138,8 +188,11 @@ impl<'a> Machine<'_, 'a> {
             while let Value::Boxed(_) = st.mem.read_target(self.cx, &at) {
                 at = at.step(Step::Unbox);
             }
-            let left = self.drop_closure(st, &at, depth)?;
-            out.extend(left.into_iter().map(|st| (st, v.clone())));
+            for mut st in self.drop_closure(st, &at, depth)? {
+                let held = st.mem.held_target(self.cx, &at);
+                st.mem.free(self.cx, &held, None, smt::truth(true), true);
+                out.push((st, v.clone()));
+            }
         }
         Ok(out)
     }
@@ -196,11 +249,13 @@ impl<'a> Machine<'_, 'a> {
 
     /// What a function of the library returns, once it has let go of the closures that it was
     /// given. Dropping what is in one is not followed, but where it is code that came with a type.
-    pub(super) fn lets_go(&mut self, c: &Call, mut done: Returns) -> Result<Returns, Stuck> {
-        let all: Vec<_> = c.args.iter().filter_map(|v| self.closure_in(v)).collect();
-        if all.iter().all(|(ty, held)| self.is_inert_closure(ty, held)) {
-            return Ok(done);
-        }
+    pub(super) fn lets_go(
+        &mut self,
+        c: &Call,
+        mut done: Returns,
+        spent: &[(String, Pred)],
+    ) -> Result<Returns, Stuck> {
+        self.throws_none_away(c, &mut done)?;
         let (of, method) = split_last(&c.name);
         let (of, method) = (tail(type_head(of.trim_end_matches("::"))), type_head(method));
         // Each of these answers for the closure that it calls.
@@ -208,6 +263,11 @@ impl<'a> Machine<'_, 'a> {
             return Ok(done);
         }
         if STORES.iter().any(|(t, all)| *t == of && all.contains(&method)) {
+            return Ok(done);
+        }
+        self.frees_what_it_calls(c, &mut done, spent);
+        let all: Vec<_> = c.args.iter().filter_map(|v| self.closure_in(v)).collect();
+        if all.iter().all(|(ty, held)| self.is_inert_closure(ty, held)) {
             return Ok(done);
         }
         for (ty, held) in all {
@@ -233,5 +293,130 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         Ok(done)
+    }
+
+    /// Free what is in the closures that a function of the library was given, and in those of an
+    /// iterator that it was given.
+    fn frees_what_it_calls(&mut self, c: &Call, done: &mut Returns, spent: &[(String, Pred)]) {
+        let of = CalleeName::parse(&c.name).trait_path;
+        let of = of.map(|tr| tail(type_head(&tr)).to_string());
+        // An iterator does that itself.
+        if self.cx.heaps.get() == 0 || of.is_some_and(|tr| ITERATES.contains(&tr.as_str())) {
+            return;
+        }
+        let functions = |v: &Value| match self.cx.force(v) {
+            Value::Iter(it) => it.functions(),
+            v => vec![v],
+        };
+        let functions: Vec<Value> = c.args.iter().flat_map(functions).collect();
+        for (st, v) in done {
+            self.frees_unless(st, &functions, &[Some(&*v), None], spent);
+        }
+    }
+
+    /// Free what is in some closures, but for those that what is `left` of a call has.
+    pub(super) fn frees_unless(
+        &mut self,
+        st: &mut State,
+        functions: &[Value],
+        left: &[Option<&Value>; 2],
+        spent: &[(String, Pred)],
+    ) {
+        if self.cx.heaps.get() == 0 {
+            return;
+        }
+        let always = smt::truth(true);
+        // One that is not found in an iterator can still be there, when its items are known.
+        let certain = !left.iter().flatten().any(|v| matches!(self.cx.force(v), Value::Iter(_)));
+        for f in functions {
+            if left.iter().flatten().any(|v| self.has_function(v, f, 0)) {
+                continue;
+            }
+            let Some((held, certain)) = st.mem.of_its_own(self.cx, f, certain) else { continue };
+            let Some((ty, _)) = self.closure_in(&held) else { continue };
+            let mut calls = spent.iter().filter(|(of, _)| *of == ty).map(|(_, when)| *when);
+            match (self.takes_all(&ty), calls.next(), calls.next()) {
+                (Some(false), ..) => st.mem.free(self.cx, &held, None, always, certain),
+                // Its body has what it holds, and either drops that or gives it to somebody.
+                (Some(true), Some(when), None) => {
+                    st.mem.free(self.cx, &held, None, smt::not(when), certain);
+                }
+                _ => st.mem.free(self.cx, &held, None, always, false),
+            }
+        }
+    }
+
+    /// Whether a value has this function in it.
+    fn has_function(&self, v: &Value, f: &Value, depth: u32) -> bool {
+        let has = |v: &Value| depth < MAX_IN && self.has_function(v, f, depth + 1);
+        match self.cx.force(v) {
+            v if v == *f => true,
+            Value::Record(_, parts) | Value::Closure(_, parts) => parts.iter().any(has),
+            Value::Enum(e) => e.payload.values().flatten().any(has),
+            Value::Boxed(held) => has(&held),
+            Value::Iter(it) => it.functions().iter().any(has),
+            _ => false,
+        }
+    }
+
+    /// Whether the body of a closure gets all that it holds, and not a reference to it.
+    fn takes_all(&self, ty: &str) -> Option<bool> {
+        let body = self.env.closure_body(ty).ok()?;
+        Some(!body.ty_of(body.arg_locals[0])?.is_ref())
+    }
+
+    /// Note where such a closure is called.
+    pub(super) fn spends(&mut self, f: &Value, when: Pred) {
+        if self.cx.heaps.get() == 0 {
+            return;
+        }
+        if let Some((ty, _)) = self.closure_in(f) {
+            if self.takes_all(&ty) != Some(false) {
+                self.spent.push((ty, when));
+            }
+        }
+    }
+
+    /// Refuse a function that may drop a value which it was given, where that would run a
+    /// destructor. Code that came with a type is run.
+    fn throws_none_away(&mut self, c: &Call, done: &mut Returns) -> Result<(), Stuck> {
+        let path = CalleeName::parse(&c.name);
+        let last = |path: &str| tail(type_head(path)).to_string();
+        let of = match (&path.trait_path, &path.self_ty) {
+            (Some(tr), _) if HANDS_ON.contains(&last(tr).as_str()) => return Ok(()),
+            (None, Some(Ty::Array(..))) => "array".to_string(),
+            (None, Some(Ty::Slice(_))) => "slice".to_string(),
+            (None, Some(Ty::Ptr { .. })) => "ptr".to_string(),
+            (None, Some(ty)) => last(&ty_label(ty)),
+            _ => last(&path.qualifier),
+        };
+        let method = path.method.as_str();
+        let is_in = |list: &[(&str, &[&str])]| {
+            list.iter().any(|(t, all)| *t == of && all.contains(&method))
+        };
+        if matches!(of.as_str(), "Option" | "Result") || is_in(&STORES) || is_in(&KEEPS) {
+            return Ok(());
+        }
+        for (i, ty) in c.tys.iter().enumerate() {
+            let (runs, frees) = (self.dropped(ty).unwrap_or(Runs::Something), self.frees(ty));
+            let v = c.args.get(i).map_or(Value::Unknown, |v| self.cx.force(v));
+            if matches!(v, Value::Iter(_)) || is_closure(ty) {
+                continue;
+            }
+            for (st, _) in done.iter_mut().filter(|_| frees) {
+                st.mem.free(self.cx, &v, Some(ty), smt::truth(true), false);
+            }
+            if runs == Runs::Nothing || self.inert(&v) {
+                continue;
+            }
+            if runs == Runs::Something {
+                let ty = ty_label(ty);
+                return Err(format!("`{}` may drop a `{ty}`, and that is not modelled", c.name));
+            }
+            for (st, _) in done.iter_mut() {
+                *st = self.drop_brought(st.clone(), ty);
+            }
+        }
+        Ok(())
     }
 }

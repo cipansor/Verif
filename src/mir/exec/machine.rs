@@ -79,6 +79,8 @@ pub(crate) struct Machine<'m, 'a> {
     layout: Option<String>,
     /// How many calls it is in whose steps are counted as a whole.
     pub(crate) quiet: u32,
+    /// The closures whose bodies got all that they hold, by type, and where they were called.
+    pub(crate) spent: Vec<(String, Pred)>,
     pub(crate) mode: Mode,
 }
 
@@ -133,6 +135,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             at_start: true,
             layout: None,
             quiet: 0,
+            spent: Vec::new(),
             mode: Mode::default(),
         }
     }

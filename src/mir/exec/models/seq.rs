@@ -413,7 +413,7 @@ impl<'a> Machine<'_, 'a> {
         let of = c.path.self_ty.as_ref().map(|t| self.cx.layouts.shape(t));
         let text = of == Some(Shape::String);
         if matches!(c.method(), "clear" | "truncate" | "retain") {
-            st.mem.free(self.cx, &Value::Seq(s.clone()), false);
+            st.mem.free(self.cx, &Value::Seq(s.clone()), None, smt::truth(true), false);
         }
         let write = |m: &Self, st: &mut State, s: Seq| {
             let s = if text { s.into_text() } else { s };
@@ -448,7 +448,7 @@ impl<'a> Machine<'_, 'a> {
                 Value::some(&def, some, item)
             }
             "clear" => {
-                if !self.throws_away(&mut st, &s.elem) {
+                if !self.drops_quietly(&mut st, &s.elem) {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
                 let s = Seq { len: usize_word(0), text: Text::No, ..s };
@@ -458,7 +458,7 @@ impl<'a> Machine<'_, 'a> {
                 Value::unit()
             }
             "retain" => {
-                if !self.throws_away(&mut st, &s.elem) {
+                if !self.drops_quietly(&mut st, &s.elem) {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
                 let elem = s.elem.clone();
@@ -474,7 +474,7 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
             "truncate" => {
-                if !self.throws_away(&mut st, &s.elem) {
+                if !self.drops_quietly(&mut st, &s.elem) {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
                 let n = self.cx.force(&c.arg(1)).word()?;

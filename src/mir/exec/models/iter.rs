@@ -256,7 +256,7 @@ impl<'a> Machine<'_, 'a> {
         let done = self.attempt(|m| m.iterate(st, c, at.clone(), it)).or_else(|(why, found)| {
             // Not one by one, so all of them at once.
             match self.consume(&mut again, c, &all, true)? {
-                Some((v, left)) => self.used_up(again, at, v, left).map(Some),
+                Some((v, left)) => self.used_up(again, at.clone(), v, left).map(Some),
                 None => {
                     self.report.obligations.extend(found);
                     Err(why)
@@ -264,10 +264,17 @@ impl<'a> Machine<'_, 'a> {
             }
         });
         let done = done.map(|done| match done {
-            Some(mut ways) if dropped => {
+            Some(mut ways) => {
                 // Anything but another iterator over it means that it is gone.
-                for (st, _) in ways.iter_mut().filter(|(_, v)| !holds_iter(v)) {
+                for (st, _) in ways.iter_mut().filter(|(_, v)| dropped && !holds_iter(v)) {
                     self.end_drain(st, &all)?;
+                }
+                let given = c.call.args.iter().skip(1).cloned();
+                let functions: Vec<_> = all.functions().into_iter().chain(given).collect();
+                for (st, v) in &mut ways {
+                    let left = at.as_ref().map(|at| st.mem.read_target(self.cx, at));
+                    let kept = [Some(&*v), left.as_ref()];
+                    self.frees_unless(st, &functions, &kept, &[]);
                 }
                 Ok(Some(ways))
             }
@@ -1455,7 +1462,7 @@ impl<'a> Machine<'_, 'a> {
     pub(super) fn discards_all(&self, it: &Iter, name: &str) -> Result<(), Stuck> {
         match it {
             Iter::Elements { of: Elements::Owned(s) | Elements::Drained(s, _), .. }
-                if self.needs_drop(&s.elem)? =>
+                if self.needs_drop(&s.elem)? || self.frees(&s.elem) =>
             {
                 Err(destroys(name))
             }

@@ -389,6 +389,110 @@ pub fn variable_cannot_prove_this() { let mut x = 3; unsafe { drop(Box::from_raw
     ));
 }
 
+/// What a closure frees that the library calls is freed, where it is called at all.
+#[test]
+fn what_a_closure_frees_is_gone() {
+    let of = |name: &str, args: &str, body: &str| {
+        format!(
+            "/// ensures: true\npub fn {name}_cannot_prove_this(b: Box<u8>, {args}) -> u8 {{\n    \
+             let p: *const u8 = &*b;\n    {body}\n    unsafe {{ *p }}\n}}\n"
+        )
+    };
+    let gone = [
+        ("moved_in", "x: Option<u8>", "let _ = x.map(move |v| { drop(b); v });"),
+        ("set", "x: Option<u8>", "let mut o = Some(b); let _ = x.map(|v| { o = None; v });"),
+        ("then", "x: bool", "let mut o = Some(b); x.then(|| o = None);"),
+    ];
+    none_is_proved(&gone.map(|(name, args, body)| of(name, args, body)).concat());
+    told_apart(
+        "/// requires: x.is_none()\n/// ensures: ret == old(*b)\n\
+         pub fn kept(b: Box<u8>, x: Option<u8>) -> u8 {\n    \
+             let p: *const u8 = &*b;\n    let mut o = Some(b);\n    \
+             let _ = x.map(|v| { o = None; v });\n    unsafe { *p }\n}\n\
+         /// requires: x.is_some()\n/// ensures: ret == old(*b)\n\
+         pub fn kept_cannot_prove_this(b: Box<u8>, x: Option<u8>) -> u8 {\n    \
+             let p: *const u8 = &*b;\n    let mut o = Some(b);\n    \
+             let _ = x.map(|v| { o = None; v });\n    unsafe { *p }\n}\n",
+    );
+}
+
+/// A function of the library frees what it throws away, and what is in the closures and the
+/// iterators that it is given.
+#[test]
+fn what_the_library_frees_is_gone() {
+    let of = |name: &str, args: &str, body: &str| {
+        format!(
+            "/// ensures: true\npub fn {name}_cannot_prove_this(b: Box<u8>, {args}) -> u8 {{\n    \
+             let p: *const u8 = &*b;\n    {body}\n    unsafe {{ *p }}\n}}\n"
+        )
+    };
+    let gone = [
+        ("other", "", "let _ = Some(1).ok_or(b);"),
+        ("and", "", "let _ = Some(b).and(None::<u8>);"),
+        ("filtered", "", "let _x = Some(b).filter(|x| **x > 3);"),
+        ("inserted", "c: Box<u8>", "let mut o = Some(b); o.insert(c);"),
+        ("taken", "", "let mut o = Some(b); o.take_if(|x| **x > 3);"),
+        ("larger", "c: Box<u8>", "let _m = b.max(c);"),
+        ("counted", "", "let _ = vec![b].into_iter().count();"),
+        ("drained", "", "let mut v = vec![b]; v.drain(..);"),
+        ("sifted", "", "let _ = [b].into_iter().filter(|_| false).count();"),
+        ("cleared", "", "let mut v = vec![b]; v.clear();"),
+        ("cut", "", "let mut v = vec![b]; v.truncate(0);"),
+        ("retained", "", "let mut v = vec![b]; v.retain(|_| false);"),
+        // What a closure holds, called or not.
+        ("mapped", "x: Option<u8>", "let _ = x.map(move |v| v ^ *b);"),
+        ("given", "x: Option<u8>", "let _ = x.and_then(|_| Some(b));"),
+        ("found", "x: &[u8]", "let _ = x.iter().any(move |v| *v == *b);"),
+        ("summed", "x: &[u8]", "let _ = x.iter().map(move |v| *v ^ *b).max();"),
+        ("walked", "x: &[u8]", "for _ in x.iter().map(move |v| *v ^ *b) {}"),
+        ("kept_some", "x: &mut Vec<u8>", "x.retain(move |v| *v == *b);"),
+        ("halved", "x: &[u8]", "let _ = x.partition_point(move |v| *v < *b);"),
+        ("looked_for", "x: &str", "let _ = x.find(move |c: char| c as u32 == *b as u32);"),
+        ("each", "x: [u8; 3]", "let _ = x.map(move |v| v == *b);"),
+        ("wrapped", "", "let o = Some(move || *b); let _ = o.map(|f| f());"),
+        ("in_some", "", "let _ = Some(move || *b).and(Some(1));"),
+        // An iterator that nobody asks.
+        ("unasked", "", "{ let _i = [b].into_iter(); }"),
+        ("unasked_map", "x: &[u8]", "{ let _i = x.iter().map(move |v| *v ^ *b); }"),
+        // One of two boxes, of which the other is in no place yet.
+        ("either", "x: Option<u8>", "let r = x.map(|_| b).unwrap_or(Box::new(1)); drop(r);"),
+        (
+            "inner",
+            "x: Option<u8>",
+            "let r = x.map(|_| b); let _ = r.or_else(|| Some(Box::new(1)));",
+        ),
+    ];
+    none_is_proved(&gone.map(|(name, args, body)| of(name, args, body)).concat());
+    told_apart(
+        "/// ensures: ret == old(*b)\n\
+         pub fn kept(b: Box<u8>, x: Option<u8>, s: &[u8]) -> u8 {\n    \
+             let p: *const u8 = &*b;\n    let _ = x.map(|v| v ^ *b);\n    \
+             let i = s.iter().map(move |v| *v ^ *b);\n    let r = unsafe { *p };\n    \
+             let _ = i.count();\n    r\n}\n\
+         /// ensures: ret == old(*b)\n\
+         pub fn kept_cannot_prove_this(b: Box<u8>, x: Option<u8>) -> u8 {\n    \
+             let p: *const u8 = &*b;\n    let _ = x.map(move |v| v ^ *b);\n    \
+             unsafe { *p }\n}\n\
+         /// requires: *b > 3\n/// ensures: ret == old(*b)\n\
+         pub fn still_there(b: Box<u8>) -> u8 {\n    \
+             let p: *const u8 = &*b;\n    let _o = Some(b).filter(|x| **x > 3);\n    \
+             unsafe { *p }\n}\n\
+         /// requires: *b > 3\n/// ensures: ret > 4\n\
+         pub fn still_there_cannot_prove_this(b: Box<u8>) -> u8 {\n    \
+             let p: *const u8 = &*b;\n    let _o = Some(b).filter(|x| **x > 3);\n    \
+             unsafe { *p }\n}\n\
+         /// requires: x.is_some()\n/// ensures: ret == old(*c)\n\
+         pub fn other(b: Box<u8>, c: Box<u8>, x: Option<Box<u8>>) -> u8 {\n    \
+             let p: *const u8 = &*c;\n    let q: *const u8 = &*b;\n    \
+             let _z = unsafe { *q };\n    let _r = x.unwrap_or_else(move || b);\n    \
+             unsafe { *p }\n}\n\
+         /// requires: x.is_some()\n/// ensures: ret == old(*c)\n\
+         pub fn other_cannot_prove_this(b: Box<u8>, c: Box<u8>, x: Option<Box<u8>>) -> u8 {\n    \
+             let p: *const u8 = &*c;\n    let _r = x.unwrap_or_else(move || c);\n    \
+             unsafe { *p }\n}\n",
+    );
+}
+
 /// What is left where something was read from is looked at only as far as it is known, and
 /// nothing that was freed is given back.
 #[test]
@@ -901,31 +1005,4 @@ fn the_sizes_of_today_are_those_of_rustc() {
         };
         assert!(said, "`{ty}` has {size} bytes: {o}");
     }
-}
-
-/// What a closure frees that the library calls is freed, where it is called at all.
-#[test]
-fn what_a_closure_frees_is_gone() {
-    let of = |name: &str, args: &str, body: &str| {
-        format!(
-            "/// ensures: true\npub fn {name}_cannot_prove_this(b: Box<u8>, {args}) -> u8 {{\n    \
-             let p: *const u8 = &*b;\n    {body}\n    unsafe {{ *p }}\n}}\n"
-        )
-    };
-    let gone = [
-        ("moved_in", "x: Option<u8>", "let _ = x.map(move |v| { drop(b); v });"),
-        ("set", "x: Option<u8>", "let mut o = Some(b); let _ = x.map(|v| { o = None; v });"),
-        ("then", "x: bool", "let mut o = Some(b); x.then(|| o = None);"),
-    ];
-    none_is_proved(&gone.map(|(name, args, body)| of(name, args, body)).concat());
-    told_apart(
-        "/// requires: x.is_none()\n/// ensures: ret == old(*b)\n\
-         pub fn kept(b: Box<u8>, x: Option<u8>) -> u8 {\n    \
-             let p: *const u8 = &*b;\n    let mut o = Some(b);\n    \
-             let _ = x.map(|v| { o = None; v });\n    unsafe { *p }\n}\n\
-         /// requires: x.is_some()\n/// ensures: ret == old(*b)\n\
-         pub fn kept_cannot_prove_this(b: Box<u8>, x: Option<u8>) -> u8 {\n    \
-             let p: *const u8 = &*b;\n    let mut o = Some(b);\n    \
-             let _ = x.map(|v| { o = None; v });\n    unsafe { *p }\n}\n",
-    );
 }

@@ -487,7 +487,8 @@ impl<'a> Machine<'_, 'a> {
         };
         let gone = |mut st: State| {
             let v = st.mem.held_target(self.cx, &at);
-            st.mem.free(self.cx, &v, !self.cx.layouts.keeps_some(ty));
+            let certain = !self.cx.layouts.keeps_some(ty);
+            st.mem.free(self.cx, &v, Some(ty), smt::truth(true), certain);
             (st, Value::unit())
         };
         Some(Ok(done.into_iter().map(gone).collect()))
@@ -770,21 +771,18 @@ impl<'a> Machine<'_, 'a> {
     fn comes_from_box(&mut self, st: &State, loc: &Loc, case: Pred, held: &Ty) {
         let whole = loc.path.is_empty() && matches!(loc.slot, Slot::Heap(_));
         if whole
-            && st.mem.is_freed(loc.slot).is_none()
+            && st.mem.is_there(loc.slot)
             && st.mem.room(loc.slot).is_none()
             && self.is_one(&st.mem.held(self.cx, loc), held)
         {
             return;
         }
-        match st.mem.is_freed(loc.slot) {
-            Some(true) => self.memory_if(st, case, "a box is made of what was freed"),
-            _ => match loc.slot {
-                Slot::Local { .. } => self.memory_if(st, case, "a box is made of a variable"),
-                _ if !self.never(smt::and(st.path, case)) => {
-                    self.unknown("whether a raw pointer is one that a box gave away");
-                }
-                _ => {}
-            },
+        let gone = smt::and(case, st.mem.freed(loc.slot).surely);
+        self.memory_if(st, gone, "a box is made of what was freed");
+        let there = smt::and(case, smt::not(gone));
+        match loc.slot {
+            Slot::Local { .. } => self.memory_if(st, there, "a box is made of a variable"),
+            _ => self.unless(st, there, "whether a raw pointer is one that a box gave away"),
         }
     }
 
@@ -895,7 +893,7 @@ impl<'a> Machine<'_, 'a> {
         let Some((of, cursor)) = loc.cursor() else {
             return refuse("of a pointer that is not to an element");
         };
-        let known = of.path.is_empty() && st.mem.is_freed(of.slot).is_none();
+        let known = of.path.is_empty() && st.mem.is_there(of.slot);
         let (true, None, Some(had)) = (known, cursor.view, st.mem.room(of.slot)) else {
             return refuse("of a pointer that no `Vec` is known to have had");
         };

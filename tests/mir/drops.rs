@@ -1,6 +1,6 @@
 //! Destructors, diverging calls and panic messages.
 
-use crate::support::{outcome, told_apart, verify_realistic, verify_src};
+use crate::support::{none_is_proved, outcome, told_apart, verify_realistic, verify_src};
 use verif::mir::verify::FnOutcome;
 
 /// A user function returning `!` is reported as a diverging call, not a panic.
@@ -443,58 +443,63 @@ fn the_drop_fixtures_decide_and_the_false_ones_are_refuted() {
     }
 }
 
-/// A combinator that *destroys* its unused operand must respect that operand's
-/// drop glue, or it is a false proof.
-///
-/// `Result::unwrap_or_default` consumes the receiver and destroys the error value
-/// on the `Err` branch. The model checked only that the payload and the default
-/// were scalar words, so a `Result<u8, Boom>` whose `Boom` destructor panics was
-/// reported panic-free -- while a real call unwinds. The same holds for
-/// `unwrap_or`, `or`, and `and`, which drop the operand they do not return. Each
-/// is now refused when the dropped type's glue is not representable, which is the
-/// honest answer rather than an assumed no-op.
+/// What a method of an `Option` or a `Result` neither gives back nor hands to a closure is
+/// dropped where it is not used, and the destructor of that can panic.
 #[test]
-fn a_combinator_that_destroys_a_value_respects_its_drop_glue() {
-    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
-
-pub struct Boom;
-impl Drop for Boom {
-    fn drop(&mut self) {
-        panic!("boom");
+fn what_an_option_throws_away_is_dropped() {
+    let head = "pub struct Bomb(pub u8);\n\
+                impl Drop for Bomb { fn drop(&mut self) { assert!(self.0 != 3); } }\n";
+    // What the function takes, what it does, and when that leaves nothing to drop.
+    let all = [
+        ("x: Option<u8>, b: Bomb", "Result<u8, Bomb>", "x.ok_or(b)", "x.is_none()"),
+        ("x: Option<u8>, b: Bomb", "Option<Bomb>", "x.and(Some(b))", "x.is_some()"),
+        ("x: Option<u8>, b: Bomb", "Bomb", "x.map_or(b, |_| Bomb(1))", "x.is_none()"),
+        ("x: Result<u8, Bomb>", "u8", "x.map_or(1, |v| v)", "x.is_ok()"),
+        ("x: Result<u8, Bomb>", "u8", "x.unwrap_or(7)", "x.is_ok()"),
+        ("x: Result<u8, Bomb>", "u8", "x.unwrap_or_default()", "x.is_ok()"),
+        ("x: Result<u8, Bomb>", "Option<u8>", "x.ok()", "x.is_ok()"),
+        ("x: Result<Bomb, u8>", "Option<u8>", "x.err()", "x.is_err()"),
+        ("x: Result<Bomb, u8>", "bool", "x.is_err_and(|e| e > 1)", "x.is_err()"),
+        ("x: Result<u8, u8>, b: Bomb", "Result<Bomb, u8>", "x.and(Ok(b))", "x.is_ok()"),
+        ("x: Result<u8, u8>, b: Bomb", "Result<u8, Bomb>", "x.or(Err(b))", "x.is_err()"),
+        ("x: Option<Bomb>, b: Bomb", "Bomb", "x.unwrap_or(b)", "x.is_none()"),
+        ("x: Option<Bomb>, b: Bomb", "Option<Bomb>", "x.or(Some(b))", "x.is_none()"),
+        ("x: Option<Bomb>, y: Option<Bomb>", "Option<Bomb>", "x.xor(y)", "x.is_none()"),
+        ("x: Option<Bomb>, y: Option<u8>", "Option<(Bomb, u8)>", "x.zip(y)", "y.is_some()"),
+        ("x: Option<u8>, y: Option<Bomb>", "Option<(u8, Bomb)>", "x.zip(y)", "x.is_some()"),
+        ("x: Option<Bomb>", "Option<Bomb>", "x.filter(|b| b.0 > 9)", "x.is_none_or(|b| b.0 > 9)"),
+        ("x: &mut Option<Bomb>, b: Bomb", "()", "{ x.insert(b); }", "x.is_none()"),
+        ("x: &mut Option<Bomb>, b: Bomb", "()", "{ x.get_or_insert(b); }", "x.is_none()"),
+    ];
+    let mut src = head.to_string();
+    for (i, (args, ret, body, when)) in all.into_iter().enumerate() {
+        src += &format!(
+            "/// requires: {when}\n/// ensures: true\npub fn f{i}({args}) -> {ret} {{ {body} }}\n\
+             /// ensures: true\n\
+             pub fn f{i}_cannot_prove_this({args}) -> {ret} {{ {body} }}\n"
+        );
     }
+    told_apart(&src);
 }
 
-spec! {
-    requires: true,
-    ensures: ret <= 255,
-}
-pub fn boom_default(r: Result<u8, Boom>) -> u8 {
-    r.unwrap_or_default()
-}
-
-spec! {
-    requires: true,
-    ensures: ret <= 255,
-}
-pub fn boom_or(r: Result<u8, Boom>) -> u8 {
-    r.unwrap_or(7)
-}
-"#;
-    for name in ["boom_default", "boom_or"] {
-        let Some(o) = verify_src(name, src) else { return };
-        // Pinned as `Incomplete`, not `Incomplete | Skipped`: the contracts here
-        // (`ret <= 255`) are readable, so a `Skipped` would mean the contract
-        // stopped being read -- a different defect that this check should not
-        // silently accept. Measured, both are `Incomplete` (the destructor's glue
-        // is not representable), so the exact kind is the honest pin.
-        match o {
-            FnOutcome::Incomplete { .. } => {}
-            other => panic!(
-                "`{name}` destroys a `Boom` whose destructor panics and must be refused \
-                 as `Incomplete`, got: {other} -- a `verified` here is a false proof"
-            ),
-        }
-    }
+/// Every other function of the library is taken to drop what it is given, unless it is known to
+/// keep it.
+#[test]
+fn what_the_library_may_drop_is_not_taken_for_kept() {
+    none_is_proved(
+        "#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]\npub struct Fuse(pub u8);\n\
+         impl Drop for Fuse { fn drop(&mut self) { assert!(self.0 != 3); } }\n\
+         /// ensures: true\n\
+         pub fn larger_cannot_prove_this(x: Fuse, y: Fuse) -> Fuse { x.max(y) }\n\
+         /// ensures: true\n\
+         pub fn less_cannot_prove_this(x: Fuse, y: Fuse) -> Fuse { std::cmp::min(x, y) }\n\
+         /// ensures: true\n\
+         pub fn many_cannot_prove_this(x: Fuse, n: usize) -> Vec<Fuse> { vec![x; n % 3] }\n\
+         /// ensures: true\n\
+         pub fn some_cannot_prove_this(b: bool, x: Fuse) -> Option<Fuse> { b.then_some(x) }\n\
+         /// ensures: true\n\
+         pub fn count_cannot_prove_this(x: [Fuse; 2]) -> usize { x.into_iter().count() }\n",
+    );
 }
 
 /// A destructor is run like any call, whatever it computes with.
