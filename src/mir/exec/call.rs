@@ -7,7 +7,7 @@ use crate::mir::exec::closed::Written;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
-use crate::mir::exec::root::{Names, Promises};
+use crate::mir::exec::root::{Names, Promises, Whose};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::plus;
 use crate::mir::exec::value::{Loc, Maker, Target, Value};
@@ -242,7 +242,7 @@ impl<'a> Machine<'_, 'a> {
             .map(|(n, _)| n.clone())
             .chain(["ret".to_string(), "result".to_string()])
             .collect();
-        let words = self.words(&clauses, &known, Written::for_a_function(f), false)?;
+        let words = self.words(&clauses, &known, Written::for_a_function(f), Whose::Another)?;
         self.assume_contract(st, c, &promises, &words, &params, None)
     }
 

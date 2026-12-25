@@ -309,9 +309,30 @@ impl Linked<'_> {
         out
     }
 
-    /// The only trait that is asked of a parameter and has a constant of this name, with its
-    /// arguments.
-    pub(crate) fn trait_with_const(
+    /// What the parameters of a trait stand for in a method of an `impl` of it, for the contract
+    /// that the trait has for the method.
+    pub(crate) fn in_an_impl(&self, of: &SourceFn, f: &SourceFn) -> Bindings {
+        let krate = &self.specs.krate;
+        let (Owner::Trait(t), Owner::Impl(i)) = (of.owner, f.owner) else {
+            return Bindings::new();
+        };
+        let b = &krate.impls[i];
+        let args = b.of.as_ref().map_or(&[][..], |of| &of.args);
+        let own: Vec<Ty> = f.generics.iter().map(|g| Ty::Other(g.name.clone())).collect();
+        let mut out = Bindings::from([("Self".to_string(), b.ty.clone())]);
+        for (params, args) in [(&krate.traits[t].params, args), (&of.generics, &own[..])] {
+            for (n, p) in params.iter().enumerate().filter(|(_, p)| p.constant.is_none()) {
+                // One with a default is not written.
+                let arg = args.get(n).filter(|_| params.len() == args.len()).cloned();
+                out.insert(p.name.clone(), arg.unwrap_or(Ty::Other(format!("?{}", p.name))));
+            }
+        }
+        out
+    }
+
+    /// The only trait that is asked of a parameter and has a constant or a function of this name,
+    /// with its arguments.
+    pub(crate) fn trait_with(
         &self,
         f: &SourceFn,
         param: &str,
@@ -330,15 +351,18 @@ impl Linked<'_> {
         for b in all {
             match b.id {
                 TraitId::Local(t) => {
+                    let own = Owner::Trait(t);
                     let mut consts = krate.consts.iter();
-                    if consts.any(|c| c.owner == Owner::Trait(t) && tail(&c.path) == name) {
+                    let mut fns = krate.fns.iter();
+                    if consts.any(|c| c.owner == own && tail(&c.path) == name)
+                        || fns.any(|f| f.owner == own && f.name == name)
+                    {
                         let this = (krate.traits[t].path.clone(), b.args);
                         found.replace(this).is_none().then_some(())?;
                     }
                 }
-                // The library's traits have no constants.
-                TraitId::External(path) if path.starts_with("std::") => {}
-                TraitId::External(path) if path.starts_with("core::") => {}
+                // The library's traits have no constants, and hardly a function without a `self`.
+                TraitId::External(path) if is_plain(&path) => {}
                 _ => return None,
             }
         }
@@ -594,6 +618,25 @@ pub(crate) fn through(ty: &Ty, trait_path: String, trait_args: Vec<Ty>) -> Calle
         generics: Vec::new(),
         qualifier: String::new(),
     }
+}
+
+/// Whether a trait is one of the library's that have neither a constant nor a function that is
+/// called without a value of the type.
+fn is_plain(path: &str) -> bool {
+    let std = path.split("::").next().is_some_and(|p| matches!(p, "std" | "core"));
+    std && !matches!(
+        tail(path),
+        "Default"
+            | "From"
+            | "TryFrom"
+            | "FromIterator"
+            | "FromStr"
+            | "Step"
+            | "Sum"
+            | "Product"
+            | "Pointee"
+            | "Error"
+    )
 }
 
 /// Whether an `impl` is of its trait for every type that has some other one.

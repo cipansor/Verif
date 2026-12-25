@@ -398,14 +398,28 @@ impl<'a> Linked<'a> {
         }
     }
 
-    /// The function a contract written in `scope` means by a path, as a call prints it.
-    pub(crate) fn contract_fn(&self, scope: usize, path: &str) -> Option<String> {
+    /// The function a contract written in `scope` means by a path, as a call prints it. `of` is
+    /// as for a constant.
+    pub(crate) fn contract_fn(
+        &self,
+        scope: usize,
+        path: &str,
+        of: Option<(&SourceFn, &Bindings)>,
+    ) -> Option<String> {
         let krate = &self.specs.krate;
         if let Res::Item(Item::Fn(i)) = krate.resolve(scope, path, Space::Values) {
             return Some(self.prog.fns[self.body(i)?].name.clone());
         }
         let (ty, method) = path.rsplit_once("::")?;
-        let ty = krate.ty(&Ty::parse(ty), scope, &[]);
+        let own = of.map_or(&[][..], |(f, _)| &f.generics);
+        let ty = krate.ty(&Ty::parse(ty), scope, own);
+        if let Some(call) = self.of_a_parameter(&ty, method, of) {
+            let CalleeName { self_ty, trait_path, trait_args, .. } = call?;
+            let args: Vec<String> = trait_args.iter().map(Ty::label).collect();
+            let args =
+                if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+            return Some(format!("<{} as {}{args}>::{method}", self_ty?.label(), trait_path?));
+        }
         let known = !matches!(&ty, Ty::Other(n) if n.starts_with('?'));
         known.then(|| format!("{}::{method}", ty.label()))
     }
@@ -485,18 +499,29 @@ impl<'a> Linked<'a> {
             return Ok(None);
         }
         let mut call = CalleeName::parse(item);
-        if let (Ty::Other(name), Some((f, bindings))) = (&ty, of) {
-            if let Some(chosen) = bindings.get(name) {
-                // `T::MAX` is that of a trait that is asked of `T`, though `u8` has its own.
-                let Some(by) = self.trait_with_const(f, name, item) else { return Ok(None) };
-                let given = |t: &Ty| t.substitute(&|n| bindings.get(n).cloned());
-                call = through(chosen, by.0, by.1.iter().map(given).collect());
-                call.method = item.to_string();
-                return self.associated(layouts, &call);
-            }
+        match self.of_a_parameter(&ty, item, of) {
+            Some(Some(of_the_trait)) => call = of_the_trait,
+            Some(None) => return Ok(None),
+            None => call.self_ty = Some(ty),
         }
-        call.self_ty = Some(ty);
         self.associated(layouts, &call)
+    }
+
+    /// What `T::name` is where `T` is a type parameter: that of a trait which is asked of it,
+    /// though the type that stands there can have its own. `None` where it is no parameter.
+    fn of_a_parameter(
+        &self,
+        ty: &Ty,
+        name: &str,
+        of: Option<(&SourceFn, &Bindings)>,
+    ) -> Option<Option<CalleeName>> {
+        let (Ty::Other(param), (f, bindings)) = (ty, of?) else { return None };
+        let chosen = bindings.get(param)?;
+        let given = |t: &Ty| t.substitute(&|n| bindings.get(n).cloned());
+        Some(self.trait_with(f, param, name).map(|(path, args)| CalleeName {
+            method: name.to_string(),
+            ..through(chosen, path, args.iter().map(given).collect())
+        }))
     }
 }
 

@@ -18,7 +18,7 @@ use crate::mir::exec::infer::Guesses;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::ObligationKind;
-use crate::mir::exec::root::{Names, Promises};
+use crate::mir::exec::root::{Names, Promises, Whose};
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
 use crate::mir::parse::{At, Int, LocalIdx, MirFn, Operand, Stmt, Term};
@@ -176,7 +176,8 @@ impl<'a> Machine<'_, 'a> {
         let f = frame.f;
         let bound = f.debug_bindings.iter().map(|b| &b.name);
         let known: BTreeSet<String> = f.local_names.values().chain(bound).cloned().collect();
-        let words = self.words(&clauses, &known, place, frame.call == 0)?;
+        let whose = if frame.call == 0 { Whose::Mine } else { Whose::Another };
+        let words = self.words(&clauses, &known, place, whose)?;
         let Promises { invariants, variant, unwind, .. } = p;
         let (names, counter) = self.names_at(frame, header, written);
         let inferred = false;

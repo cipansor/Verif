@@ -112,6 +112,18 @@ impl<'a> Root<'a> {
     }
 }
 
+/// Which function a contract is about.
+#[derive(Clone, Copy)]
+pub(crate) enum Whose<'w> {
+    /// The one that is verified, whose own parameters have a value.
+    Mine,
+    /// That one, by the contract that a trait has for it, with what the parameters of the
+    /// trait stand for.
+    Inherited(&'w SourceFn, &'w Bindings),
+    /// Another one.
+    Another,
+}
+
 /// What a clause is read against.
 #[derive(Clone, Copy)]
 pub(crate) struct Names<'n> {
@@ -261,9 +273,17 @@ impl<'a> Machine<'_, 'a> {
             .chain(["ret".to_string(), "result".to_string()])
             .collect();
         if let Some(c) = claim {
-            let mine = of.source.is_some_and(|s| std::ptr::eq(s, c.source));
             let place = Written::for_a_function(c.source);
-            self.root.words = self.words(&clauses, &known, place, mine)?;
+            let bindings;
+            let whose = match of.source {
+                Some(s) if std::ptr::eq(s, c.source) => Whose::Mine,
+                Some(s) if c.inherited => {
+                    bindings = self.env.in_an_impl(c.source, s);
+                    Whose::Inherited(c.source, &bindings)
+                }
+                _ => Whose::Another,
+            };
+            self.root.words = self.words(&clauses, &known, place, whose)?;
         }
 
         self.make_given(&promises.requires).map_err(|e| format!("unreadable `requires`: {e}"))?;
@@ -487,27 +507,32 @@ impl<'a> Machine<'_, 'a> {
         Ok(())
     }
 
-    /// What the words of these clauses stand for where they are written. `mine` when they are
-    /// about the function that is verified, whose own parameters have a value.
+    /// What the words of these clauses stand for where they are written.
     pub(crate) fn words(
         &mut self,
         clauses: &[&Clause],
         known: &BTreeSet<String>,
         by: Written<'_>,
-        mine: bool,
+        whose: Whose<'_>,
     ) -> Result<Words, String> {
         let Written { scope, generics, .. } = by;
+        let mine = matches!(whose, Whose::Mine);
+        let chosen = self.root.bindings.clone();
+        let of = match whose {
+            Whose::Mine => self.root.source.map(|f| (f, &chosen)),
+            Whose::Inherited(f, bindings) => Some((f, bindings)),
+            Whose::Another => None,
+        };
         let called: BTreeSet<&str> = clauses.iter().flat_map(|c| c.expr.methods()).collect();
         let bound = clauses.iter().flat_map(|c| c.expr.bound());
-        let own = mine.then_some(&self.root.bindings);
-        let mut words = match mine && !called.is_empty() {
-            true => self.env.typed(&by, &called, own),
-            false => Words::default(),
+        let mut words = match called.is_empty() {
+            true => Words::default(),
+            false => self.env.typed(&by, &called, of.map(|of| of.1)),
         };
         bound.for_each(|n| drop(words.types.remove(n)));
         let out = &mut words.consts;
         for name in clauses.iter().flat_map(|c| c.expr.calls()) {
-            if let Some(f) = self.env.contract_fn(scope, name) {
+            if let Some(f) = self.env.contract_fn(scope, name, of) {
                 out.insert(format!("{name}()"), Value::Fn(f.into()));
             }
         }
@@ -523,7 +548,6 @@ impl<'a> Machine<'_, 'a> {
                 out.insert(name.to_string(), value.cloned().unwrap_or(Value::Unknown));
                 continue;
             }
-            let of = self.root.source.filter(|_| mine).map(|f| (f, &self.root.bindings));
             match self.env.contract_const(&self.cx.layouts, scope, name, of) {
                 Ok(Some(c)) => {
                     out.insert(name.to_string(), self.defined(c));

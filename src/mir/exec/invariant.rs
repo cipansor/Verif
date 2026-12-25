@@ -17,7 +17,7 @@ use crate::mir::exec::layout::{Layouts, RecordDef, Shape, ty_label};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::ObligationKind;
-use crate::mir::exec::root::{Promises, Root, each_of};
+use crate::mir::exec::root::{Promises, Root, Whose, each_of};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
@@ -74,7 +74,7 @@ impl<'a> Symbols<'a> {
         let known = BTreeSet::from(["self".to_string()]);
         let all: Vec<&Clause> = clauses.iter().collect();
         let place = Written::over_a_struct(item);
-        let mut words = m.words(&all, &known, place, false)?;
+        let mut words = m.words(&all, &known, place, Whose::Another)?;
         for (param, arg) in item.params.iter().zip(&def.args) {
             let Some(int) = param.constant.as_ref().and_then(Int::of) else { continue };
             let value = match Len::parse(&ty_label(arg)) {

@@ -1,7 +1,9 @@
 //! Trait identity: which body or contract a trait method denotes.
 
 use crate::support::probe_opts;
-use crate::support::{outcome, pick, rustc, verify_all_outcomes, verify_realistic, verify_src};
+use crate::support::{
+    outcome, pick, rustc, told_apart, verify_all_outcomes, verify_realistic, verify_src,
+};
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
 
@@ -1246,5 +1248,63 @@ pub fn of_an_array(b: &Inner<[u8; 4]>) -> u8 { b.kind() }
 /// ensures: ret == 1
 pub fn of_an_array_cannot_prove_this(b: &Inner<[u8]>) -> u8 { b.kind() }
 "#,
+    );
+}
+
+/// What a trait's contract says of `self.n()` is said of the `n` of the trait, also where the
+/// type has another one itself. That one was taken, so a method that does something else kept
+/// the contract.
+#[test]
+fn an_inherited_contract_means_the_methods_of_the_trait() {
+    told_apart(
+        "#[derive(Clone, Copy)]
+         pub struct S(u8);
+         impl S { pub const C: u32 = 9; pub fn n(self) -> u32 { 1 } pub fn make() -> u32 { 9 } }
+         pub trait Tr<X>: Copy {
+             const C: u32;
+             fn make() -> u32;
+             fn n(self) -> u32;
+             fn count_ones(self, x: X) -> u32;
+             spec! { ensures: ret == self.n() }
+             fn a_cannot_prove_this(self) -> u32;
+             spec! { ensures: ret == self.n() + Self::C + Self::make() }
+             fn a(self) -> u32;
+             spec! { ensures: ret == self.count_ones(x) }
+             fn b(self, x: X) -> u32;
+             spec! { ensures: ret == self.count_ones(x) }
+             fn b_cannot_prove_this(self, x: X) -> u32;
+         }
+         impl Tr<u8> for S {
+             const C: u32 = 20;
+             fn make() -> u32 { 300 }
+             fn n(self) -> u32 { 2 }
+             fn count_ones(self, x: u8) -> u32 { x as u32 }
+             fn a_cannot_prove_this(self) -> u32 { S::n(self) }
+             fn a(self) -> u32 { 322 }
+             fn b(self, x: u8) -> u32 { x as u32 }
+             fn b_cannot_prove_this(self, _: u8) -> u32 { self.0.count_ones() }
+         }
+         impl Tr<bool> for S {
+             const C: u32 = 30;
+             fn make() -> u32 { 400 }
+             fn n(self) -> u32 { 5 }
+             fn count_ones(self, x: bool) -> u32 { x as u32 }
+             fn a_cannot_prove_this(self) -> u32 { 2 }
+             fn a(self) -> u32 { 435 }
+             fn b(self, x: bool) -> u32 { x as u32 }
+             fn b_cannot_prove_this(self, _: bool) -> u32 { 2 }
+         }
+         pub trait Bits: Copy {
+             fn count_ones(self) -> u32;
+             spec! { ensures: ret == self.count_ones() }
+             fn c(self) -> u32;
+             spec! { ensures: ret == self.count_ones() }
+             fn c_cannot_prove_this(self) -> u32;
+         }
+         impl Bits for u8 {
+             fn count_ones(self) -> u32 { 40 }
+             fn c(self) -> u32 { 40 }
+             fn c_cannot_prove_this(self) -> u32 { u8::count_ones(self) }
+         }",
     );
 }

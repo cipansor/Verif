@@ -15,6 +15,8 @@ use std::fmt::Write;
 /// A type that can have the trait: how it is declared, what it is called in an `impl`, how to
 /// make a number of one, and an iterator over all that are different.
 struct Kind {
+    /// What it is called in a report.
+    name: &'static str,
     decl: &'static str,
     block: &'static str,
     number: &'static str,
@@ -22,8 +24,15 @@ struct Kind {
 }
 
 const KINDS: [Kind; 6] = [
-    Kind { decl: "", block: "Tr for u8", number: "(*self & 7)", each: &[("u8", "0..8u8")] },
     Kind {
+        name: "u8",
+        decl: "",
+        block: "Tr for u8",
+        number: "(*self & 7)",
+        each: &[("u8", "0..8u8")],
+    },
+    Kind {
+        name: "bool",
         decl: "",
         block: "Tr for bool",
         number: "(*self as u8)",
@@ -31,6 +40,7 @@ const KINDS: [Kind; 6] = [
     },
     // What it has itself is called like what the trait has.
     Kind {
+        name: "S",
         decl: "#[derive(Clone, Copy)] pub struct S(u8);
 impl S { pub fn a(&self) -> u8 { 9 } pub fn p(&self, _: u8) -> u8 { 9 } pub const C: u8 = 9; }
 ",
@@ -39,18 +49,21 @@ impl S { pub fn a(&self) -> u8 { 9 } pub fn p(&self, _: u8) -> u8 { 9 } pub cons
         each: &[("S", "(0..8).map(S)")],
     },
     Kind {
+        name: "Of<N>",
         decl: "#[derive(Clone, Copy)] pub struct Of<const N: usize>;\n",
         block: "<const N: usize> Tr for Of<N>",
         number: "((N % 4) as u8)",
         each: &[("Of<0>", "[Of]"), ("Of<1>", "[Of]"), ("Of<2>", "[Of]"), ("Of<3>", "[Of]")],
     },
     Kind {
+        name: "E",
         decl: "#[derive(Clone, Copy)] pub enum E { X, Y(bool) }\n",
         block: "Tr for E",
         number: "(match self { E::X => 5, E::Y(k) => *k as u8 })",
         each: &[("E", "[E::X, E::Y(false), E::Y(true)]")],
     },
     Kind {
+        name: "In<T>",
         decl: "#[derive(Clone, Copy)] pub struct In<T>(T, u8);\n",
         block: "<T: Up> Tr for In<T>",
         number: "((self.0.up() ^ self.1) & 7)",
@@ -134,9 +147,9 @@ impl Program {
         let mut kinds = Vec::new();
         while kinds.is_empty() {
             for k in 0..KINDS.len() {
-                if dice.roll(3) == 0 {
+                if dice.roll(if k == 2 { 2 } else { 3 }) == 0 {
                     let of = ["n", "x", "2u8"];
-                    let own = if dice.roll(3) == 0 { number(dice, &of) } else { String::new() };
+                    let own = if dice.roll(2) == 0 { number(dice, &of) } else { String::new() };
                     let c = dice.roll(8).to_string();
                     kinds.push((k, [number(dice, &["n", "n", "3u8"]), number(dice, &of), c, own]));
                 }
@@ -242,8 +255,8 @@ pub struct Both<T, U>(T, U);
         }
     }
 
-    /// Whether the contracts of `f` and of the `p` that the trait provides hold, by trying
-    /// everything.
+    /// Whether the contract of `f` holds, that of the `p` that the trait provides, and that of
+    /// the `p` of each type that has its own, by trying everything.
     fn runs(&self) -> String {
         let takes = &TAKES[self.takes];
         let (says, claims) = (&self.says, self.claims.replace("self", "t"));
@@ -271,16 +284,21 @@ fn two<T: Tr>(t: &T, x: u8) -> bool {{ let ret = t.p(x); {} }}
                 );
             }
         }
-        out += "    ok\n}\npub fn provided() -> Option<bool> {\n    let mut ok = None;\n";
-        for (k, [.., own]) in &self.kinds {
-            for (name, each) in KINDS[*k].each.iter().filter(|_| own.is_empty()) {
+        out += "    ok\n}\npub fn keeps() -> Vec<Option<bool>> {\n    let (mut ok, mut all) = (None, Vec::new());\n";
+        // Those that have what the trait provides together, and then each of the others.
+        let (own, provided): (Vec<_>, _) = self.kinds.iter().partition(|(_, of)| !of[3].is_empty());
+        let mut some = |of: &[&(usize, [String; 4])]| {
+            for (name, each) in of.iter().flat_map(|(k, _)| KINDS[*k].each) {
                 let _ = writeln!(
                     out,
                     "    for t in {each} {{ for x in 0..8 {{ ok = Some(ok != Some(false) && two::<{name}>(&t, x)); }} }}"
                 );
             }
-        }
-        out + "    ok\n}\n"
+            out += "    all.push(ok.take());\n";
+        };
+        some(&provided);
+        own.iter().for_each(|k| some(&[*k]));
+        out + "    all\n}\n"
     }
 }
 
@@ -334,19 +352,26 @@ fn random_functions_hold_for_each_type_or_are_refuted() {
     std::fs::create_dir_all(&dir).unwrap();
     let run: Vec<String> = programs.iter().enumerate().map(|(i, p)| p.text(i, false)).collect();
     let rows = compile_and_run(&rustc, &dir, "", &run, |i| {
-        format!("print!(\"{{}} {{:?}}\", m{i}::holds(), m{i}::provided());\n")
+        format!("print!(\"{{}} {{:?}}\", m{i}::holds(), m{i}::keeps());\n")
     });
     assert!(rows.len() * 4 > programs.len() * 3, "{} of {} compile", rows.len(), programs.len());
 
     let (mut text, mut wanted) = (String::new(), Vec::new());
     for (&i, row) in &rows {
         text += &programs[i].text(i, true);
-        let (holds, provided) = row.split_once(' ').expect("two answers");
+        let (holds, keeps) = row.split_once(' ').expect("two answers");
         let of_both = !TAKES[programs[i].takes].around[0].is_empty();
         let name = if of_both { format!("<m{i}::Both<T, U>>::f") } else { format!("m{i}::f") };
         wanted.push((name, i, holds == "true"));
-        if provided != "None" {
-            wanted.push((format!("m{i}::Tr::p"), i, provided == "Some(true)"));
+        let own = programs[i].kinds.iter().filter(|(_, of)| !of[3].is_empty());
+        let own = own.map(|(k, _)| match KINDS[*k].decl {
+            "" => format!("<{} as m{i}::Tr>::p", KINDS[*k].name),
+            _ => format!("<m{i}::{} as Tr>::p", KINDS[*k].name),
+        });
+        let names = std::iter::once(format!("m{i}::Tr::p")).chain(own);
+        let keeps = keeps.trim_matches(['[', ']']).split(", ");
+        for (name, keeps) in names.zip(keeps).filter(|(_, k)| *k != "None") {
+            wanted.push((name, i, keeps == "Some(true)"));
         }
     }
     agrees(&dir, &text, &wanted, |i| programs[i].text(i, true));
