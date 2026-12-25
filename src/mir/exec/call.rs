@@ -171,7 +171,7 @@ impl<'a> Machine<'_, 'a> {
             owed.push((st.path, message));
             return Ok(());
         }
-        let verdict = self.find(st.path);
+        let verdict = self.whatever_the_layout(st.path, st.path, |m, path| m.find(path));
         self.oblige(ObligationKind::DivergingCall { kind, message }, verdict);
         Ok(())
     }
@@ -349,7 +349,8 @@ impl<'a> Machine<'_, 'a> {
                 .map_err(|e| format!("unreadable `requires` on the callee `{name}`: {e}"))?;
             st.absorb(self.cx);
             self.meaningful(st.path, &needs)?;
-            let verdict = self.prove(st.path, pre.yes);
+            let ask = |m: &Self, path| m.prove(path, pre.yes);
+            let verdict = self.whatever_the_layout(st.path, smt::not(pre.yes), ask);
             let kind = match measure {
                 Some(_) => ObligationKind::RecursivePrecondition,
                 None => ObligationKind::CalleePrecondition,
@@ -367,7 +368,9 @@ impl<'a> Machine<'_, 'a> {
             let less = before
                 .is_more_than(now)
                 .ok_or("the measure at a recursive call has a different type than at entry")?;
-            let verdict = self.prove(st.path, smt::and(before.is_not_negative(), less));
+            let less = smt::and(before.is_not_negative(), less);
+            let ask = |m: &Self, path| m.prove(path, less);
+            let verdict = self.whatever_the_layout(st.path, smt::not(less), ask);
             self.oblige(ObligationKind::RecursiveDecreases, verdict);
         }
 

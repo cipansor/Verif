@@ -810,7 +810,10 @@ included. A call to one that is not on this list is `incomplete`.
   `iter::once` and `iter::repeat_n`. What `next` or a search leaves is still there, through
   `by_ref` or `for x in &mut it` too.
 - **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::forget`,
-  `mem::size_of` and `mem::align_of` of any type, as far as Rust says what they are, `cmp::min`, `cmp::max`, `Default`, `Clone`, `PhantomData`, and the arguments of a `panic!`.
+  `mem::size_of` and `mem::align_of` of any type, `cmp::min`, `cmp::max`, `Default`, `Clone`,
+  `PhantomData`, and the arguments of a `panic!`. Where rustc lays a type out as it likes, only
+  what Rust promises of its size is taken to hold. A clause that is wrong with the size that rustc
+  gives it now is refuted, and one that is only right because of it is `incomplete`.
 
 An array of `N` elements, where `N` is a parameter of the function or its type, is a sequence of
 any length that Rust allows, and what is proved holds for each `N`.

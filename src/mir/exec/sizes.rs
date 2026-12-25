@@ -4,6 +4,8 @@
 //! a type parameter both are numbers that are not known, and the same ones wherever the type is
 //! named. What the language promises of them is known all the same.
 
+use std::collections::BTreeSet;
+
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::layout::{EnumDef, Field, RecordDef, Shape, ty_label};
 use crate::mir::exec::rvalue::usize_word;
@@ -11,10 +13,28 @@ use crate::mir::exec::symbols::Symbols;
 use crate::mir::parse::path::{type_args, type_head};
 use crate::mir::parse::{Len, Ty};
 use crate::mir::spec::krate::Repr;
-use crate::smt::{self, Var};
+use crate::smt::{self, Pred, Var};
 
 /// The largest alignment that rustc lets a type have.
 const MOST_ALIGNED: u64 = 1 << 29;
+
+/// A type that rustc lays out as it likes.
+#[derive(Clone, Debug)]
+pub(crate) struct LaidOut {
+    ty: String,
+    /// What its size and its alignment are with the rustc of today, where that is known.
+    now: Option<Pred>,
+}
+
+fn max(a: Var, b: Var) -> Var {
+    smt::ite(smt::ult(a, b), b, a)
+}
+
+/// The first multiple of an alignment that is not below `v`.
+fn up(v: Var, to: Var) -> Var {
+    let below = smt::sub(to, usize_word(1));
+    smt::band(smt::add(v, below), smt::bxor(below, smt::all_ones(64)))
+}
 
 impl Symbols<'_> {
     /// The size and the alignment of a type. `None` for one that has no size, or whose name does
@@ -61,7 +81,15 @@ impl Symbols<'_> {
         let known = self.sizes.borrow().get(&name).copied();
         let (size, align) = known.unwrap_or_else(|| {
             let new = (self.hidden(64), self.hidden(64));
-            self.sizes.borrow_mut().insert(name, new);
+            self.sizes.borrow_mut().insert(name.clone(), new);
+            // What a parameter stands for is up to whoever calls.
+            if !matches!(ty, Ty::Other(n) if n.starts_with('<') || self.type_params.contains(n)) {
+                let now = self.as_laid_out_now(&shape);
+                let now = now.map(|(s, a)| smt::and(smt::eq(new.0, s), smt::eq(new.1, a)));
+                let laid = LaidOut { ty: name, now };
+                let both = [new.0, new.1].map(|v| (smt::index(v), laid.clone()));
+                self.laid_out.borrow_mut().extend(both);
+            }
             new
         });
         let below = |v: Var| smt::sub(v, usize_word(1));
@@ -104,11 +132,6 @@ impl Symbols<'_> {
     /// The size and the alignment of a struct whose fields are where the source has them.
     fn size_in_order(&self, def: &RecordDef) -> Option<(Var, Var)> {
         let repr = self.layouts.repr(&def.name).filter(Repr::in_order)?;
-        let max = |a: Var, b: Var| smt::ite(smt::ult(a, b), b, a);
-        let up = |v: Var, to: Var| {
-            let below = smt::sub(to, usize_word(1));
-            smt::band(smt::add(v, below), smt::bxor(below, smt::all_ones(64)))
-        };
         let (mut end, mut most) = (usize_word(0), usize_word(repr.align.unwrap_or(1)));
         let mut before: Option<&Ty> = None;
         for f in &def.fields {
@@ -131,6 +154,75 @@ impl Symbols<'_> {
         self.assume(smt::ule(end, all));
         self.assume(smt::ule(all, usize_word(i64::MAX as u64)));
         Some((all, most))
+    }
+
+    /// Whether something depends on how rustc lays a type out where that is up to it: one such
+    /// type, and what is so of the layouts that it chooses now, if that is known of them all.
+    pub(crate) fn depends_on_layout(&self, of: Pred) -> Option<(String, Option<Pred>)> {
+        let all = self.laid_out.borrow();
+        if all.is_empty() {
+            return None;
+        }
+        let mut left = smt::variables(&[of.0]);
+        let (mut seen, mut ty, mut now) = (BTreeSet::new(), None, Some(smt::truth(true)));
+        while let Some(v) = left.pop() {
+            let Some(laid) = all.get(&v).filter(|_| seen.insert(v)) else { continue };
+            ty.get_or_insert_with(|| laid.ty.clone());
+            now = now.zip(laid.now).map(|(all, one)| smt::and(all, one));
+            // The types that it is made of can be such as well.
+            left.extend(laid.now.iter().flat_map(|p| smt::variables(&[p.0])));
+        }
+        Some((ty?, now))
+    }
+
+    /// The size and the alignment that rustc gives a type that it lays out as it likes, which
+    /// Rust does not promise. It puts the fields that have to be aligned the most first, so
+    /// that nothing is between them. `None` for what makes use of values that a field cannot
+    /// have, and may keep a tag there.
+    fn as_laid_out_now(&self, shape: &Shape) -> Option<(Var, Var)> {
+        match shape {
+            Shape::Vec(_) | Shape::String => Some((usize_word(24), usize_word(8))),
+            Shape::Record(def) => {
+                let repr = self.layouts.repr(&def.name).unwrap_or_default();
+                let mut all = (usize_word(0), usize_word(repr.align.unwrap_or(1)));
+                for f in &def.fields {
+                    let (size, mut align) = self.size_of(&f.ty)?;
+                    if let Some(n) = repr.packed {
+                        align = smt::ite(smt::ult(usize_word(n), align), usize_word(n), align);
+                    }
+                    all = (smt::add(all.0, size), max(all.1, align));
+                }
+                Some((up(all.0, all.1), all.1))
+            }
+            Shape::Enum(def) if def.is_fieldless() => {
+                let all = || def.variants.iter().map(|v| v.discriminant);
+                let small =
+                    all().all(|d| (0..256).contains(&d)) || all().all(|d| (-128..128).contains(&d));
+                let size = u64::from(def.variants.len() > 1);
+                let plain = self.layouts.repr(&def.name).unwrap_or_default() == Repr::default();
+                (small && plain).then(|| (usize_word(size), usize_word(1)))
+            }
+            // A number can have every value, as a raw pointer can, so the tag has a place of
+            // its own.
+            Shape::Enum(def) if def.name == "std::option::Option" => {
+                let some = &def.variants[1].payload.fields[0].ty;
+                let (size, align) = self.size_of(some).filter(|_| self.has_every_value(some))?;
+                Some((smt::add(size, align), align))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether each pattern of bits is a value of the type, or lies where nothing is kept.
+    fn has_every_value(&self, ty: &Ty) -> bool {
+        match self.layouts.shape(ty) {
+            _ if *ty == Ty::Char || self.layouts.wrapped(ty).is_some() => false,
+            Shape::Int(_) | Shape::Float(_) => true,
+            Shape::Pointer { raw, .. } => raw,
+            Shape::Array(elem, _) => self.has_every_value(&elem),
+            Shape::Record(def) => def.fields.iter().all(|f| self.has_every_value(&f.ty)),
+            _ => false,
+        }
     }
 
     fn is_option_of_pointer(&self, def: &EnumDef) -> bool {

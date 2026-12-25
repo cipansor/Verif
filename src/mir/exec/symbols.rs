@@ -5,6 +5,7 @@ use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, ty_label};
 use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
+use crate::mir::exec::sizes::LaidOut;
 use crate::mir::exec::sums::Sums;
 use crate::mir::exec::value::{
     Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Place, Rest, Seq, Slot,
@@ -70,6 +71,9 @@ pub(crate) struct Symbols<'a> {
     fitting: RefCell<BTreeMap<String, Var>>,
     /// The size and the alignment of each type that Rust does not fix them of.
     pub(super) sizes: RefCell<BTreeMap<String, (Var, Var)>>,
+    /// The variables that are the size or the alignment of a type which rustc lays out as it
+    /// likes, with the type and how it does that now. No input chooses them.
+    pub(super) laid_out: RefCell<BTreeMap<u32, LaidOut>>,
     /// The type and const parameters of the function that is verified.
     pub(crate) type_params: BTreeSet<String>,
     /// What the const parameters are that an array can be as long as.
@@ -178,6 +182,7 @@ impl<'a> Symbols<'a> {
             unbounded: RefCell::default(),
             fitting: RefCell::default(),
             sizes: RefCell::default(),
+            laid_out: RefCell::default(),
             type_params: BTreeSet::new(),
             counts: RefCell::default(),
             minds_buffers: false,

@@ -430,7 +430,8 @@ impl<'a> Machine<'_, 'a> {
         let less = before
             .is_more_than(after)
             .ok_or("the loop `variant:` measure changed type across an iteration")?;
-        let verdict = self.prove(st.path, less);
+        let ask = |m: &Self, path| m.prove(path, less);
+        let verdict = self.whatever_the_layout(st.path, smt::not(less), ask);
         self.oblige(ObligationKind::LoopVariant, verdict);
         Ok(())
     }

@@ -452,7 +452,8 @@ impl<'a> Machine<'_, 'a> {
         if let Some(owed) = &mut self.owed {
             return owed.push((reached, message.into()));
         }
-        let verdict = self.find(reached);
+        let verdict =
+            self.whatever_the_layout(st.path, when, |m, path| m.find(smt::and(path, when)));
         self.oblige(ObligationKind::Memory { message: message.into() }, verdict);
     }
 

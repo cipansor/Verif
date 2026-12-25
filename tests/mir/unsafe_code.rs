@@ -4,6 +4,7 @@
 //! one that does nearly the same and does not.
 
 use crate::support::*;
+use verif::mir::verify::FnOutcome;
 
 const USES: &str =
     "use std::mem::{self, ManuallyDrop, MaybeUninit};\nuse std::ptr::{self, NonNull};\n";
@@ -644,7 +645,7 @@ use std::mem::{MaybeUninit, align_of, size_of};
 pub struct S { a: u32, b: *const u8 }
 spec! { ensures: ret % 8 == 0 && ret >= 8 }
 pub fn of_a_struct() -> usize { size_of::<S>() }
-spec! { ensures: ret == 16 }
+spec! { ensures: ret < 12 }
 pub fn of_a_struct_cannot_prove_this() -> usize { size_of::<S>() }
 spec! { ensures: ret >= 4 }
 pub fn of_an_enum() -> usize { size_of::<Option<u32>>() }
@@ -791,4 +792,113 @@ mod own { pub unsafe fn assert_unchecked(_: bool) {} }
 pub fn of_the_crate(a: u8) -> u8 { unsafe { own::assert_unchecked(a < 20) }; a }
 "#,
     );
+}
+
+/// How rustc lays a type out is up to it, and no input of the function. A size that it can
+/// choose is not said to be wrong, nor to be right, and one that it does not choose is wrong.
+#[test]
+fn a_size_that_rustc_chooses_is_not_an_input() {
+    let src = r#"
+use std::mem::size_of;
+pub struct One(u32);
+pub struct Two(u32, u8);
+/// ensures: ret == 24
+pub fn of_the_library() -> usize { size_of::<Vec<u8>>() }
+/// ensures: ret == 4
+pub fn of_an_option() -> usize { size_of::<Option<bool>>() }
+/// ensures: ret == 0
+pub fn one_way_only() -> usize { if size_of::<One>() != 4 { panic!("odd") } 0 }
+/// ensures: ret == 0
+pub fn an_index(i: usize) -> u8 { if size_of::<One>() != 4 { [0; 4][i] } else { 0 } }
+/// requires: a == 4
+/// ensures: ret == 0
+pub fn needs(a: usize) -> usize { a - 4 }
+/// ensures: ret == 0
+pub fn a_call() -> usize { needs(size_of::<One>()) }
+/// ensures: ret == 8
+pub fn wrong_of_a_parameter<T>() -> usize { size_of::<T>() }
+/// ensures: ret == 0
+pub fn wrong_call() -> usize { needs(size_of::<Two>()) }
+/// ensures: ret > 0
+pub fn wrong_beside_one(i: usize) -> usize { let n = size_of::<Two>(); assert!(i < 3); n }
+/// ensures: ret > 0
+pub fn wrong_after_a_way(i: usize) -> usize {
+    let n = size_of::<Two>();
+    if n < 9 { assert!(i < 3); }
+    n
+}
+/// ensures: ret <= x.len() * 8
+pub fn wrong_of_a_slice(x: &[Two]) -> usize { x.len() * size_of::<Two>() + 1 }
+"#;
+    for name in ["of_the_library", "of_an_option", "one_way_only", "an_index", "a_call"] {
+        let Some(o) = verify_src(name, src) else { return };
+        let open = "is laid out is for rustc to choose";
+        assert!(matches!(o, FnOutcome::Incomplete { .. }) && o.to_string().contains(open), "{o}");
+    }
+    for name in [
+        "wrong_of_a_parameter",
+        "wrong_call",
+        "wrong_beside_one",
+        "wrong_after_a_way",
+        "wrong_of_a_slice",
+    ] {
+        let Some(o) = verify_src(name, src) else { return };
+        assert!(matches!(o, FnOutcome::Failed { .. }), "{name}: {o}");
+    }
+}
+
+/// What rustc chooses, as it is chosen here, beside what the rustc that builds this test chose.
+#[test]
+fn the_sizes_of_today_are_those_of_rustc() {
+    use std::mem::{align_of, size_of};
+    macro_rules! sizes {
+        ({ $($item:item)* } $($ty:ty),* $(,)?) => {{
+            $(#[allow(dead_code)] $item)*
+            let items = concat!($(stringify!($item), "\n"),*);
+            (items, vec![$((stringify!($ty), size_of::<$ty>(), align_of::<$ty>())),*])
+        }};
+    }
+    let (items, all) = sizes! {
+        {
+        struct Mixed(u8, u32, u16, u64, u8);
+        struct Nest(Mixed, u8, [u16; 3]);
+        struct One(u32);
+        enum Kind { A, B, C }
+        enum Alone { A }
+        enum Below { A = -1, B = 127 }
+        #[repr(Rust, packed(2))] struct Packed(u8, u32, u16);
+        #[repr(align(64))] struct Far(u8, u32);
+        struct Of<T>(T, u8);
+        }
+        Mixed, Nest, Kind, Alone, Below, Packed, Far, Of<u32>, Of<u64>, (u8, u16, u8),
+        (u8, (u32, u8)), Option<u32>, Option<u8>, Option<f64>, Vec<u8>, String,
+        std::ops::Range<u32>, [Mixed; 3], [(u8, u16); 5], Option<*const u32>, Option<*mut [u8]>,
+        Option<(u8, u32)>, Option<One>, Option<bool>, Option<Kind>, Result<u8, u32>,
+        Option<std::num::NonZeroU32>, Option<Vec<u8>>, Option<Box<u8>>, Option<char>,
+    };
+    for (ty, size, align) in all {
+        let src = format!(
+            "{items}\n\
+             /// ensures: ret == {size}\npub fn it_is() -> usize {{ std::mem::size_of::<{ty}>() }}\n\
+             /// ensures: ret == {}\npub fn it_is_not() -> usize {{ std::mem::size_of::<{ty}>() }}",
+            size + align
+        );
+        let Some(o) = verify_src("it_is", &src) else { return };
+        assert!(!matches!(o, FnOutcome::Failed { .. }), "`{ty}` has {size} bytes: {o}");
+        let Some(o) = verify_src("it_is_not", &src) else { return };
+        // Values that a part cannot have can save the tag, and are not looked for.
+        let is_open = [
+            "Option<bool>",
+            "Option<Kind>",
+            "Result<u8, u32>",
+            "Option<std::num::NonZeroU32>",
+            "Option<Vec<u8>>",
+            "Option<char>",
+        ];
+        let said = match is_open.contains(&ty) {
+            true => !o.is_verified(),
+            false => matches!(o, FnOutcome::Failed { .. }),
+        };
+        assert!(said, "`{ty}` has {size} bytes: {o}");
+    }
 }

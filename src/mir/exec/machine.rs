@@ -74,6 +74,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) statics: BTreeMap<Slot, String>,
     /// Whether these still have what they were given at the start, if nobody else writes there.
     pub(crate) at_start: bool,
+    /// The type whose layout the last question was about, where that kept it open.
+    layout: Option<String>,
     /// How many calls it is in whose steps are counted as a whole.
     pub(crate) quiet: u32,
     pub(crate) mode: Mode,
@@ -128,6 +130,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             unsaid: Vec::new(),
             statics: BTreeMap::new(),
             at_start: true,
+            layout: None,
             quiet: 0,
             mode: Mode::default(),
         }
@@ -161,8 +164,36 @@ impl<'m, 'a> Machine<'m, 'a> {
         path: Pred,
         truth: Truth,
     ) {
-        let verdict = self.prove(path, truth.yes);
+        let ask = |m: &Self, path| m.prove(path, truth.yes);
+        let verdict = self.whatever_the_layout(path, smt::not(truth.yes), ask);
         self.report_obligation(kind, Some(clause), verdict, Some(truth.no));
+    }
+
+    /// What `ask` finds out about something on a path that is wrong when `wrong` holds. Where
+    /// that is about the size of a type which rustc lays out as it likes, no input chooses it.
+    /// It is wrong then if it is with the size that rustc gives it now, and open if only
+    /// another would make it so.
+    pub(crate) fn whatever_the_layout(
+        &mut self,
+        path: Pred,
+        wrong: Pred,
+        ask: impl Fn(&Self, Pred) -> Verdict,
+    ) -> Verdict {
+        let verdict = ask(self, path);
+        if !matches!(verdict, Verdict::Counterexample(_)) {
+            return verdict;
+        }
+        let Some((ty, now)) = self.cx.depends_on_layout(smt::and(path, wrong)) else {
+            return verdict;
+        };
+        if let Some(now) = now {
+            let verdict = ask(self, smt::and(path, now));
+            if matches!(verdict, Verdict::Counterexample(_)) {
+                return verdict;
+            }
+        }
+        self.layout = Some(ty);
+        Verdict::Unknown
     }
 
     /// `no` is when the clause that failed is false, which is not all there is besides true.
@@ -174,6 +205,8 @@ impl<'m, 'a> Machine<'m, 'a> {
         no: Option<Pred>,
     ) {
         let mut open: Vec<Stuck> = Vec::new();
+        let layout = self.layout.take().filter(|_| verdict == Verdict::Unknown);
+        open.extend(layout.map(|ty| format!("how `{ty}` is laid out is for rustc to choose")));
         for (_, why) in self.unsaid.iter().rev().filter(|_| verdict == Verdict::Unknown) {
             if open.len() < 3 && !open.contains(why) {
                 open.push(why.clone());
@@ -268,12 +301,13 @@ impl<'m, 'a> Machine<'m, 'a> {
     /// Report a panic reachable under `when`, and go on assuming it did not happen.
     pub(crate) fn panic_if(&mut self, st: &mut State, when: Pred, message: impl Into<String>) {
         st.absorb(self.cx);
-        let reached = smt::and(st.path, when);
+        let before = st.path;
         st.assume(smt::not(when));
         if let Some(owed) = &mut self.owed {
-            return owed.push((reached, message.into()));
+            return owed.push((smt::and(before, when), message.into()));
         }
-        let verdict = self.find(reached);
+        let ask = |m: &Self, path| m.find(smt::and(path, when));
+        let verdict = self.whatever_the_layout(before, when, ask);
         self.oblige(ObligationKind::Panic { message: message.into() }, verdict);
     }
 
