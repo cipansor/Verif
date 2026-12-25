@@ -416,6 +416,16 @@ impl<'a> Linked<'a> {
         hits.next().is_none().then_some(&self.prog.consts[*hit].item)
     }
 
+    /// The definition of a constant that the source has in the body of a function.
+    pub(crate) fn const_within(&self, body: usize, name: &str) -> Option<&'a ConstItem> {
+        let krate = &self.specs.krate;
+        let path = format!("{}::{name}", self.source(body)?.path);
+        let named = krate.consts_ending(&path).iter().copied();
+        let mut hits = named.filter(|i| krate.consts[*i].path == path);
+        let hit = hits.next()?;
+        hits.next().is_none().then(|| self.const_item(hit))?
+    }
+
     /// The const parameters in effect in a body.
     pub(crate) fn const_params(&self, body: usize) -> Vec<(&'a str, &'a Ty)> {
         let Some(f) = self.source(body) else {

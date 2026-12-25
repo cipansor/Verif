@@ -700,3 +700,64 @@ impl<const N: usize> Buf<N> {
     let Some(o) = verify_src("first", src) else { return };
     assert!(matches!(o, FnOutcome::Incomplete { .. }), "{o}");
 }
+
+/// A constant in the body of a method goes by the name of the method, `S::m::K`, and its
+/// definition by the `impl` that this is in. Two of one name in one function print alike.
+#[test]
+fn a_constant_in_the_body_of_a_method_is_its_own() {
+    told_apart(
+        r#"
+pub struct S;
+macro_rules! sized {
+    ($t:ty) => {{ const SIZE: usize = core::mem::size_of::<$t>(); SIZE }};
+}
+impl S {
+    /// ensures: ret == 5
+    pub fn of_m(&self) -> usize { const K: usize = 5; K }
+    /// ensures: ret == 6
+    pub fn of_n(&self) -> usize { const K: usize = 2 * 3; K }
+    /// ensures: ret == 5
+    pub fn of_n_cannot_prove_this(&self) -> usize { const K: usize = 2 * 3; K }
+}
+pub trait Tr {
+    const K: usize;
+    /// ensures: ret == 9
+    fn provided(&self) -> usize { const K: usize = 9; K }
+    fn taken(a: &[u8], n: usize) -> usize;
+}
+pub enum Two {}
+pub enum Four {}
+impl Tr for Two {
+    const K: usize = 11;
+    /// requires: n < 10
+    /// ensures: ret == a.len() / 2 + n
+    fn taken(a: &[u8], n: usize) -> usize { a.len() / sized!(u16) + n }
+}
+impl Tr for Four {
+    const K: usize = 12;
+    /// requires: n < 10
+    /// ensures: ret == a.len() / 4 + n
+    fn taken(a: &[u8], n: usize) -> usize { a.len() / sized!(u32) + n }
+}
+pub struct G<const N: usize>;
+impl<const N: usize> G<N> {
+    /// requires: N < 9
+    /// ensures: ret == N * 2
+    pub fn doubled(&self) -> usize { const TWO: usize = 2; N * TWO }
+    /// ensures: ret == 8
+    pub fn of_four(&self) -> usize { G::<4>.doubled() }
+    /// ensures: ret == 10
+    pub fn of_four_cannot_prove_this(&self) -> usize { G::<4>.doubled() }
+}
+"#,
+    );
+    let src = r#"
+pub struct S;
+impl S {
+    /// ensures: ret == 14
+    pub fn shadowed(&self) -> usize { const K: usize = 5; { const K: usize = 7; K + K } }
+}
+"#;
+    let Some(o) = verify_src("shadowed", src) else { return };
+    assert!(o.to_string().contains("incomplete"), "{o}");
+}

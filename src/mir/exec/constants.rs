@@ -77,7 +77,10 @@ impl<'a> Machine<'_, 'a> {
             {
                 self.promoted(owner, number).map(Some).ok_or(())
             }
-            _ => self.env.constant(&self.cx.layouts, name),
+            _ => match self.env.constant(&self.cx.layouts, name) {
+                Ok(Some(c)) => Ok(Some(c)),
+                other => self.within(name).map_or(other, |c| Ok(Some(c))),
+            },
         };
         match item {
             Ok(Some(c)) => {
@@ -162,6 +165,12 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// The definition of a constant that is written in the body of a function: `S::m::K`.
+    fn within(&self, name: &str) -> Option<Definition<'a>> {
+        let (owner, own) = split_last(name);
+        if owner.is_empty() { None } else { self.promoted(owner, own) }
+    }
+
     /// The definition of a constant rustc lifted out of the function printed as `owner`.
     ///
     /// The definition stands under the function's own name, and a use of it under the
@@ -185,7 +194,8 @@ impl<'a> Machine<'_, 'a> {
             },
         };
         let consts = env.const_params(body);
-        Some(Definition { item: env.promoted(body, number)?, bindings, consts })
+        let item = env.promoted(body, number).or_else(|| env.const_within(body, number))?;
+        Some(Definition { item, bindings, consts })
     }
 
     /// Evaluate a constant's body, and say when it has a value. rustc has worked out one that
