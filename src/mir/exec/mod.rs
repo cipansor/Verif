@@ -36,6 +36,7 @@ mod models;
 mod obligation;
 mod order;
 pub(crate) mod pointer;
+mod promised;
 mod pure;
 mod quantifier;
 mod root;

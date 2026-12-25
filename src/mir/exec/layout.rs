@@ -10,6 +10,7 @@
 //! out of an opaque value.
 
 use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::promised::Promised;
 use crate::mir::exec::value::Grant;
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
@@ -193,12 +194,14 @@ pub(crate) enum Shape {
 
 /// The types a crate declares, and the shapes they give.
 pub(crate) struct Layouts<'a> {
-    krate: &'a Crate,
+    pub(super) krate: &'a Crate,
     memo: RefCell<BTreeMap<String, Shape>>,
     /// Whether a struct with an invariant can be in a type, for those that were asked for.
     with: RefCell<BTreeMap<String, bool>>,
     /// Whether a parameter of a type of the crate can be left out.
     has_defaults: bool,
+    /// What the caller of the function under check has to see to.
+    pub(crate) promised: Promised,
 }
 
 /// The library's struct whose order is the other way round.
@@ -214,7 +217,14 @@ impl<'a> Layouts<'a> {
         let structs = krate.structs.iter().flat_map(|s| &s.params);
         let mut params = structs.chain(krate.enums.iter().flat_map(|e| &e.params));
         let has_defaults = params.any(|p| p.default.is_some());
-        Layouts { krate, memo: RefCell::default(), with: RefCell::default(), has_defaults }
+        let promised = Promised::default();
+        Layouts {
+            krate,
+            memo: RefCell::default(),
+            with: RefCell::default(),
+            has_defaults,
+            promised,
+        }
     }
 
     /// The declaration that a path names.
@@ -978,8 +988,8 @@ impl<'a> Layouts<'a> {
     /// The `impl`s a call or an associated type can go to, with what their parameters
     /// are bound to.
     ///
-    /// An `impl<T> Tr for T` applies only where its bounds hold, which is not checked
-    /// here. Where another `impl` is written for the type itself, the two cannot both
+    /// None where whoever calls the function decides that. An `impl<T> Tr for T` applies only
+    /// where its bounds hold, which is not checked here. Where another `impl` is written for the type itself, the two cannot both
     /// apply, so that one is it.
     pub(crate) fn blocks(&self, path: &CalleeName) -> Vec<(usize, Bindings)> {
         let Some(ty) = path.self_ty.as_ref().map(|ty| self.normal(ty)) else { return Vec::new() };
@@ -990,6 +1000,9 @@ impl<'a> Layouts<'a> {
             Some(Named::External(path)) => ImplOf::Another(tail(path)),
             Some(Named::Unclear) => return Vec::new(),
         };
+        if of.as_ref().is_some_and(|of| self.may_be_promised(&ty, &path.trait_args, of)) {
+            return Vec::new();
+        }
         let all = self.krate.impls_for(some, &ty).into_iter();
         let all = all
             .filter_map(|i| Some((i, self.applies(&self.krate.impls[i], path, of.as_ref(), &ty)?)));
@@ -1065,7 +1078,7 @@ impl<'a> Layouts<'a> {
     ///
     /// A path that ends the path of a trait here is that trait: rustc would have printed
     /// more of any other's.
-    fn trait_named<'p>(&self, want: &'p str) -> Named<'p> {
+    pub(super) fn trait_named<'p>(&self, want: &'p str) -> Named<'p> {
         let alike = self.krate.traits_ending(want).iter().copied();
         let path = |t: &usize| self.krate.traits[*t].path.as_str();
         let whole = alike.clone().find(|t| path(t) == want);
@@ -1189,7 +1202,7 @@ impl<'a> Layouts<'a> {
 }
 
 /// What a printed path of a trait is of.
-enum Named<'p> {
+pub(super) enum Named<'p> {
     Local(usize),
     /// Another crate's, by the path.
     External(&'p str),
@@ -1198,7 +1211,7 @@ enum Named<'p> {
 }
 
 impl Named<'_> {
-    fn is(&self, have: &TraitId) -> bool {
+    pub(super) fn is(&self, have: &TraitId) -> bool {
         match (self, have) {
             (Named::Local(i), TraitId::Local(j)) => i == j,
             (Named::External(want), TraitId::External(p)) => {

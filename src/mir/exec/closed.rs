@@ -32,8 +32,12 @@ pub(crate) struct Choice {
     /// Whether these types certainly are what the function asks for. Where they are not, a
     /// counterexample is none.
     pub(crate) sure: bool,
-    /// Those of `own` of which something is asked.
+    /// Those of `own` of which something is asked, and for which no type was chosen yet.
     asked: Vec<Param>,
+    /// All of `own` of which something was.
+    with: Vec<Param>,
+    /// Whether an `impl` that gives one of these types its trait asks something else.
+    vague: bool,
 }
 
 /// A function that is verified, for every value of its const parameters and for whatever types
@@ -51,6 +55,10 @@ pub(crate) struct Subject<'a> {
     pub(crate) source: Option<&'a SourceFn>,
     /// The parameters of the types that stand for its own ones which its contract can name.
     pub(crate) named: BTreeSet<String>,
+    /// What is asked of the parameters of these types.
+    pub(super) asked: Vec<Param>,
+    /// Whether something more is asked for them.
+    pub(super) vague: bool,
 }
 
 impl<'a> Subject<'a> {
@@ -64,6 +72,8 @@ impl<'a> Subject<'a> {
             bindings: Bindings::new(),
             source: env.source(body),
             named: BTreeSet::new(),
+            asked: Vec::new(),
+            vague: false,
         }
     }
 
@@ -75,6 +85,7 @@ impl<'a> Subject<'a> {
         out.consts.extend(consts);
         out.params.extend(c.own.iter().map(|g| g.name.clone()));
         out.bindings = c.bindings.clone();
+        (out.asked, out.vague) = (c.with.clone(), c.vague);
         out
     }
 }
@@ -127,6 +138,7 @@ struct Candidate {
     own: Vec<Generic>,
     sure: bool,
     asked: Vec<Param>,
+    vague: bool,
 }
 
 /// A type parameter, with what is asked of it.
@@ -137,7 +149,9 @@ pub(super) struct Param {
     /// Whether all that is asked is in `bounds`.
     whole: bool,
     /// Whether it can stand for a `dyn Tr`.
-    maybe_dyn: bool,
+    pub(super) maybe_dyn: bool,
+    /// Whether there is a trait that is asked and is not in `bounds`.
+    pub(super) unnamed: bool,
 }
 
 /// What became of a type that a parameter might stand for.
@@ -166,6 +180,8 @@ impl Linked<'_> {
             label: String::new(),
             sure: true,
             asked: Vec::new(),
+            with: Vec::new(),
+            vague: false,
         }];
         let mut some = false;
         for p in self.asked_of(f) {
@@ -218,7 +234,7 @@ impl Linked<'_> {
     }
 
     /// The type parameters of a function.
-    fn asked_of(&self, f: &SourceFn) -> Vec<Param> {
+    pub(super) fn asked_of(&self, f: &SourceFn) -> Vec<Param> {
         let krate = &self.specs.krate;
         let mut out = self.asked_in(f.scope, &f.generics);
         let of_self = krate.asked(&f.of_self, f.scope, &f.generics);
@@ -231,6 +247,7 @@ impl Linked<'_> {
                 bounds: [itself].into_iter().chain(of_self.written).collect(),
                 whole: !of_self.more,
                 maybe_dyn: false,
+                unnamed: of_self.unnamed,
             });
         } else if of_self.more || !of_self.written.iter().all(Bound::implies_size) {
             out.iter_mut().for_each(|p| p.whole = false);
@@ -244,7 +261,7 @@ impl Linked<'_> {
         let one = |g: &Generic, own: &[Generic]| {
             let asked = krate.asked(&g.bounds, scope, own);
             let (bounds, whole, maybe_dyn) = (asked.written, !asked.more, asked.maybe_unsized);
-            Param { name: g.name.clone(), bounds, whole, maybe_dyn }
+            Param { name: g.name.clone(), bounds, whole, maybe_dyn, unnamed: asked.unnamed }
         };
         let types = |g: &&Generic| g.constant.is_none();
         let outer = krate.generics(scope).into_iter().filter(types).map(|g| one(g, &[]));
@@ -418,7 +435,7 @@ impl Linked<'_> {
         (!types.is_empty()).then_some(types)
     }
 
-    fn is_closed(&self, t: usize) -> bool {
+    pub(super) fn is_closed(&self, t: usize) -> bool {
         self.closed_traits(|| {
             let outside = self.specs.krate.traits_named_outside();
             let all = (0..self.specs.krate.traits.len()).filter(|t| !outside.contains(t));
@@ -497,7 +514,9 @@ impl Linked<'_> {
             }
             // What the `impl` asks of these, by their new names.
             let mut asked = self.asked_in(b.scope, &b.params);
-            asked.retain(|p| !p.bounds.is_empty() && own.iter().any(|(g, _)| g.name == p.name));
+            asked.retain(|p| {
+                (!p.bounds.is_empty() || p.unnamed) && own.iter().any(|(g, _)| g.name == p.name)
+            });
             for p in &mut asked {
                 let new = |n: &str| bound.get(n).cloned();
                 p.name = own.iter().find(|(g, _)| g.name == p.name).map(|o| o.1.clone())?;
@@ -508,7 +527,7 @@ impl Linked<'_> {
             if ty.label().contains('?') {
                 return None;
             }
-            out.push(Candidate { ty, own, sure, asked });
+            out.push(Candidate { ty, own, sure, asked, vague: !b.wheres.is_empty() });
         }
         Some(out)
     }
@@ -526,7 +545,12 @@ impl Linked<'_> {
         if matches!(b.id, TraitId::External(_)) && is_basic(ty, &path) {
             return Has::Yes;
         }
-        let blocks = layouts.blocks(&through(ty, path, args));
+        let path = through(ty, path, args);
+        // Whoever has a `dyn Tr` was given it with a `Tr`.
+        if layouts.is_promised(&path) {
+            return Has::Unsure;
+        }
+        let blocks = layouts.blocks(&path);
         let certain = |i: usize| {
             let b = &krate.impls[i];
             b.sure() && b.params.iter().all(|g| g.bounds.is_empty())
@@ -565,7 +589,9 @@ impl Choice {
         out.bindings.insert(param.to_string(), c.ty.clone());
         out.own.extend(c.own.iter().cloned());
         out.asked.extend(c.asked.iter().cloned());
+        out.with.extend(c.asked.iter().cloned());
         out.sure &= c.sure;
+        out.vague |= c.vague;
         out
     }
 
@@ -575,12 +601,14 @@ impl Choice {
         let new = |n: &str| (n == param).then(|| c.ty.clone());
         out.bindings.values_mut().for_each(|t| *t = t.substitute(&new));
         out.own.retain(|g| g.name != param);
-        for b in out.asked.iter_mut().flat_map(|p| &mut p.bounds) {
+        for b in out.asked.iter_mut().chain(&mut out.with).flat_map(|p| &mut p.bounds) {
             b.args.iter_mut().for_each(|a| *a = a.substitute(&new));
         }
         out.own.extend(c.own.iter().cloned());
         out.asked.extend(c.asked.iter().cloned());
+        out.with.extend(c.asked.iter().cloned());
         out.sure &= c.sure;
+        out.vague |= c.vague;
         out
     }
 }

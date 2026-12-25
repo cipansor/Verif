@@ -19,6 +19,8 @@ pub(crate) struct Asked {
     pub(crate) written: Vec<Bound>,
     /// Whether something else is, or something of a trait.
     pub(crate) more: bool,
+    /// Whether there is a trait that is not in `written`.
+    pub(crate) unnamed: bool,
     /// Whether its types may be without a size.
     pub(crate) maybe_unsized: bool,
 }
@@ -34,7 +36,8 @@ impl Crate {
         for b in of {
             match b.path.as_str() {
                 TraitRef::UNSIZED => out.maybe_unsized = true,
-                TraitRef::OTHER => out.more = true,
+                TraitRef::OTHER => (out.more, out.unnamed) = (true, true),
+                TraitRef::OF_IT => out.more = true,
                 path => {
                     let id = match self.resolve(scope, path, Space::Types) {
                         Res::Item(Item::Trait(i)) => TraitId::Local(i),
@@ -75,6 +78,19 @@ impl Crate {
             }
         }
         out
+    }
+
+    /// Whether what has these traits can have one that nobody read.
+    pub(crate) fn is_vague(&self, of: &[Bound]) -> bool {
+        let me = Ty::Other("Self".into());
+        of.iter().flat_map(|b| self.with_supers(b, &me)).any(|b| match b.id {
+            TraitId::Local(t) => {
+                let def = &self.traits[t];
+                self.asked(&def.supers, def.scope, &[]).unnamed
+            }
+            TraitId::External(_) => false,
+            TraitId::Unknown => true,
+        })
     }
 
     /// Whether there can be a `dyn Tr` of this trait: `false` only where there is certainly

@@ -394,6 +394,11 @@ pub fn both<T: Clone>(xs: &mut [T], change: impl Fn(&mut [T])) -> Vec<T> {
 }
 ```
 
+An `impl<U: Copy> Tr for U` in the crate does not say what the methods of a `T: Tr` or a `dyn Tr` do:
+the type can have the trait by another `impl`, here or in a crate that uses this one. It does for a
+`T: Copy`, where nothing but the `impl` gives it the trait, and where a trait that nobody else can
+name has no other.
+
 Only that it does not panic is for whoever brings it to see to. A proof that needs it says of what:
 
 ```text

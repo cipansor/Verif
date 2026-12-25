@@ -74,6 +74,7 @@ mod orders;
 mod places;
 mod pointers;
 mod products;
+mod promised;
 mod random;
 mod reviews;
 mod rounds;

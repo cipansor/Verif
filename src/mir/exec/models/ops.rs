@@ -135,6 +135,10 @@ impl<'a> Machine<'_, 'a> {
         if same && matches!(c.method(), "from" | "into") {
             return Some(one(st, arg));
         }
+        // A `T: Into<u8>` need not have it by a `From<T>`.
+        if self.cx.layouts.is_promised(&c.path) {
+            return None;
+        }
         // `x.into()` is `T::from(x)`, and the crate may have written that one.
         if let ("into" | "try_into", Some(from)) = (c.method(), &c.path.self_ty) {
             let (tr, m) = match c.method() {

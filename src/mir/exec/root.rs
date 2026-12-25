@@ -170,6 +170,7 @@ pub(crate) fn run_fn(
         ));
     }
     cx.type_params = of.params.clone();
+    cx.layouts.promised = env.promised(of);
     if let Some(claim) = claim {
         cx.breaks = env.broken(claim)?;
     }

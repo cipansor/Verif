@@ -222,6 +222,8 @@ pub(crate) struct SourceFn {
     pub(crate) generics: Vec<Generic>,
     /// The traits that its `where` asks of `Self`.
     pub(crate) of_self: Vec<TraitRef>,
+    /// What it asks of others than its own parameters.
+    pub(crate) wheres: Vec<Where>,
     /// `None` when the parameter list has something in it this reader does not know.
     pub(crate) params: Option<Vec<Param>>,
     pub(crate) ret: Ty,
@@ -330,6 +332,8 @@ pub(crate) struct TraitDef {
     pub(crate) scope: ScopeId,
     /// The traits that what has this one has too.
     pub(crate) supers: Vec<TraitRef>,
+    /// What its `where` asks of others than its parameters and `Self`.
+    pub(crate) wheres: Vec<Where>,
 }
 
 /// An `impl` block, or the one a `#[derive]` stands for.
@@ -342,6 +346,8 @@ pub(crate) struct ImplDef {
     /// The path of what it is written in.
     pub(crate) within: String,
     pub(crate) params: Vec<Generic>,
+    /// What its `where` asks of others than its parameters.
+    pub(crate) wheres: Vec<Where>,
     pub(crate) ty: Ty,
     /// The type's name as the source has it, for a report.
     pub(crate) label: String,
@@ -350,6 +356,13 @@ pub(crate) struct ImplDef {
     pub(crate) derived: bool,
     /// `type Name = T;`
     pub(crate) types: BTreeMap<String, Ty>,
+}
+
+/// `where Vec<T>: Tr`
+#[derive(Clone, Debug)]
+pub(crate) struct Where {
+    pub(crate) ty: Ty,
+    pub(crate) bounds: Vec<TraitRef>,
 }
 
 /// The trait an `impl` is of.
@@ -366,6 +379,9 @@ impl TraitRef {
     pub(crate) const UNSIZED: &str = "?Sized";
     /// Something that is asked of a type parameter and is no trait with its arguments.
     pub(crate) const OTHER: &str = "?";
+    /// Something that is asked besides a trait which is there too: the `Out = u8` of a
+    /// `Tr<Out = u8>`, or for which lifetimes it is.
+    pub(crate) const OF_IT: &str = "?=";
 
     pub(crate) fn named(path: &str) -> TraitRef {
         TraitRef { path: path.to_string(), args: Vec::new(), id: TraitId::Unknown }

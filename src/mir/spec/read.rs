@@ -780,10 +780,11 @@ impl<'s> Items<'_, '_, 's> {
                     ":" => self.bounds(next + 1, own),
                     _ => Vec::new(),
                 };
-                supers.extend(self.conditions(own + 1, open, &mut params));
+                let (of_self, wheres) = self.conditions(own + 1, open, &mut params);
+                supers.extend(of_self);
                 self.declare(scope, name, Item::Trait(id), presence, sight);
                 let inner = self.r.scope(scope, path.clone(), params.clone(), Owner::Trait(id));
-                let def = TraitDef { path, params, scope: inner, supers };
+                let def = TraitDef { path, params, scope: inner, supers, wheres };
                 self.r.krate.traits.push(def);
                 self.items(inner, open + 1, body, Owner::Trait(id));
             }
@@ -869,11 +870,16 @@ impl<'s> Items<'_, '_, 's> {
     fn bounds(&self, from: usize, to: usize) -> Vec<TraitRef> {
         let t = self.t;
         let mut out = Vec::new();
-        for (from, to) in t.split(from, to, "+", true) {
+        for (mut from, to) in t.split(from, to, "+", true) {
+            // `for<'a> Tr<'a>`
+            if t.text(from) == "for" {
+                from = t.after_angles(from + 1, to);
+                out.push(TraitRef::named(TraitRef::OF_IT));
+            }
             match t.text(from) {
                 _ if t.kind(from) == Some(Kind::Lifetime) || from >= to => {}
                 "?" if t.text(from + 1) == "Sized" => out.push(TraitRef::named(TraitRef::UNSIZED)),
-                _ if t.ident(from).is_none_or(|w| matches!(w, "for" | "const" | "async")) => {
+                _ if t.ident(from).is_none_or(|w| matches!(w, "const" | "async")) => {
                     out.push(TraitRef::named(TraitRef::OTHER));
                 }
                 _ => {
@@ -882,7 +888,7 @@ impl<'s> Items<'_, '_, 's> {
                     // `Tr<A, Out = u8>`
                     of.args.retain(|a| !a.label().contains([':', '=']) || a.label().contains("::"));
                     if of.args.len() < all || (from..to).any(|i| t.text(i) == "(") {
-                        out.push(TraitRef::named(TraitRef::OTHER));
+                        out.push(TraitRef::named(TraitRef::OF_IT));
                     }
                     out.push(of);
                 }
@@ -898,28 +904,49 @@ impl<'s> Items<'_, '_, 's> {
     }
 
     /// Give parameters the bounds that the `where` before `from` has for them, and return
-    /// those of `Self`.
-    fn conditions(&self, from: usize, to: usize, params: &mut [Generic]) -> Vec<TraitRef> {
+    /// those of `Self` and of whatever else there is.
+    fn conditions(
+        &self,
+        from: usize,
+        to: usize,
+        params: &mut [Generic],
+    ) -> (Vec<TraitRef>, Vec<Where>) {
         let t = self.t;
-        let mut own = Vec::new();
-        for (from, to) in t.split(from, to, ",", true) {
+        let (mut own, mut others) = (Vec::new(), Vec::new());
+        for (mut from, to) in t.split(from, to, ",", true) {
+            if t.kind(from) == Some(Kind::Lifetime) || from >= to {
+                continue;
+            }
+            // `for<'a> &'a T: Tr`
+            let mut bounds = Vec::new();
+            if t.text(from) == "for" {
+                from = t.after_angles(from + 1, to);
+                bounds.push(TraitRef::named(TraitRef::OF_IT));
+            }
+            let colon = t.find(from, to, ":").unwrap_or(to);
+            match colon < to {
+                true => bounds.extend(self.bounds(colon + 1, to)),
+                false => bounds.push(TraitRef::named(TraitRef::OTHER)),
+            }
+            let name = t.ident(from).filter(|_| colon == from + 1);
+            if name == Some("Self") {
+                own.extend(bounds);
+                continue;
+            }
+            if let Some(p) = params.iter_mut().find(|p| name == Some(&p.name)) {
+                p.bounds.extend(bounds);
+                continue;
+            }
+            // `[T; N]: Tr` is something of `T` too.
             let named = |name: &str| (from..to).any(|i| t.ident(i) == Some(name));
-            let (name, bounds) = match t.ident(from).filter(|_| t.text(from + 1) == ":") {
-                Some(name) => (Some(name), self.bounds(from + 2, to)),
-                // `[T; N]: Tr`, which is something of `T` too.
-                None if t.kind(from) == Some(Kind::Lifetime) => continue,
-                None => (None, vec![TraitRef::named(TraitRef::OTHER)]),
-            };
-            if name.map_or_else(|| named("Self"), |n| n == "Self") {
-                own.extend(bounds.iter().cloned());
+            let of_it = || TraitRef::named(TraitRef::OF_IT);
+            own.extend(named("Self").then(of_it));
+            for p in params.iter_mut().filter(|p| named(&p.name)) {
+                p.bounds.push(of_it());
             }
-            for p in params.iter_mut() {
-                if name.map_or_else(|| named(&p.name), |n| n == p.name) {
-                    p.bounds.extend(bounds.iter().cloned());
-                }
-            }
+            others.push(Where { ty: self.ty(from, colon), bounds });
         }
-        own
+        (own, others)
     }
 
     fn past_attributes(&self, mut i: usize) -> usize {
@@ -976,7 +1003,7 @@ impl<'s> Items<'_, '_, 's> {
         while stop < end && !matches!(t.text(stop), "{" | ";") {
             stop = t.after(stop);
         }
-        let of_self = self.conditions(bounds, stop, &mut generics);
+        let (of_self, wheres) = self.conditions(bounds, stop, &mut generics);
         let has_body = t.text(stop) == "{";
         let id = self.r.krate.fns.len();
         self.declare(scope, name, Item::Fn(id), presence, Sight::Crate);
@@ -994,6 +1021,7 @@ impl<'s> Items<'_, '_, 's> {
             loops: Vec::new(),
             generics: generics.clone(),
             of_self,
+            wheres,
             params,
             ret,
         });
@@ -1252,6 +1280,7 @@ impl<'s> Items<'_, '_, 's> {
                     presence: Presence::Yes,
                     within,
                     params: params.to_vec(),
+                    wheres: Vec::new(),
                     ty: Ty::parse(&ty),
                     label: plain(name).to_string(),
                     of: Some(of),
@@ -1283,7 +1312,7 @@ impl<'s> Items<'_, '_, 's> {
         });
         let ty_at = divide.map_or(i, |d| d + 1);
         let of = divide.filter(|_| !negative).map(|d| self.trait_ref(i, d));
-        self.conditions(stop + 1, open, &mut params);
+        let (_, wheres) = self.conditions(stop + 1, open, &mut params);
         let ty = type_text(t, ty_at, stop);
         let id = self.r.krate.impls.len();
         let within = self.r.krate.scopes[scope].path.clone();
@@ -1295,6 +1324,7 @@ impl<'s> Items<'_, '_, 's> {
             presence,
             within,
             params,
+            wheres,
             ty: Ty::parse(&ty),
             label: ty
                 .split('<')
