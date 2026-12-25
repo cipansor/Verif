@@ -403,6 +403,7 @@ What is checked is that a pointer
 - stays in what it was made from, or right behind it, as `add`, `sub` and `offset` ask for;
 - is used only for what is there: not behind the end, not in what was freed or has moved, and not
   where nothing was written yet;
+- is not written through if it was made of a `&`, or of a variable that is not `mut`;
 - is aligned where it has to be, also in a `#[repr(packed)]` struct;
 - frees nothing twice, and that nothing which is returned owns what was freed;
 - goes to `copy_nonoverlapping` only with places that do not overlap.

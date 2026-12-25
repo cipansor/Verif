@@ -10,6 +10,7 @@
 //! out of an opaque value.
 
 use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::value::Grant;
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
 use crate::mir::parse::{Int, Len, Real, Ty, split_top_level};
@@ -312,6 +313,36 @@ impl<'a> Layouts<'a> {
                 def.variants.iter().flat_map(|v| &v.payload.fields).all(|f| is(&f.ty))
             }
             Shape::Iter { .. } | Shape::Opaque(_) => false,
+        }
+    }
+
+    /// What a raw pointer to a value of this type allows when it was made of a `&`.
+    pub(crate) fn behind_shared(&self, ty: &Ty) -> Grant {
+        self.behind_shared_at(ty, 0)
+    }
+
+    fn behind_shared_at(&self, ty: &Ty, depth: usize) -> Grant {
+        // Each byte of an atomic can be written, and in a struct those of its other fields not.
+        let all = |tys: Vec<&Ty>| match depth < MAX_PROJECTIONS {
+            true if tys.iter().all(|ty| self.behind_shared_at(ty, depth + 1) == Grant::Read) => {
+                Grant::Read
+            }
+            _ => Grant::Unsure,
+        };
+        match self.shape(ty) {
+            _ if self.atomic(ty).is_some() => Grant::Write,
+            Shape::Array(of, _) | Shape::Slice(of) if depth < MAX_PROJECTIONS => {
+                self.behind_shared_at(&of, depth + 1)
+            }
+            Shape::Record(def) => all(def.fields.iter().map(|f| &f.ty).collect()),
+            Shape::Enum(def) => {
+                all(def.variants.iter().flat_map(|v| &v.payload.fields).map(|f| &f.ty).collect())
+            }
+            Shape::Array(..) | Shape::Slice(_) | Shape::Iter { .. } | Shape::Opaque(_) => {
+                Grant::Unsure
+            }
+            // What is behind these has a place of its own.
+            _ => Grant::Read,
         }
     }
 

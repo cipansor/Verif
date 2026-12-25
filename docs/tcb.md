@@ -51,8 +51,8 @@ only when a `decreases` clause gets smaller with each call. Some functions of th
 library have a model of what is documented for them.
 
 **`unsafe` blocks.** What a raw pointer is used for is checked: that it stays in what it was made
-from, that something was written there which was not freed or moved, that it is aligned, and that
-nothing is freed twice. References are taken to be valid and apart from each other. Other undefined
+from, that something was written there which was not freed or moved, that it is aligned, that
+nothing is freed twice, and that nothing is written where a `&` leads. References are taken to be valid and apart from each other. Other undefined
 behaviour is not looked for, such as a `&mut` that overlaps another one, a `bool` that is neither
 0 nor 1, or what a function of the C library does.
 

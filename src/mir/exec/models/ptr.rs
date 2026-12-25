@@ -102,6 +102,7 @@ impl<'a> Machine<'_, 'a> {
             return Ok(());
         }
         self.reach(st, at, usize_word(1), true);
+        self.may_write(st, at, usize_word(1));
         let at = at.landed();
         self.note_written(st, &at, usize_word(1));
         st.mem.put(self.cx, &at, v).map_err(|_| lost())
@@ -135,6 +136,7 @@ impl<'a> Machine<'_, 'a> {
         new: Many,
     ) -> Result<(), Stuck> {
         self.reach(st, at, n, true);
+        self.may_write(st, at, n);
         self.note_written(st, at, n);
         match new {
             Many::Few(each) => {
@@ -189,7 +191,7 @@ impl<'a> Machine<'_, 'a> {
                     continue;
                 }
                 let both = smt::and(smt::and(p, q), smt::not(smt::eq_const(n, 0)));
-                let (x, y) = (Target::At(x.clone()), Target::At(y.clone()));
+                let (x, y) = (Target::At(x.plain()), Target::At(y.plain()));
                 let overlap = match self.cx.distance(&x, &y) {
                     Some(far) => {
                         let back = smt::sub(usize_word(0), far);
@@ -224,7 +226,7 @@ impl<'a> Machine<'_, 'a> {
             }
             "from_ref" | "from_mut" => {
                 let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-                let v = self.raw(&mut st, &at);
+                let v = self.pointer_of(&mut st, &at, c.method() == "from_ref", &ty);
                 return Some(one(st, v));
             }
             _ => {}
@@ -361,6 +363,9 @@ impl<'a> Machine<'_, 'a> {
             "drop_in_place" => self.drop_behind(st, c, &at, &ty),
             "as_ref" | "as_mut" => {
                 let null = self.cx.is_null(&st.mem, &at);
+                if c.method() == "as_mut" {
+                    self.may_write(&st, &at, usize_word(1));
+                }
                 if non_null {
                     self.aligned(&mut st, &at, &ty);
                     let v = self.reference(&mut st, &at, &ty);
@@ -573,6 +578,9 @@ impl<'a> Machine<'_, 'a> {
                 let null = self.cx.is_null(&st.mem, &at);
                 self.memory_if(&st, null, "a slice is made of a null pointer");
                 self.reach(&st, &at, n, false);
+                if c.method() == "from_raw_parts_mut" {
+                    self.may_write(&st, &at, n);
+                }
                 let Some(slice) = self.slice_from(&at, n, &ty) else {
                     return Some(Err(c.refuse("of what is not a sequence of these")));
                 };
@@ -644,7 +652,7 @@ impl<'a> Machine<'_, 'a> {
         };
         match c.method() {
             "as_ptr" | "as_mut_ptr" => {
-                let v = self.raw(&mut st, &at);
+                let v = self.pointer_of(&mut st, &at, c.method() == "as_ptr", &held);
                 Some(one(st, v))
             }
             "write" => match st.mem.put(self.cx, &at, c.arg(1)) {
@@ -700,7 +708,7 @@ impl<'a> Machine<'_, 'a> {
             "as_ptr" | "as_mut_ptr" => {
                 let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
                 let at = at.step(Step::Unbox);
-                let v = self.raw(&mut st, &at);
+                let v = self.pointer_of(&mut st, &at, c.method() == "as_ptr", held);
                 Some(one(st, v))
             }
             "from_raw" | "from_non_null" => {
@@ -765,10 +773,18 @@ impl<'a> Machine<'_, 'a> {
         match c.method() {
             "as_ptr" | "as_mut_ptr" => {
                 let first = self.first_of(st, at);
-                Some(Ok(Value::Ptr(first)))
+                // Nothing may be written through what `as_ptr` gives, not even for a `&mut`.
+                Some(Ok(Value::Ptr(match c.method() {
+                    "as_ptr" => first.granted(self.cx.layouts.behind_shared(&s.elem)),
+                    _ => first,
+                })))
             }
             "as_ptr_range" | "as_mut_ptr_range" => {
                 let first = self.first_of(st, at);
+                let first = match c.method() {
+                    "as_ptr_range" => first.granted(self.cx.layouts.behind_shared(&s.elem)),
+                    _ => first,
+                };
                 let by = Moved { back: false, signed: false, wrapping: false };
                 let size = self.cx.layouts.size(&self.cx.layouts.bare(&s.elem)).map(|s| s.0);
                 let end = match self.moved_by(st, &first, len, by, size) {

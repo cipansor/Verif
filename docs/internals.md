@@ -49,7 +49,8 @@ bytes of them after a cast. What it was made to reach goes with it, so that one 
 `split_at_mut` does not lead into the other half. Its address is a number of which only what Rust
 promises is known: not null, a multiple of the alignment, and as far from another one in the same
 place as they are apart. Behind the elements of a `Vec` is the room that it has left, in which
-nothing was written.
+nothing was written. The place also has whether it may be written: not where the way there went
+over a `&`, unless there is a cell, and for a type parameter that is not known.
 
 **A raw pointer that is given leads to a row of its own.** `src/mir/exec/given.rs` reads each
 `valid(p, n)` of the precondition before anything else does, and makes `p` a place in a sequence of

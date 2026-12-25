@@ -465,3 +465,122 @@ pub fn a_byte_is_where_it_is(p: &P) -> u8 { let q = &raw const p.c; unsafe { *q 
 "#,
     );
 }
+
+/// Nothing may be written where a `&` leads, or a variable that is not `mut`: not through a raw
+/// pointer either, and no matter which way it was made.
+#[test]
+fn what_a_shared_reference_leads_to_is_not_written() {
+    told_apart(
+        r#"
+#[allow(invalid_reference_casting, mutable_transmutes)]
+pub mod through {
+use core::ptr::{self, NonNull};
+/// ensures: true
+pub fn first_cannot_prove_this(xs: &[u32]) {
+    if xs.len() > 0 { unsafe { xs.as_ptr().cast_mut().write(0) } }
+}
+/// ensures: xs.len() == 0 || xs[0] == 0
+pub fn first(xs: &mut [u32]) { if xs.len() > 0 { unsafe { xs.as_mut_ptr().write(0) } } }
+/// ensures: true
+pub fn one_cannot_prove_this(x: &u32) { unsafe { *(x as *const u32 as *mut u32) = 5 } }
+/// ensures: *x == 5
+pub fn one(x: &mut u32) { unsafe { *(x as *mut u32 as *const u32 as *mut u32) = 5 } }
+/// ensures: ret == 5
+pub fn own_cannot_prove_this() -> u32 {
+    let mut a = 1u32;
+    a += 1;
+    let r = &a;
+    unsafe { *(r as *const u32 as *mut u32) = 5 }
+    a
+}
+/// ensures: ret == 3
+pub fn not_mut_cannot_prove_this() -> u32 {
+    let x = 1u32;
+    let p = &raw const x;
+    unsafe { *p.cast_mut() = 3 }
+    x
+}
+/// ensures: ret == 3
+pub fn is_mut() -> u32 {
+    let mut x = 1u32;
+    let p = &raw const x;
+    unsafe { *p.cast_mut() = 3 }
+    x += 0;
+    x
+}
+/// ensures: true
+pub fn behind_a_vec_cannot_prove_this(v: &Vec<u32>) {
+    if v.len() > 2 { unsafe { *v.as_ptr().add(2).cast_mut() = 5 } }
+}
+/// requires: v.len() > 2
+/// ensures: ret == v[2]
+pub fn behind_a_vec(v: &Vec<u32>) -> u32 { unsafe { *v.as_ptr().add(2).cast_mut() } }
+/// ensures: true
+pub fn whole_cannot_prove_this(xs: &[u32; 4]) {
+    let p = xs as *const [u32; 4] as *mut [u32; 4];
+    unsafe { (*p)[1] = 5 }
+}
+/// ensures: true
+pub fn borrowed_cannot_prove_this(x: &u32) {
+    let r = unsafe { &mut *(x as *const u32 as *mut u32) };
+    *r = 6;
+}
+/// ensures: true
+pub fn made_mut_cannot_prove_this(x: &u32) {
+    let y: &mut u32 = unsafe { core::mem::transmute(x) };
+    *y = 1;
+}
+/// ensures: true
+pub fn swapped_cannot_prove_this(x: &u32, y: &mut u32) {
+    unsafe { ptr::swap(x as *const u32 as *mut u32, y) }
+}
+/// ensures: true
+pub fn non_null_cannot_prove_this(x: &u32) { unsafe { NonNull::from(x).write(7) } }
+/// ensures: *x == 7
+pub fn non_null(x: &mut u32) { unsafe { NonNull::from(x).write(7) } }
+/// ensures: true
+pub fn copied_cannot_prove_this(xs: &[u8], ys: &[u8]) {
+    if xs.len() == ys.len() {
+        unsafe { ptr::copy_nonoverlapping(xs.as_ptr(), ys.as_ptr() as *mut u8, xs.len()) }
+    }
+}
+/// ensures: true
+pub fn no_bytes(xs: &[u8]) { unsafe { xs.as_ptr().cast_mut().write_bytes(1, 0) } }
+/// ensures: true
+pub fn slice_cannot_prove_this(xs: &[u8]) {
+    let s = unsafe { core::slice::from_raw_parts_mut(xs.as_ptr() as *mut u8, xs.len()) };
+    if s.len() > 0 { s[0] = 0; }
+}
+pub struct Pair { a: u8, b: Box<u8> }
+/// ensures: true
+pub fn boxed_cannot_prove_this(p: &Pair) {
+    let b: *const u8 = &*p.b;
+    unsafe { *b.cast_mut() = 1 }
+}
+/// ensures: p.a == 1
+pub fn field(p: &mut Pair) { let a = &raw mut p.a; unsafe { *a = 1 } }
+/// ensures: true
+pub fn text_cannot_prove_this() { unsafe { *("ab".as_ptr() as *mut u8) = 9 } }
+static TWO: [u8; 2] = [1, 2];
+/// ensures: true
+pub fn fixed_cannot_prove_this() { unsafe { *(TWO.as_ptr() as *mut u8) = 9 } }
+}
+"#,
+    );
+    // Whether these may is not known here.
+    none_is_proved(
+        r#"
+#[allow(invalid_reference_casting)]
+pub mod through {
+use std::sync::atomic::AtomicU8;
+pub struct Both { a: AtomicU8, b: u8 }
+/// ensures: true
+pub fn generic<T: Copy>(x: &T, v: T) { unsafe { *(x as *const T as *mut T) = v } }
+/// ensures: ret == 3
+pub fn argument(x: u32) -> u32 { let p = &raw const x; unsafe { *p.cast_mut() = 3 }; x }
+/// ensures: true
+pub fn next_to_a_cell(x: &Both) { unsafe { (*(x as *const Both as *mut Both)).b = 1 } }
+}
+"#,
+    );
+}

@@ -150,10 +150,16 @@ fn parse_fn_body(lines: &[(&str, At)], start: usize, f: &mut MirFn) -> usize {
         }
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("let ") {
-            let rest = rest.trim_start_matches("mut ").trim();
+            let (rest, fixed) = match rest.strip_prefix("mut ") {
+                Some(rest) => (rest, false),
+                None => (rest, true),
+            };
             if let Some(c) = find_top_level_colon(rest) {
                 if let Some(idx) = parse_local(&rest[..c]) {
                     f.locals.insert(idx, Ty::parse(rest[c + 1..].trim().trim_end_matches(';')));
+                    if fixed {
+                        f.fixed.insert(idx);
+                    }
                 }
             }
             continue;

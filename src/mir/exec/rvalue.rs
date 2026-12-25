@@ -6,7 +6,9 @@ use crate::mir::exec::layout::{RecordDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::pointer::NOWHERE;
 use crate::mir::exec::state::{Frame, State};
-use crate::mir::exec::value::{EnumValue, Index, Loc, Owner, Seq, Slot, Step, Target, Value};
+use crate::mir::exec::value::{
+    EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Value,
+};
 use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{
     BinOp, Const, Int, Operand, Place, Proj, Real, Rvalue, Ty, USIZE_WIDTH, UnOp,
@@ -175,6 +177,7 @@ impl<'a> Machine<'_, 'a> {
         let lost = || format!("a write to `{}` could not be followed", frame.f.name_of(dest.local));
         self.follow_raw(frame, st, dest, true);
         let at = self.locate(frame, st, dest).ok_or_else(lost)?;
+        self.may_write(st, &at, usize_word(1));
         self.note_written(st, &at, usize_word(1));
         let ty = frame.f.ty_of(dest.local);
         if let (Some(ty), true) = (ty, dest.proj.is_empty()) {
@@ -294,6 +297,29 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// What a raw pointer that is made to a place allows, where that is not what the place does.
+    ///
+    /// Where the way there goes over a `&`, and not on through a raw pointer, nothing may be
+    /// written, not even through a `&mut` or a box on the way. The same is true of a variable
+    /// that is not `mut`.
+    fn grant(&self, frame: &Frame<'a>, p: &Place, is_const: bool) -> Option<Grant> {
+        let ty = self.place_ty(frame, p);
+        let fixed = || ty.map_or(Grant::Unsure, |ty| self.cx.layouts.behind_shared(&ty));
+        if is_const && !p.proj.contains(&Proj::Deref) {
+            return match frame.f.arg_locals.contains(&p.local) {
+                true => Some(Grant::Unsure),
+                false => frame.f.fixed.contains(&p.local).then(fixed),
+            };
+        }
+        let behind = (0..p.proj.len()).rev().filter(|n| p.proj[*n] == Proj::Deref);
+        let owners = behind.map(|n| Place { local: p.local, proj: p.proj[..n].to_vec() });
+        owners
+            .map(|head| self.place_ty(frame, &head))
+            .take_while(|ty| !matches!(ty, Some(Ty::Ptr { .. })))
+            .any(|ty| matches!(ty, Some(Ty::Ref { mutable: false, .. })))
+            .then(fixed)
+    }
+
     /// Whether a place is reached through a raw pointer that rustc did not take out of a box.
     fn is_behind_raw(&self, frame: &Frame<'a>, st: &State, p: &Place) -> bool {
         (0..p.proj.len()).filter(|n| p.proj[*n] == Proj::Deref).any(|n| {
@@ -331,7 +357,15 @@ impl<'a> Machine<'_, 'a> {
         self.raw(st, at)
     }
 
-    /// A raw pointer to a place.
+    /// A raw pointer to a place where a `to` is. `shared` is whether it is made of a `&`.
+    pub(crate) fn pointer_of(&self, st: &mut State, at: &Target, shared: bool, to: &Ty) -> Value {
+        match self.raw(st, at) {
+            Value::Ptr(at) if shared => Value::Ptr(at.granted(self.cx.layouts.behind_shared(to))),
+            v => v,
+        }
+    }
+
+    /// A raw pointer to a place, which allows what the place does.
     pub(crate) fn raw(&self, st: &mut State, at: &Target) -> Value {
         let at = st.mem.pointed(self.cx, at, false);
         self.expose(&at);
@@ -497,8 +531,20 @@ impl<'a> Machine<'_, 'a> {
                 }
                 self.follow_raw(frame, st, p, raw);
                 match self.locate(frame, st, p) {
-                    Some(at) if raw => self.raw(st, &at),
+                    Some(at) if raw => {
+                        let to = self.place_ty(frame, dest);
+                        let is_const = matches!(to, Some(Ty::Ptr { mutable: false, .. }));
+                        match (self.raw(st, &at), self.grant(frame, p, is_const)) {
+                            (Value::Ptr(at), Some(grant)) => Value::Ptr(at.granted(grant)),
+                            (v, _) => v,
+                        }
+                    }
                     Some(at) => {
+                        if matches!(self.place_ty(frame, dest), Some(Ty::Ref { mutable: true, .. }))
+                        {
+                            let n = self.length(st, &at).unwrap_or(usize_word(1));
+                            self.may_write(st, &at, n);
+                        }
                         self.check_written(frame, st, p, &at);
                         Value::Ref(at)
                     }
@@ -652,10 +698,13 @@ impl<'a> Machine<'_, 'a> {
         if let Shape::Pointer { to, raw: true, .. } = self.cx.layouts.shape(ty) {
             let at = match v {
                 Value::Ptr(at) => at,
-                Value::Ref(at) => match self.raw(st, &at) {
-                    Value::Ptr(at) => at,
-                    _ => return Value::Unknown,
-                },
+                Value::Ref(at) => {
+                    let shared = !matches!(was, Some(Ty::Ref { mutable: true, .. }));
+                    match self.pointer_of(st, &at, shared, &to) {
+                        Value::Ptr(at) => at,
+                        _ => return Value::Unknown,
+                    }
+                }
                 Value::Word(x, Int::Usize) => return Value::Ptr(self.cx.nowhere(x)),
                 _ => return Value::Unknown,
             };
@@ -670,10 +719,13 @@ impl<'a> Machine<'_, 'a> {
         }
         match (v, ty) {
             (Value::Bool(p), Ty::Bool) => Value::Bool(p),
-            (Value::Ref(at), Ty::Ref { to, .. }) => {
+            (Value::Ref(at), &Ty::Ref { ref to, mutable }) => {
                 // A reference cast to another pointee would read one type's bits as
                 // another's. Dropping an array's length is the one such cast that
                 // reads the same elements.
+                if let (Some(Ty::Ref { mutable: false, .. }), true) = (was, mutable) {
+                    self.memory_if(st, smt::truth(true), "a `&` is made a `&mut`");
+                }
                 let at = at.uncast();
                 let sound = through_box || kind.contains("Unsize") || {
                     match (st.mem.read_target(self.cx, &at), self.cx.layouts.shape(to)) {

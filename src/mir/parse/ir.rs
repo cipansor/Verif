@@ -381,6 +381,8 @@ pub struct MirFn {
     /// and the subscript stays a refusal. That loses a proof on a shape like
     /// `mut i` reassigned before the alias; it cannot produce a wrong one.
     pub written: std::collections::BTreeSet<LocalIdx>,
+    /// Those that were declared without `mut`. A dump does not say it of an argument.
+    pub fixed: std::collections::BTreeSet<LocalIdx>,
     /// The addresses that are only looked through, and only before anything can change where
     /// they lead: rustc takes one out of a `Box` for each statement that reaches into it.
     pub fleeting: std::collections::BTreeSet<LocalIdx>,
@@ -464,6 +466,7 @@ impl MirFn {
             scopes: BTreeMap::new(),
             blocks: Vec::new(),
             written: std::collections::BTreeSet::new(),
+            fixed: std::collections::BTreeSet::new(),
             fleeting: std::collections::BTreeSet::new(),
             field_types: Vec::new(),
         }

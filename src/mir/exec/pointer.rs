@@ -14,7 +14,7 @@ use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Cursor, Index, Loc, Owner, Seq, Slot, Step, Target, Value, View, constant,
+    Cursor, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Value, View, constant,
 };
 use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Shift, Var};
@@ -183,7 +183,7 @@ impl Symbols<'_> {
     }
 
     fn address_of(&self, mem: &Memory, loc: &Loc) -> Var {
-        let mut loc = loc.clone();
+        let mut loc = loc.plain();
         let casts = loc.path.iter().rev().take_while(|s| matches!(s, Step::Recast)).count();
         loc.path.truncate(loc.path.len() - casts);
         if let (Some(n), true) = (self.number_of(loc.slot), loc.path.is_empty()) {
@@ -324,6 +324,7 @@ impl Symbols<'_> {
     }
 
     fn compare_places(&self, mem: &Memory, op: BinOp, x: &Loc, y: &Loc) -> Pred {
+        let (x, y) = (&x.plain(), &y.plain());
         if x == y {
             return smt::truth(matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge));
         }
@@ -414,6 +415,7 @@ impl Symbols<'_> {
     /// How far a raw pointer is from another one, in values, where both are in one sequence.
     pub(crate) fn distance(&self, x: &Target, y: &Target) -> Option<Var> {
         let (Target::At(x), Target::At(y)) = (x, y) else { return None };
+        let (x, y) = (x.plain(), y.plain());
         if x == y {
             return Some(usize_word(0));
         }
@@ -522,6 +524,19 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn unless(&mut self, st: &State, when: Pred, why: &str) {
         if !self.never(smt::and(st.path, when)) {
             self.unknown(why);
+        }
+    }
+
+    /// Show that `n` values from a place on may be written: no raw pointer that was made of a `&`
+    /// led there.
+    pub(crate) fn may_write(&mut self, st: &State, at: &Target, n: Var) {
+        for (case, loc) in at.cases() {
+            let when = smt::and(case, smt::not(smt::eq_const(n, 0)));
+            match loc.grant {
+                Grant::Write => {}
+                Grant::Unsure => self.unless(st, when, MAYBE_SHARED),
+                Grant::Read => self.memory_if(st, when, SHARED),
+            }
         }
     }
 
@@ -978,6 +993,9 @@ pub(crate) struct Moved {
 }
 
 pub(crate) const NOWHERE: &str = "a raw pointer is used, and what it points at is not known";
+const SHARED: &str = "something is written through a raw pointer that was made of a `&`, or of \
+                      a variable that is not `mut`";
+const MAYBE_SHARED: &str = "whether something may be written where a raw pointer leads";
 const MOVED: &str = "a raw pointer is moved, and what it points at is not known";
 const OUTSIDE: &str = "a raw pointer is used outside of what it points into";
 const BEHIND: &str = "a raw pointer is used behind the last element of a `Vec`";

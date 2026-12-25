@@ -139,10 +139,12 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         // `NonNull::from(&mut x)`.
-        if let (Shape::Pointer { raw: true, .. }, Value::Ref(at)) =
+        if let (Shape::Pointer { raw: true, to, .. }, Value::Ref(at)) =
             (self.cx.layouts.shape(&c.call.ret), &arg)
         {
-            let v = self.raw(&mut st, at);
+            let from = if c.method() == "from" { &source } else { &c.path.self_ty };
+            let shared = !matches!(from, Some(Ty::Ref { mutable: true, .. }));
+            let v = self.pointer_of(&mut st, at, shared, &to);
             return Some(one(st, v));
         }
         if let Some(done) = self.sequence_conversion(st.clone(), c) {

@@ -373,21 +373,38 @@ impl Cursor {
     }
 }
 
+/// Whether something may be written where a raw pointer leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Grant {
+    Write,
+    /// It is not known.
+    Unsure,
+    /// It was made of a `&`, and there is no cell there.
+    Read,
+}
+
 /// A place in memory.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Loc {
     pub(crate) slot: Slot,
     pub(crate) path: Vec<Step>,
+    /// What the raw pointer that led here allows, if there was one.
+    pub(crate) grant: Grant,
 }
 
 impl Loc {
     pub(crate) fn slot(slot: Slot) -> Loc {
-        Loc { slot, path: Vec::new() }
+        Loc { slot, path: Vec::new(), grant: Grant::Write }
     }
 
     /// The place that the first steps of its path lead to.
     pub(crate) fn before(&self, steps: usize) -> Loc {
         Loc { path: self.path[..steps].to_vec(), ..*self }
+    }
+
+    /// The same place, however it was reached.
+    pub(crate) fn plain(&self) -> Loc {
+        Loc { grant: Grant::Write, ..self.clone() }
     }
 
     /// This place's part one step in. An element of a window is an element of the
@@ -529,6 +546,11 @@ impl Target {
             }
             None => Target::At(loc.clone()),
         })
+    }
+
+    /// The same place, reached in a way that allows what is said here.
+    pub(crate) fn granted(&self, grant: Grant) -> Target {
+        self.map(&mut |loc| Target::At(Loc { grant, ..loc.clone() }))
     }
 
     /// The place that a raw pointer to here points at.

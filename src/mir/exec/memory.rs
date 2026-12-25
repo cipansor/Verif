@@ -2,7 +2,7 @@
 
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Contents, EnumValue, Index, Loc, Owner, Seq, Slot, Step, Target, Value, constant,
+    Contents, EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Value, constant,
 };
 use crate::mir::parse::{Num, Ty};
 use crate::smt::{self, Pred, Var};
@@ -203,7 +203,7 @@ impl Memory {
             let inside = to.and_then(|to| to.inside(owner, &loc.path[i..]));
             // Where there is no place to point at, nothing can be read there.
             return match inside {
-                Some(to) => self.pointed(cx, &to, elements),
+                Some(to) => self.pointed(cx, &to.granted(loc.grant), elements),
                 None => Target::At(self.nowhere(cx)),
             };
         }
@@ -392,7 +392,7 @@ impl Memory {
         value: Value,
         shape: impl FnOnce() -> Value,
     ) -> Result<(), Lost> {
-        if cx.frozen.borrow().contains(&loc.slot) {
+        if loc.grant != Grant::Write || cx.frozen.borrow().contains(&loc.slot) {
             cx.thawed.set(true);
         }
         self.replace(cx, loc, value, shape)
