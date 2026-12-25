@@ -63,6 +63,7 @@ impl<'a> Machine<'_, 'a> {
                 Some(Step::Recast) => true,
                 _ => matches!(loc.slot, Slot::Nowhere(_)),
             };
+            let cast = cast || self.cx.is_raised(loc);
             let packed = self.cx.packing(&st.mem, loc).is_some_and(|n| n < align);
             if !cast && !packed {
                 continue;

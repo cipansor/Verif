@@ -270,10 +270,11 @@ impl<'m, 'a> Machine<'m, 'a> {
         if self.cx.left_some_out() || self.cx.is_about_a_guess(wrong) {
             return Verdict::Unknown;
         }
-        if self.unsaid.is_empty() {
+        let mut open = self.cx.off_the_page(wrong);
+        open.extend(self.unsaid.iter().map(|(when, _)| *when));
+        if open.is_empty() {
             return answer;
         }
-        let open: Vec<Pred> = self.unsaid.iter().map(|(when, _)| *when).collect();
         match ask(smt::and(path, smt::not(smt::any(&open)))) {
             answer if good(&answer) => Verdict::Unknown,
             answer => answer,

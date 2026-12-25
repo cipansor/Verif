@@ -81,7 +81,7 @@ pub(crate) struct Symbols<'a> {
     /// The addresses of values of the type that the pointer to them has, by variable.
     pub(super) aligned: RefCell<BTreeSet<u32>>,
     /// The addresses of values of a type whose alignment is not known here.
-    pub(super) unaligned: RefCell<BTreeSet<u32>>,
+    pub(super) unaligned: RefCell<BTreeMap<u32, Var>>,
     /// The same addresses as those of pointers that were cast, each a variable of its own.
     pub(super) recast: RefCell<BTreeMap<u32, Var>>,
     /// How many values of each type fit into one allocation, where its size is not known.

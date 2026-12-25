@@ -89,7 +89,9 @@ bytes of them after a cast. What it was made to reach goes with it, so that one 
 `split_at_mut` does not lead into the other half. Its address is a number of which only what Rust
 promises is known: not null, a multiple of the alignment, and as far from another one in the same
 place as they are apart. How far a field is from another one is only known where `repr(C)` says it,
-so an input that has them in some order is no counterexample. Behind the elements of a `Vec` is the room that it has left, in which
+so an input that has them in some order is no counterexample. Neither is one at which something is
+that rustc could align to more, and does: such a place is a multiple of what its type asks for at
+least, and whoever asks for more gets no answer. Behind the elements of a `Vec` is the room that it has left, in which
 nothing was written. With the place goes whether anything may be written there: nothing if the way
 went over a `&`, unless there is a cell, which is not known of a type parameter.
 

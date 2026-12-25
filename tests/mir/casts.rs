@@ -49,6 +49,86 @@ pub fn a_whole_array_cannot_prove_this(p: &[u8; 4]) -> u16 {
     );
 }
 
+/// Of a struct that rustc lays out it is known what its address is a multiple of at least.
+#[test]
+fn an_address_is_a_multiple_of_what_its_type_asks_for() {
+    let types = "#[repr(align(8))]\npub struct Eight(pub u8);\n\
+                 #[repr(align(64))]\n#[derive(Clone, Copy)]\npub enum Line { X, Y(u8) }\n\
+                 pub struct Around(pub u8, pub Eight);\n\
+                 pub struct Bytes { pub a: u8, pub b: [u8; 3] }\n\
+                 pub struct Mixed { pub a: u8, pub b: Option<u64>, pub c: Vec<u8> }\n";
+    let all = [
+        ("Eight", 8),
+        ("Line", 64),
+        ("Around", 8),
+        ("Mixed", 8),
+        ("(u8, u32)", 4),
+        ("Option<u32>", 4),
+        ("[Around; 2]", 8),
+    ];
+    let mut src = types.to_string();
+    for (i, (ty, to)) in all.into_iter().enumerate() {
+        src += &format!(
+            "/// ensures: ret == 0\n\
+             pub fn f{i}(p: &{ty}) -> usize {{ (p as *const {ty}) as usize % {to} }}\n\
+             /// ensures: ret == 0\n\
+             pub fn e{i}(p: &[{ty}], k: usize) -> usize {{\n    \
+             if k < p.len() {{ (&raw const p[k]) as usize % {to} }} else {{ 0 }}\n}}\n\
+             /// ensures: ret == 1\n\
+             pub fn f{i}_cannot_prove_this(p: &{ty}) -> usize {{ (p as *const {ty}) as usize % {to} }}\n"
+        );
+    }
+    // Of these there is one at any address.
+    for (i, ty) in ["Bytes", "(u8, bool)", "[u8; 8]", "u8", "[Bytes]"].into_iter().enumerate() {
+        src += &format!(
+            "/// ensures: ret == 0\n\
+             pub fn g{i}_cannot_prove_this(p: &{ty}) -> usize {{\n    \
+             (p as *const {ty} as *const u8) as usize % 2\n}}\n"
+        );
+    }
+    told_apart(&src);
+}
+
+/// Whether it is a multiple of more is up to rustc, and where it puts a field as well: that
+/// there is an input for which it is not would be made up.
+#[test]
+fn what_rustc_may_align_further_is_left_open() {
+    let src = r#"
+#[repr(align(8))]
+pub struct Eight(pub [u8; 64]);
+pub struct Loose { pub len: u32, pub of: [u8; 8] }
+#[repr(C)]
+pub struct Placed { pub len: u64, pub of: [u8; 8] }
+spec! { ensures: true }
+pub fn alone(p: &Eight) -> u64 { unsafe { (p.0.as_ptr() as *const u64).read() } }
+spec! { ensures: true }
+pub fn beside(p: &Loose) -> u32 { unsafe { *(p.of.as_ptr() as *const u32) } }
+spec! { ensures: ret == 0 }
+pub fn a_text(p: &String) -> usize { (p as *const String) as usize % 8 }
+spec! { ensures: ret == 0 }
+pub fn any<Q>(p: &Q) -> usize { (p as *const Q) as usize % 2 }
+spec! { ensures: ret == 0 }
+pub fn an_enum(p: &Option<u8>) -> usize { (p as *const Option<u8>) as usize % 2 }
+spec! { ensures: true }
+pub fn placed(p: &Placed) -> u64 { unsafe { (p.of.as_ptr() as *const u64).read() } }
+spec! { ensures: true }
+pub fn placed_too_far(p: &Placed) -> u32 { unsafe { (p.of.as_ptr().add(2) as *const u32).read() } }
+spec! { ensures: ret == 0 }
+pub fn whatever_it_is_a_multiple_of<Q>(p: &Q) -> usize { (p as *const Q) as usize / 4096 % 2 }
+"#;
+    let Some(outcomes) = verify_all_src(&format!("{SPEC}{src}")) else { return };
+    for (name, o) in outcomes {
+        let is = match name.as_str() {
+            "placed" => o.is_verified(),
+            "placed_too_far" | "whatever_it_is_a_multiple_of" => {
+                matches!(o, FnOutcome::Failed { .. })
+            }
+            _ => matches!(o, FnOutcome::Incomplete { .. }),
+        };
+        assert!(is, "`{name}`: {o}");
+    }
+}
+
 /// Nothing says that a `MaybeUninit` was written to but a write.
 #[test]
 fn what_was_never_written_is_not_read_as_a_row() {

@@ -722,6 +722,20 @@ impl<'a> Layouts<'a> {
         (size.checked_next_multiple_of(align).unwrap_or(size), align)
     }
 
+    /// What the address of a value of this type is a multiple of.
+    pub(crate) fn alignment(&self, ty: &Ty) -> Aligned {
+        if let Some((_, align)) = self.size(ty) {
+            return Aligned { to: align, only: true };
+        }
+        // How rustc aligns the tag of an enum is up to it, and of what is opaque nothing is known.
+        let is_plain = |shape: &Shape| {
+            let is_open = matches!(shape, Shape::Enum(_) | Shape::Opaque(_));
+            !is_open && !matches!(shape, Shape::Int(int) if int.width() > 64)
+        };
+        let only = self.holds_only(ty, &mut BTreeSet::new(), &is_plain);
+        Aligned { to: self.at_least(ty).1, only }
+    }
+
     /// Whether a value of this type certainly takes some space.
     pub(crate) fn takes_space(&self, ty: &Ty) -> bool {
         self.least_size(ty) > 0
@@ -1299,6 +1313,26 @@ impl Named<'_> {
                 tail(want) == tail(p) && (!want.contains("::") || std(want) == std(p))
             }
             _ => false,
+        }
+    }
+}
+
+/// What the address of a place is a multiple of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Aligned {
+    /// A power of two.
+    pub(crate) to: u64,
+    /// Whether that is all, so that there is one that is a multiple of nothing more. Otherwise
+    /// rustc may put it where it is, and who asks for more is neither right nor wrong.
+    pub(crate) only: bool,
+}
+
+impl Aligned {
+    /// The same of a value in a struct that is `packed`, where it is aligned to so much at most.
+    pub(crate) fn within(self, packing: Option<u64>) -> Aligned {
+        match packing {
+            Some(most) if most <= self.to => Aligned { to: most, only: true },
+            _ => self,
         }
     }
 }

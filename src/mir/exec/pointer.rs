@@ -6,7 +6,7 @@
 //! something: see [`Machine::reach`].
 
 use crate::mir::exec::arith::compare;
-use crate::mir::exec::layout::Shape;
+use crate::mir::exec::layout::{Aligned, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::{Freed, Memory, set_element};
 use crate::mir::exec::obligation::ObligationKind;
@@ -222,51 +222,46 @@ impl Symbols<'_> {
             loc.path.push(Step::Cursor(Cursor::to(from)));
         }
         let packing = self.packing(mem, &loc);
+        let is_raised = self.is_raised(&loc);
         // rustc looks at an address through a `*const ()`, which is one cast more.
-        let is_aligned = |v: Var, align: Option<u64>| {
-            if casts > 1 {
+        let is_aligned = |v: Var, align: Option<Aligned>| {
+            if casts > 1 || is_raised {
                 return self.recast(v);
             }
-            let there = packing.is_none_or(|n| align.is_some_and(|align| align <= n));
+            let there = packing.is_none_or(|n| align.is_some_and(|a| a.only && a.to <= n));
             if there && smt::is_var(v) {
                 self.aligned.borrow_mut().insert(smt::index(v));
             }
             v
         };
+        let least = |align: Option<Aligned>| {
+            let align = align.filter(|_| !is_raised)?.within(packing);
+            Some(Aligned { only: align.only && self.is_free(mem, &loc, align.to), ..align })
+        };
         let Some((of, c)) = loc.cursor() else {
-            let of = |ty: &Ty| self.layouts.size(ty).map(|s| s.1);
-            let align = match self.force(&mem.held(self, &loc)) {
-                Value::Record(def, _) => of(&def.ty()),
-                Value::Enum(e) => of(&e.def.ty()),
-                Value::Seq(s) if !s.growable => of(&s.elem),
-                Value::Word(_, int) => Some(u64::from(int.width() / 8)),
-                Value::Float(f) => Some(u64::from(f.real.width() / 8)),
-                Value::Bool(_) => Some(1),
-                Value::Ref(_) | Value::Ptr(_) | Value::Owned(..) | Value::Boxed(_) => Some(8),
-                _ => None,
-            };
-            return is_aligned(self.base(mem, loc, least(align, packing)), align);
+            let align = self.alignment_of(&mem.held(self, &loc));
+            return is_aligned(self.base(mem, loc.clone(), least(align)), align);
         };
         let elem = self.elements_at(mem, &of, &c).and_then(|e| e.1);
-        let align = elem.and_then(|t| self.layouts.size(&t)).map(|s| s.1);
+        let align = elem.map(|t| self.layouts.alignment(&t));
         if constant(c.at) == Some(0) {
-            let base = self.base(mem, of, least(align, packing));
+            let base = self.base(mem, of, least(align));
             return if c.view.is_none() { is_aligned(base, align) } else { self.recast(base) };
         }
         let Some(stride) = self.stride(mem, &of, &c) else {
             // The size of an element is not known, and so it is not known where one is.
             let v = match c.strict {
-                true => self.base(mem, loc, least(align, packing)),
+                true => self.base(mem, loc.clone(), least(align)),
                 false => self.hidden(USIZE_WIDTH),
             };
             return is_aligned(v, align);
         };
         let end = self.end_of(mem, &of, &c);
-        let align = least(align, packing);
+        let align = least(align);
         let base = self.base(mem, of, align);
         let address = smt::add(base, smt::mul(c.at, usize_word(stride)));
-        if let (Some(align @ 2..), None) = (align, c.view) {
-            self.assume(smt::eq_const(smt::band(address, usize_word(align - 1)), 0));
+        if let (Some(Aligned { to: to @ 2.., .. }), None) = (align, c.view) {
+            self.assume(smt::eq_const(smt::band(address, usize_word(to - 1)), 0));
         }
         // What is in memory ends before the last address, so no place in it is null.
         if let Some(end) = end {
@@ -276,6 +271,46 @@ impl Symbols<'_> {
             self.assume(smt::implies(inside, smt::ule(base, address)));
         }
         address
+    }
+
+    /// What the address of a value is a multiple of by its type, where that is known.
+    fn alignment_of(&self, v: &Value) -> Option<Aligned> {
+        let number = |width: u8| Aligned { to: u64::from(width / 8), only: true };
+        Some(match self.force(v) {
+            Value::Record(def, _) => self.layouts.alignment(&def.ty()),
+            Value::Enum(e) => self.layouts.alignment(&e.def.ty()),
+            Value::Seq(s) if !s.growable => self.layouts.alignment(&s.elem),
+            Value::Word(_, int) => number(int.width()),
+            Value::Float(f) => number(f.real.width()),
+            Value::Bool(_) => number(8),
+            Value::Ref(_) | Value::Ptr(_) | Value::Owned(..) | Value::Boxed(_) => number(64),
+            _ => return None,
+        })
+    }
+
+    /// Whether nothing that a place is in is a multiple of more than `to`. In a struct that is,
+    /// rustc can put a field where it is aligned to more than its type asks for.
+    fn is_free(&self, mem: &Memory, loc: &Loc, to: u64) -> bool {
+        // What a box owns has a place of its own.
+        let from = loc.path.iter().rposition(|s| *s == Step::Unbox).map_or(0, |i| i + 1);
+        let steps = from..loc.path.len();
+        steps.filter(|i| matches!(loc.path[*i], Step::Field(_))).all(|i| {
+            let of = self.alignment_of(&mem.held(self, &loc.before(i)));
+            of.is_some_and(|of| of.only && of.to <= to)
+        })
+    }
+
+    /// Whether a place is in elements that are looked at as those of a type that asks for more
+    /// than theirs. Nothing says then that it is aligned as its type has to be.
+    pub(crate) fn is_raised(&self, loc: &Loc) -> bool {
+        let to = |ty: &Ty| self.layouts.alignment(ty).to;
+        loc.path.iter().any(|step| match step {
+            Step::Seen(n) => match &*self.sight(*n) {
+                Sight::Row { of, .. } => to(&of.seen.of) > to(&of.had.of),
+                Sight::Apart(_) | Sight::One(_) => false,
+            },
+            _ => false,
+        })
     }
 
     /// An address as that of a pointer to another type than the one that is there. Nothing says
@@ -292,8 +327,8 @@ impl Symbols<'_> {
         });
         self.assume(smt::eq(same, address));
         let mut unaligned = self.unaligned.borrow_mut();
-        if unaligned.contains(&smt::index(address)) {
-            unaligned.insert(smt::index(same));
+        if unaligned.contains_key(&smt::index(address)) {
+            unaligned.insert(smt::index(same), same);
         }
         same
     }
@@ -322,7 +357,7 @@ impl Symbols<'_> {
     }
 
     /// The address that a place has for as long as it is there, which is not null.
-    fn base(&self, mem: &Memory, loc: Loc, align: Option<u64>) -> Var {
+    fn base(&self, mem: &Memory, loc: Loc, align: Option<Aligned>) -> Var {
         if let Some(Step::Seen(n)) = loc.path.last() {
             let of = loc.before(loc.path.len() - 1);
             return match &*self.sight(*n) {
@@ -334,7 +369,8 @@ impl Symbols<'_> {
         }
         let life = mem.life(loc.slot);
         let known = self.bases.borrow().iter().find(|b| b.0 == loc && b.1 == life).map(|b| b.2);
-        let v = match known.or_else(|| self.inside(mem, &loc)) {
+        let inside = if known.is_some() { None } else { self.inside(mem, &loc) };
+        let v = match known.or(inside) {
             Some(v) => v,
             None => {
                 let v = self.hidden(USIZE_WIDTH);
@@ -347,14 +383,11 @@ impl Symbols<'_> {
             }
         };
         self.assume(smt::not(smt::eq_const(v, 0)));
-        match align {
-            Some(1) => {}
-            Some(align) => {
-                self.assume(smt::eq_const(smt::band(v, usize_word(align - 1)), 0));
-            }
-            None => {
-                self.unaligned.borrow_mut().insert(smt::index(v));
-            }
+        if let Some(Aligned { to: to @ 2.., .. }) = align {
+            self.assume(smt::eq_const(smt::band(v, usize_word(to - 1)), 0));
+        }
+        if inside.is_none() && !align.is_some_and(|a| a.only) {
+            self.unaligned.borrow_mut().insert(smt::index(v), v);
         }
         v
     }
@@ -454,11 +487,24 @@ impl Symbols<'_> {
             .any(|a| there.iter().any(|b| a.2 != b.2 && (a.0.slot, a.1) == (b.0.slot, b.1)))
     }
 
+    /// Where a condition is about addresses that can be multiples of more than what is said of
+    /// them, when they are not of a whole page. What is wrong for no other ones need not be.
+    pub(crate) fn off_the_page(&self, p: Pred) -> Vec<Pred> {
+        let unaligned = self.unaligned.borrow();
+        if unaligned.is_empty() {
+            return Vec::new();
+        }
+        let vars = smt::variables(&[p.0]);
+        let there = vars.iter().filter_map(|v| unaligned.get(v));
+        let low = |v: &Var| smt::band(*v, usize_word(PAGE - 1));
+        there.map(|v| smt::not(smt::eq_const(low(v), 0))).collect()
+    }
+
     /// Whether an address is one of a type whose alignment is not known here, so that it can
     /// be a multiple of more than what is said of it.
     pub(crate) fn may_be_aligned(&self, address: Var) -> bool {
         let unaligned = self.unaligned.borrow();
-        smt::variables(&[address.0]).iter().any(|v| unaligned.contains(v))
+        smt::variables(&[address.0]).iter().any(|v| unaligned.contains_key(v))
     }
 
     /// Whether a raw pointer is null.
@@ -1113,6 +1159,8 @@ impl<'a> Machine<'_, 'a> {
 const MAX_LOOKED: u64 = 64;
 /// How many places are compared with each other whose addresses a program has as numbers.
 const MAX_SHOWN: usize = 16;
+/// More than rustc aligns anything to on its own.
+const PAGE: u64 = 4096;
 
 /// How a pointer is moved.
 #[derive(Clone, Copy, Debug)]
@@ -1143,9 +1191,4 @@ pub(crate) fn first_element(loc: &Loc) -> Loc {
         }
         _ => loc.step(Step::Cursor(Cursor::to(usize_word(0)))),
     }
-}
-
-/// The alignment of a type in a struct that is packed to a multiple of some number.
-fn least(align: Option<u64>, packing: Option<u64>) -> Option<u64> {
-    Some(align?.min(packing.unwrap_or(u64::MAX)))
 }
