@@ -1,6 +1,6 @@
 //! `const` items, their scope and their values.
 
-use crate::support::{outcome, told_apart, verify_realistic, verify_src};
+use crate::support::{none_is_proved, outcome, told_apart, verify_realistic, verify_src};
 use verif::mir::verify::FnOutcome;
 
 /// A named `const` item's value is inlined at the use site.
@@ -601,4 +601,102 @@ impl Few {
 }
 "#,
     );
+}
+
+/// rustc works out a constant for every size that the function is used with, and the program
+/// does not compile where that panics. So a size with which it would is none to fail for, where
+/// the constant is read.
+#[test]
+fn a_constant_that_panics_rules_a_size_out() {
+    told_apart(
+        r#"
+pub struct Buf<const N: usize>([u8; N]);
+impl<const N: usize> Buf<N> {
+    const OK: () = assert!(N > 0);
+    const LAST: usize = { let () = Self::OK; assert!(N <= 64); N - 1 };
+    const MASK: usize = { assert!(N.is_power_of_two()); N - 1 };
+    const MOST: usize = if N > 3 { N } else { 3 };
+
+    /// ensures: ret == self.0[0]
+    pub fn named(&self) -> u8 { let _ = Self::OK; self.0[0] }
+    /// ensures: ret == self.0[0]
+    pub fn named_cannot_prove_this(&self) -> u8 { self.0[0] }
+
+    /// ensures: ret == self.0[0]
+    pub fn block(&self) -> u8 { const { assert!(N > 0, "it is empty") }; self.0[0] }
+    /// ensures: ret == self.0[1]
+    pub fn block_cannot_prove_this(&self) -> u8 { const { assert!(N > 0) }; self.0[1] }
+
+    /// ensures: !x || N > 2
+    pub fn on_one_way(&self, x: bool) -> u8 { if x { const { assert!(N > 2) }; self.0[2] } else { 0 } }
+    /// ensures: x || N > 2
+    pub fn on_one_way_cannot_prove_this(&self, x: bool) -> u8 {
+        if x { const { assert!(N > 2) }; self.0[2] } else { 0 }
+    }
+
+    /// ensures: ret < 64 && ret == N - 1
+    pub fn of_another(&self) -> usize { Self::LAST }
+    /// ensures: ret < 63
+    pub fn of_another_cannot_prove_this(&self) -> usize { Self::LAST }
+
+    /// ensures: ret == self.0[i & (N - 1)]
+    pub fn a_mask(&self, i: usize) -> u8 { self.0[i & Self::MASK] }
+    /// ensures: true
+    pub fn a_mask_cannot_prove_this(&self, i: usize) -> u8 { self.0[i & (N - 1)] }
+
+    /// ensures: ret >= 3 && ret >= N
+    pub fn of_two_ways(&self) -> usize { Self::MOST }
+    /// ensures: ret == N
+    pub fn of_two_ways_cannot_prove_this(&self) -> usize { Self::MOST }
+
+    /// ensures: N > 0
+    pub fn in_what_it_calls(&self) { needs::<N>() }
+    /// ensures: N > 1
+    pub fn in_what_it_calls_cannot_prove_this(&self) { needs::<N>() }
+
+    /// ensures: ret == Self::LAST
+    pub fn in_the_contract(&self) -> usize { Self::LAST }
+}
+fn needs<const M: usize>() { const { assert!(M > 0) } }
+
+pub struct Of<T>(T);
+impl<T> Of<T> {
+    const SOME: () = assert!(std::mem::size_of::<T>() != 0);
+    /// ensures: ret > 0
+    pub fn size(&self) -> usize { let _ = Self::SOME; std::mem::size_of::<T>() }
+    /// ensures: ret > 0
+    pub fn size_cannot_prove_this(&self) -> usize { std::mem::size_of::<T>() }
+}
+"#,
+    );
+    // A clause has no value either where such a constant has none, and that has to be shown.
+    none_is_proved(
+        r#"
+pub struct Buf<const N: usize>([u8; N]);
+impl<const N: usize> Buf<N> {
+    const LAST: usize = { assert!(N > 0); N - 1 };
+    /// ensures: ret == Self::LAST
+    pub fn in_an_ensures(&self) -> usize { N.wrapping_sub(1) }
+    /// requires: i <= Self::LAST
+    /// ensures: ret == self.0[i]
+    pub fn in_a_requires(&self, i: usize) -> u8 { self.0[i] }
+}
+"#,
+    );
+}
+
+/// What a constant does with a size can be more than is followed. Then it is not known whether
+/// there is such a program.
+#[test]
+fn a_size_that_may_not_compile_is_not_shown_to_fail() {
+    let src = r#"
+pub struct Buf<const N: usize>([u8; N]);
+impl<const N: usize> Buf<N> {
+    const OK: () = { let mut i = 0; while i < N { i += 1; } assert!(i > 0) };
+    /// ensures: ret == self.0[0]
+    pub fn first(&self) -> u8 { let _ = Self::OK; self.0[0] }
+}
+"#;
+    let Some(o) = verify_src("first", src) else { return };
+    assert!(matches!(o, FnOutcome::Incomplete { .. }), "{o}");
 }

@@ -550,7 +550,9 @@ impl<'a> Machine<'_, 'a> {
             }
             match self.env.contract_const(&self.cx.layouts, scope, name, of) {
                 Ok(Some(c)) => {
-                    out.insert(name.to_string(), self.defined(c));
+                    let (value, compiles) = self.defined(c);
+                    out.insert(name.to_string(), value);
+                    words.compiles.extend(compiles.map(|p| (name.to_string(), p)));
                 }
                 Ok(None) => {
                     let path = self.env.imported(scope, name);

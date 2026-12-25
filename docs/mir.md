@@ -815,6 +815,11 @@ included. A call to one that is not on this list is `incomplete`.
 An array of `N` elements, where `N` is a parameter of the function or its type, is a sequence of
 any length that Rust allows, and what is proved holds for each `N`.
 
+rustc works a constant out for each `N` that is used, and does not compile the program where that
+panics. So where a function reads `const { assert!(N > 0) }`, or a `const` of its type that asserts
+the like, an `N` of 0 is none that it can have. Only what comes after knows that, and a function
+that needs it and does not read one fails for `N = 0`.
+
 What a `Vec` has while a `Drain` of it is there is not known, and never is if that is forgotten:
 Rust says nothing of it either.
 

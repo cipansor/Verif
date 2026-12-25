@@ -47,6 +47,7 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Returns, Stuck> {
         let ret = self.place_ty(frame, dest).unwrap_or(Ty::Other("?".into()));
         let args: Vec<Value> = args.iter().map(|a| self.passed(frame, &mut st, a)).collect();
+        self.as_compiled(&mut st);
         st.absorb(self.cx);
         match callee {
             Callee::Indirect(p) => {

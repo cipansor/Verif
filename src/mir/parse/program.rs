@@ -39,16 +39,23 @@ fn parse_fn_header(line: &str) -> Option<MirFn> {
 /// Split `const NAME: TYPE = BODY` into its three parts.
 ///
 /// `NAME` may hold an `<impl at f.rs:1:2: 1:9>`, so the type starts at the last `: `
-/// before a `=` that is outside it. An array length's `{constant#0}` is left out: nothing
-/// refers to it by name, and the length is in the array's type already.
+/// before a `=` that is outside it.
 fn parse_const_header<'t>(line: &'t str, word: &str) -> Option<(&'t str, Ty, &'t str)> {
     let rest = line.trim_end().strip_prefix(word)?;
     let (head, body) = rest.split_once(" = ")?;
     let from = head.rfind("<impl at ").map_or(0, |i| i + head[i..].find('>').unwrap_or(0));
     let colon = from + head[from..].find(": ")?;
-    let name = &head[..colon];
-    let kept = name.contains("::promoted[") || !name.contains('{');
-    kept.then(|| (name, Ty::parse(&head[colon + 2..]), body.trim()))
+    Some((&head[..colon], Ty::parse(&head[colon + 2..]), body.trim()))
+}
+
+/// The word before the name of a constant. A `const { … }` has none, and is the
+/// `{constant#0}` of the function that it is in.
+fn const_word(line: &str) -> &'static str {
+    let nameless = line.split_once("::{constant#").is_some_and(|(_, rest)| {
+        let number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        number.starts_with("}: ") && number.ends_with(" = {")
+    });
+    if nameless { "" } else { "const " }
 }
 
 /// `alloc1 (static: NAME, size: 8, align: 8) {`
@@ -120,7 +127,7 @@ pub fn parse_program(text: &str) -> MirProgram {
             prog.statics.push(ConstDef { name: name.to_string(), item });
             continue;
         }
-        let Some((name, ty, body)) = parse_const_header(line, "const ") else {
+        let Some((name, ty, body)) = parse_const_header(line, const_word(line)) else {
             if ["fn ", "const "].iter().any(|w| line.starts_with(w)) {
                 prog.unread.push(line.to_string());
             }

@@ -37,6 +37,11 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) overflow_checks: bool,
     /// Constants evaluated so far. `None` while one is being evaluated.
     pub(crate) constants: BTreeMap<String, Option<Value>>,
+    /// When a constant has a value, for those that need not have one. `None` where that is not
+    /// known.
+    pub(crate) compiles: BTreeMap<String, Option<Pred>>,
+    /// Those of them that were read since [`Self::as_compiled`].
+    pub(crate) compiled: Vec<(String, Option<Pred>)>,
     /// The bodies whose fields are what the source says.
     confirmed: BTreeSet<*const MirFn>,
     cfgs: BTreeMap<*const MirFn, Rc<Cfg>>,
@@ -103,6 +108,8 @@ impl<'m, 'a> Machine<'m, 'a> {
             report,
             overflow_checks,
             constants: BTreeMap::new(),
+            compiles: BTreeMap::new(),
+            compiled: Vec::new(),
             confirmed: Default::default(),
             cfgs: BTreeMap::new(),
             called_loops: BTreeMap::new(),
@@ -455,13 +462,18 @@ impl<'m, 'a> Machine<'m, 'a> {
     ) -> Result<(), Stuck> {
         for (i, s) in block.stmts.iter().enumerate() {
             self.step(frame, &mut flow, block, i);
+            // Nothing that another path has read, and failed at, says anything of this one.
+            self.compiled.clear();
             match s {
                 Stmt::Nop => {}
                 Stmt::Dead(local) => flow.state.mem.bury(self.cx, frame.local(*local).slot),
-                Stmt::Assume(cond) => match self.operand(frame, &flow.state, cond) {
-                    Value::Bool(holds) => self.takes_as_true(&mut flow.state, holds),
-                    _ => return Err("an `assume` of what is not known".into()),
-                },
+                Stmt::Assume(cond) => {
+                    let Value::Bool(holds) = self.operand(frame, &flow.state, cond) else {
+                        return Err("an `assume` of what is not known".into());
+                    };
+                    self.as_compiled(&mut flow.state);
+                    self.takes_as_true(&mut flow.state, holds);
+                }
                 Stmt::Unknown(text) => return Err(format!("unmodelled statement: {text}")),
                 Stmt::Assign(dest, rv) => {
                     if let Rvalue::Repeat(_, len @ Len::Param(_)) = rv {
@@ -470,12 +482,14 @@ impl<'m, 'a> Machine<'m, 'a> {
                         }
                     }
                     let value = self.rvalue(frame, &mut flow.state, dest, rv)?;
+                    self.as_compiled(&mut flow.state);
                     self.store(frame, &mut flow.state, dest, value)?;
                     flow.state.absorb(self.cx);
                 }
             }
         }
         self.step(frame, &mut flow, block, block.stmts.len());
+        self.compiled.clear();
         let at = flow.at;
         match &block.term {
             Term::Goto(b) => self.enter(frame, block.id, *b, flow, region),
@@ -507,6 +521,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                         return Err(format!("unmodelled assert condition: {msg}"));
                     }
                 };
+                self.as_compiled(&mut flow.state);
                 let fails = if *negated { holds } else { smt::not(holds) };
                 if !aligned && address.is_some_and(|v| self.cx.may_be_aligned(v)) {
                     let when = smt::and(flow.state.path, fails);
@@ -524,6 +539,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             Term::SwitchInt { discr, cases, otherwise } => {
                 let d = self.operand(frame, &flow.state, discr);
                 let int = discr.place().and_then(|p| Int::of(&self.place_ty(frame, p)?));
+                self.as_compiled(&mut flow.state);
                 flow.state.absorb(self.cx);
                 let mut rest = flow.state.path;
                 for (k, target) in cases {

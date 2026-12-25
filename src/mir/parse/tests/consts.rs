@@ -66,3 +66,19 @@ fn an_item_with_a_body_keeps_the_body() {
     }
     assert_eq!(parse_program(&dump).fns.len(), 1, "an item's body is not a function");
 }
+
+/// A `const { … }` prints under the function that it is in and with no `const` before it, as
+/// the length of an array and the discriminant of a variant do.
+#[test]
+fn a_block_that_is_a_constant_has_the_name_that_a_use_of_it_has() {
+    let body = "{\n    let mut _0: ();\n\n    bb0: {\n        _0 = const ();\n        return;\n    }\n}\n\n";
+    let names = ["f::{constant#0}", "<impl at /tmp/x.rs:4:5: 4:30>::m::{constant#12}"];
+    let dump: String = names.iter().map(|n| format!("{n}: () = {body}")).collect();
+    let t = table(&dump);
+    for name in names {
+        assert!(matches!(t.get(name), Some(ConstItem::Body(_))), "`{name}` in {t:?}");
+    }
+    assert!(parse_program(&dump).unread.is_empty());
+    // A statement that reads one is no header.
+    assert!(table("        _2 = const f::<N>::{constant#0};\n").is_empty());
+}

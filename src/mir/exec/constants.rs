@@ -8,7 +8,7 @@ use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
 use crate::mir::parse::path::{split_last, std_path, type_head};
 use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
-use crate::smt;
+use crate::smt::{self, Pred};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -27,14 +27,37 @@ impl<'a> Machine<'_, 'a> {
         if let Some(v) = self.size_constant(name) {
             return v;
         }
-        if let Some(done) = self.constants.get(name) {
+        let value = match self.constants.get(name) {
             // Still being evaluated: a constant defined through itself.
-            return done.clone().unwrap_or(Value::Unknown);
+            Some(done) => done.clone().unwrap_or(Value::Unknown),
+            None => {
+                self.constants.insert(name.to_string(), None);
+                let value = self.evaluate_constant(name);
+                self.constants.insert(name.to_string(), Some(value.clone()));
+                value
+            }
+        };
+        if let Some(compiles) = self.compiles.get(name) {
+            self.compiled.push((name.to_string(), *compiles));
         }
-        self.constants.insert(name.to_string(), None);
-        let value = self.evaluate_constant(name);
-        self.constants.insert(name.to_string(), Some(value.clone()));
         value
+    }
+
+    /// Go on where the constants that were just read have a value. rustc works them out for each
+    /// size that the function is used with, and compiles none for which one of them panics.
+    pub(crate) fn as_compiled(&mut self, st: &mut State) {
+        for (name, compiles) in std::mem::take(&mut self.compiled) {
+            let name = Self::short_name(&name);
+            match compiles {
+                // What is made of it has no value there either.
+                Some(p) if self.exact => {
+                    self.panic_if(st, smt::not(p), format!("`{name}` does not compile"));
+                }
+                Some(p) => st.assume(p),
+                None if self.exact => self.unknown(format!("whether `{name}` compiles")),
+                None => self.unsaid.push((st.path, format!("whether `{name}` compiles"))),
+            }
+        }
     }
 
     fn evaluate_constant(&mut self, name: &str) -> Value {
@@ -49,13 +72,30 @@ impl<'a> Machine<'_, 'a> {
             return self.static_item(name).unwrap_or(Value::Unknown);
         }
         let item = match name.rsplit_once("::") {
-            Some((owner, number)) if number.starts_with("promoted[") => {
+            Some((owner, number))
+                if ["promoted[", "{constant#"].iter().any(|w| number.starts_with(w)) =>
+            {
                 self.promoted(owner, number).map(Some).ok_or(())
             }
             _ => self.env.constant(&self.cx.layouts, name),
         };
         match item {
-            Ok(Some(c)) => return self.defined(c),
+            Ok(Some(c)) => {
+                let is_generic = !c.bindings.is_empty() || !c.consts.is_empty();
+                let (value, compiles) = match self.defined_where(c) {
+                    Some((value, compiles)) => (value, Some(compiles)),
+                    None => (Value::Unknown, None),
+                };
+                let is_certain = match compiles {
+                    Some(p) => smt::truth_of(p) == Some(true),
+                    // What rustc lifts out of a function cannot fail on its own.
+                    None => !is_generic || name.contains("::promoted["),
+                };
+                if !is_certain {
+                    self.compiles.insert(name.to_string(), compiles);
+                }
+                return value;
+            }
             Ok(None) => {}
             Err(()) => return Value::Unknown,
         }
@@ -82,7 +122,7 @@ impl<'a> Machine<'_, 'a> {
         if !self.cx.layouts.is_fixed(&body.ret_ty) {
             return None;
         }
-        let first = self.run_constant(body).unwrap_or(Value::Unknown);
+        let first = self.run_constant(body).map_or(Value::Unknown, |(v, _)| v);
         let slot = self.cx.fixed(first);
         self.statics.insert(slot, body.name.clone());
         Some(Value::Ref(Target::At(Loc::slot(slot))))
@@ -108,14 +148,17 @@ impl<'a> Machine<'_, 'a> {
         std_path(head).and_then(|_| self.cx.float_constant(head, item))
     }
 
-    /// The value a definition gives.
-    pub(crate) fn defined(&mut self, c: Definition<'a>) -> Value {
+    /// The value a definition gives, and when it does if that is not always.
+    pub(crate) fn defined(&mut self, c: Definition<'a>) -> (Value, Option<Pred>) {
+        let Some((value, compiles)) = self.defined_where(c) else { return (Value::Unknown, None) };
+        (value, Some(compiles).filter(|p| !self.never(smt::not(*p))))
+    }
+
+    /// The value a definition gives, and when it does.
+    fn defined_where(&mut self, c: Definition<'a>) -> Option<(Value, Pred)> {
         match c.item {
-            ConstItem::Value(v) => self.constant(v),
-            ConstItem::Body(_) => match self.env.const_body(c) {
-                Some(f) => self.run_constant(f).unwrap_or(Value::Unknown),
-                None => Value::Unknown,
-            },
+            ConstItem::Value(v) => Some((self.constant(v), smt::truth(true))),
+            ConstItem::Body(_) => self.run_constant(self.env.const_body(c)?),
         }
     }
 
@@ -145,24 +188,52 @@ impl<'a> Machine<'_, 'a> {
         Some(Definition { item: env.promoted(body, number)?, bindings, consts })
     }
 
-    /// Evaluate a constant's body. rustc has done so already, so it has one way
-    /// through and no panic on it; a body that seems to have more is not understood.
-    fn run_constant(&mut self, f: &'a MirFn) -> Option<Value> {
+    /// Evaluate a constant's body, and say when it has a value. rustc has worked out one that
+    /// depends on nothing, so that has one way through and no panic on it. One that depends on
+    /// a size can have more, and can panic for some.
+    fn run_constant(&mut self, f: &'a MirFn) -> Option<(Value, Pred)> {
         let entry = f.blocks.first()?.id;
         let frame = self.frame(f, 0);
-        let (mut region, report) = self.aside(|m| {
-            let mut region = Region::body(entry, State::new(smt::truth(true), Memory::default()));
-            let outer = std::mem::replace(&mut m.exact, true);
-            m.run(&frame, &mut region);
-            m.exact = outer;
-            region
-        });
-        if !report.is_proved() || region.returned.len() != 1 {
-            return None;
+        let run = |m: &mut Self| {
+            let (region, report) = m.aside(|m| {
+                let start = State::new(smt::truth(true), Memory::default());
+                let mut region = Region::body(entry, start);
+                let outer = std::mem::replace(&mut m.exact, true);
+                let read = std::mem::take(&mut m.compiled);
+                m.run(&frame, &mut region);
+                (m.exact, m.compiled) = (outer, read);
+                region
+            });
+            (region.returned, report)
+        };
+        let (mut ends, report) = run(self);
+        if !report.is_proved() || ends.len() != 1 {
+            if !report.unknown_paths.is_empty() {
+                return None;
+            }
+            // This time the panics are only noted.
+            let outer = self.owed.replace(Vec::new());
+            let (returned, report) = run(self);
+            self.owed = outer;
+            if !report.is_proved() || returned.is_empty() {
+                return None;
+            }
+            ends = returned;
         }
-        let mem = region.returned.pop()?.mem;
-        let value = mem.read(self.cx, &frame.local(0));
-        Some(self.outlive(&value, &mem, &mut BTreeMap::new()))
+        let compiles = match ends.len() {
+            1 if report.is_proved() => smt::truth(true),
+            _ => smt::any(&ends.iter().map(|st| st.path).collect::<Vec<_>>()),
+        };
+        let mut value: Option<Value> = None;
+        for State { path, mem, .. } in ends.into_iter().rev() {
+            let v = mem.read(self.cx, &frame.local(0));
+            let v = self.outlive(&v, &mem, &mut BTreeMap::new());
+            value = Some(match value {
+                None => v,
+                Some(rest) => self.cx.select(path, &v, &rest),
+            });
+        }
+        Some((value?, compiles))
     }
 
     /// Move what a constant points at out of the call that made it, with every number

@@ -9,6 +9,7 @@ use crate::mir::contract::eval::Eval;
 use crate::mir::exec::{Meant, Shape, Value};
 use crate::mir::parse::path::type_head;
 use crate::mir::parse::{MirFn, Ty};
+use crate::smt::Pred;
 use std::collections::BTreeMap;
 
 /// What the words of a contract stand for, besides its variables.
@@ -16,6 +17,8 @@ use std::collections::BTreeMap;
 pub(crate) struct Words {
     /// The constants that it names, and `f()` for each function that it calls.
     pub(crate) consts: BTreeMap<String, Value>,
+    /// When a constant has a value, for one that has none for some sizes.
+    pub(crate) compiles: BTreeMap<String, Pred>,
     /// The types of its variables, where the source says them.
     pub(crate) types: BTreeMap<String, Ty>,
     /// Its type parameters, with what each stands for if that is known.

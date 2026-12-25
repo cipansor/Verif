@@ -93,7 +93,9 @@ impl<'a> Symbols<'a> {
             let found = env.associated(&self.layouts, &call);
             let found = found.map_err(|()| format!("`{name}` could not be told from another"))?;
             if let Some(found) = found {
-                words.consts.insert(name.to_string(), m.defined(found));
+                let (value, compiles) = m.defined(found);
+                words.consts.insert(name.to_string(), value);
+                words.compiles.extend(compiles.map(|p| (name.to_string(), p)));
             }
         }
         Ok(Promise { of: tail(&item.path).to_string(), clauses, words })
