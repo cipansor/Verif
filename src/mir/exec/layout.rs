@@ -197,6 +197,8 @@ pub(crate) struct Layouts<'a> {
     memo: RefCell<BTreeMap<String, Shape>>,
     /// Whether a struct with an invariant can be in a type, for those that were asked for.
     with: RefCell<BTreeMap<String, bool>>,
+    /// Whether a parameter of a type of the crate can be left out.
+    has_defaults: bool,
 }
 
 /// The library's struct whose order is the other way round.
@@ -209,7 +211,10 @@ const MAX_PROJECTIONS: usize = 8;
 
 impl<'a> Layouts<'a> {
     pub(crate) fn new(krate: &'a Crate) -> Layouts<'a> {
-        Layouts { krate, memo: RefCell::default(), with: RefCell::default() }
+        let structs = krate.structs.iter().flat_map(|s| &s.params);
+        let mut params = structs.chain(krate.enums.iter().flat_map(|e| &e.params));
+        let has_defaults = params.any(|p| p.default.is_some());
+        Layouts { krate, memo: RefCell::default(), with: RefCell::default(), has_defaults }
     }
 
     /// The declaration that a path names.
@@ -517,7 +522,33 @@ impl<'a> Layouts<'a> {
         while let Some(inner) = self.wrapped(&ty) {
             ty = inner;
         }
-        ty
+        if self.has_defaults { self.as_printed(&ty) } else { ty }
+    }
+
+    /// A type as rustc prints it. In a function that is generic one can have more arguments,
+    /// once those of a call are in the place of its parameters.
+    fn as_printed(&self, ty: &Ty) -> Ty {
+        let one = |t: &Ty| Box::new(self.as_printed(t));
+        match ty {
+            Ty::Ref { to, mutable } => Ty::Ref { to: one(to), mutable: *mutable },
+            Ty::Ptr { to, mutable } => Ty::Ptr { to: one(to), mutable: *mutable },
+            Ty::Slice(of) => Ty::Slice(one(of)),
+            Ty::Array(of, n) => Ty::Array(one(of), *n),
+            Ty::Tuple(all) => Ty::Tuple(all.iter().map(|t| self.as_printed(t)).collect()),
+            Ty::Other(name) if name.ends_with('>') && !name.starts_with('<') => {
+                let (head, all) = (type_head(name), type_args(name));
+                let mut args: Vec<Ty> = all.iter().map(|t| self.as_printed(t)).collect();
+                if let Ok(Some((_, item))) = self.declared(head) {
+                    args = Generic::as_printed(self.krate.params_of(item), args);
+                }
+                match args.iter().map(ty_label).collect::<Vec<_>>().join(", ") {
+                    _ if args == all => ty.clone(),
+                    args if args.is_empty() => Ty::Other(head.to_string()),
+                    args => Ty::Other(format!("{head}<{args}>")),
+                }
+            }
+            _ => ty.clone(),
+        }
     }
 
     /// Whether the values of two types have the same bytes, by what the library promises of
@@ -782,7 +813,7 @@ impl<'a> Layouts<'a> {
             return self.shape(&held);
         }
         let head = type_head(name);
-        let args = type_args(name);
+        let args = self.args_of(name);
         let record = |f: &krate::Fields, params: &[Generic]| {
             let fields = f.list.iter().map(|(n, ty)| Field {
                 name: (!f.tuple).then(|| n.clone()),
@@ -823,6 +854,15 @@ impl<'a> Layouts<'a> {
             }
             Ok(Some(_)) => opaque(),
             Ok(None) => Self::standard(head, &args).unwrap_or_else(opaque),
+        }
+    }
+
+    /// What the parameters of a printed type stand for, with those that rustc does not print.
+    fn args_of(&self, name: &str) -> Vec<Ty> {
+        let args = type_args(name);
+        match self.declared(type_head(name)) {
+            Ok(Some((_, item))) => Generic::with_defaults(self.krate.params_of(item), args),
+            _ => args,
         }
     }
 
@@ -1038,7 +1078,7 @@ impl<'a> Layouts<'a> {
             }
             (Ty::Other(h), Ty::Other(t)) => {
                 self.same_head(type_head(h), type_head(t))
-                    && self.unify_all(&type_args(h), params, &type_args(t), bound)
+                    && self.unify_all(&self.args_of(h), params, &self.args_of(t), bound)
             }
             (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, params, ys, bound),
             (Ty::Array(x, n), Ty::Array(y, m)) if n == m => self.unify(x, params, y, bound),

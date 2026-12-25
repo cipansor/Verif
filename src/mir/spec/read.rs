@@ -853,8 +853,12 @@ impl<'s> Items<'_, '_, 's> {
                     ":" if !constant => self.bounds(name + 2, stop),
                     _ => Vec::new(),
                 };
+                let default = (stop < to).then(|| match constant {
+                    true => Ty::Other(t.source(stop + 1, to)),
+                    false => self.ty(stop + 1, to),
+                });
                 let constant = constant.then(|| self.ty(name + 2, stop));
-                out.push(Generic { name: n.to_string(), constant, bounds });
+                out.push(Generic { name: n.to_string(), constant, bounds, default });
             }
         }
         (out, after)

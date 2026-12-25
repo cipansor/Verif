@@ -103,6 +103,7 @@ impl Crate {
     /// discriminants.
     fn settle(&mut self) {
         self.follow_globs();
+        self.settle_defaults();
         let itself = |path: &str, params: &[Generic]| {
             let args = names(params).join(", ");
             Ty::Other(if args.is_empty() { path.to_string() } else { format!("{path}<{args}>") })
@@ -110,7 +111,12 @@ impl Crate {
         // `Self` in a type's own declaration is that type.
         let field = |ty: &Ty, scope: ScopeId, path: &str, params: &[Generic]| {
             let mut known = params.to_vec();
-            known.push(Generic { name: "Self".into(), constant: None, bounds: Vec::new() });
+            known.push(Generic {
+                name: "Self".into(),
+                constant: None,
+                bounds: Vec::new(),
+                default: None,
+            });
             let own = |n: &str| (n == "Self").then(|| itself(path, params));
             self.ty(ty, scope, &known).substitute(&own)
         };
@@ -160,6 +166,31 @@ impl Crate {
         self.fns = fns;
         self.settled = true;
         self.index();
+    }
+
+    /// Resolve what the parameters of the types stand for where they are left out.
+    fn settle_defaults(&mut self) {
+        let settled = |params: &[Generic], scope: ScopeId| {
+            let mut out = params.to_vec();
+            for p in &mut out {
+                let Some(default) = &p.default else { continue };
+                p.default = match (&p.constant, default) {
+                    (Some(_), Ty::Other(text)) => {
+                        self.evaluate(text, scope, params).map(|n| Ty::Other(n.to_string()))
+                    }
+                    _ => Some(self.ty(default, scope, params)),
+                };
+            }
+            out
+        };
+        let structs: Vec<_> = self.structs.iter().map(|s| settled(&s.params, s.scope)).collect();
+        let enums: Vec<_> = self.enums.iter().map(|e| settled(&e.params, e.scope)).collect();
+        for (s, params) in self.structs.iter_mut().zip(structs) {
+            s.params = params;
+        }
+        for (e, params) in self.enums.iter_mut().zip(enums) {
+            e.params = params;
+        }
     }
 
     /// The trait a path names in an `impl` header or a `#[derive]`.

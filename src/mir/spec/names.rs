@@ -395,6 +395,15 @@ impl Crate {
         }
     }
 
+    /// The parameters of a type that the crate declares.
+    pub(crate) fn params_of(&self, item: Item) -> &[Generic] {
+        match item {
+            Item::Struct(i) => &self.structs[i].params,
+            Item::Enum(i) => &self.enums[i].params,
+            _ => &[],
+        }
+    }
+
     fn named_ty(&self, name: &str, scope: ScopeId, params: &[Generic], depth: usize) -> Ty {
         let unknown = || Ty::Other(format!("?{name}"));
         if depth > MAX_DEPTH {
@@ -425,7 +434,7 @@ impl Crate {
         let args: Vec<Ty> =
             type_args(name).iter().map(|a| self.ty_at(a, scope, params, depth)).collect();
         let head = type_head(name);
-        let with = |head: &str| {
+        let with = |head: &str, args: &[Ty]| {
             // A type at the root of the crate that is called like a parameter is no use of
             // the parameter.
             let hidden = params.iter().any(|p| p.name == head);
@@ -452,7 +461,7 @@ impl Crate {
         }
         match self.resolve(scope, head, Space::Types) {
             Res::Param => Ty::Other(name.to_string()),
-            Res::External(path) => with(&path),
+            Res::External(path) => with(&path, &args),
             Res::Item(Item::Alias(i)) => {
                 let alias = &self.aliases[i];
                 let ty = self.ty_at(&alias.ty, alias.scope, &alias.params, depth + 1);
@@ -463,7 +472,10 @@ impl Crate {
                     false => unknown(),
                 }
             }
-            Res::Item(item) => self.item_path(item).map_or_else(unknown, with),
+            Res::Item(item) => {
+                let args = Generic::as_printed(self.params_of(item), args.clone());
+                self.item_path(item).map_or_else(unknown, |path| with(path, &args))
+            }
             Res::Owner(Owner::Impl(i)) if self.settled => self.impls[i].ty.clone(),
             Res::Owner(Owner::Impl(i)) if head == name => {
                 self.ty_at(&self.impls[i].ty, self.impls[i].scope, params, depth + 1)

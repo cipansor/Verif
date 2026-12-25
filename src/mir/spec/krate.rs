@@ -98,6 +98,38 @@ pub(crate) struct Generic {
     pub(crate) constant: Option<Ty>,
     /// The traits that a type for it has.
     pub(crate) bounds: Vec<TraitRef>,
+    /// What it stands for where it is left out, as it is in `struct Rgba<T, A = T>`.
+    pub(crate) default: Option<Ty>,
+}
+
+impl Generic {
+    /// What `args` are with those that are left out.
+    pub(crate) fn with_defaults(params: &[Generic], mut args: Vec<Ty>) -> Vec<Ty> {
+        while let Some(next) = params.get(args.len()).and_then(|p| p.default_among(params, &args)) {
+            args.push(next);
+        }
+        args
+    }
+
+    /// What `args` are without the last of them, where that is what they would stand for.
+    /// rustc prints no others.
+    pub(crate) fn as_printed(params: &[Generic], mut args: Vec<Ty>) -> Vec<Ty> {
+        if params.len() != args.len() {
+            return args;
+        }
+        while let Some((last, before)) = args.split_last() {
+            if params[before.len()].default_among(params, before).as_ref() != Some(last) {
+                break;
+            }
+            args.pop();
+        }
+        args
+    }
+
+    fn default_among(&self, params: &[Generic], before: &[Ty]) -> Option<Ty> {
+        let known = |n: &str| before.get(params.iter().position(|p| p.name == n)?).cloned();
+        self.default.as_ref().map(|d| d.substitute(&known))
+    }
 }
 
 /// Who can name something, by what is written before it.

@@ -1495,3 +1495,77 @@ fn a_clone_in_a_contract_is_the_one_of_the_type() {
     ";
     none_is_proved(&format!("{types}{not_certain}"));
 }
+
+/// rustc prints `Rgba<u8>` for an `Rgba<u8, u8>` whose second parameter is as the first where
+/// it is left out. Nothing was known of the value of one.
+#[test]
+fn a_parameter_that_is_left_out_is_its_default() {
+    told_apart(
+        r#"
+use std::mem::size_of;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
+pub struct Rgba<T, A = T> { r: T, g: T, b: T, a: A }
+impl<T: Copy, A: Copy> Rgba<T, A> {
+    /// ensures: true
+    pub fn new(r: T, g: T, b: T, a: A) -> Self { Rgba { r, g, b, a } }
+    /// ensures: true
+    pub fn alpha(&self) -> A { self.a }
+}
+impl<T: Copy> Rgba<T> {
+    /// ensures: true
+    pub fn grey(v: T) -> Self { Rgba { r: v, g: v, b: v, a: v } }
+    /// ensures: true
+    pub fn sum(&self) -> [T; 4] { [self.r, self.g, self.b, self.a] }
+}
+impl Rgba<u8, u8> { /// ensures: ret == self.r
+  pub fn red(&self) -> u8 { self.r } }
+impl Rgba<u8, u16> { /// ensures: ret == self.r / 2
+  pub fn red(&self) -> u8 { self.r / 2 } }
+/// ensures: ret == a
+pub fn made(a: u8) -> u8 { Rgba::new(1u8, 2, 3, a).alpha() }
+/// ensures: ret == a
+pub fn made_of_two(a: u16) -> u16 { Rgba::new(1u8, 2, 3, a).alpha() }
+/// ensures: ret == a
+pub fn made_of_one(a: u8) -> u8 { Rgba::grey(a).sum()[3] }
+/// ensures: ret == x.r
+pub fn both_written(x: Rgba<u8, u8>) -> u8 { x.red() }
+/// ensures: ret == x.r
+pub fn one_written(x: Rgba<u8>) -> u8 { x.red() }
+/// ensures: ret == x.r / 2
+pub fn of_another(x: Rgba<u8, u16>) -> u8 { x.red() }
+/// ensures: ret == x.r
+pub fn of_another_cannot_prove_this(x: Rgba<u8, u16>) -> u8 { x.red() }
+/// ensures: ret == (x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a)
+pub fn compared(x: Rgba<u8>, y: Rgba<u8>) -> bool { x == y }
+pub enum E<T = u8> { A(T), B }
+/// ensures: ret == 3
+pub fn an_enum(e: E) -> u8 { match e { E::A(x) => { if x == 3 { x } else { 3 } } E::B => 3 } }
+pub struct Buf<T, const N: usize = 4>([T; N]);
+/// requires: i < 4
+/// ensures: ret == x.0[i]
+pub fn a_number(x: &Buf<u8>, i: usize) -> u8 { x.0[i] }
+/// requires: i <= 4
+/// ensures: true
+pub fn a_number_cannot_prove_this(x: &Buf<u8>, i: usize) -> u8 { x.0[i] }
+/// requires: i < 5
+/// ensures: ret == x.0[i]
+pub fn another_number(x: &Buf<u8, 5>, i: usize) -> u8 { x.0[i] }
+pub struct Pair<T, A = T>(Rgba<T, A>, Vec<Rgba<A, T>>);
+/// ensures: ret == x.0.a
+pub fn in_a_field(x: &Pair<u8>) -> u8 { x.0.alpha() }
+/// requires: x.1.len() > 0
+/// ensures: ret == x.1[0].a
+pub fn in_a_list(x: &Pair<u8>) -> u8 { x.1[0].alpha() }
+/// requires: x.1.len() > 0
+/// ensures: ret == x.1[0].a
+pub fn the_other_way_round(x: &Pair<u8, u16>) -> u8 { let y: &Rgba<u16, u8> = &x.1[0]; y.a }
+type Short = Rgba<u32, u32>;
+/// ensures: ret == x.g
+pub fn by_an_alias(x: Short) -> u32 { let Rgba { g, .. } = x; g }
+/// ensures: ret
+pub fn in_a_generic_function(x: &Pair<u8>) -> bool { fn s<T, A>(_: &Rgba<T, A>) -> usize { size_of::<Rgba<T, A>>() } s(&x.0) == size_of::<Rgba<u8>>() }
+/// ensures: ret.a == 0
+pub fn by_default() -> Rgba<u8> { Rgba::default() }
+"#,
+    );
+}
