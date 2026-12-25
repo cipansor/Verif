@@ -62,7 +62,13 @@ impl<'a> Machine<'_, 'a> {
                     (Value::Record(_, args), _) => args.into(),
                     _ => return Some(Err(c.refuse("with arguments that are not known"))),
                 };
-                Some(self.invoke(st, c.arg(0), args, c.call.ret.clone(), c.call.depth))
+                let (ret, depth) = (c.call.ret.clone(), c.call.depth);
+                Some(match c.method() {
+                    "call_once" => self.call_once(st, c.arg(0), depth, |m, st, f| {
+                        m.invoke(st, f, args, ret, depth)
+                    }),
+                    _ => self.invoke(st, c.arg(0), args, ret, depth),
+                })
             }
             ("Try", "branch") => self.branch(st, c),
             ("FromResidual", "from_residual") => self.take_residual(st, c),

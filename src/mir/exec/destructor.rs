@@ -112,6 +112,11 @@ impl<'a> Machine<'_, 'a> {
         if self.is_brought(ty) {
             return Ok(Runs::Brought);
         }
+        let label = ty_label(ty);
+        if label.starts_with(CLOSURE) {
+            let held = self.captured(&label);
+            return any(held.ok_or_else(|| format!("drop of `{label}` is not modelled"))?, seen);
+        }
         if matches!(ty, Ty::Other(_)) && self.destructor(ty)?.is_some() {
             return Ok(Runs::Something);
         }
@@ -268,12 +273,7 @@ impl<'a> Machine<'_, 'a> {
         depth: u32,
     ) -> Result<Vec<State>, Stuck> {
         if ty_label(ty).starts_with(CLOSURE) {
-            // The dump prints no types for what a closure captured, but the captured
-            // values say enough when they are plain ones.
-            return match st.mem.read_target(self.cx, at) {
-                Value::Closure(_, held) if held.iter().all(|v| self.inert(v)) => Ok(vec![st]),
-                _ => Err(format!("drop of `{}` is not modelled", ty_label(ty))),
-            };
+            return self.drop_closure(st, at, depth);
         }
         match self.dropped(ty)? {
             Runs::Nothing => return Ok(vec![st]),
@@ -338,6 +338,7 @@ impl<'a> Machine<'_, 'a> {
                     match self.cx.force(&st.mem.read_target(self.cx, at)) {
                         Value::Brought(_) => out.push(self.drop_brought(st, ty)),
                         v if self.inert(&v) => out.push(st),
+                        Value::Closure(..) => out.extend(self.drop_closure(st, at, depth)?),
                         _ => return Err(format!("drop of `{name}` is not modelled")),
                     }
                 }
@@ -361,12 +362,12 @@ impl<'a> Machine<'_, 'a> {
             Value::Boxed(v) => self.inert(&v),
             // It is freed, and what it owned is not in sight.
             Value::Owned(..) => false,
-            Value::Closure(_, vs) => vs.iter().all(|v| self.inert(v)),
+            Value::Closure(ty, vs) => self.is_inert_closure(&ty, &vs),
             _ => false,
         }
     }
 
-    fn drop_all(
+    pub(super) fn drop_all(
         &mut self,
         mut states: Vec<State>,
         parts: &[(Target, Ty)],

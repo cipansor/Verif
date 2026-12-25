@@ -186,6 +186,12 @@ not always say. `std` may ask what is inside of a `zip` or a `skip` once more th
 not, and from the back it asks a longer one for items that nobody gets. What is not documented has
 to make no difference, or the function is refused.
 
+**What a closure took** is dropped by whoever lets go of the closure, and nothing in the MIR says
+so when that is a function of the library or a `call_once`. `src/mir/exec/closures.rs` runs those
+drops where the closure is called by the crate. Of a function of the library it is not documented
+when it lets go, so one that is given a closure with a destructor in it is refused, unless that is
+code which came with a type.
+
 **A sort** of a few elements is not run, since how the library does it is not documented. What
 it leaves is one of the orders that the elements can be in, chosen by the comparisons, and those
 have to be an order: for a closure that is asked about any three elements. Where two are equal an

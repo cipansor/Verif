@@ -87,6 +87,9 @@ pub(crate) struct Symbols<'a> {
     pub(super) laid_out: RefCell<BTreeMap<u32, LaidOut>>,
     /// The type and const parameters of the function that is verified.
     pub(crate) type_params: BTreeSet<String>,
+    /// The types of what each closure that was made here took with it, by its own. `None` where
+    /// two that are made at one place differ in them.
+    pub(super) captured: RefCell<BTreeMap<String, Option<Vec<Ty>>>>,
     /// What the const parameters are that an array can be as long as.
     pub(crate) counts: RefCell<BTreeMap<String, Var>>,
     /// Whether it matters which buffer the elements of a `Vec` are in.
@@ -218,6 +221,7 @@ impl<'a> Symbols<'a> {
             sizes: RefCell::default(),
             laid_out: RefCell::default(),
             type_params: BTreeSet::new(),
+            captured: RefCell::default(),
             counts: RefCell::default(),
             minds_buffers: false,
             aligned: RefCell::default(),

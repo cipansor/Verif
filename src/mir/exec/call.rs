@@ -117,8 +117,9 @@ impl<'a> Machine<'_, 'a> {
                 return done;
             }
         }
-        if let Some(done) = self.counted_model(st.clone(), &self.with_code(c)) {
-            return done;
+        let known = self.with_code(c);
+        if let Some(done) = self.counted_model(st.clone(), &known) {
+            return self.lets_go(&known, done?);
         }
         if self.owed.is_some() {
             return Err(format!("it calls `{}`, whose body is not here", c.name));
