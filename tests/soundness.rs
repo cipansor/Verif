@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// How many rows the ledger has. A row is added together with this, and none is taken away.
-const ROWS: usize = 152;
+const ROWS: usize = 153;
 
 fn document(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
