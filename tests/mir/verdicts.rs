@@ -2,7 +2,9 @@
 
 use crate::actuator::*;
 use crate::support::probe_opts;
-use crate::support::{TARGET, outcome, parse_cex_args, rustc, verify_all, verify_realistic};
+use crate::support::{
+    TARGET, outcome, parse_cex_args, rustc, verify_all, verify_realistic, verify_src,
+};
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
 
@@ -727,4 +729,55 @@ fn an_unsigned_power_of_two_division_is_a_shift_not_a_divider() {
         !bad.is_verified(),
         "a false claim about an unsigned division must be refuted; got: {bad}"
     );
+}
+
+/// The two macros build a value of the library's before they panic, that says which of them it
+/// is. A function was `incomplete` for it, whatever failed.
+#[test]
+fn an_assert_eq_that_fails_is_a_panic_and_says_what_it_asked() {
+    let src = r#"
+/// ensures: true
+pub fn eq(a: usize) { assert_eq!(a % 2, 0); }
+/// ensures: true
+pub fn ne(a: u8) { debug_assert_ne!(a, 2); }
+/// ensures: true
+pub fn of_text(a: &str) { assert_eq!("yes", a); }
+/// ensures: true
+pub fn with_words(a: u8) { assert_eq!(a, 3, "it has to be three"); }
+/// requires: a % 2 == 0
+/// ensures: true
+pub fn holds(a: usize) { assert_eq!(a % 2, 0); assert_ne!(a, 3, "it was {}", a); }
+"#;
+    for (name, says) in [
+        ("eq", "panic: assertion `left == right` failed — a = 1"),
+        ("ne", "panic: assertion `left != right` failed — a = 2"),
+        ("of_text", "panic: assertion `left == right` failed — a.len() = 0"),
+        ("with_words", "panic: assertion `left == right` failed: it has to be three — a = 0"),
+    ] {
+        let Some(o) = verify_src(name, src) else { return };
+        assert!(o.to_string().contains(says), "{name}: {o}");
+    }
+    let Some(o) = verify_src("holds", src) else { return };
+    assert!(o.is_verified(), "{o}");
+}
+
+/// An enum of the library that is not modelled is still a value that can be returned.
+#[test]
+fn a_variant_that_is_not_modelled_is_a_value_that_is_not_known() {
+    let src = r#"
+use std::io::ErrorKind;
+/// ensures: ret.is_ok() == (a <= 3)
+pub fn an_error(a: u8) -> Result<u8, ErrorKind> {
+    if a > 3 { Err(ErrorKind::NotFound) } else { Ok(a) }
+}
+/// ensures: ret
+pub fn asked(a: u8) -> bool {
+    let k = if a > 3 { ErrorKind::NotFound } else { ErrorKind::Other };
+    matches!(k, ErrorKind::Other)
+}
+"#;
+    let Some(o) = verify_src("an_error", src) else { return };
+    assert!(o.is_verified(), "{o}");
+    let Some(o) = verify_src("asked", src) else { return };
+    assert!(!o.is_verified(), "{o}");
 }

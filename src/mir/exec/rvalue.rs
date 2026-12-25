@@ -9,7 +9,7 @@ use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{
     EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Value,
 };
-use crate::mir::parse::path::type_head;
+use crate::mir::parse::path::{tail, type_head};
 use crate::mir::parse::{
     BinOp, Const, Int, Operand, Place, Proj, Real, Rvalue, Ty, USIZE_WIDTH, UnOp,
 };
@@ -570,11 +570,29 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         let same = |n: &str| self.cx.layouts.same_head(type_head(n), type_head(name));
-        let named_so = |t: &Ty| matches!(t, Ty::Other(n) if same(n));
-        ty.is_some_and(named_so).then(|| {
+        let Some(Ty::Other(of)) = ty else { return None };
+        if same(of) {
             let def = RecordDef::tuple(vec![Ty::Other("_".into()); parts.len()]);
-            Value::Record(Rc::new(RecordDef { name: name.to_string(), ..def }), parts)
-        })
+            return Some(Value::Record(
+                Rc::new(RecordDef { name: name.to_string(), ..def }),
+                parts,
+            ));
+        }
+        // What `assert_eq!` and `assert_ne!` ask, for their message.
+        if let ("AssertKind", Some((_, kind))) = (tail(type_head(of)), name.rsplit_once("::")) {
+            let says = match kind {
+                "Eq" => "left == right",
+                "Ne" => "left != right",
+                _ => return Some(Value::Unknown),
+            };
+            return Some(Value::Message(format!("assertion `{says}` failed").into(), true));
+        }
+        // A variant with nothing in it, of an enum that is not known here, such as an
+        // `io::ErrorKind`.
+        let foreign = matches!(self.cx.layouts.shape(&Ty::Other(of.clone())), Shape::Opaque(_))
+            && !self.cx.layouts.declares(type_head(of))
+            && !self.cx.layouts.is_open(&Ty::Other(of.clone()));
+        (parts.is_empty() && foreign).then_some(Value::Unknown)
     }
 
     /// An enum's tag as the integer it is read as, for an operation that takes one.

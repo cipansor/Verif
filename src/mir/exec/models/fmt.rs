@@ -128,6 +128,20 @@ impl<'a> Machine<'_, 'a> {
         name: &str,
         args: &[Operand],
     ) -> String {
+        let short = Self::short_name(name);
+        if let ("assert_failed", [kind, .., own]) = (short, args) {
+            let Value::Message(asked, _) = self.operand(frame, st, kind) else {
+                return "assertion failed".into();
+            };
+            let own = match self.operand(frame, st, own) {
+                Value::Enum(e) => e.payload.get(&1).and_then(|p| p.first().cloned()),
+                _ => None,
+            };
+            return match own {
+                Some(Value::Message(own, _)) => format!("{asked}: {own}"),
+                _ => asked.to_string(),
+            };
+        }
         for a in args {
             match self.operand(frame, st, a) {
                 Value::Message(m, _) => return m.to_string(),
@@ -140,7 +154,7 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         // Newer compilers give the default messages functions of their own.
-        match Self::short_name(name) {
+        match short {
             "panic_default_msg" => "explicit panic",
             "unreachable_default_msg" => "internal error: entered unreachable code",
             "todo_default_msg" => "not yet implemented",
