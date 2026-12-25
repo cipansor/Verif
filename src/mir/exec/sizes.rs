@@ -4,6 +4,7 @@
 //! a type parameter both are numbers that are not known, and the same ones wherever the type is
 //! named. What the language promises of them is known all the same.
 
+use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::layout::{EnumDef, Field, RecordDef, Shape, ty_label};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::symbols::Symbols;
@@ -158,6 +159,13 @@ impl Symbols<'_> {
             Ty::Ptr { to, .. } | Ty::Slice(to) | Ty::Array(to, _) => self.is_one_type(to),
             Ty::Tuple(all) => all.iter().all(|t| self.is_one_type(t)),
             Ty::Other(name) if self.type_params.contains(name) => true,
+            // `<A as Tr>::Item`
+            Ty::Other(name) if name.starts_with('<') => {
+                let path = CalleeName::parse(name);
+                let mut parts = path.self_ty.iter().chain(&path.trait_args).chain(&path.generics);
+                let one = path.trait_path.is_some_and(|t| self.layouts.is_one_trait(&t));
+                one && parts.all(|t| self.is_one_type(t))
+            }
             Ty::Other(name) => {
                 let numeric = name.parse::<u64>().is_ok();
                 let known = self.layouts.is_one_declared(type_head(name));

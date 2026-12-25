@@ -41,12 +41,14 @@ everything is decided. The gap is in what can be read and not in what can be pro
    when* twice as many take twice as long.
 5. **`str::chars` and formatting.** A text as its characters, and `write!` into something that is
    only counted.
-6. **The value of a `static`** that cannot change, as that of a `const`.
+6. **What a cell has**: `Cell`, `RefCell` and an atomic that a function made itself. A write goes to
+   what is behind a `&` then, and a loop, a call and `old(…)` have to know of it.
 7. **Sorting any number of elements**: the result is in order and has the same elements. Today
    `sort` is followed for up to eight.
 8. **Two functions that call each other**, by induction with one `decreases` for both.
-9. **Atomics and interrupt handlers**, for firmware: a handler that can run between any two
-   steps, for a `static` behind a critical section.
+9. **What threads and interrupt handlers agree on**, for firmware: that an atomic only grows, or
+   that a `static` is only used in a critical section. Today an atomic can have any value each
+   time.
 10. **More of floating point.** `mul_add`, which rounds once, the sum of any number of them, and
     `sin` and the like as numbers in a range that holds on every platform.
 11. **More words in a contract**: the order that a struct of the crate derives, `then` of an

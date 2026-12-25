@@ -513,6 +513,38 @@ not, nor is a function whose last digits Rust does not promise, such as `sin`, `
 A sum of many numbers, or a claim that two ways to compute something agree to the last bit, can be
 too much for the engine. Limits in `requires` help here most of all.
 
+## A `static`, and atomics
+
+A `static` that nobody can write to has the value that it was given. An atomic can have any value
+each time it is looked at, whether it is in a `static` or behind a `&`: another thread may have
+written there since. So what is proved holds with any number of threads, and with an interrupt
+handler between any two steps.
+
+```rust
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+static DAYS: [u8; 3] = [31, 28, 31];
+
+/// requires: slots > 0
+/// ensures: ret < slots
+pub fn next_slot(slots: u32) -> u32 {
+    NEXT.fetch_add(1, Ordering::Relaxed) % slots
+}
+
+/// requires: month < 3
+/// ensures: ret >= 28
+pub fn days(month: usize) -> u8 {
+    DAYS[month]
+}
+```
+
+`load`, `store`, `swap`, `compare_exchange`, and `fetch_add` and the like are modelled, and an
+`Ordering` that they panic for is found. Who else writes to a `static` is not looked for, so what
+goes wrong only for another value than the one it starts with is `incomplete`, and not a
+counterexample. An atomic that a function made itself, or has by `&mut`, is not modelled, and
+neither is a `static mut` or a cell.
+
 ## Reading a report
 
 | | |
@@ -563,7 +595,8 @@ included. A call to one that is not on this list is `incomplete`.
   conversions to and from bytes and byte orders, `min`, `max`, `clamp`, `cmp`, `is_negative`,
   `is_positive`, `cast_signed`, `cast_unsigned`, `From`, `Into`, `TryFrom` and `TryInto`.
 - **`f32` and `f64`**: what is listed [above](#floating-point).
-- **`bool`, `u8` and `char`**: `then`, `then_some`, and the `is_ascii_…` and `to_ascii_…`
+- **`bool`, `u8` and `char`**: `to_digit`, `is_digit` and `from_digit` with a radix that is a
+  constant, `then`, `then_some`, and the `is_ascii_…` and `to_ascii_…`
   methods.
 - **`Ordering`**: `is_lt` and its like, `reverse`, `then`, `then_with`.
 - **`Option` and `Result`**: `?`, `unwrap` and `expect` with their variants, `is_some` and the
@@ -604,15 +637,15 @@ A function in the crate with one of these names is run, and is not taken for the
 ## What is not modelled
 
 What a raw pointer leads to that a function is given, as long as no
-[`valid(p, n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, atomics, threads,
-`async`, `HashMap` and the other collections, `Rc`, `RefCell`, files and time, formatting into a
-text that is then looked at, the value of a `static`, and inline assembly.
+[`valid(p, n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, atomics that nobody
+else has, threads that a function starts, `async`, `HashMap` and the other collections, `Rc`,
+`Cell`, `RefCell`, files and time, formatting into a text that is then looked at, a `static mut`,
+and inline assembly.
 
 A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,
 is not checked: the MIR has one name for both.
 
-A function that never looks at such a value can still be checked: one that counts something in an
-atomic and returns an index is checked for the index.
+A function that never looks at such a value can still be checked.
 
 References are assumed to be valid and apart from each other, as Rust demands. `unsafe` code
 that makes two of them to one place is not found out.

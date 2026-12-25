@@ -276,6 +276,7 @@ impl<'a> Machine<'_, 'a> {
         let kind = ObligationKind::LoopInvariantInit;
         self.invariant_holds(kind, frame, contract, start, before.clone())?;
 
+        self.at_start = false;
         let mut changed = self.assigned_in(frame, header, &before);
         // Where the invariant does not say how many steps there were, each round counts its own.
         let counted = self.counting(&before).is_some();

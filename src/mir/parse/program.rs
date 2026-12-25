@@ -41,14 +41,21 @@ fn parse_fn_header(line: &str) -> Option<MirFn> {
 /// `NAME` may hold an `<impl at f.rs:1:2: 1:9>`, so the type starts at the last `: `
 /// before a `=` that is outside it. An array length's `{constant#0}` is left out: nothing
 /// refers to it by name, and the length is in the array's type already.
-fn parse_const_header(line: &str) -> Option<(&str, Ty, &str)> {
-    let rest = line.trim_end().strip_prefix("const ")?;
+fn parse_const_header<'t>(line: &'t str, word: &str) -> Option<(&'t str, Ty, &'t str)> {
+    let rest = line.trim_end().strip_prefix(word)?;
     let (head, body) = rest.split_once(" = ")?;
     let from = head.rfind("<impl at ").map_or(0, |i| i + head[i..].find('>').unwrap_or(0));
     let colon = from + head[from..].find(": ")?;
     let name = &head[..colon];
     let kept = name.contains("::promoted[") || !name.contains('{');
     kept.then(|| (name, Ty::parse(&head[colon + 2..]), body.trim()))
+}
+
+/// `alloc1 (static: NAME, size: 8, align: 8) {`
+fn parse_address(line: &str) -> Option<(&str, &str)> {
+    let (address, rest) = line.split_once(" (static: ")?;
+    let (name, _) = rest.rsplit_once(", size: ")?;
+    (address.starts_with("alloc") && !address.contains(' ')).then_some((address, name))
 }
 
 /// Split a line into its text and the place that the comment at its end gives:
@@ -99,7 +106,21 @@ pub fn parse_program(text: &str) -> MirProgram {
             }
             continue;
         }
-        let Some((name, ty, body)) = parse_const_header(line) else { continue };
+        if let Some((address, name)) = parse_address(line) {
+            let known = prog.addresses.entry(address.into()).or_insert(Some(name.into()));
+            if known.as_deref() != Some(name) {
+                *known = None;
+            }
+            continue;
+        }
+        if let Some((name, ty, "{")) = parse_const_header(line, "static ") {
+            let mut f = MirFn::new(name.to_string(), ty);
+            i = parse_fn_body(&lines, i, &mut f);
+            let item = ConstItem::Body(Box::new(f));
+            prog.statics.push(ConstDef { name: name.to_string(), item });
+            continue;
+        }
+        let Some((name, ty, body)) = parse_const_header(line, "const ") else { continue };
         let item = match body.strip_prefix("const ") {
             Some(value) => ConstItem::Value(parse_const(value.trim_end_matches(';'))),
             None if body == "{" => {

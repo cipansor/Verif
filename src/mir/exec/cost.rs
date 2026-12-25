@@ -119,7 +119,8 @@ impl<'a> Machine<'_, 'a> {
             )
             | ("iter" | "", "once" | "repeat_n")
             | ("convert", "identity")
-            | ("hint", "black_box")
+            | ("hint" | "", "black_box" | "spin_loop")
+            | ("char" | "", "from_digit")
             | ("alloc", "exchange_malloc")
             | ("boxed", _) => return Some(Work::Nothing),
             ("cmp", "min" | "max") => {
@@ -139,7 +140,7 @@ impl<'a> Machine<'_, 'a> {
             ) => {
                 return Some(Work::Nothing);
             }
-            ("str", "from_utf8_unchecked" | "from_utf8_unchecked_mut") => {
+            ("str" | "", "from_utf8_unchecked" | "from_utf8_unchecked_mut") => {
                 return Some(Work::Nothing);
             }
             _ => {}
@@ -150,6 +151,9 @@ impl<'a> Machine<'_, 'a> {
         let ty = c.path.self_ty.as_ref()?;
         if self.cx.layouts.wrapped(ty).is_some() {
             return (!moves_many(c.method())).then_some(Work::Nothing);
+        }
+        if self.cx.layouts.atomic(ty).is_some() {
+            return Some(Work::Nothing);
         }
         match self.cx.layouts.shape(ty) {
             Shape::Pointer { raw: true, .. } => match c.method() {

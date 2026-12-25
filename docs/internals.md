@@ -60,6 +60,12 @@ number, and goes on with the place. Two rows are apart if one of them is behind 
 are behind a `*const` need not be, and nothing depends on it as long as nobody writes there or
 frees what is there: a function that does is undecided.
 
+**What an atomic has is asked anew each time.** `src/mir/exec/models/atomic.rs` gives each `load`
+and each `fetch_add` a value that nothing is known of. That is right for a proof whoever else
+writes there. A counterexample could need a value that nobody writes, and for an atomic in a
+`static` that can be told from the one it starts with: a failure that needs another one, or that
+comes after a write, is reported as undecided.
+
 **Each buffer has one owner.** A `Vec` or a `Box` that is copied by `ptr::read` or moved out under
 a raw pointer is another owner of the same buffer, and the first one is none any more. Reading it
 through that one gives nothing that is known, and freeing it again is an error, as it is in the

@@ -591,7 +591,7 @@ impl<'a> Machine<'_, 'a> {
                 let at = pointer!(0);
                 self.drop_behind(st, c, &at, &ty?)
             }
-            ("str", "from_utf8_unchecked" | "from_utf8_unchecked_mut") => {
+            ("str" | "", "from_utf8_unchecked" | "from_utf8_unchecked_mut") => {
                 // That the bytes are text is not looked at, and nothing is made of it here.
                 let at = self.cx.force(&c.arg(0));
                 matches!(at, Value::Ref(_)).then(|| one(st, at))

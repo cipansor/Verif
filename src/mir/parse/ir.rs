@@ -1,5 +1,6 @@
 //! The IR a dump is read into: types, places, statements, terminators, functions.
 
+use crate::mir::parse::path::{is_path_suffix, tail};
 use crate::mir::parse::ty::{Len, Num, Real, Ty};
 use std::collections::BTreeMap;
 
@@ -658,11 +659,59 @@ pub struct ConstDef {
 pub struct MirProgram {
     pub fns: Vec<MirFn>,
     pub consts: Vec<ConstDef>,
+    /// Each `static`, under the name the dump gives it.
+    pub statics: Vec<ConstDef>,
+    /// Which `static` an address is of, by the name that it has in a constant: `alloc1`.
+    /// `None` when there are two.
+    pub addresses: BTreeMap<String, Option<String>>,
     /// The files that the statements are from.
     pub files: Vec<String>,
 }
 
 impl MirProgram {
+    /// The body of the `static` that a constant is the address of: `{alloc1: &T}`, or
+    /// `<static(DefId(0:6 ~ name[e670]::PATH))>` where rustc has put it in another place.
+    ///
+    /// A `static mut` has none: anything may be in it.
+    pub(crate) fn static_at(&self, constant: &str) -> Option<&MirFn> {
+        let (item, ty) = match constant.strip_prefix("<static(DefId(0:") {
+            Some(rest) => {
+                let path = rest.strip_suffix("))>")?.split_once("]::")?.1;
+                (self.static_with_path(path)?, None)
+            }
+            None => {
+                let inner = constant.strip_prefix('{')?.strip_suffix('}')?;
+                let (address, ty) = inner.split_once(": ")?;
+                let name = self.addresses.get(address)?.as_deref()?;
+                let mut hits = self.statics.iter().filter(|s| s.name == name);
+                (hits.next().filter(|_| hits.next().is_none())?, Some(Ty::parse(ty)))
+            }
+        };
+        let ConstItem::Body(f) = &item.item else { return None };
+        let to = Ty::Ref { to: Box::new(f.ret_ty.clone()), mutable: false };
+        ty.is_none_or(|ty| ty == to).then_some(&**f)
+    }
+
+    /// The `static` that is at a path in the crate.
+    ///
+    /// The item is printed under the end of its path, from the last name in it on that there
+    /// is only one of. So another one can be printed under an end of this path only where that
+    /// name is of a function as well as of a module.
+    fn static_with_path(&self, path: &str) -> Option<&ConstDef> {
+        // An `impl` is printed by where it is in the source.
+        if path.contains("{impl#") {
+            return None;
+        }
+        let is = |s: &&ConstDef| s.name == path || is_path_suffix(path, &s.name);
+        let hits: Vec<_> = self.statics.iter().filter(is).collect();
+        let longest = hits.iter().map(|s| s.name.len()).max()?;
+        let mut found = hits.iter().filter(|s| s.name.len() == longest);
+        let first = found.next().filter(|_| found.next().is_none())?;
+        let (parents, _) = path.rsplit_once("::").unwrap_or_default();
+        let of_a_fn = |name: &str| self.fns.iter().any(|f| tail(&f.name) == name);
+        (hits.len() == 1 || !parents.split("::").any(of_a_fn)).then_some(*first)
+    }
+
     /// The function printed as `name`, or the only one whose last segment is `name`.
     pub fn get(&self, name: &str) -> Option<&MirFn> {
         if let Some(f) = self.fns.iter().find(|f| f.name == name) {

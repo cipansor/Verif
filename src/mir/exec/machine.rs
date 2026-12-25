@@ -10,7 +10,7 @@ use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexpl
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Target, Value, constant};
+use crate::mir::exec::value::{Slot, Target, Value, constant};
 use crate::mir::link::Linked;
 use crate::mir::parse::{At, Block, Int, Len, MirFn, Rvalue, Stmt, Term};
 use crate::smt::{self, Pred, Verdict};
@@ -65,6 +65,10 @@ pub(crate) struct Machine<'m, 'a> {
     /// When a result came out that the library says nothing of, or a number of steps that is
     /// only the most there can be, and which.
     pub(crate) unsaid: Vec<(Pred, Stuck)>,
+    /// Each `static` that is made of atomics, by where it is.
+    pub(crate) statics: BTreeMap<Slot, String>,
+    /// Whether these still have what they were given at the start, if nobody else writes there.
+    pub(crate) at_start: bool,
     /// How many calls it is in whose steps are counted as a whole.
     pub(crate) quiet: u32,
     pub(crate) mode: Mode,
@@ -115,6 +119,8 @@ impl<'m, 'a> Machine<'m, 'a> {
             active: Vec::new(),
             first_call: cx.calls_made(),
             unsaid: Vec::new(),
+            statics: BTreeMap::new(),
+            at_start: true,
             quiet: 0,
             mode: Mode::default(),
         }

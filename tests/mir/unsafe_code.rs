@@ -627,6 +627,14 @@ spec! { ensures: ret }
 pub fn one_type_cannot_prove_this<T, U>() -> bool { inner::<U>() == size_of::<T>() }
 spec! { ensures: ret }
 pub fn of_an_array<T>() -> bool { size_of::<[T; 4]>() == 4 * size_of::<T>() }
+pub trait Holds { type Item; }
+fn item<A: Holds>() -> usize { size_of::<A::Item>() }
+spec! { ensures: ret }
+pub fn of_an_item<A: Holds>() -> bool { item::<A>() == size_of::<A::Item>() }
+spec! { ensures: ret }
+pub fn of_an_item_cannot_prove_this<A: Holds>() -> bool { size_of::<A::Item>() > 0 }
+spec! { ensures: ret }
+pub fn of_another_item_cannot_prove_this<A: Holds, B: Holds>() -> bool { item::<A>() == item::<B>() }
 spec! { ensures: ret }
 pub fn of_a_wrapper<T>() -> bool { size_of::<MaybeUninit<T>>() == size_of::<T>() }
 spec! { ensures: ret == 8 }

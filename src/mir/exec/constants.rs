@@ -41,6 +41,9 @@ impl<'a> Machine<'_, 'a> {
                 false => Value::Unknown,
             };
         }
+        if name.starts_with("{alloc") || name.starts_with("<static(") {
+            return self.static_item(name).unwrap_or(Value::Unknown);
+        }
         let item = match name.rsplit_once("::") {
             Some((owner, number)) if number.starts_with("promoted[") => {
                 self.promoted(owner, number).map(Some).ok_or(())
@@ -64,6 +67,21 @@ impl<'a> Machine<'_, 'a> {
             // too, and a function value has no number to read.
             _ => Value::Fn(name.into()),
         }
+    }
+
+    /// The reference to a `static`.
+    ///
+    /// What nobody can write to has the value that it was given. An atomic in it has any, as
+    /// others can have written there before this function was called and while it runs.
+    fn static_item(&mut self, name: &str) -> Option<Value> {
+        let body = self.env.prog.static_at(name)?;
+        if !self.cx.layouts.is_fixed(&body.ret_ty) {
+            return None;
+        }
+        let first = self.run_constant(body).unwrap_or(Value::Unknown);
+        let slot = self.cx.fixed(first);
+        self.statics.insert(slot, body.name.clone());
+        Some(Value::Ref(Target::At(Loc::slot(slot))))
     }
 
     /// `<T as SizedTypeProperties>::SIZE` and `::ALIGN`, which the checks around a raw
@@ -157,12 +175,12 @@ impl<'a> Machine<'_, 'a> {
                     None => {
                         let held = mem.read(self.cx, &Loc::slot(loc.slot));
                         let held = self.outlive(&held, mem, moved);
-                        let slot = self.cx.outside(held);
+                        let slot = self.cx.fixed(held);
                         moved.insert(loc.slot, slot);
                         slot
                     }
                 };
-                Value::Ref(Target::At(Loc { slot, path: loc.path.clone() }))
+                Value::Ref(Target::At(Loc { slot, ..loc.clone() }))
             }
             Value::Ref(Target::Either(..)) => Value::Unknown,
             Value::Record(def, vs) => Value::Record(def.clone(), each(vs, moved)),

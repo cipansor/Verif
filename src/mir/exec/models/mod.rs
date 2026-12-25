@@ -5,6 +5,7 @@
 //! answers by what the call names, never by the last word of its path alone: a
 //! crate's own `Vec` or `max` has a body, and that is what runs.
 
+mod atomic;
 mod convert;
 mod enums;
 mod fmt;
@@ -26,6 +27,7 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
+use crate::mir::exec::symbols::Show;
 use crate::mir::exec::value::{Seq, Value};
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{Int, Ty};
@@ -79,6 +81,9 @@ impl<'a> Machine<'_, 'a> {
         if self.cx.layouts.wrapped(ty).is_some() {
             return self.wrapper_method(st, &c);
         }
+        if self.cx.layouts.atomic(ty).is_some() {
+            return self.atomic_method(st, &c);
+        }
         match self.cx.layouts.shape(ty) {
             Shape::Pointer { raw: true, .. } => self.pointer_method(st, &c),
             Shape::Int(_) | Shape::Bool => {
@@ -122,6 +127,17 @@ impl<'a> Machine<'_, 'a> {
             ("mem" | "", "needs_drop") => {
                 let runs = self.needs_drop(c.path.generics.first()?).ok()?;
                 Some(Value::Bool(smt::truth(runs)))
+            }
+            ("char" | "", "from_digit") => self.digit(st, c),
+            ("hint" | "", "spin_loop") => Some(Value::unit()),
+            // Which instructions there are is for the machine that it runs on to say.
+            (m, _) if m.starts_with("std_detect::") && m.ends_with("::__is_feature_detected") => {
+                let name = c.name().to_string();
+                let new = || Value::Bool(self.cx.var(1, &name, Show::Bool).eq_val(1));
+                let known = self.constants.get(&name).cloned().flatten();
+                let there = known.unwrap_or_else(new);
+                self.constants.insert(name, Some(there.clone()));
+                Some(there)
             }
             ("iter", "once") => {
                 let elem = c.path.generics.first()?.clone();

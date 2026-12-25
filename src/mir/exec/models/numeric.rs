@@ -8,7 +8,7 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::convert;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{EnumValue, Index, Value};
+use crate::mir::exec::value::{EnumValue, Index, Value, constant};
 use crate::mir::intrinsics::{self, Intrinsic, Outcome};
 use crate::mir::parse::{BinOp, Int, Num, Real, Ty};
 use crate::smt::{self, Pred, Var};
@@ -47,9 +47,45 @@ impl<'a> Machine<'_, 'a> {
             let done = self.bytes_of(&st, c)?;
             return Some(Ok(vec![(st, done)]));
         }
+        if c.method().ends_with("_digit") && !c.method().starts_with("is_ascii") {
+            let done = self.digit(&st, c)?;
+            return Some(one(st, done));
+        }
         let op = intrinsics::classify(c.method())?;
         let done = self.numeric(&mut st, c, op);
         Some(done.map(|v| vec![(st, v)]))
+    }
+
+    /// `c.to_digit(radix)`, `c.is_digit(radix)` and `char::from_digit(n, radix)`, where the
+    /// radix is a number that they do not panic for.
+    pub(super) fn digit(&self, st: &State, c: &StdCall<'_>) -> Option<Value> {
+        let (x, _) = self.number(st, &c.arg(0))?;
+        let radix = constant(self.number(st, &c.arg(1))?.0).filter(|r| (2..=36).contains(r))?;
+        let word = |k: u128| smt::word(k, 32);
+        let below = |v, k: u128| smt::ult(v, word(k));
+        if c.method() == "from_digit" {
+            let letter = smt::add(x, word(u128::from(b'a') - 10));
+            let made = smt::ite(below(x, 10), smt::add(x, word(b'0'.into())), letter);
+            let there = below(x, radix.into());
+            let def = enum_def(self, &c.call.ret)?;
+            // Where there is none, nothing is said of it.
+            let made = smt::ite(there, made, word(b'0'.into()));
+            return Some(Value::some(&def, there, Value::Word(made, Int::Char)));
+        }
+        let of_nine = smt::sub(x, word(b'0'.into()));
+        // The two cases of a letter differ in one bit, and nothing else becomes one by it.
+        let of_letter = smt::sub(smt::bor(x, word(0x20)), word(b'a'.into()));
+        let is_nine = below(of_nine, 10);
+        let digit = smt::ite(is_nine, of_nine, smt::add(of_letter, word(10)));
+        let there = smt::and(smt::or(is_nine, below(of_letter, 26)), below(digit, radix.into()));
+        match c.method() {
+            "is_digit" => Some(Value::Bool(there)),
+            "to_digit" => {
+                let def = enum_def(self, &c.call.ret)?;
+                Some(Value::some(&def, there, Value::Word(digit, Int::U32)))
+            }
+            _ => None,
+        }
     }
 
     /// `u32::from_le_bytes(b)`, `x.to_be_bytes()` and the like.

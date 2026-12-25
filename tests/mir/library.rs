@@ -439,3 +439,69 @@ pub fn a_small_number(n: u16) -> Vec<u64> { (0..n).map(|x| x as u64).collect() }
 "#,
     );
 }
+
+#[test]
+fn a_char_is_a_digit_in_a_radix() {
+    told_apart(
+        r#"
+/// requires: c >= '0' && c <= '9'
+/// ensures: ret == c as u32 - 48
+pub fn decimal(c: char) -> u32 { c.to_digit(10).unwrap() }
+/// ensures: ret.is_none() || ret.unwrap() < 16
+/// ensures: ret.is_some() == ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
+pub fn hex(c: char) -> Option<u32> { c.to_digit(16) }
+/// ensures: ret == 11
+pub fn small() -> u32 { 'b'.to_digit(16).unwrap() }
+/// ensures: ret == 11
+pub fn large() -> u32 { 'B'.to_digit(36).unwrap() }
+/// ensures: ret < 16
+pub fn hex_cannot_prove_this(c: char) -> u32 { c.to_digit(16).unwrap() }
+/// ensures: ret == (c >= '0' && c <= '7')
+pub fn octal(c: char) -> bool { c.is_digit(8) }
+/// ensures: ret == (c >= '0' && c <= '8')
+pub fn octal_cannot_prove_this(c: char) -> bool { c.is_digit(8) }
+/// requires: n < 36
+/// ensures: ret.is_ascii_digit() || ret.is_ascii_lowercase()
+/// ensures: n != 10 || ret == 'a'
+pub fn letter(n: u32) -> char { char::from_digit(n, 36).unwrap() }
+/// requires: n <= 36
+/// ensures: ret == ret
+pub fn letter_cannot_prove_this(n: u32) -> char { std::char::from_digit(n, 36).unwrap() }
+/// requires: n < 36
+/// ensures: ret == Some(n)
+pub fn back(n: u32) -> Option<u32> { char::from_digit(n, 36)?.to_digit(36) }
+/// requires: n < 36
+/// ensures: ret == Some(n)
+pub fn back_cannot_prove_this(n: u32) -> Option<u32> { char::from_digit(n, 36)?.to_digit(16) }
+"#,
+    );
+    // Each of these panics for a radix that is too large.
+    none_is_proved(
+        r#"
+/// ensures: true
+pub fn radix(c: char, r: u32) -> bool { c.is_digit(r) }
+/// ensures: true
+pub fn too_many(c: char) -> bool { c.to_digit(37).is_some() }
+"#,
+    );
+}
+
+/// `is_x86_feature_detected!` says the same each time, and nobody knows what.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn what_the_machine_has_can_be_either() {
+    told_apart(
+        r#"
+/// ensures: ret == 1 || ret == 2
+pub fn either() -> u8 { if std::is_x86_feature_detected!("avx2") { 2 } else { 1 } }
+/// ensures: ret == 1
+pub fn either_cannot_prove_this() -> u8 { if std::is_x86_feature_detected!("avx2") { 2 } else { 1 } }
+/// ensures: ret == 2
+pub fn either_way_cannot_prove_this() -> u8 { if std::is_x86_feature_detected!("avx2") { 2 } else { 1 } }
+/// ensures: ret
+pub fn both() -> bool {
+    std::is_x86_feature_detected!("avx2") == std::is_x86_feature_detected!("avx2")
+}
+"#,
+    );
+}

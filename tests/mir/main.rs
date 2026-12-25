@@ -71,6 +71,7 @@ mod reviews;
 mod rounds;
 mod scanner;
 mod sequences;
+mod shared;
 mod steps;
 mod support;
 mod traits;

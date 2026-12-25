@@ -360,6 +360,7 @@ impl<'a> Machine<'_, 'a> {
         }
 
         let entry = st.mem.clone();
+        self.at_start = false;
         // What the callee is given it can free.
         for arg in &c.args {
             st.mem.free(self.cx, arg, false);

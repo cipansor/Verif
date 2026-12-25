@@ -13,7 +13,9 @@ use crate::mir::exec::callee::CalleeName;
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
 use crate::mir::parse::{Int, Len, Real, Ty, split_top_level};
-use crate::mir::spec::krate::{self, Crate, Generic, ImplDef, Item, Repr, Rules, TraitId};
+use crate::mir::spec::krate::{
+    self, Crate, Generic, ImplDef, Item, Repr, Rules, TraitDef, TraitId,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -145,6 +147,13 @@ impl EnumDef {
         )
     }
 
+    /// `sync::atomic::Ordering`
+    fn memory_order() -> Rc<EnumDef> {
+        let names = ["Relaxed", "Release", "Acquire", "AcqRel", "SeqCst"];
+        let variants: Vec<_> = (0..).zip(names).map(|(i, name)| (name, i, vec![])).collect();
+        Self::new("std::sync::atomic::Ordering", &[], &variants)
+    }
+
     pub(crate) fn control_flow(brk: Ty, cont: Ty) -> Rc<EnumDef> {
         let variants = [("Continue", 0, vec![cont.clone()]), ("Break", 1, vec![brk.clone()])];
         Self::new("std::ops::ControlFlow", &[brk, cont], &variants)
@@ -264,6 +273,48 @@ impl<'a> Layouts<'a> {
         self.repr(def)?.packed
     }
 
+    /// What an atomic holds: a `usize` for `AtomicUsize`, which newer libraries call
+    /// `Atomic<usize>`.
+    pub(crate) fn atomic(&self, ty: &Ty) -> Option<Ty> {
+        let Ty::Other(name) = ty else { return None };
+        let head = type_head(name);
+        let path = std_path(head).unwrap_or(head);
+        let own = path.strip_prefix("sync::atomic::").unwrap_or(path);
+        if own.contains("::") || !matches!(self.declared(head), Ok(None)) {
+            return None;
+        }
+        match (own.strip_prefix("Atomic")?, type_args(name).as_slice()) {
+            ("", [of]) => Some(of.clone()),
+            ("Bool", []) => Some(Ty::Bool),
+            (of, []) => {
+                let of = Ty::parse(&of.to_lowercase());
+                Int::of(&of).map(|_| of)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a value of a type stays as it is as long as there are only `&` to it, atomics
+    /// aside.
+    pub(crate) fn is_fixed(&self, ty: &Ty) -> bool {
+        self.is_fixed_at(ty, 0)
+    }
+
+    fn is_fixed_at(&self, ty: &Ty, depth: usize) -> bool {
+        let is = |ty: &Ty| depth < MAX_PROJECTIONS && self.is_fixed_at(ty, depth + 1);
+        match self.shape(ty) {
+            _ if self.atomic(ty).is_some() => true,
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str | Shape::String => true,
+            Shape::Array(of, _) | Shape::Slice(of) | Shape::Vec(of) | Shape::Box(of) => is(&of),
+            Shape::Pointer { to, raw, .. } => !raw && is(&to),
+            Shape::Record(def) => def.fields.iter().all(|f| is(&f.ty)),
+            Shape::Enum(def) => {
+                def.variants.iter().flat_map(|v| &v.payload.fields).all(|f| is(&f.ty))
+            }
+            Shape::Iter { .. } | Shape::Opaque(_) => false,
+        }
+    }
+
     /// Whether a printed path is of one type only: one that the crate declares, or one that is
     /// known to be the library's.
     pub(crate) fn is_one_declared(&self, path: &str) -> bool {
@@ -271,6 +322,15 @@ impl<'a> Layouts<'a> {
             Ok(Some(_)) => true,
             Ok(None) => std_path(path).is_some() || PRELUDE.contains(&path),
             Err(()) => false,
+        }
+    }
+
+    /// Whether a printed path is of one trait only.
+    pub(crate) fn is_one_trait(&self, path: &str) -> bool {
+        let own = |t: &TraitDef| t.path == path || is_path_suffix(&t.path, path);
+        match self.krate.traits.iter().filter(|t| own(t)).count() {
+            0 => std_path(path).is_some(),
+            n => n == 1,
         }
     }
 
@@ -670,6 +730,9 @@ impl<'a> Layouts<'a> {
                 Shape::Enum(EnumDef::result(t.clone(), e.clone()))
             }
             ("cmp::Ordering" | "Ordering", []) => Shape::Enum(EnumDef::ordering()),
+            ("sync::atomic::Ordering" | "atomic::Ordering", []) => {
+                Shape::Enum(EnumDef::memory_order())
+            }
             ("ops::ControlFlow" | "ControlFlow", [b, rest @ ..]) => {
                 let cont = rest.first().cloned().unwrap_or(Ty::Unit);
                 Shape::Enum(EnumDef::control_flow(b.clone(), cont))
@@ -830,6 +893,7 @@ impl<'a> Layouts<'a> {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.may_be(a, b))
         };
         match (ty, printed) {
+            _ if self.atomic(ty).is_some_and(|of| Some(of) == self.atomic(printed)) => true,
             (Ty::Other(a), Ty::Other(b)) => {
                 // A parameter, a projection, an `impl Tr` or a name nothing declares.
                 let open =
