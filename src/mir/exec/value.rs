@@ -8,6 +8,7 @@ use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{EnumDef, RecordDef};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::sight::Regrouped;
+use crate::mir::exec::symbols::Symbols;
 use crate::mir::parse::{Int, LocalIdx, Num, Ty};
 use crate::smt::{self, Pred, Var};
 use std::cell::{OnceCell, RefCell};
@@ -869,7 +870,7 @@ impl Iter {
 
     /// The items that it owns and did not give yet, with when each of them is one, as far as that
     /// is known.
-    pub(crate) fn items_left(&self) -> Vec<(Option<Pred>, Value, Option<Ty>)> {
+    pub(crate) fn items_left(&self, cx: &Symbols<'_>) -> Vec<(Option<Pred>, Value, Option<Ty>)> {
         let mut all = match self {
             Iter::Elements {
                 of: Elements::Owned(s) | Elements::Drained(s, _),
@@ -877,22 +878,31 @@ impl Iter {
                 front,
                 back,
             } => {
-                let end =
-                    constant(*len).zip(constant(*back)).map(|(n, back)| n.saturating_sub(back));
-                match constant(*front).zip(end).and_then(|(from, to)| s.written(from..to)) {
-                    Some(vs) => {
-                        let ty = Some(s.elem.clone());
-                        let always = Some(smt::truth(true));
-                        vs.into_iter().map(|v| (always, v, ty.clone())).collect()
+                let known = |x: Var| constant(cx.settled(x));
+                let end = known(*len).zip(known(*back)).map(|(n, back)| n.saturating_sub(back));
+                let left = known(*front)
+                    .zip(end)
+                    .filter(|(from, to)| to.saturating_sub(*from) <= MAX_LEFT);
+                match left {
+                    Some((from, to)) => {
+                        let one = |i| {
+                            (
+                                Some(smt::truth(true)),
+                                cx.element(s, Index::At(i)),
+                                Some(s.elem.clone()),
+                            )
+                        };
+                        (from..to).map(one).collect()
                     }
                     None => vec![(None, Value::Seq(s.clone()), None)],
                 }
             }
             Iter::Queue(q) => q.items.iter().map(|(is, v)| (Some(*is), v.clone(), None)).collect(),
+            Iter::Lost => vec![(None, Value::Unknown, None)],
             _ => Vec::new(),
         };
         for i in self.clone().asks_mut().into_iter().flatten() {
-            all.extend(i.items_left());
+            all.extend(i.items_left(cx));
         }
         all
     }
@@ -913,6 +923,9 @@ impl Iter {
         }
     }
 }
+
+/// The most items that are named when an iterator is dropped with them.
+const MAX_LEFT: u64 = 16;
 
 /// The characters of a text, or what is left of them: those in the bytes `front..len - back`.
 #[derive(Clone, Debug, PartialEq)]

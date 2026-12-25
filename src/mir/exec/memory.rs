@@ -404,7 +404,7 @@ impl Memory {
                     let functions = it.functions().into_iter();
                     let functions = functions.filter_map(|f| self.of_its_own(cx, &f, certain));
                     all.extend(functions.map(|(f, certain)| (f, None, when, certain)));
-                    let items = it.items_left().into_iter();
+                    let items = it.items_left(cx).into_iter();
                     all.extend(items.map(|(is, v, ty)| {
                         (v, ty, is.map_or(when, |is| smt::and(when, is)), certain && is.is_some())
                     }));

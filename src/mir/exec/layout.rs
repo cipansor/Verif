@@ -10,6 +10,7 @@
 //! out of an opaque value.
 
 use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::models::vector::is_module_of_vectors;
 use crate::mir::exec::promised::Promised;
 use crate::mir::exec::value::Grant;
@@ -823,6 +824,12 @@ impl<'a> Layouts<'a> {
     pub(crate) fn owns_heap(&self, ty: &Ty) -> bool {
         let owns = |s: &Shape| matches!(s, Shape::Box(_) | Shape::Vec(_) | Shape::String);
         !self.holds_only(ty, &mut BTreeSet::new(), &|s| !owns(s))
+    }
+
+    /// The same, where a type of which nothing is known counts as one that can.
+    pub(crate) fn may_own_heap(&self, ty: &Ty) -> bool {
+        let hidden = |s: &Shape| matches!(s, Shape::Opaque(name) if !is_function(name));
+        self.owns_heap(ty) || !self.holds_only(ty, &mut BTreeSet::new(), &|s| !hidden(s))
     }
 
     /// Whether some struct of the crate has an invariant.

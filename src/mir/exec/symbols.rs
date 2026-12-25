@@ -506,9 +506,9 @@ impl<'a> Symbols<'a> {
     }
 
     /// Whether a value of a type can own something on the heap. What a closure holds is not in
-    /// its type.
+    /// its type, and neither is what stands behind a `dyn`.
     pub(crate) fn may_own(&self, ty: &Ty) -> bool {
-        self.layouts.owns_heap(ty) || ty_label(ty).contains("{closure@")
+        self.layouts.may_own_heap(ty) || ty_label(ty).contains("{closure@")
     }
 
     /// The name of a new place on the heap.

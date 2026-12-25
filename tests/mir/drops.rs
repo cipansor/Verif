@@ -513,3 +513,55 @@ fn a_destructor_with_a_128_bit_value_is_run() {
          pub fn f_cannot_prove_this() -> u8 { let mut x = 7; drop(W(&mut x)); x }\n",
     );
 }
+
+/// An iterator that is left before its end drops the items that it did not give.
+#[test]
+fn what_an_iterator_did_not_give_is_dropped() {
+    let probe = |body: &str| {
+        format!(
+            "pub struct Small(pub u8);\n\
+             impl Drop for Small {{\n    fn drop(&mut self) {{ assert!(self.0 < 200); }}\n}}\n{body}"
+        )
+    };
+    told_apart(&probe(
+        r#"
+spec! { requires: v[0].0 < 200 && v[1].0 < 200 && v[2].0 < 200, ensures: true }
+pub fn array(v: [Small; 3]) { for x in v { if x.0 == 7 { return; } } }
+
+spec! { requires: v[0].0 < 200 && v[1].0 < 200, ensures: true }
+pub fn array_cannot_prove_this(v: [Small; 3]) { for x in v { if x.0 == 7 { return; } } }
+
+spec! {
+    requires: v.len() == 3 && v[0].0 < 200 && v[1].0 < 200 && v[2].0 < 200,
+    ensures: true,
+}
+pub fn vec(v: Vec<Small>) { for x in v { if x.0 == 7 { return; } } }
+
+spec! { requires: v.len() == 3 && v[0].0 < 200 && v[1].0 < 200, ensures: true }
+pub fn vec_cannot_prove_this(v: Vec<Small>) { for x in v { if x.0 == 7 { return; } } }
+
+spec! {
+    requires: v.len() == 3 && v[0].0 < 200 && v[1].0 < 200 && v[2].0 < 200,
+    ensures: true,
+}
+pub fn unasked(v: Vec<Small>) { let _i = v.into_iter().filter(|x| x.0 > 3).map(|x| x.0); }
+
+spec! { requires: v.len() == 3 && v[0].0 < 200 && v[2].0 < 200, ensures: true }
+pub fn unasked_cannot_prove_this(v: Vec<Small>) {
+    let _i = v.into_iter().filter(|x| x.0 > 3).map(|x| x.0);
+}
+
+spec! { requires: v.len() == 3, ensures: ret == old(v[0]) }
+pub fn first(v: Vec<u8>) -> u8 {
+    for x in v { return x; }
+    0
+}
+
+spec! { requires: v.len() == 3, ensures: ret == old(v[1]) }
+pub fn first_cannot_prove_this(v: Vec<u8>) -> u8 {
+    for x in v { return x; }
+    0
+}
+"#,
+    ));
+}

@@ -21,10 +21,11 @@ const MAX_DROPPED: u64 = 16;
 
 /// The standard library's types that own nothing but their arguments. Dropping one
 /// drops those and does nothing else.
-const TRANSPARENT: [&str; 40] = [
+const TRANSPARENT: [&str; 41] = [
     "slice::Iter",
     "slice::IterMut",
     "array::IntoIter",
+    "vec::IntoIter",
     // What it was made of is out of the `Vec` by then.
     "vec::Drain",
     "array::TryFromSliceError",
@@ -341,6 +342,7 @@ impl<'a> Machine<'_, 'a> {
                         Value::Brought(_) => out.push(self.drop_brought(st, ty)),
                         v if self.inert(&v) => out.push(st),
                         Value::Closure(..) => out.extend(self.drop_closure(st, at, depth)?),
+                        Value::Iter(it) => out.extend(self.drop_items(st, &it, &name, depth)?),
                         _ => return Err(format!("drop of `{name}` is not modelled")),
                     }
                 }
@@ -348,6 +350,38 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => Ok(states),
         }
+    }
+
+    /// Drop the items that an iterator owns and did not give, the first one first.
+    fn drop_items(
+        &mut self,
+        mut st: State,
+        it: &Iter,
+        name: &str,
+        depth: u32,
+    ) -> Result<Vec<State>, Stuck> {
+        let unknown = || format!("drop of `{name}` is not modelled");
+        if !it.functions().iter().all(|f| self.inert(f)) {
+            return Err(unknown());
+        }
+        self.end_drain(&mut st, it)?;
+        let mut states = vec![st];
+        for (is, v, ty) in it.items_left(self.cx) {
+            let (is, ty) = is.zip(ty).ok_or_else(unknown)?;
+            let mut out = Vec::new();
+            for st in states {
+                let mut given = st.clone();
+                given.assume(smt::not(is));
+                let mut left = st;
+                left.assume(is);
+                out.extend(Some(given).filter(|st| smt::truth_of(st.path) != Some(false)));
+                if smt::truth_of(left.path) != Some(false) {
+                    out.extend(self.drop_loose(left, v.clone(), &ty, depth)?);
+                }
+            }
+            states = out;
+        }
+        Ok(states)
     }
 
     /// Whether dropping a value is known to run nothing.
