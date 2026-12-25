@@ -167,7 +167,7 @@ impl<'a> Machine<'_, 'a> {
         let done = self.attempt(|m| m.iterate(st, c, at.clone(), it)).or_else(|(why, found)| {
             // Not one by one, so all of them at once.
             match self.consume(&mut again, c, &all, true)? {
-                Some((v, left)) => self.used_up(again, c, at, v, left).map(Some),
+                Some((v, left)) => self.used_up(again, at, v, left).map(Some),
                 None => {
                     self.report.obligations.extend(found);
                     Err(why)
@@ -191,15 +191,12 @@ impl<'a> Machine<'_, 'a> {
     fn used_up(
         &self,
         mut st: State,
-        c: &StdCall<'_>,
         at: Option<Target>,
         v: Value,
         left: Iter,
     ) -> Result<Vec<(State, Value)>, Stuck> {
         if let Some(at) = at {
-            if st.mem.write_target(self.cx, &at, Self::from_iter(left)).is_err() {
-                return Err(c.refuse("on an iterator that could not be followed"));
-            }
+            self.leave(&mut st, &at, left)?;
         }
         Ok(vec![(st, v)])
     }
@@ -319,7 +316,7 @@ impl<'a> Machine<'_, 'a> {
         let mut it = whole;
 
         if let Some((v, left)) = self.consume(&mut st, c, &it, false)? {
-            return self.used_up(st, c, at, v, left).map(Some);
+            return self.used_up(st, at, v, left).map(Some);
         }
         let v = match c.method() {
             "next" | "next_back" | "nth" => {
@@ -551,10 +548,7 @@ impl<'a> Machine<'_, 'a> {
             _ => return Ok(None),
         };
         if let Some(at) = at {
-            let rest = Self::from_iter(it);
-            if st.mem.write_target(self.cx, &at, rest).is_err() {
-                return Err(c.refuse("on an iterator that could not be followed"));
-            }
+            self.leave(&mut st, &at, it)?;
         }
         Ok(Some(vec![(st, v)]))
     }
@@ -688,7 +682,12 @@ impl<'a> Machine<'_, 'a> {
     }
 
     pub(super) fn leave(&self, st: &mut State, place: &Target, it: Iter) -> Result<(), Stuck> {
-        let left = st.mem.write_target(self.cx, place, Self::from_iter(it));
+        let left = Self::from_iter(it);
+        // `len` and `size_hint` only look at it, and may do so behind a `&`.
+        if st.mem.read_target(self.cx, place) == left {
+            return Ok(());
+        }
+        let left = st.mem.write_target(self.cx, place, left);
         left.map_err(|_| "an iterator that could not be followed".into())
     }
 

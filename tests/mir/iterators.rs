@@ -822,3 +822,25 @@ pub fn repeated_cannot_prove_this() -> Vec<u8> {
 "#,
     );
 }
+
+/// How many items are left is asked of an iterator behind a `&`, and nothing is written there.
+#[test]
+fn an_iterator_behind_a_reference_says_how_many_are_left() {
+    told_apart(
+        r#"
+pub struct Pieces<'a> { bytes: core::slice::Iter<'a, u8> }
+impl<'a> Pieces<'a> {
+    /// ensures: ret.0 <= ret.1.unwrap()
+    pub fn size(&self) -> (usize, Option<usize>) {
+        let n = self.bytes.len();
+        (n.div_ceil(3), Some(n))
+    }
+    /// ensures: ret.0 < ret.1.unwrap()
+    pub fn size_cannot_prove_this(&self) -> (usize, Option<usize>) {
+        let n = self.bytes.len();
+        (n.div_ceil(3), Some(n))
+    }
+}
+"#,
+    );
+}
