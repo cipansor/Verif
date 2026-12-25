@@ -664,7 +664,11 @@ impl<'a> Machine<'_, 'a> {
                     Value::Word(smt::ite(p, smt::word(1, w), smt::word(0, w)), int)
                 }
                 Value::Ref(at) | Value::Ptr(at) if int == Int::Usize => {
-                    Value::usize(self.cx.address(&st.mem, &at))
+                    // rustc looks at the address of a pointer before it is used.
+                    Value::usize(match kind {
+                        "Transmute" => self.cx.address(&st.mem, &at),
+                        _ => self.cx.number(&st.mem, &at),
+                    })
                 }
                 _ => Value::Unknown,
             };

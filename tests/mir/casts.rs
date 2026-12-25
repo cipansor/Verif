@@ -1,6 +1,7 @@
 //! Pointers and references to one type that are made ones to another.
 
-use crate::support::{none_is_proved, told_apart};
+use crate::support::{SPEC, none_is_proved, told_apart, verify_all_src};
+use verif::mir::verify::FnOutcome;
 
 #[test]
 fn an_address_is_aligned_as_the_type_that_it_is_the_address_of() {
@@ -226,4 +227,84 @@ spec! { ensures: ret == 0 }
 pub fn beside_it_cannot_prove_this(b: &Beside) -> u8 { b.n }
 "#,
     );
+}
+
+/// What is known of the address of a part is how far it is from where the whole begins, or no
+/// more than that it is somewhere in it.
+#[test]
+fn a_field_is_where_its_struct_has_it() {
+    told_apart(
+        r#"
+#[repr(C)]
+pub struct Fixed { pub a: u8, pub b: u32, pub c: u16 }
+pub struct Loose { pub a: u8, pub b: u32, pub c: u16 }
+#[repr(C, packed)]
+pub struct Tight { pub a: u8, pub b: u32 }
+spec! { ensures: ret }
+pub fn where_it_is(p: &Fixed) -> bool {
+    &p.b as *const u32 as usize == p as *const Fixed as usize + 4
+}
+spec! { ensures: ret }
+pub fn in_a_row(p: &[Fixed], i: usize) -> bool {
+    i >= p.len() || &p[i].c as *const u16 as usize == p.as_ptr() as usize + 12 * i + 8
+}
+spec! { ensures: ret }
+pub fn in_a_row_of_rows(p: &[[u8; 4]], i: usize) -> bool {
+    i >= p.len() || &p[i][1] as *const u8 as usize == p.as_ptr() as usize + 4 * i + 1
+}
+spec! { ensures: ret }
+pub fn without_a_gap(p: &Tight) -> bool {
+    &raw const p.b as usize == p as *const Tight as usize + 1
+}
+spec! { ensures: ret }
+pub fn not_the_same(p: &Loose) -> bool { &p.a as *const u8 != &p.c as *const u16 as *const u8 }
+spec! { ensures: ret }
+pub fn not_the_same_number(p: &(u8, u8)) -> bool {
+    &p.0 as *const u8 as usize != &p.1 as *const u8 as usize
+}
+spec! { ensures: ret }
+pub fn two_values(a: &mut u8, b: &mut u8) -> bool {
+    a as *mut u8 as usize != b as *mut u8 as usize
+}
+
+spec! { ensures: ret }
+pub fn where_it_is_cannot_prove_this(p: &Fixed) -> bool {
+    &p.c as *const u16 as usize == p as *const Fixed as usize + 6
+}
+spec! { ensures: ret }
+pub fn in_a_row_cannot_prove_this(p: &[Fixed], i: usize) -> bool {
+    i >= p.len() || &p[i].b as *const u32 as usize % 8 == 4
+}
+spec! { ensures: ret }
+pub fn in_a_row_of_rows_cannot_prove_this(p: &[[u8; 4]], i: usize) -> bool {
+    i >= p.len() || &p[i][1] as *const u8 as usize == p.as_ptr() as usize + 4 * i
+}
+spec! { ensures: ret }
+pub fn without_a_gap_cannot_prove_this(p: &Tight) -> bool { &raw const p.b as usize % 4 == 0 }
+spec! { ensures: ret }
+pub fn two_values_cannot_prove_this(a: &u8, b: &u8) -> bool {
+    a as *const u8 as usize != b as *const u8 as usize
+}
+spec! { ensures: ret }
+pub fn of_any_type_cannot_prove_this<T>(a: &mut T, b: &mut T) -> bool {
+    a as *mut T as usize != b as *mut T as usize
+}
+"#,
+    );
+    // Rust can have the fields of these in any order, so nobody can say that it is wrong.
+    let left_open = r#"
+pub struct Loose { pub a: u8, pub b: u32 }
+spec! { ensures: ret }
+pub fn first_cannot_prove_this(p: &Loose) -> bool {
+    &p.a as *const u8 as usize == p as *const Loose as usize
+}
+spec! { ensures: ret }
+pub fn after_cannot_prove_this(p: &Loose) -> bool {
+    (&p.a as *const u8 as usize) < (&p.b as *const u32 as usize)
+}
+"#;
+    none_is_proved(left_open);
+    for (name, outcome) in verify_all_src(&format!("{SPEC}{left_open}")).unwrap_or_default() {
+        assert!(!matches!(outcome, FnOutcome::Failed { .. }), "`{name}` may hold: {outcome}");
+    }
 }

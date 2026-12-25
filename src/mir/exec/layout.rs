@@ -478,6 +478,24 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// How far a field is from where its struct begins, as `repr(C)` has it.
+    pub(crate) fn offset(&self, def: &RecordDef, field: u32) -> Option<u64> {
+        let repr = self.repr(&def.name)?;
+        if !matches!(repr.rules, Rules::C | Rules::Transparent) {
+            return None;
+        }
+        let mut end = 0u64;
+        for (k, f) in (0..).zip(&def.fields) {
+            let (size, align) = self.size(&f.ty)?;
+            let at = end.checked_next_multiple_of(align.min(repr.packed.unwrap_or(align)))?;
+            if k == field {
+                return Some(at);
+            }
+            end = at.checked_add(size)?;
+        }
+        None
+    }
+
     /// The size and the alignment of a struct whose fields are where the source has them: one
     /// after another, each at the next address that its type can be at.
     fn size_in_order(&self, def: &RecordDef, repr: Repr) -> Option<(u64, u64)> {

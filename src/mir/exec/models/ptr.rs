@@ -293,7 +293,7 @@ impl<'a> Machine<'_, 'a> {
                 done(st, Value::Bool(smt::eq_const(low, 0)))
             }
             "addr" | "expose_provenance" => {
-                let address = self.cx.address(&st.mem, &at);
+                let address = self.cx.number(&st.mem, &at);
                 done(st, Value::usize(address))
             }
             "as_ptr" | "cast_mut" | "cast_const" if !matches!(ty, Ty::Slice(_)) || non_null => {

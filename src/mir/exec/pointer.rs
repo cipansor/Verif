@@ -18,6 +18,7 @@ use crate::mir::exec::value::{
 };
 use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Shift, Var};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 impl Symbols<'_> {
@@ -227,10 +228,10 @@ impl Symbols<'_> {
         }
         let Some(stride) = self.stride(mem, &of, &c) else {
             // The size of an element is not known, and so it is not known where one is.
-            let v = self.hidden(USIZE_WIDTH);
-            if c.strict {
-                self.assume(smt::not(smt::eq_const(v, 0)));
-            }
+            let v = match c.strict {
+                true => self.base(mem, loc, least(align, packing)),
+                false => self.hidden(USIZE_WIDTH),
+            };
             return is_aligned(v, align);
         };
         let end = self.end_of(mem, &of, &c);
@@ -297,11 +298,18 @@ impl Symbols<'_> {
     fn base(&self, mem: &Memory, loc: Loc, align: Option<u64>) -> Var {
         let life = mem.life(loc.slot);
         let known = self.bases.borrow().iter().find(|b| b.0 == loc && b.1 == life).map(|b| b.2);
-        let v = known.unwrap_or_else(|| {
-            let v = self.hidden(USIZE_WIDTH);
-            self.bases.borrow_mut().push((loc, life, v));
-            v
-        });
+        let v = match known.or_else(|| self.inside(mem, &loc)) {
+            Some(v) => v,
+            None => {
+                let v = self.hidden(USIZE_WIDTH);
+                self.bases.borrow_mut().push((loc.clone(), life, v));
+                if !loc.path.is_empty() {
+                    self.adrift.borrow_mut().insert(smt::index(v));
+                    self.keep_fields_apart(mem, &loc, life);
+                }
+                v
+            }
+        };
         self.assume(smt::not(smt::eq_const(v, 0)));
         match align {
             Some(1) => {}
@@ -313,6 +321,101 @@ impl Symbols<'_> {
             }
         }
         v
+    }
+
+    /// The address of an element, or of a field of a struct whose fields are where the source has
+    /// them, by that of what it is in.
+    fn inside(&self, mem: &Memory, loc: &Loc) -> Option<Var> {
+        if let Some(Step::Elem(_)) = loc.path.last() {
+            let (of, c) = loc.cursor()?;
+            return self.stride(mem, &of, &c).map(|_| self.address_of(mem, loc));
+        }
+        let Some(Step::Field(i)) = loc.path.last() else { return None };
+        let of = loc.before(loc.path.len() - 1);
+        let Value::Record(def, _) = self.force(&mem.held(self, &of)) else { return None };
+        let offset = self.layouts.offset(&def, *i)?;
+        let start = self.address_of(mem, &of);
+        let at = smt::add(start, usize_word(offset));
+        self.assume(smt::ule(start, at));
+        Some(at)
+    }
+
+    /// Two fields have no byte in common, wherever Rust puts them.
+    fn keep_fields_apart(&self, mem: &Memory, loc: &Loc, life: u32) {
+        let beside = |other: &Loc| {
+            let differ = other.path.iter().zip(&loc.path).find(|(a, b)| a != b);
+            other.slot == loc.slot && matches!(differ, Some((Step::Field(_), Step::Field(_))))
+        };
+        let others: Vec<Loc> = self
+            .bases
+            .borrow()
+            .iter()
+            .filter(|b| b.1 == life && beside(&b.0))
+            .map(|b| b.0.clone())
+            .collect();
+        for other in others {
+            self.keep_apart(mem, loc, &other);
+        }
+    }
+
+    /// What is known of the addresses of two places that are there at once and have nothing in
+    /// common.
+    fn keep_apart(&self, mem: &Memory, x: &Loc, y: &Loc) {
+        if let (Some((a, n)), Some((b, m))) = (self.extent(mem, x), self.extent(mem, y)) {
+            let some = |n: Var| smt::ult(usize_word(0), n);
+            let (a_end, b_end) = (smt::add(a, n), smt::add(b, m));
+            let apart = smt::or(smt::ule(a_end, b), smt::ule(b_end, a));
+            let whole = smt::and(smt::ule(a, a_end), smt::ule(b, b_end));
+            self.assume(whole);
+            self.assume(smt::implies(smt::and(some(n), some(m)), apart));
+        }
+    }
+
+    /// The number that a raw pointer is, for a program that has it as one and can compare it
+    /// with others.
+    pub(crate) fn number(&self, mem: &Memory, at: &Target) -> Var {
+        for (_, loc) in at.cases() {
+            let new = (loc.plain(), mem.life(loc.slot));
+            let known = self.shown.borrow().clone();
+            if known.len() >= MAX_SHOWN || known.contains(&new) {
+                continue;
+            }
+            // Nothing in memory ends behind the last address.
+            if let Some((from, n)) = self.extent(mem, &new.0) {
+                self.assume(smt::ule(from, smt::add(from, n)));
+            }
+            for (other, life) in &known {
+                if mem.life(other.slot) == *life && mem.are_apart(self, other.slot, new.0.slot) {
+                    self.keep_apart(mem, other, &new.0);
+                }
+            }
+            self.shown.borrow_mut().push(new);
+        }
+        self.tell(self.address(mem, at))
+    }
+
+    /// An address that the program does something with.
+    fn tell(&self, address: Var) -> Var {
+        self.told.borrow_mut().extend(smt::variables(&[address.0]));
+        address
+    }
+
+    /// Whether a condition is about two addresses in one memory, and it is not known how far
+    /// one of them is from the other.
+    pub(super) fn compares_adrift(&self, p: Pred) -> bool {
+        let adrift = self.adrift.borrow();
+        if adrift.is_empty() {
+            return false;
+        }
+        let (bases, recast, told) = (self.bases.borrow(), self.recast.borrow(), self.told.borrow());
+        let vars: BTreeSet<u32> = smt::variables(&[p.0]).into_iter().collect();
+        let is_told = |v: u32| vars.contains(&v) && told.contains(&v);
+        let is_in = |v: u32| is_told(v) || recast.get(&v).is_some_and(|v| is_told(smt::index(*v)));
+        let there: Vec<_> = bases.iter().filter(|b| is_in(smt::index(b.2))).collect();
+        there
+            .iter()
+            .filter(|a| adrift.contains(&smt::index(a.2)))
+            .any(|a| there.iter().any(|b| a.2 != b.2 && (a.0.slot, a.1) == (b.0.slot, b.1)))
     }
 
     /// Whether an address is one of a type whose alignment is not known here, so that it can
@@ -362,19 +465,13 @@ impl Symbols<'_> {
             }
         }
         if mem.are_apart(self, x.slot, y.slot) {
-            if let (Some((a, n)), Some((b, m))) = (self.extent(mem, x), self.extent(mem, y)) {
-                let some = |n: Var| smt::ult(usize_word(0), n);
-                let (a_end, b_end) = (smt::add(a, n), smt::add(b, m));
-                let apart = smt::or(smt::ule(a_end, b), smt::ule(b_end, a));
-                let whole = smt::and(smt::ule(a, a_end), smt::ule(b, b_end));
-                self.assume(whole);
-                self.assume(smt::implies(smt::and(some(n), some(m)), apart));
-            }
+            self.keep_apart(mem, x, y);
         }
-        compare(op, self.address_of(mem, x), self.address_of(mem, y), false)
+        let of = |loc| self.tell(self.address_of(mem, loc));
+        compare(op, of(x), of(y), false)
     }
 
-    /// Where the value begins that a pointer leads into, and how many bytes it has.
+    /// Where the value begins that a pointer leads into, and how many bytes it has at least.
     fn extent(&self, mem: &Memory, loc: &Loc) -> Option<(Var, Var)> {
         if let Some((of, c)) = loc.cursor() {
             let first = Cursor { at: usize_word(0), ..c };
@@ -386,6 +483,10 @@ impl Symbols<'_> {
             Value::Word(_, int) => u64::from(int.width() / 8),
             Value::Float(f) => u64::from(f.real.width() / 8),
             Value::Bool(_) => 1,
+            Value::Record(def, _) => self.layouts.least_size(&def.ty()),
+            Value::Enum(e) => self.layouts.least_size(&e.def.ty()),
+            Value::Ref(_) | Value::Ptr(_) | Value::Owned(..) | Value::Boxed(_) => 8,
+            Value::Seq(s) if !s.growable => return self.extent(mem, &first_element(loc)),
             _ => return None,
         };
         Some((self.address_of(mem, loc), usize_word(size)))
@@ -1018,6 +1119,8 @@ impl<'a> Machine<'_, 'a> {
 
 /// The longest sequence whose elements are looked at one by one.
 const MAX_LOOKED: u64 = 64;
+/// How many places are compared with each other whose addresses a program has as numbers.
+const MAX_SHOWN: usize = 16;
 
 /// How a pointer is moved.
 #[derive(Clone, Copy, Debug)]

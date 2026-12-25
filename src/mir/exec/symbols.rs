@@ -107,6 +107,13 @@ pub(crate) struct Symbols<'a> {
     pub(super) nowheres: RefCell<Vec<Var>>,
     /// The number that the address of each place is, and which life of the place that is.
     pub(super) bases: RefCell<Vec<(Loc, u32, Var)>>,
+    /// Those of them of which it is not known how far they are from others in the same memory.
+    pub(super) adrift: RefCell<BTreeSet<u32>>,
+    /// Those that the program compares or has as numbers. rustc asks more of an address, but
+    /// nothing that depends on where another one is.
+    pub(super) told: RefCell<BTreeSet<u32>>,
+    /// The places whose addresses the program has as numbers.
+    pub(super) shown: RefCell<Vec<(Loc, u32)>>,
     /// The variables that a raw pointer was made to.
     pub(super) exposed: RefCell<BTreeSet<Slot>>,
     /// The places that are no other one: what a `&mut` that was given points at, and what a
@@ -237,6 +244,9 @@ impl<'a> Symbols<'a> {
             drains: Cell::new(false),
             nowheres: RefCell::default(),
             bases: RefCell::default(),
+            adrift: RefCell::default(),
+            told: RefCell::default(),
+            shown: RefCell::default(),
             exposed: RefCell::default(),
             alone: RefCell::default(),
             given: RefCell::default(),
@@ -627,8 +637,12 @@ impl<'a> Symbols<'a> {
         }
     }
 
-    /// Whether a condition may be about something that was made up like that.
+    /// Whether a condition may be about something that was made up like that, or about how far
+    /// two places are from each other in one value, which Rust leaves open.
     pub(super) fn is_about_a_guess(&self, p: Pred) -> bool {
+        if self.compares_adrift(p) {
+            return true;
+        }
         let Some(from) = self.guessed_from.get() else { return false };
         let names = self.names.borrow();
         let guessed = |v: &u32| names.get(v).is_none_or(|(label, _)| label.contains(GUESSED));
