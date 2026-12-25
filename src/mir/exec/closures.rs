@@ -1,4 +1,4 @@
-//! What a closure took with it, and who drops that.
+//! What a closure took with it: who drops it, and who clones it.
 //!
 //! The MIR has a body for a closure, which gets the closure or a reference to it. What the
 //! compiler adds around that is not in the dump: a closure that is called for the last time by
@@ -8,7 +8,7 @@ use crate::mir::exec::call::{Call, Returns};
 use crate::mir::exec::destructor::Runs;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Loc, Step, Target, Value};
+use crate::mir::exec::value::{Elements, Iter, Loc, Step, Target, Value};
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{split_last, tail, type_head};
 
@@ -32,6 +32,58 @@ impl<'a> Machine<'_, 'a> {
             Value::Closure(ty, held) => Some((ty.to_string(), held)),
             Value::Boxed(v) => self.closure_in(&v),
             _ => None,
+        }
+    }
+
+    /// Another iterator like this one, as `clone` makes it. `None` where something that it owns
+    /// may have a `clone` of its own.
+    pub(super) fn clone_iter(&self, st: &State, mut it: Iter) -> Option<Iter> {
+        match &mut it {
+            Iter::Elements { of: Elements::Owned(s), .. } if !self.copies(&s.elem) => return None,
+            Iter::Queue(q) if !q.items.iter().all(|(_, v)| self.is_its_own_clone(v)) => {
+                return None;
+            }
+            Iter::Elements { of: Elements::Drained(..), .. } | Iter::At(_) => return None,
+            Iter::Pieces(p) => p.sought = self.clone_function(st, &p.sought)?,
+            _ => {}
+        }
+        if let Some(f) = it.closure_mut() {
+            *f = self.clone_function(st, f)?;
+        }
+        for i in it.asks_mut().into_iter().flatten() {
+            *i = self.clone_iter(st, i.clone())?;
+        }
+        Some(it)
+    }
+
+    /// The same for what an iterator calls.
+    fn clone_function(&self, st: &State, f: &Value) -> Option<Value> {
+        let is_ref = matches!(self.cx.force(f), Value::Ref(_));
+        let of = self.follow(st, f);
+        let Some((ty, held)) = self.closure_in(&of) else {
+            return (is_ref || self.is_its_own_clone(&of)).then(|| f.clone());
+        };
+        if is_ref {
+            return Some(f.clone());
+        }
+        let copied = match self.captured(&ty) {
+            Some(tys) => tys.iter().all(|ty| self.copies(ty)),
+            None => held.iter().all(|v| self.is_its_own_clone(v)),
+        };
+        copied.then_some(of)
+    }
+
+    /// Whether a value says that a clone of it is the same.
+    fn is_its_own_clone(&self, v: &Value) -> bool {
+        match self.cx.force(v) {
+            Value::Word(..) | Value::Bool(_) | Value::Float(_) | Value::Ref(_) => true,
+            Value::Fn(_) => true,
+            Value::Record(def, parts) if def.name.is_empty() => {
+                parts.iter().all(|v| self.is_its_own_clone(v))
+            }
+            Value::Record(def, _) => self.copies(&def.ty()),
+            Value::Enum(e) => self.copies(&e.def.ty()),
+            _ => false,
         }
     }
 

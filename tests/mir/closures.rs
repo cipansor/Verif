@@ -1,4 +1,4 @@
-//! Closures: what they take with them, and who drops that.
+//! Closures: what they take with them, and who drops or clones that.
 
 use crate::support::{none_is_proved, told_apart};
 
@@ -109,6 +109,50 @@ pub fn a_parameter<T>(o: Option<u8>, t: T) -> Option<T> { o.map(|_| t) }
 pub fn a_parameter_cannot_prove_this<T>(o: Option<u8>, t: T) -> Option<T> { o.map(|_| t) }
 "#,
     );
+}
+
+/// The clone of an iterator has the clones of the items that it owns, and nobody says that such a
+/// clone is the same.
+#[test]
+fn a_clone_of_an_iterator_clones_what_it_owns() {
+    const ODD: &str = "
+pub struct Odd(pub u8);
+impl Clone for Odd { fn clone(&self) -> Odd { Odd(self.0 ^ 1) } }
+";
+    none_is_proved(&format!(
+        "{ODD}
+/// ensures: ret == 4
+pub fn of_an_array() -> u8 {{ let i = [Odd(4), Odd(6)].into_iter(); let mut j = i.clone(); j.next().map(|c| c.0).unwrap_or(0) }}
+/// ensures: ret == 4
+pub fn of_an_option() -> u8 {{ let i = Some(Odd(4)).into_iter(); let mut j = i.clone(); j.next().map(|c| c.0).unwrap_or(0) }}
+/// ensures: ret == 4
+pub fn of_a_vec() -> u8 {{ let i = vec![Odd(4)].into_iter(); let mut j = i.clone(); j.next().map(|c| c.0).unwrap_or(0) }}
+/// ensures: ret == 4
+pub fn of_a_tuple() -> u8 {{ let i = [(1u8, Odd(4))].into_iter(); let mut j = i.clone(); j.next().map(|c| c.1.0).unwrap_or(0) }}
+/// ensures: ret == 4
+pub fn within_another() -> u8 {{ let i = [Odd(4)].into_iter().enumerate(); let mut j = i.clone(); j.next().map(|c| c.1.0).unwrap_or(0) }}
+/// ensures: ret == 4
+pub fn of_a_closure() -> u8 {{ let c = Odd(4); let i = [1u8].into_iter().map(move |_| {{ let c = &c; c.0 }}); let mut j = i.clone(); j.next().unwrap_or(0) }}
+/// ensures: ret
+pub fn of_what_came<F: Fn(&u8) -> u8 + Clone>(v: &[u8; 2], f: F) -> bool {{ let i = v.iter().map(f); i.clone().count() == 2 }}
+"
+    ));
+    told_apart(&format!(
+        "{ODD}
+/// ensures: ret == 4
+pub fn of_an_array() -> u8 {{ let i = [4u8, 6].into_iter(); let mut j = i.clone(); j.next().unwrap_or(0) }}
+/// ensures: ret == 6
+pub fn of_an_array_cannot_prove_this() -> u8 {{ let i = [4u8, 6].into_iter(); let mut j = i.clone(); j.next().unwrap_or(0) }}
+/// ensures: ret == 4
+pub fn of_references(v: &[Odd; 1]) -> u8 {{ let i = v.iter(); let mut j = i.clone(); j.next().map(|c| c.0 & 0 | 4).unwrap_or(0) }}
+/// ensures: ret == 4
+pub fn of_a_field() -> u8 {{ let c = Odd(4); let i = [1u8].into_iter().map(move |_| c.0); let mut j = i.clone(); j.next().unwrap_or(0) }}
+/// ensures: ret == x ^ y
+pub fn of_a_closure(x: u8, y: u8) -> u8 {{ let i = [x].into_iter().map(move |x| x ^ y); let mut j = i.clone(); j.next().unwrap_or(0) }}
+/// ensures: ret == x
+pub fn of_a_closure_cannot_prove_this(x: u8, y: u8) -> u8 {{ let i = [x].into_iter().map(move |x| x ^ y); let mut j = i.clone(); j.next().unwrap_or(0) }}
+"
+    ));
 }
 
 /// `Box<dyn Fn()>`, in a variable, in a row of them, and behind a few references.

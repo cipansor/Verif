@@ -107,10 +107,13 @@ const ENDS: [(&str, &str); 19] = [
 ];
 
 /// What is taken of an iterator that is used again.
-const PARTS: [(&str, &str); 8] = [
+const PARTS: [(&str, &str); 11] = [
     ("it.next()", "Option<u8>"),
     ("it.nth(1)", "Option<u8>"),
     ("it.any(|x| x == 3)", "bool"),
+    ("it.clone().next()", "Option<u8>"),
+    ("it.clone().last()", "Option<u8>"),
+    ("it.clone().filter(|x| *x > 2).count()", "usize"),
     ("it.by_ref().take(k).count()", "usize"),
     ("it.by_ref().take(2).map(|x| x as u32).sum()", "u32"),
     ("it.by_ref().take_while(|x| *x != 5).last()", "Option<u8>"),

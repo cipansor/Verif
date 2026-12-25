@@ -3,7 +3,7 @@
 use crate::mir::exec::call::{Call, Passed};
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::float::Float;
-use crate::mir::exec::layout::{Shape, ty_label, type_name};
+use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::models::numeric::one;
 use crate::mir::exec::models::{Model, StdCall};
@@ -332,14 +332,14 @@ impl<'a> Machine<'_, 'a> {
     fn clone_of(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
         let copied = self.clones(ty, &|_| false);
-        let std_iter = type_name(ty).is_some_and(|n| {
-            crate::mir::parse::path::std_path(n).is_some() || n.starts_with("std::slice::Iter")
-        });
         let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
         let v = st.mem.read_target(self.cx, &at);
         match v {
             Value::Unknown => None,
-            Value::Iter(_) if std_iter => Some(one(st, v)),
+            Value::Iter(it) => match self.clone_iter(&st, *it) {
+                Some(it) => Some(one(st, Value::Iter(Box::new(it)))),
+                None => Some(Err(c.refuse("of an iterator over what may have a clone of its own"))),
+            },
             _ if copied => {
                 let v = st.mem.whole(self.cx, &v);
                 Some(one(st, v))

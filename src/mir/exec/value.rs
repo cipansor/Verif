@@ -799,6 +799,15 @@ impl Iter {
         }
     }
 
+    /// The function that it calls for an item.
+    pub(crate) fn closure_mut(&mut self) -> Option<&mut Value> {
+        match self {
+            Iter::Map(_, f) | Iter::Filter(_, f) | Iter::FilterMap(_, f) => Some(f),
+            Iter::TakeWhile(_, f, _) | Iter::SkipWhile(_, f) => Some(f),
+            _ => None,
+        }
+    }
+
     /// The iterators that this one asks.
     pub(crate) fn asks_mut(&mut self) -> [Option<&mut Iter>; 2] {
         match self {
