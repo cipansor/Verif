@@ -384,13 +384,8 @@ impl<'a> Layouts<'a> {
         if let Ty::U128 | Ty::I128 = ty {
             return Some((16, 16));
         }
-        if let Ty::Other(name) = ty {
-            if self.is_library(name, "marker", &["PhantomData"]) {
-                return Some((0, 1));
-            }
-            if let Some(held) = self.wrapped(ty) {
-                return self.size(&held);
-            }
+        if let Some(held) = self.wrapped(ty) {
+            return self.size(&held);
         }
         match self.shape(ty) {
             // On some machines with the high byte first it is aligned as half of it is.
@@ -398,7 +393,11 @@ impl<'a> Layouts<'a> {
             Shape::Int(int) => Some(u64::from(int.width() / 8)).map(|n| (n, n)),
             Shape::Float(real) => Some(u64::from(real.width() / 8)).map(|n| (n, n)),
             Shape::Bool => Some((1, 1)),
-            Shape::Record(def) if def.name.is_empty() && def.fields.is_empty() => Some((0, 1)),
+            Shape::Record(def)
+                if (def.name.is_empty() || def.is_std()) && def.fields.is_empty() =>
+            {
+                Some((0, 1))
+            }
             Shape::Array(elem, Len::Is(n)) => {
                 let (size, align) = self.size(&elem)?;
                 Some((size.checked_mul(n)?, align))
@@ -887,6 +886,10 @@ impl<'a> Layouts<'a> {
                 let fields = vec![Field { name: None, ty: t.clone() }];
                 let name = REVERSE.to_string();
                 Shape::Record(Rc::new(RecordDef { name, args: args.to_vec(), fields }))
+            }
+            ("marker::PhantomData" | "PhantomData", [_]) => {
+                let name = "std::marker::PhantomData".to_string();
+                Shape::Record(Rc::new(RecordDef { name, args: args.to_vec(), fields: Vec::new() }))
             }
             (path, args) => {
                 let (name, fields) = match (path.strip_prefix("ops::").unwrap_or(path), args) {

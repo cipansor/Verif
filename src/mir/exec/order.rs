@@ -141,7 +141,7 @@ impl Symbols<'_> {
             }
             (Value::Tag(d, x), Value::Tag(e, y)) if d.name == e.name => Some(smt::eq(*x, *y)),
             (Value::Record(d, xs), Value::Record(e, ys))
-                if d.name == e.name && (!d.is_std() || d.name == REVERSE) =>
+                if d.name == e.name && (!d.is_std() || d.name == REVERSE || xs.is_empty()) =>
             {
                 match self.equals_itself(&d.ty(), &a, &b, mem).ok()? {
                     Some(same) => Some(same),
@@ -256,7 +256,9 @@ impl Symbols<'_> {
             {
                 self.level_by(mem, ys.first()?, xs.first()?, trust)
             }
-            (Value::Record(d, xs), Value::Record(e, ys)) if d.name == e.name && !d.is_std() => {
+            (Value::Record(d, xs), Value::Record(e, ys))
+                if d.name == e.name && (!d.is_std() || xs.is_empty()) =>
+            {
                 self.level_of_all(mem, xs, ys, trust)
             }
             // The one that ends first comes first, if it is the beginning of the other.

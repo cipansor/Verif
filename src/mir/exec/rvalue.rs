@@ -569,7 +569,8 @@ impl<'a> Machine<'_, 'a> {
                 return fits.then(|| Value::Enum(EnumValue::new(def, k, parts)));
             }
         }
-        let named_so = |t: &Ty| matches!(t, Ty::Other(n) if type_head(n) == type_head(name));
+        let same = |n: &str| self.cx.layouts.same_head(type_head(n), type_head(name));
+        let named_so = |t: &Ty| matches!(t, Ty::Other(n) if same(n));
         ty.is_some_and(named_so).then(|| {
             let def = RecordDef::tuple(vec![Ty::Other("_".into()); parts.len()]);
             Value::Record(Rc::new(RecordDef { name: name.to_string(), ..def }), parts)

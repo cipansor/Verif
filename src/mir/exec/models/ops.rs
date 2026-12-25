@@ -171,7 +171,7 @@ impl<'a> Machine<'_, 'a> {
             Shape::Int(int) => Value::int(0, int),
             Shape::Float(real) => Value::Float(Float::constant(0, real)),
             Shape::Bool => Value::Bool(smt::truth(false)),
-            Shape::Record(def) if def.name.is_empty() => {
+            Shape::Record(def) if def.name.is_empty() || def.is_std() && def.fields.is_empty() => {
                 let parts = def.fields.iter().map(|f| self.default_of(&f.ty));
                 Value::Record(def.clone(), parts.collect::<Option<_>>()?)
             }

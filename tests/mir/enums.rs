@@ -1327,3 +1327,32 @@ pub fn a_char(a: One) -> char { '\u{5}' }
 "#,
     );
 }
+
+/// `PhantomData` holds nothing, and is what a struct with it is made and compared with.
+#[test]
+fn a_marker_is_a_value_like_any_other() {
+    told_apart(
+        r#"
+use std::marker::PhantomData;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct Id<T> { n: u32, of: PhantomData<T> }
+pub struct Bytes<'a> { n: u32, of: PhantomData<&'a [u8]> }
+/// ensures: ret.n == n
+pub fn made<T>(n: u32) -> Id<T> { Id { n, of: PhantomData } }
+/// ensures: ret.n == 1
+pub fn made_cannot_prove_this<T>(n: u32) -> Id<T> { Id { n, of: PhantomData } }
+/// ensures: ret.n == n
+pub fn of_a_reference<'a>(n: u32) -> Bytes<'a> { Bytes { n, of: PhantomData } }
+/// ensures: ret == (a.n == b.n)
+pub fn compared(a: Id<u8>, b: Id<u8>) -> bool { a == b }
+/// ensures: ret
+pub fn compared_cannot_prove_this(a: Id<u8>, b: Id<u8>) -> bool { a == b }
+/// ensures: ret == (a.n < b.n)
+pub fn ordered(a: Id<u8>, b: Id<u8>) -> bool { a < b }
+/// ensures: ret.n == 0
+pub fn by_default() -> Id<u8> { Id::default() }
+/// ensures: ret == 0
+pub fn has_no_size<T>() -> usize { std::mem::size_of::<PhantomData<T>>() }
+"#,
+    );
+}
