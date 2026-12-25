@@ -3,7 +3,9 @@
 //! A word is a number from zero on, and a sum of two words is the sum of the two numbers less
 //! 2^w where it wrapped. How often it wrapped is an atom of its own, which is zero in most
 //! cases, and then the word is just the sum. In the same way a remainder is what a quotient
-//! leaves, a signed number is the word less 2^w for its sign, and a condition is 0 or 1.
+//! leaves, a signed number is the word less 2^w for its sign, and a condition is 0 or 1. There
+//! is no number here for 2^128. A word of that many bits that may have wrapped is only known as
+//! what it would be if it had not, and a comparison with it looks at the sign of that first.
 //!
 //! Everything that is said here is true for each input for which the facts are. It may say too
 //! little, and `tests/linear.rs` checks with numbers that it does not say too much.
@@ -21,6 +23,8 @@ const LONGEST: usize = 24;
 const PARTS: usize = 9;
 /// With more atoms than this, nothing more is said about terms.
 const MOST: usize = 1 << 15;
+/// A word that wraps further than this below zero is not looked at.
+const FAR: i128 = 1 << 126;
 /// How many steps of the search for a point are taken while reading.
 const ASKING: u32 = 6000;
 
@@ -58,6 +62,8 @@ pub(super) struct Reader<'t> {
     known: BTreeMap<Is, Atom>,
     /// The terms that were read, where they are a sum of numbers that fit.
     words: BTreeMap<Id, Option<Part>>,
+    /// The words of 128 bits that may have wrapped below zero: with 2^128 less where they did.
+    around: BTreeMap<Id, Part>,
     /// Conditions that are facts.
     facts: BTreeMap<Id, bool>,
     /// Atoms that stand for a long sum.
@@ -73,6 +79,7 @@ impl<'t> Reader<'t> {
             system: System::default(),
             known: BTreeMap::new(),
             words: BTreeMap::new(),
+            around: BTreeMap::new(),
             facts: BTreeMap::new(),
             shortened: BTreeSet::new(),
             steps: ASKING,
@@ -194,6 +201,47 @@ impl<'t> Reader<'t> {
         let mut part = self.words.get(&id).cloned().flatten()?;
         self.narrow(&mut part);
         Some(part)
+    }
+
+    /// The same, or what a word is but for 2^128. It is below zero where that is missing.
+    fn around(&self, id: Id) -> Option<Part> {
+        self.of(id).or_else(|| {
+            let mut part = self.around.get(&id)?.clone();
+            self.narrow(&mut part);
+            Some(part)
+        })
+    }
+
+    /// A word of 128 bits that is a sum, but for 2^128.
+    fn may_wrap(&mut self, id: Id, sum: Part) -> Option<Part> {
+        let whole = self.low(sum.clone(), 128);
+        if whole.is_none() && sum.room.0 > -FAR && sum.room.1 < FAR {
+            self.around.insert(id, sum);
+        }
+        whole
+    }
+
+    /// 1 where a word is below another one, of which one may have wrapped below zero. That
+    /// one is larger than all that there is a number for then.
+    fn is_below_around(&mut self, id: Id, a: Id, b: Id) -> Option<Part> {
+        let (whole, other) = (self.of(a), self.of(b));
+        let (a, b) = (self.around(a)?, self.around(b)?);
+        let less = self.is_below(&a, &b)?;
+        let wrapped = match (whole, other) {
+            (Some(_), Some(_)) => return Some(Part::condition(less)),
+            (None, Some(_)) => &a,
+            (Some(_), None) => &b,
+            (None, None) => return None,
+        };
+        let is_whole = self.holds(Part::number(0).and(wrapped, -1)?)?;
+        let sum = match std::ptr::eq(wrapped, &a) {
+            true => self.connective(id, Op::And, &is_whole, &less)?,
+            false => {
+                let is_not = Sum::number(1).and(&is_whole, -1)?;
+                self.connective(id, Op::Or, &is_not, &less)?
+            }
+        };
+        Some(Part::condition(sum))
     }
 
     /// Take up what is known of a sum by now. Of `n - (n - 1)` that is more than what follows
@@ -470,9 +518,27 @@ impl<'t> Reader<'t> {
                 return self.low(signed, w);
             }
             Op::Ult => {
-                let two = self.without_division(n.a, n.b);
-                let (a, b) = two.or_else(|| Some((self.of(n.a)?, self.of(n.b)?)))?;
-                return self.is_below(&a, &b).map(Part::condition);
+                return match self.without_division(n.a, n.b) {
+                    Some((a, b)) => self.is_below(&a, &b).map(Part::condition),
+                    None => self.is_below_around(id, n.a, n.b),
+                };
+            }
+            // None of these depends on 2^128 more or less.
+            Op::Add | Op::Sub if w == 128 => {
+                let (a, b) = (self.around(n.a)?, self.around(n.b)?);
+                return self.may_wrap(id, a.and(&b, if n.op == Op::Add { 1 } else { -1 })?);
+            }
+            Op::Mul | Op::Shl if w == 128 && by.is_some() && self.of(n.a).is_none() => {
+                let by = match n.op {
+                    Op::Mul => by?,
+                    _ => 1i128.checked_shl(by?.try_into().ok()?).filter(|by| *by > 0)?,
+                };
+                let all = Part::number(0).and(&self.around(n.a)?, by)?;
+                return self.may_wrap(id, all);
+            }
+            Op::Resize if w < 127 && self.of(n.a).is_none() => {
+                let whole = self.around(n.a)?;
+                return self.low(whole, w);
             }
             Op::Var => return None,
             _ => {}

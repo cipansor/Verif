@@ -265,7 +265,9 @@ impl<'a> Machine<'_, 'a> {
             Fact::Paced(x, y) => {
                 let ((x0, x), (y0, y)) = (two(x)?, two(y)?);
                 let grew = smt::and(smt::ule(x0, x), smt::ule(y0, y));
-                smt::and(grew, smt::ule(smt::sub(x, x0), smt::sub(y, y0)))
+                // Two of these add up to something that fits. A difference has to be known to be
+                // one before it says anything.
+                smt::and(grew, smt::ule(smt::add(x, y0), smt::add(y, x0)))
             }
             Fact::UpTo(x, limit) => {
                 let ((first, x), limit) = (two(x)?, self.limit_in(now, limit)?);

@@ -50,7 +50,33 @@ fn word_of(r: &mut Random, vars: &[Var], w: u8, depth: u32) -> Var {
     }
 }
 
+/// A word of 128 bits, which is less than zero as often as not. The numbers are small, so that
+/// some of these are the same.
+fn wide_of(r: &mut Random, vars: &[Var], depth: u32) -> Var {
+    if depth == 0 || r.below(4) == 0 {
+        let w = 1 + r.below(4) as u8;
+        return truncate(word_of(r, vars, w, depth), 128);
+    }
+    let a = wide_of(r, vars, depth - 1);
+    match r.below(7) {
+        0 | 1 => add(a, wide_of(r, vars, depth - 1)),
+        2 => mul(a, word(r.below(4).into(), 128)),
+        3 => shl(a, r.below(3) as u32),
+        _ => sub(a, wide_of(r, vars, depth - 1)),
+    }
+}
+
 fn fact(r: &mut Random, vars: &[Var], depth: u32) -> Pred {
+    if r.below(8) == 0 {
+        let (a, b) = (wide_of(r, vars, depth + 1), wide_of(r, vars, depth));
+        return match r.below(5) {
+            0 => eq(a, b),
+            1 => not(eq(a, b)),
+            2 => ult(a, b),
+            3 => ult(b, a),
+            _ => ult(truncate(a, 4), truncate(b, 4)),
+        };
+    }
     if depth > 0 && r.below(4) == 0 {
         let (p, q) = (fact(r, vars, depth - 1), fact(r, vars, depth - 1));
         return match r.below(4) {

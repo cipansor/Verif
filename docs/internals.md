@@ -141,13 +141,28 @@ of its own, and "all elements from `i` to `j` are below 10" is a variable too. W
 the facts that make them what they are, for the indices that the query is about: equal indices
 have equal elements, a property of a range holds for the indices in it, and where it does not
 hold there is one that shows it. An input that is found may break a property somewhere that
-nobody asked about, so before it is reported it is looked for again with every element there.
+nobody asked about, so before it is reported it is looked for again with every element there, up
+to 32 of them.
+
+Where there are many elements, there are many more pairs of them. That equal indices have equal
+elements is said of all pairs when there are at most 512. Otherwise it is said of none at first,
+and then of those that the input that was found gets wrong (`agree.rs`). A proof without some of
+the facts is a proof, and an input that gets none of them wrong needs none of them.
 
 **A `str` is UTF-8**, and so is a `String`. The query is told of each byte it is about that it is
 in one whole character, which takes at most the three bytes before it and the three behind it
 (`text.rs`). That is all there is to know: two characters that share a byte are the same one, so
 whatever is found for a few bytes is part of some text. A `String` that a loop changes is still
 one as long as only the methods of `String` change it.
+
+`chars` is a walk over the bytes that leaves out those where no character begins, so all that is
+known of a `filter` is known of it: `chars().count()` is a count of bytes, and `chars().all(…)` a
+property of each. The position of what `find` gives is a variable, with the facts that the pattern
+is there and is nowhere in front of it. `split` and what is like it keeps how far it is and what it
+looks for, and each piece ends at the next hit (`pieces.rs`). A property that only characters of
+ASCII have tells of every byte that it is one of ASCII, since there is nothing left for a byte in
+the middle of a character to go on with. In a contract the same models are run, as a function of
+the crate is that a clause calls, so they mean there what they mean in the code.
 
 **Sums and counts** are treated alike. What `n` terms add up to is a variable, and the facts are
 that no terms add up to nothing, that one term more adds that term, and that two sums of the same
@@ -196,7 +211,9 @@ there is nobody to choose, so there a result that depends on it is refused.
    are at most zero: `i < n` is `i - n + 1`. Each number has a room, from the least to the most,
    which one such sum after another makes smaller. A product of sums is the sum of the products,
    so the upper half of `a * b` that is made of four smaller ones is seen to be that, as long as
-   nothing reaches 2 to the 127th. Then the simplex method takes them all
+   nothing reaches 2 to the 127th. There is no number for 2 to the 128th, so a difference of that
+   many bits is kept as what it is without it, and a comparison asks first whether that is below
+   zero. Then the simplex method takes them all
    together, first for one case and then for the other where a number can be one of two. When
    they contradict each other the sum of them that shows it is computed again, so no answer
    depends on the search. When they do not, the point that was found is a guess at an input.
