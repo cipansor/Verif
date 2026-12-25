@@ -480,7 +480,10 @@ impl<'a> Machine<'_, 'a> {
                 Some((_, Ty::Ref { to, .. })) if !matches!(**to, Ty::Slice(_)) => {
                     self.cx.any_at(to, param, None, by)
                 }
-                _ => self.cx.havoc(&old, None, param, Keeps::Shape(&st.mem)),
+                other => {
+                    let old = self.cx.as_seen_by(old, other.map(|(_, ty)| ty.referent()));
+                    self.cx.havoc(&old, None, param, Keeps::Shape(&st.mem))
+                }
             };
             st.mem
                 .write_target(self.cx, at, any)

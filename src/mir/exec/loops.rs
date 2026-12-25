@@ -294,6 +294,8 @@ impl<'a> Machine<'_, 'a> {
         }
         // Those that are another value afterwards, and not only the same one changed.
         let mut replaced: Vec<Loc> = Vec::new();
+        // Those in which something need not have been written, and was before.
+        let mut emptied: Vec<Loc> = Vec::new();
         let mut freed: Vec<Slot> = Vec::new();
         let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
         let mut guesses = self.guesses_at(&here, header);
@@ -325,7 +327,11 @@ impl<'a> Machine<'_, 'a> {
                     false => Keeps::Shape(&head.mem),
                 };
                 let ty = self.type_at(frame, &head.mem, loc);
-                let any = self.cx.havoc(&any, ty.as_ref(), &label, keeps);
+                let any = match emptied.contains(loc) {
+                    true if replaced.contains(loc) => Value::Unknown,
+                    true => self.cx.emptied(&any),
+                    false => self.cx.havoc(&any, ty.as_ref(), &label, keeps),
+                };
                 if head.mem.write(self.cx, loc, any, || Value::Unknown).is_err() {
                     return Err(format!("`{label}` changes in the loop and cannot be followed"));
                 }
@@ -390,6 +396,14 @@ impl<'a> Machine<'_, 'a> {
                     let now = st.mem.whole(self.cx, &st.mem.held(self.cx, loc));
                     if !replaced.contains(loc) && !self.is_covered(&any, st, &now) {
                         replaced.push(loc.clone());
+                        settled = false;
+                    }
+                    if !emptied.contains(loc)
+                        && self.cx.layouts.has_uninit()
+                        && !self.is_always_written(frame, &head.mem, loc)
+                        && self.cx.is_emptier(&any, &now)
+                    {
+                        emptied.push(loc.clone());
                         settled = false;
                     }
                 }
@@ -709,7 +723,14 @@ impl<'a> Machine<'_, 'a> {
         out
     }
 
-    /// The source name of a place, for a counterexample.
+    /// Whether a place always has a value, by its type.
+    fn is_always_written(&self, frame: &Frame<'a>, mem: &Memory, loc: &Loc) -> bool {
+        let of_its_own = matches!(loc.slot, Slot::Local { .. });
+        of_its_own
+            && !self.cx.lent_open.borrow().contains(&loc.slot)
+            && self.type_at(frame, mem, loc).is_some_and(|ty| !self.cx.layouts.can_be_empty_in(&ty))
+    }
+
     /// The type of a variable, or of a field, where that is said.
     fn type_at(&self, frame: &Frame<'a>, mem: &Memory, loc: &Loc) -> Option<Ty> {
         match (loc.slot, loc.path.split_last()) {
@@ -724,6 +745,7 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// The source name of a place, for a counterexample.
     fn place_name(&self, frame: &Frame<'a>, loc: &Loc) -> String {
         match loc.slot {
             Slot::Local { call: 0, local } if frame.f.local_names.contains_key(&local) => {

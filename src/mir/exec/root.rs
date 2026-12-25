@@ -370,6 +370,7 @@ impl<'a> Machine<'_, 'a> {
             self.unknown("function has no basic blocks");
             return Ok(());
         };
+        self.frames.insert(0, f);
         let mut frame = Frame { f, call: 0, depth: 0, cfg: self.cfg(f), loops: Rc::default() };
         for (l, value) in locals {
             let _ = st.mem.write(self.cx, &frame.local(l), value, || Value::Unknown);
@@ -387,6 +388,12 @@ impl<'a> Machine<'_, 'a> {
         if self.cx.thawed.get() {
             self.trace.clear();
             self.unknown("something is written where a `&` or a given `*const` leads");
+        }
+        if self.cx.left_empty.get() {
+            self.trace.clear();
+            self.unknown(
+                "something that need not have been written is put where a value has to be",
+            );
         }
         Ok(())
     }

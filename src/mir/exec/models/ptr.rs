@@ -181,6 +181,13 @@ impl<'a> Machine<'_, 'a> {
             self.apart(st, from, to, n);
         }
         let what = self.read_many(st, from, n, ty).ok_or("a copy of what is not known")?;
+        match &what {
+            Many::Few(each) => each.iter().for_each(|v| self.copies_values(st, to, v, ty)),
+            Many::All(s) => {
+                let row = Value::Seq(self.narrowed(st, s));
+                self.copies_values(st, to, &row, &Ty::Slice(Box::new(ty.clone())));
+            }
+        }
         self.write_many(st, to, n, ty, what)?;
         Ok(Value::unit())
     }

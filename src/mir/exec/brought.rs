@@ -204,6 +204,7 @@ impl<'a> Machine<'_, 'a> {
         let left = format!("what {} leaves", v.label);
         for (at, ty) in open {
             let old = self.cx.force(&st.mem.read_target(self.cx, &at));
+            let old = self.cx.as_seen_by(old, Some(&ty));
             let owned = st.mem.held_target(self.cx, &at);
             st.mem.free(self.cx, &owned, Some(&ty), smt::truth(true), false);
             let any = match old {

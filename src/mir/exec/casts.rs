@@ -26,6 +26,7 @@ impl Machine<'_, '_> {
         from: Option<&Ty>,
         to: &Ty,
     ) -> Target {
+        self.lends_open(&st.mem, at, to);
         let casts = at.casts();
         let before = at.uncast();
         // rustc looks at an address through a `*const ()`. That the pointer was cast before is

@@ -505,6 +505,7 @@ impl Memory {
         if loc.grant != Grant::Write || cx.frozen.borrow().contains(&loc.slot) {
             cx.thawed.set(true);
         }
+        cx.notes_gaps(loc.slot, &value);
         self.replace(cx, loc, value, shape)
     }
 

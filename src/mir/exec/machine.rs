@@ -47,6 +47,8 @@ pub(crate) struct Machine<'m, 'a> {
     /// The bodies whose fields are what the source says.
     confirmed: BTreeSet<*const MirFn>,
     cfgs: BTreeMap<*const MirFn, Rc<Cfg>>,
+    /// The bodies that were run so far, by the number of the call.
+    pub(super) frames: BTreeMap<u32, &'a MirFn>,
     /// The contracts of the loops in the bodies called so far.
     pub(crate) called_loops: BTreeMap<*const MirFn, LoopContracts>,
     /// True while a constant is worked out. A loop on the way is run to its end then,
@@ -119,6 +121,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             compiled: Vec::new(),
             confirmed: Default::default(),
             cfgs: BTreeMap::new(),
+            frames: BTreeMap::new(),
             called_loops: BTreeMap::new(),
             exact: false,
             clock,
@@ -343,6 +346,7 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     pub(crate) fn frame(&mut self, f: &'a MirFn, depth: u32) -> Frame<'a> {
         let call = self.cx.next_call();
+        self.frames.insert(call, f);
         Frame { f, call, depth, cfg: self.cfg(f), loops: Rc::default() }
     }
 

@@ -69,6 +69,12 @@ impl<'a> Machine<'_, 'a> {
                     _ if self.is_whole(&v, ty) => {}
                     _ => self.unknown("a value is made where nothing may have been written"),
                 }
+            } else if self.cx.layouts.drops_uninit(ty, was) {
+                match (&v, self.cx.layouts.bare(ty)) {
+                    (Value::Ref(at), Ty::Ref { to, .. }) => self.lends_open(&st.mem, at, &to),
+                    _ if !self.cx.layouts.can_write_through(ty) => {}
+                    _ => self.unknown("a `&mut` to what need not have been written is made"),
+                }
             }
             return v;
         }

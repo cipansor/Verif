@@ -112,6 +112,15 @@ number, and goes on with the place. Two rows are apart if one of them is behind 
 are behind a `*const` need not be, and nothing depends on it as long as nobody writes there or
 frees what is there: a function that does is undecided.
 
+**What was never written is no value.** A place that a loop changes has an arbitrary value at its
+head, and for a number that is one of all that there are. A `MaybeUninit` can also have none. So
+`src/mir/exec/unwritten.rs` compares what is there after a round with the arbitrary value: where
+something was never written that the arbitrary one has, the loop is read again with nothing in that
+place. The other way round, a pointer to a `MaybeUninit` can be made of one to an ordinary value.
+The place it leads to is remembered, and the function is undecided if something is put there that
+may not have been written, by whichever pointer. A copy of bytes has to have been written where it
+goes to a place that is no `MaybeUninit`.
+
 **What an atomic has is asked anew each time.** `src/mir/exec/models/atomic.rs` gives each `load`
 and each `fetch_add` a value that nothing is known of. That is right for a proof whoever else
 writes there. A counterexample could need a value that nobody writes, and for an atomic in a

@@ -137,6 +137,10 @@ pub(crate) struct Symbols<'a> {
     pub(super) frozen: RefCell<BTreeSet<Slot>>,
     /// Whether something was written to one of these.
     pub(super) thawed: Cell<bool>,
+    /// The places of values that a pointer to a `MaybeUninit` was made to.
+    pub(super) lent_open: RefCell<BTreeSet<Slot>>,
+    /// Whether something that need not have been written was put in one of these.
+    pub(super) left_empty: Cell<bool>,
     /// Which NaN an operation gave, for each that gave any, once something asks. The first two
     /// are `f32::NAN` and `f64::NAN`.
     pub(super) nans: RefCell<Vec<Option<Var>>>,
@@ -267,6 +271,8 @@ impl<'a> Symbols<'a> {
             given: RefCell::default(),
             frozen: RefCell::default(),
             thawed: Cell::new(false),
+            lent_open: RefCell::default(),
+            left_empty: Cell::new(false),
             nans: RefCell::new(vec![None; 2]),
             caller,
             breaks: BTreeSet::new(),
@@ -924,6 +930,10 @@ impl<'a> Symbols<'a> {
         Some(v)
     }
 
+    pub(super) fn elem_of(&self, origin: u32) -> Ty {
+        self.elements.borrow()[origin as usize].elem.clone()
+    }
+
     /// How many elements an origin has.
     pub(super) fn length_of(&self, origin: u32) -> Var {
         self.elements.borrow()[origin as usize].len
@@ -1434,7 +1444,7 @@ impl<'a> Symbols<'a> {
 }
 
 /// True when the writes name every index below `len`.
-fn covers(writes: &[(Index, Value)], len: Option<u64>) -> bool {
+pub(super) fn covers(writes: &[(Index, Value)], len: Option<u64>) -> bool {
     len.is_some_and(|n| {
         n <= writes.len() as u64 && (0..n).all(|k| writes.iter().any(|(i, _)| *i == Index::At(k)))
     })

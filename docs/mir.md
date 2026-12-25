@@ -650,7 +650,9 @@ What is checked is that a pointer
 - is not written through if it was made of a `&`, or of a variable that is not `mut`;
 - is aligned where it has to be, also in a `#[repr(packed)]` struct;
 - frees nothing twice, and that nothing which is returned owns what was freed;
-- goes to `copy_nonoverlapping` only with places that do not overlap.
+- goes to `copy_nonoverlapping` only with places that do not overlap;
+- leaves no place without a value that has to have one, as a `*mut T` that is cast to a
+  `*mut MaybeUninit<T>` can.
 
 `as_ptr`, `as_mut_ptr`, `add`, `sub`, `offset`, `wrapping_add`, `offset_from`, `cast`, `read`,
 `write`, `read_unaligned`, `write_unaligned`, `copy`, `write_bytes`, `ptr::swap`, `ptr::replace`,

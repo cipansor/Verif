@@ -20,7 +20,7 @@ use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{
     self, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -203,6 +203,8 @@ pub(crate) struct Layouts<'a> {
     with: RefCell<BTreeMap<String, bool>>,
     /// Whether a parameter of a type of the crate can be left out.
     has_defaults: bool,
+    /// Whether a `MaybeUninit` was seen by now.
+    uninit: Cell<bool>,
     /// What the caller of the function under check has to see to.
     pub(crate) promised: Promised,
 }
@@ -226,6 +228,7 @@ impl<'a> Layouts<'a> {
             memo: RefCell::default(),
             with: RefCell::default(),
             has_defaults,
+            uninit: Cell::new(false),
             promised,
         }
     }
@@ -587,7 +590,14 @@ impl<'a> Layouts<'a> {
 
     /// Whether a type says that nothing may have been written.
     pub(crate) fn is_uninit(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Other(name) if self.is_library(name, "mem", &["MaybeUninit"]))
+        let is = matches!(ty, Ty::Other(name) if self.is_library(name, "mem", &["MaybeUninit"]));
+        self.uninit.set(self.uninit.get() || is);
+        is
+    }
+
+    /// Whether the program was seen to have something that need not have been written.
+    pub(crate) fn has_uninit(&self) -> bool {
+        self.uninit.get()
     }
 
     /// Whether a printed type is one of these in a module of the library.
