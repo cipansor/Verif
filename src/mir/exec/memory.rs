@@ -339,6 +339,11 @@ impl Memory {
         }
     }
 
+    /// Whether something was freed that was not `before`.
+    pub(crate) fn freed_since(&self, before: &Memory) -> bool {
+        self.freed != before.freed
+    }
+
     /// The places that a value owns and that nothing is in any more, with when it owns each.
     pub(crate) fn freed_in(&self, cx: &Symbols<'_>, v: &Value) -> Vec<(Pred, Slot)> {
         let mut out = Vec::new();

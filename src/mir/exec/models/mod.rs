@@ -304,11 +304,17 @@ impl<'a> Machine<'_, 'a> {
             *st = one;
             return Ok(value);
         }
-        if one.path == before && one.mem.changes_since(self.cx, &st.mem).is_empty() {
+        let is_same = one.path == before && !one.mem.freed_since(&st.mem);
+        if is_same && one.mem.changes_since(self.cx, &st.mem).is_empty() {
             return Ok(value);
         }
         let mut outside = st.clone();
         outside.assume(smt::not(cond));
+        // Whether something is freed for certain can hang on that.
+        if one.mem.freed_since(&st.mem) && self.is_dead(outside.path) {
+            *st = one;
+            return Ok(value);
+        }
         let mem = Memory::select(self.cx, cond, &one.mem, &outside.mem);
         *st = State::either(one, outside, mem);
         Ok(value)

@@ -902,3 +902,30 @@ fn the_sizes_of_today_are_those_of_rustc() {
         assert!(said, "`{ty}` has {size} bytes: {o}");
     }
 }
+
+/// What a closure frees that the library calls is freed, where it is called at all.
+#[test]
+fn what_a_closure_frees_is_gone() {
+    let of = |name: &str, args: &str, body: &str| {
+        format!(
+            "/// ensures: true\npub fn {name}_cannot_prove_this(b: Box<u8>, {args}) -> u8 {{\n    \
+             let p: *const u8 = &*b;\n    {body}\n    unsafe {{ *p }}\n}}\n"
+        )
+    };
+    let gone = [
+        ("moved_in", "x: Option<u8>", "let _ = x.map(move |v| { drop(b); v });"),
+        ("set", "x: Option<u8>", "let mut o = Some(b); let _ = x.map(|v| { o = None; v });"),
+        ("then", "x: bool", "let mut o = Some(b); x.then(|| o = None);"),
+    ];
+    none_is_proved(&gone.map(|(name, args, body)| of(name, args, body)).concat());
+    told_apart(
+        "/// requires: x.is_none()\n/// ensures: ret == old(*b)\n\
+         pub fn kept(b: Box<u8>, x: Option<u8>) -> u8 {\n    \
+             let p: *const u8 = &*b;\n    let mut o = Some(b);\n    \
+             let _ = x.map(|v| { o = None; v });\n    unsafe { *p }\n}\n\
+         /// requires: x.is_some()\n/// ensures: ret == old(*b)\n\
+         pub fn kept_cannot_prove_this(b: Box<u8>, x: Option<u8>) -> u8 {\n    \
+             let p: *const u8 = &*b;\n    let mut o = Some(b);\n    \
+             let _ = x.map(|v| { o = None; v });\n    unsafe { *p }\n}\n",
+    );
+}
