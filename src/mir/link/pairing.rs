@@ -26,7 +26,7 @@ pub(super) fn invert(pairs: &[Option<usize>], len: usize) -> Vec<Option<usize>> 
 
 /// A name of the dump, with the place of each `impl` in it replaced by its number.
 pub(super) struct Printed {
-    /// `None` for what is no item of the source: a closure, a macro's `impl`.
+    /// `None` for what is no item of the source: a closure, a promoted constant.
     pub(super) path: Option<String>,
     /// The innermost `impl`.
     pub(super) block: Option<usize>,
@@ -140,7 +140,7 @@ impl<'a> Places<'a> {
         // An item inside a closure is printed under it. The source reader sees no closures.
         let mut parts: Vec<&str> = path.split("::").collect();
         if parts.last().is_some_and(|p| p.contains('{') || p.contains('[')) {
-            return Printed { path: None, block: None };
+            return Printed { path: None, block };
         }
         parts.retain(|p| !p.starts_with("{closure"));
         Printed { path: Some(parts.join("::").replace("r#", "")), block }

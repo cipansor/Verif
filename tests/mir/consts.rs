@@ -1,6 +1,6 @@
 //! `const` items, their scope and their values.
 
-use crate::support::{outcome, verify_realistic, verify_src};
+use crate::support::{outcome, told_apart, verify_realistic, verify_src};
 use verif::mir::verify::FnOutcome;
 
 /// A named `const` item's value is inlined at the use site.
@@ -579,4 +579,26 @@ fn an_unclosed_block_comment_after_const_is_not_a_panic() {
         // The property is "does not panic", so the call itself is the assertion.
         let _ = spec::extract(src);
     }
+}
+
+/// A `&[..]` of constants is lifted out of the function, under the name of its `impl`.
+#[test]
+fn what_is_lifted_out_of_a_method_is_found() {
+    told_apart(
+        r#"
+fn at(a: &[u8; 2]) -> u8 { a[1] }
+pub struct Few(u8);
+pub trait Tr { fn m(&self) -> u8; fn n_cannot_prove_this(&self) -> u8; }
+impl Tr for Few {
+    spec! { ensures: ret == 4 }
+    fn m(&self) -> u8 { at(&[3, 4]) }
+    spec! { ensures: ret == 4 }
+    fn n_cannot_prove_this(&self) -> u8 { at(&[4, 3]) }
+}
+impl Few {
+    spec! { ensures: ret == 6 }
+    pub fn own(&self) -> u8 { at(&[5, 6]) }
+}
+"#,
+    );
 }
