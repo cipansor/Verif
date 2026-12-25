@@ -179,7 +179,7 @@ programs that were wrong for one reason.
 
 ## What this says about a proof
 
-The last row is of 2026-12-24, and there were rows in every week before it in which somebody
+The last row is of 2026-12-25, and there were rows in every week before it in which somebody
 looked. So a `verified` is good evidence, and it is not certain. What makes it better evidence
 than the length of this list suggests:
 
