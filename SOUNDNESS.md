@@ -202,6 +202,8 @@ programs that were wrong for one reason.
 | 160 | one of two boxes, of which only one had a place of its own, came out as a box of which nothing is known, and dropping that freed neither: a pointer into `x.unwrap_or(b)` could be read after it was gone | false proof | `random_owners_are_freed_when_the_machine_frees_them` (`tests/mir/owners.rs`) | `50c0ff5` | 2026-12-25 |
 | 161 | the address of a struct that rustc lays out was any number, so that `p as usize % 8 == 0` was refuted for a `#[repr(align(8))]` one and for a `(u64, u8)`, and so was a read of a field that rustc happens to align further | false refutation | `an_address_is_a_multiple_of_what_its_type_asks_for` (`tests/mir/casts.rs`) | `f5bd336` | 2026-12-25 |
 | 162 | a call of a function with `#[target_feature]` from any other function was verified, with no word about the machine that it needs: on another one the call is undefined | false proof | `what_a_machine_has_to_have_is_said` (`tests/mir/vectors.rs`) | `9c41564` | 2026-12-25 |
+| 163 | a loop that filled half of a `MaybeUninit<[u8; 16]>`, or that emptied one again, left it as good as written, and `assume_init` was right | false proof | `a_loop_can_leave_nothing` (`tests/mir/unwritten.rs`) | `74bb3b2` | 2026-12-25 |
+| 164 | what nobody wrote was put in the place of a `u32` through a `*mut u32` that was cast to a `*mut MaybeUninit<u32>`, or by a copy of bytes, and was read as a number | false proof | `a_value_is_not_emptied_through_a_pointer` (`tests/mir/unwritten.rs`) | `74bb3b2` | 2026-12-25 |
 
 ## What this says about a proof
 
