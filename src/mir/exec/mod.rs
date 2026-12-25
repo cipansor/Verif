@@ -11,6 +11,7 @@
 //! without an invariant is unwound ([`DEFAULT_UNWIND`]), how deep calls are followed
 //! ([`DEFAULT_INLINE_DEPTH`]), and how many blocks are run.
 
+mod agree;
 mod arith;
 mod attempts;
 mod budget;
@@ -62,4 +63,4 @@ pub(crate) use quantifier::{Property, Range};
 pub(crate) use rvalue::{convert, discriminant};
 pub(crate) use sums::Term as Number;
 pub(crate) use symbols::Symbols;
-pub(crate) use value::{EnumValue, Index, Seq, Step, Target, Value, constant};
+pub(crate) use value::{EnumValue, Index, Seq, Step, Target, Text, Value, constant};

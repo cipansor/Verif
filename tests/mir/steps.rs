@@ -765,3 +765,82 @@ pub fn branches_cannot_prove_this(x: u32) -> u32 {{\n    let mut t = 0u32;\n{ifs
 "
     ));
 }
+
+/// How long a function of a text takes, and a loop over what it is cut into.
+#[test]
+fn the_time_that_a_text_takes_is_counted() {
+    told_apart(
+        r#"
+spec! { steps: 3 * s.len() + 10 }
+pub fn many(s: &str) -> usize { s.chars().count() }
+spec! { steps: 10 }
+pub fn many_cannot_prove_this(s: &str) -> usize { s.chars().count() }
+spec! { steps: 3 * s.len() + 10 }
+pub fn first(s: &str) -> Option<usize> { s.find('a') }
+spec! { steps: 10 }
+pub fn first_cannot_prove_this(s: &str) -> Option<usize> { s.find('a') }
+spec! { steps: 4 * s.len() + 10 }
+pub fn asked(s: &str) -> bool { s.contains(|c: char| c == 'a') }
+spec! { steps: s.len() + 10 }
+pub fn asked_cannot_prove_this(s: &str) -> bool { s.contains(|c: char| c == 'a') }
+spec! { steps: 10 }
+pub fn begins(s: &str) -> bool { s.starts_with('a') }
+
+spec! { steps: 2 * s.len() + 10 }
+pub fn read(s: &str) -> Option<u32> { s.parse().ok() }
+spec! { steps: 10 }
+pub fn read_cannot_prove_this(s: &str) -> Option<u32> { s.parse().ok() }
+spec! { steps: s.len() + t.len() + 10 }
+pub fn written(s: &str, t: &str) -> String { format!("{s}: {t}") }
+spec! { steps: s.len() + 10 }
+pub fn written_cannot_prove_this(s: &str, t: &str) -> String { format!("{s}: {t}") }
+spec! { steps: 2 * b.len() + 10 }
+pub fn is_text(b: &[u8]) -> bool { std::str::from_utf8(b).is_ok() }
+spec! { steps: 10 }
+pub fn is_text_cannot_prove_this(b: &[u8]) -> bool { std::str::from_utf8(b).is_ok() }
+
+spec! { steps: 6 * s.len() + 20 }
+pub fn second(s: &str) -> Option<&str> { let mut c = s.split_whitespace(); c.next(); c.next() }
+spec! { steps: 20 }
+pub fn second_cannot_prove_this(s: &str) -> Option<&str> {
+    let mut c = s.split_whitespace();
+    c.next();
+    c.next()
+}
+spec! { steps: 20 }
+pub fn second_character(s: &str) -> Option<char> { let mut c = s.chars(); c.next(); c.next() }
+
+// Each of the rounds looks at its own part of the text.
+spec! { steps: 4 * s.len() + 10 }
+pub fn fields(s: &str) -> usize { let mut n = 0; for w in s.split(',') { n += w.len(); } n }
+spec! { steps: s.len() }
+pub fn fields_cannot_prove_this(s: &str) -> usize {
+    let mut n = 0;
+    for w in s.split(',') { n += w.len(); }
+    n
+}
+"#,
+    );
+    none_is_linear(
+        r#"
+spec! { steps: 100 * s.len() + 100 }
+pub fn slow_characters(s: &str) -> usize {
+    let mut n = 0;
+    for c in s.chars() { if s.contains(c) { n += 1; } }
+    n
+}
+spec! { steps: 100 * s.len() + 100 }
+pub fn slow_fields(s: &str) -> usize {
+    let mut n = 0;
+    for w in s.split(',') { n += s.len() - s.trim().len() + w.len(); }
+    n
+}
+spec! { steps: 100 * s.len() + 100 }
+pub fn slow_text(s: &str) -> String {
+    let mut t = String::new();
+    for c in s.chars() { t = format!("{t}{c}"); }
+    t
+}
+"#,
+    );
+}

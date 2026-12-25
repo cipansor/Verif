@@ -6,7 +6,7 @@ use crate::mir::contract::eval::range::iterates;
 use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show, single};
 use crate::mir::exec::float::Float;
 use crate::mir::exec::{
-    EnumDef, EnumValue, Index, Seq, Shape, Step, Target, Trust, Value, compare, constant,
+    EnumDef, EnumValue, Index, Seq, Shape, Target, Text, Trust, Value, compare, constant,
 };
 use crate::mir::intrinsics::{self, BoolKind, Intrinsic, Outcome};
 use crate::mir::parse::{BinOp, Int, Num, Ty};
@@ -20,6 +20,10 @@ pub(super) fn is_question(m: &str) -> bool {
 
 fn is_of_a_payload(m: &str) -> bool {
     matches!(m, "is_some_and" | "is_none_or" | "is_ok_and" | "is_err_and")
+}
+
+fn is_range(args: &[Expr]) -> bool {
+    matches!(args, [Expr::Range(..)])
 }
 
 /// The variant that a method of `Option` or `Result` is about.
@@ -124,6 +128,15 @@ impl Eval<'_, '_> {
                 let [other] = args else { return Err(refuse()) };
                 self.ordered(&k, &v, other, m)
             }
+            Value::Word(..) | Value::Bool(_) if m == "to_string" && args.is_empty() => {
+                let v = self.settled(&k);
+                self.to_text(e, &k, v)
+            }
+            c @ Value::Word(_, Int::Char) if m == "len_utf8" && args.is_empty() => {
+                let name = "char::methods::<impl char>::len_utf8";
+                let out = self.library(e, m, args, name, vec![(c, Ty::Char)], "usize")?;
+                Ok(k.part(out.value))
+            }
             Value::Word(x, int) => self.of_number(e, m, args, &k, (x, int)),
             Value::Float(x) => self.of_float(e, m, args, &k, &x),
             Value::Ptr(at) => self.of_pointer(e, m, args, &k, &at),
@@ -133,7 +146,17 @@ impl Eval<'_, '_> {
                     None => Err(format!("where the elements of `{}` are is not known", show(e))),
                 }
             }
-            Value::Seq(s) => self.of_sequence(m, args, &k, s).unwrap_or_else(|| Err(refuse())),
+            Value::Seq(s) => match self.of_sequence(m, args, &k, s.clone()) {
+                Some(done) => done,
+                None if s.is_text() => self.of_text(e, m, args, &k),
+                None if m == "is_ascii" && args.is_empty() && Int::of(&s.elem) == Some(Int::U8) => {
+                    let name = "core::slice::ascii::<impl [u8]>::is_ascii";
+                    let bytes = (k.value.clone(), Ty::parse("&[u8]"));
+                    let out = self.library(e, m, args, name, vec![bytes], "bool")?;
+                    Ok(k.part(out.value))
+                }
+                None => Err(refuse()),
+            },
             Value::Enum(x) if x.def.is_std() => {
                 self.of_choice(e, m, args, &k, &x).unwrap_or_else(|| Err(refuse()))
             }
@@ -350,23 +373,31 @@ impl Eval<'_, '_> {
                 let v = Value::Seq(s);
                 self.is_its_clone(&v, m).map(|()| k.part(v))
             }
+            ("as_bytes" | "into_bytes", []) if s.is_text() => {
+                Ok(k.part(Value::Seq(Seq { text: Text::No, ..s })))
+            }
             ("as_slice" | "as_bytes" | "as_str" | "as_mut_slice", []) => Ok(k.part(Value::Seq(s))),
+            ("to_string", []) if s.is_text() => Ok(k.part(Value::Seq(s))),
+            // There is no such thing as an element of a text.
+            ("first" | "last", []) | ("get", [_]) if s.is_text() && !is_range(args) => return None,
             ("first", []) => option(smt::not(empty), cx.element(&s, Index::At(0))),
             ("last", []) => {
                 let last = Index::of(smt::sub(len, smt::word(1, 64)));
                 option(smt::not(empty), cx.element(&s, last))
             }
             ("get", [Expr::Range(from, to, closed)]) => {
-                return Some(self.ends(from.as_deref(), to.as_deref(), *closed, len).map(
-                    |(from, to, given)| {
-                        let fits = smt::and(smt::ule(from, to), smt::ule(to, len));
-                        let step = Step::Window(from, smt::sub(to, from));
-                        let part = cx.part(&Value::Seq(s.clone()), step);
-                        let def = EnumDef::option(Ty::Slice(Box::new(s.elem.clone())));
-                        let value = Value::some(&def, fits, part);
-                        Known { given: smt::and(k.given, given), ..Known::plain(value) }
-                    },
-                ));
+                let part = |(from, to, given)| {
+                    let fits = smt::and(smt::ule(from, to), smt::ule(to, len));
+                    let fits = smt::and(fits, self.between_characters(&s, from, to)?);
+                    let ty = match s.is_text() {
+                        true => Ty::parse("str"),
+                        false => Ty::Slice(Box::new(s.elem.clone())),
+                    };
+                    let def = EnumDef::option(ty);
+                    let value = Value::some(&def, fits, self.between(&s, from, to));
+                    Ok(Known { given: smt::and(k.given, given), ..Known::plain(value) })
+                };
+                self.ends(from.as_deref(), to.as_deref(), *closed, len).and_then(part)
             }
             ("get", [i]) => {
                 let at = match self.known(i, USIZE) {
@@ -497,7 +528,7 @@ impl Eval<'_, '_> {
     }
 }
 
-fn show_call(e: &Expr, m: &str, args: &[Expr]) -> String {
+pub(super) fn show_call(e: &Expr, m: &str, args: &[Expr]) -> String {
     let args: Vec<String> = args.iter().map(show).collect();
     format!("{}.{m}({})", show(e), args.join(", "))
 }

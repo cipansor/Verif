@@ -23,7 +23,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::sums::Term;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Contents, Each, Elements, Index, Iter, Picks, Rest, Seq, Step, Text, Value, constant,
+    Chars, Contents, Each, Elements, Index, Iter, Picks, Rest, Seq, Step, Text, Value, constant,
 };
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var, Verdict};
@@ -48,14 +48,20 @@ impl Item {
 }
 
 /// Whether the search of a consumer ends at a position.
-struct Tested {
-    ends: Pred,
-    panics: Vec<(Pred, String)>,
+pub(super) struct Tested {
+    pub(super) ends: Pred,
+    pub(super) panics: Vec<(Pred, String)>,
+}
+
+impl Tested {
+    pub(super) fn is(ends: Pred) -> Tested {
+        Tested { ends, panics: Vec::new() }
+    }
 }
 
 /// A question about the item at a position. It is asked again about others later on, so it
 /// owns what it needs.
-type Test = Rc<dyn Fn(&Symbols<'_>, Var) -> Result<Tested, String>>;
+pub(super) type Test = Rc<dyn Fn(&Symbols<'_>, Var) -> Result<Tested, String>>;
 
 fn number(k: u64) -> Var {
     smt::word(k.into(), 64)
@@ -70,8 +76,9 @@ fn is_full(it: &Iter) -> bool {
         Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => is_full(i),
         Iter::Front(i, _) | Iter::Past(i, _) => is_full(i),
         Iter::Zip(a, b) | Iter::Chain(a, b) => is_full(a) && is_full(b),
-        Iter::Filter(..) | Iter::FilterMap(..) => false,
-        Iter::At(_) | Iter::Queue(_) | Iter::Lost => false,
+        // It is asked at each byte, and gives one for the first of each character.
+        Iter::Chars(_) | Iter::Filter(..) | Iter::FilterMap(..) => false,
+        Iter::Pieces(_) | Iter::At(_) | Iter::Queue(_) | Iter::Lost => false,
     }
 }
 
@@ -98,6 +105,7 @@ impl Symbols<'_> {
                     }
                 }
             }
+            Iter::Chars(c) => less(self.settled(c.of.len), smt::add(c.front, c.back)),
             Iter::Copied(i) | Iter::Rev(i) | Iter::Map(i, _) | Iter::Enumerate(i, _) => {
                 self.positions(i, mem)?
             }
@@ -148,6 +156,12 @@ impl Symbols<'_> {
         Some(match it {
             Iter::Filter(..) | Iter::FilterMap(..) => number(0),
             Iter::TakeWhile(..) | Iter::SkipWhile(..) => number(0),
+            Iter::Pieces(_) => number(0),
+            // Each has four bytes at most.
+            Iter::Chars(_) => {
+                let bytes = self.positions(it, mem)?;
+                smt::lshr(smt::add(bytes, number(3)), 2)
+            }
             Iter::Copied(i) | Iter::Rev(i) | Iter::Map(i, _) | Iter::Enumerate(i, _) => {
                 self.at_least(i, mem)?
             }
@@ -184,6 +198,9 @@ impl Symbols<'_> {
                     if any { u64::MAX.into() } else { i64::MAX as u128 }
                 }
             },
+            Iter::Chars(c) => constant(c.of.len).map_or(i64::MAX as u128, u128::from),
+            // With one more than there are bytes.
+            Iter::Pieces(_) => 1 << 63,
             Iter::At(_) | Iter::Queue(_) | Iter::Lost => u64::MAX.into(),
             Iter::Range(Value::Record(_, parts)) => match parts.first() {
                 Some(Value::Word(_, int)) => 1 << int.width(),
@@ -229,6 +246,12 @@ impl Symbols<'_> {
                 let (start, _, int, _) = self.ends_of(v).ok_or_else(other)?;
                 let at = convert(at, Int::Usize, int.with_sign(false));
                 Item::is(Value::Word(smt::add(start, at), int))
+            }
+            Iter::Chars(c) => {
+                let at = smt::add(c.front, at);
+                let got = self.begins(&c.of, at).zip(self.char_at(&c.of, at));
+                let (kept, got) = got.ok_or("a text that is not known")?;
+                Item { kept, ..Item::is(c.item(got)) }
             }
             Iter::Copied(i) => {
                 let item = self.item(i, at, mem)?;
@@ -297,7 +320,7 @@ impl Symbols<'_> {
                 Item { kept: smt::and(item.kept, some), value, panics: item.panics }
             }
             Iter::TakeWhile(..) | Iter::SkipWhile(..) => return Err(other()),
-            Iter::At(_) | Iter::Queue(_) | Iter::Lost => return Err(other()),
+            Iter::Pieces(_) | Iter::At(_) | Iter::Queue(_) | Iter::Lost => return Err(other()),
         })
     }
 
@@ -320,6 +343,10 @@ impl Symbols<'_> {
                 parts[0] = Value::Word(smt::add(start, by), int);
                 Iter::Range(Value::Record(def.clone(), parts))
             }
+            Iter::Chars(c) => {
+                let front = self.boundary_from(&c.of, smt::add(c.front, n), c.end(self))?;
+                Iter::Chars(Chars { front, ..c.clone() })
+            }
             Iter::Copied(i) => Iter::Copied(inner(i)?),
             Iter::Enumerate(i, k) => {
                 Iter::Enumerate(inner(i)?, smt::add(*k, self.kept_before(i, n, mem).ok()?))
@@ -339,7 +366,7 @@ impl Symbols<'_> {
                 let from = smt::mul(at, number(*step));
                 let left = smt::sub(*all, from);
                 let len = smt::ite(smt::ult(left, number(*size)), left, number(*size));
-                Value::Ref(of.step(Step::Window(from, len)))
+                Value::Ref(of.step(Step::window(from, len)))
             }
             Elements::Owned(s) | Elements::Drained(s, _) => match constant(at).zip(constant(s.len))
             {
@@ -383,12 +410,12 @@ impl Symbols<'_> {
     }
 }
 
-fn when(it: Pred, panics: Vec<(Pred, String)>) -> impl Iterator<Item = (Pred, String)> {
+pub(super) fn when(it: Pred, panics: Vec<(Pred, String)>) -> impl Iterator<Item = (Pred, String)> {
     panics.into_iter().map(move |(p, why)| (smt::and(it, p), why))
 }
 
 /// The positions before one.
-fn within(n: Var) -> Range {
+pub(super) fn within(n: Var) -> Range {
     Range { from: number(0), to: n, closed: false, signed: false }
 }
 
@@ -476,6 +503,28 @@ impl Machine<'_, '_> {
         if !stops && !whole {
             return Ok(None);
         }
+        let pieces = match it {
+            Iter::Pieces(p) => Some((p, false)),
+            Iter::Rev(i) => match &**i {
+                Iter::Pieces(p) => Some((p, true)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let ("count" | "last", Some((p, back))) = (m, pieces) {
+            let mut after = st.clone();
+            let found = self.attempt(|m| match (c.method(), back) {
+                ("count", _) => Ok(Value::usize(m.count_pieces(&mut after, p)?)),
+                _ => {
+                    let p = m.last_piece(&mut after, p, !back, c.name())?;
+                    let def = enum_def(m, &c.call.ret).ok_or("not an `Option`")?;
+                    Ok(Value::some(&def, p.some, p.item))
+                }
+            });
+            let Ok(v) = found else { return Ok(None) };
+            *st = after;
+            return Ok(Some((v, Iter::nothing())));
+        }
         // What this could not finish leaves nothing behind.
         let (mut after, asked) = (st.clone(), it);
         let Ok(it) = self.taken(&mut after, it, whole) else { return Ok(None) };
@@ -526,6 +575,15 @@ impl Machine<'_, '_> {
         let s =
             Seq { elem: elem.clone(), len, growable: true, room: None, text: Text::No, contents };
         Ok(Some(self.cx.vec(s)))
+    }
+
+    /// Run the closures of an iterator that is used up, for each of any number of items.
+    pub(super) fn goes_over(&mut self, st: &mut State, it: &Iter, name: &str) -> Result<(), Stuck> {
+        if it.is_borrowed() {
+            return Err(format!("`{name}` on a borrowed iterator over any number of items"));
+        }
+        let o = self.open(st, it, name, true)?;
+        self.runs_through(st, o.n, &o.kept(), false)
     }
 
     /// What a `take_while` on a `&mut I` leaves there, once it is known where it ended: what
@@ -656,7 +714,7 @@ impl Machine<'_, '_> {
                 let at = self.first_not(st, &o, f, whole)?;
                 Iter::Past(boxed(o), at)
             }
-            Iter::Elements { .. } | Iter::Range(_) => it.clone(),
+            Iter::Elements { .. } | Iter::Range(_) | Iter::Chars(_) => it.clone(),
             _ => return Err("an iterator that is not known".into()),
         })
     }
@@ -806,7 +864,7 @@ impl Machine<'_, '_> {
 
     /// Run the closures for one item that stands for each of them, and report how they can
     /// panic: for all of the items, or for those up to the one where the search ends.
-    fn runs_through(
+    pub(super) fn runs_through(
         &mut self,
         st: &mut State,
         n: Var,
@@ -831,7 +889,7 @@ impl Machine<'_, '_> {
     }
 
     /// That the closures panic for no item, whichever of them they are run on.
-    fn quiet(&mut self, st: &mut State, n: Var, test: &Test) -> Result<(), Stuck> {
+    pub(super) fn quiet(&mut self, st: &mut State, n: Var, test: &Test) -> Result<(), Stuck> {
         let at = self.cx.hidden(64);
         let one = (test)(self.cx, at)?;
         let panics: Vec<Pred> = one.panics.iter().map(|(p, _)| *p).collect();
@@ -844,7 +902,7 @@ impl Machine<'_, '_> {
     }
 
     /// That a search ends at no position in a range.
-    fn none(&self, range: Range, test: &Test) -> Result<Pred, Stuck> {
+    pub(super) fn none(&self, range: Range, test: &Test) -> Result<Pred, Stuck> {
         let test = test.clone();
         let goes_on = Rc::new(move |cx: &Symbols<'_>, at: Var| Ok(smt::not((test)(cx, at)?.ends)));
         self.cx.all_in(range.from, range.to, goes_on)

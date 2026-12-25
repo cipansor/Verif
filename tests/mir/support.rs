@@ -437,6 +437,10 @@ pub(super) fn agrees(
 ) {
     let src = dir.join("check.rs");
     std::fs::write(&src, text).unwrap();
+    // Where to leave what was checked, to look at one of them on its own.
+    if let Ok(to) = std::env::var("VERIF_RANDOM_KEEP") {
+        std::fs::write(to, text).unwrap();
+    }
     let opts = MirOptions {
         edition: Some(Edition::Rust2021),
         time_budget: Some(std::time::Duration::from_secs(4)),

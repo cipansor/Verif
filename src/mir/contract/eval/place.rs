@@ -3,9 +3,9 @@
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::number::type_constant;
 use crate::mir::contract::eval::{Eval, Known, Term, USIZE, show};
-use crate::mir::exec::{EnumValue, Index, Step, Value, constant};
+use crate::mir::exec::{EnumValue, Index, Seq, Step, Value, constant};
 use crate::mir::parse::Int;
-use crate::smt;
+use crate::smt::{self, Pred, Var};
 
 impl Eval<'_, '_> {
     pub(super) fn name(&self, n: &str) -> Result<Known, String> {
@@ -110,6 +110,9 @@ impl Eval<'_, '_> {
             Value::Seq(s) => s,
             v => return Err(self.not_a(e, &v, "an array, a slice or a `Vec`")),
         };
+        if seq.is_text() {
+            return Err(format!("`{}` is a text, whose bytes are in `as_bytes()`", show(e)));
+        }
         let Term::Is(at) = self.term(i, USIZE)? else { unreachable!("given a type") };
         let at_word = match self.settled(&at) {
             Value::Word(v, Int::Usize) => v,
@@ -162,9 +165,27 @@ impl Eval<'_, '_> {
             return Err(format!("`{}` has no elements `{}`", show(e), show(range)));
         }
         self.need(fits, format!("`{}` to be inside `{}`", show(range), show(e)), entry);
+        let whole = self.between_characters(&seq, from, to)?;
+        self.need(whole, format!("`{}` to cut no character of `{}`", show(range), show(e)), entry);
         self.computed.set(outer || !entry);
-        let part = self.s.cx.part(&Value::Seq(seq), Step::Window(from, smt::sub(to, from)));
+        let part = self.between(&seq, from, to);
         Ok(Known { given: smt::and(k.given, given), ..Known::plain(part) })
+    }
+
+    /// Part of a sequence.
+    pub(super) fn between(&self, s: &Seq, from: Var, to: Var) -> Value {
+        let n = smt::sub(to, from);
+        let step = if s.is_text() { Step::cut(from, n) } else { Step::window(from, n) };
+        self.s.cx.part(&Value::Seq(s.clone()), step)
+    }
+
+    /// Whether a part of a text, where it is inside the text, has only whole characters.
+    pub(super) fn between_characters(&self, s: &Seq, from: Var, to: Var) -> Result<Pred, String> {
+        if !s.is_text() {
+            return Ok(smt::truth(true));
+        }
+        let whole = |at| self.s.cx.is_boundary(s, at).ok_or("a text that is not known here");
+        Ok(smt::and(whole(from)?, whole(to)?))
     }
 
     /// What a variant holds. A payload nothing wrote belongs to a variant the value is not,

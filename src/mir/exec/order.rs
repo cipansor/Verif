@@ -264,7 +264,9 @@ impl Symbols<'_> {
             // The one that ends first comes first, if it is the beginning of the other.
             (Value::Seq(x), Value::Seq(y)) => {
                 let few = |s: &Seq| constant(self.settled(s.len)).filter(|n| *n <= MAX_COMPARED);
-                let (n, m) = (few(x)?, few(y)?);
+                let Some((n, m)) = few(x).zip(few(y)) else {
+                    return self.level_of_long(mem, x, y, trust);
+                };
                 let (mut less, mut equal) = (smt::truth(n < m), smt::truth(n == m));
                 for k in (0..n.min(m)).rev() {
                     let (p, q) = (self.element(x, Index::At(k)), self.element(y, Index::At(k)));
@@ -286,6 +288,35 @@ impl Symbols<'_> {
             }
             _ => None,
         }
+    }
+
+    /// How two sequences of any length compare: by the elements at the first index where they
+    /// differ, or by their lengths where the shorter one ends before that.
+    fn level_of_long(&self, mem: &Memory, x: &Seq, y: &Seq, trust: Trust) -> Option<(Pred, Pred)> {
+        let (n, m) = (self.settled(x.len), self.settled(y.len));
+        let shorter = smt::ite(smt::ult(n, m), n, m);
+        let one = |at: Index| {
+            let (x, y, mem) = (x.clone(), y.clone(), mem.clone());
+            move |cx: &Symbols<'_>| {
+                cx.level_by(&mem, &cx.element(&x, at), &cx.element(&y, at), trust)
+            }
+        };
+        let at = self.hidden(64);
+        let (less, equal) = one(Index::of(at))(self)?;
+        let (x, y, mem) = (x.clone(), y.clone(), mem.clone());
+        let alike = self.throughout(
+            0,
+            at,
+            Rc::new(move |cx, i| {
+                let (p, q) = (cx.element(&x, Index::of(i)), cx.element(&y, Index::of(i)));
+                Ok(cx.level_by(&mem, &p, &q, trust).ok_or_else(no_order)?.1)
+            }),
+        );
+        let ended = smt::eq(at, shorter);
+        let here = smt::or(ended, smt::not(equal));
+        self.assume(smt::all(&[smt::ule(at, shorter), alike.ok()?, here]));
+        let less = smt::or(smt::and(ended, smt::ult(n, m)), smt::and(smt::not(ended), less));
+        Some((less, smt::and(ended, smt::eq(n, m))))
     }
 
     /// How two lists compare at the first place where they differ.

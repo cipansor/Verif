@@ -57,6 +57,13 @@ pub(crate) mod until {
     }
 }
 
+/// The number a variable has in an input for which the last question of [`until::is_possible`]
+/// was a yes.
+#[cfg(feature = "std")]
+pub(crate) fn held(index: u32) -> u128 {
+    with_engine(|e| e.held(index))
+}
+
 /// The number a variable has in the input the last query found. `None` when the formula
 /// does not depend on it.
 #[cfg(feature = "std")]

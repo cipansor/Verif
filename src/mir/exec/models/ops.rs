@@ -37,6 +37,11 @@ impl<'a> Machine<'_, 'a> {
             {
                 self.seq_method(st, c)
             }
+            ("Add", "add") | ("AddAssign", "add_assign") if self.is_text_type(c) => {
+                self.added_text(st, c)
+            }
+            ("ToString", "to_string") => self.written_as_text(st, c),
+            ("FromStr", "from_str") => self.read_text(st, c),
             ("From" | "Into" | "TryFrom" | "TryInto", _) => self.conversion(st, c),
             // `impl<T> Borrow<T> for T`, and there can be no other.
             ("Borrow" | "BorrowMut", _) if c.path.trait_args.first() == c.path.self_ty.as_ref() => {

@@ -19,7 +19,7 @@ impl Machine<'_, '_> {
         c: &StdCall<'_>,
         (at, s, len): (Target, Seq, Var),
     ) -> Model {
-        let part = |from: Var, n: Var| Value::Ref(at.step(Step::Window(from, n)));
+        let part = |from: Var, n: Var| Value::Ref(at.step(Step::window(from, n)));
         let zero = usize_word(0);
         match c.method() {
             "split_at_checked" | "split_at_mut_checked" => {

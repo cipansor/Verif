@@ -7,6 +7,7 @@ mod place;
 mod range;
 mod shape;
 mod steps;
+mod text;
 mod types;
 
 pub(crate) use types::{ByBound, Words};

@@ -61,7 +61,7 @@ impl<'a> Machine<'_, 'a> {
                         true => smt::sub(self.length(st, &at)?, usize_word(from + to)),
                         false => usize_word(to.checked_sub(*from)?),
                     };
-                    at.step(Step::Window(usize_word(*from), len))
+                    at.step(Step::window(usize_word(*from), len))
                 }
                 Proj::Deref => match st.mem.read_target(self.cx, &at) {
                     Value::Ref(to) => to,
@@ -79,7 +79,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn length(&self, st: &State, at: &Target) -> Option<Var> {
         match at {
             Target::At(loc) => {
-                if let Some(Step::Window(_, len)) = loc.path.last() {
+                if let Some(Step::Window(_, len, _)) = loc.path.last() {
                     return Some(*len);
                 }
                 match st.mem.read(self.cx, loc) {
@@ -585,7 +585,7 @@ impl<'a> Machine<'_, 'a> {
                 "Ne" => "left != right",
                 _ => return Some(Value::Unknown),
             };
-            return Some(Value::Message(format!("assertion `{says}` failed").into(), true));
+            return Some(Value::Message(format!("assertion `{says}` failed").into(), true, None));
         }
         // A variant with nothing in it, of an enum that is not known here, such as an
         // `io::ErrorKind`.

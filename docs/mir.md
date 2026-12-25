@@ -135,6 +135,10 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
   `(0..xs.len()).all(|k| xs[k] < 10)`, `xs.windows(2).all(|w| w[0] <= w[1])`, `xs.is_sorted()`.
 - **A sequence** is compared as a whole: `ret == [1, 2, 3]`, `xs[..n] == ys[..n]`,
   `*xs == *old(xs)`.
+- **A text** has the methods that it has in the code: `s.contains(':')`, `s.find("//")`,
+  `s.starts_with('a')`, `s.trim()`, `s.split_once('=')`, `s.is_ascii()`, `s.is_char_boundary(i)`,
+  `s.len()`, `s.bytes()` and `s.chars().all(|c| c != ' ')`. `s[i..j]` has to begin and end between
+  two characters, or the clause means nothing.
 - **Variants** are taken apart with `match`, `matches!`, or a closure:
   `ret.is_some_and(|x| x < 10)`. `ret.Ok == 3` is short for a result that is `Ok(3)`.
 - **Literals** are Rust's: `0xFF_u8`, `1e-3_f64`, `'a'`, `b'a'`, `"text"`, `b"bytes"`.
@@ -553,6 +557,9 @@ What the number means:
 - A library function counts for as many elements as it looks at when it takes longest: `contains`
   for all of them, a binary search for 64. For one whose cost is not known here no bound is
   proved.
+- A function of a text counts for each byte that it looks at, and for each call of a closure that
+  it is given: `find`, `trim`, `parse`, `chars().count()`. `next` of a `split` counts for the piece
+  that it gives, so a loop over all of them is linear. `format!` counts for what it writes.
 - `next` and `nth` of a `filter`, and of what else leaves items out, count for all that they go
   over, and `step_by` for those between, unless it is a slice or a range that it steps through.
 - `push` counts for nothing, and neither does allocating. A `Vec` moves its elements when it
@@ -783,13 +790,24 @@ included. A call to one that is not on this list is `incomplete`.
   `is_positive`, `cast_signed`, `cast_unsigned`, `From`, `Into`, `TryFrom` and `TryInto`.
 - **`f32` and `f64`**: what is listed [above](#floating-point).
 - **`bool`, `u8` and `char`**: `to_digit`, `is_digit` and `from_digit` with a radix that is a
-  constant, `then`, `then_some`, and the `is_ascii_…` and `to_ascii_…`
+  constant, `len_utf8`, `then`, `then_some`, and the `is_ascii_…` and `to_ascii_…`
   methods.
 - **`Ordering`**: `is_lt` and its like, `reverse`, `then`, `then_with`.
 - **`Option` and `Result`**: `?`, `unwrap` and `expect` with their variants, `is_some` and the
   like, `map`, `map_err`, `map_or`, `and_then`, `or`, `or_else`, `xor`, `filter`, `ok`, `err`,
   `ok_or`, `take`, `replace`, `copied`, `cloned`, `as_ref`, `as_mut`, `as_deref`,
   `unwrap_unchecked`, `unwrap_err_unchecked`.
+- **`&str` and `String`** hold UTF-8, whatever is in them, and are cut only between two characters:
+  a range that ends inside of one panics, and `get` gives `None`. `chars` and `char_indices`,
+  forwards and backwards, `bytes`, `as_str`; `contains`, `starts_with`, `ends_with`, `find`,
+  `rfind`, `strip_prefix`, `strip_suffix`, `split_once`, `rsplit_once` and the `trim` family, for a
+  `char`, a few of them, a closure or a text; `split`, `rsplit`, `splitn`, `rsplitn`,
+  `split_inclusive`, `split_terminator`, `lines`, `split_whitespace` and `split_ascii_whitespace`,
+  piece by piece; `is_char_boundary`, `is_ascii`, `make_ascii_lowercase` and what is like it;
+  `push`, `push_str`, `insert`, `insert_str`, `pop`, `remove`, `truncate`, `+` and `+=`;
+  `from_utf8`, `parse` of an integer, a `bool` or a `char`; and `to_string` and
+  `format!` of texts, characters, `bool`s and integers with nothing but `{}` or `{name}`. For
+  `from_utf8_unchecked` it has to be shown that the bytes are UTF-8.
 - **Slices, arrays, `&str`, `Vec`, `String`**: `len`, `is_empty`, indexing with a number or a
   range, `get`, `first`, `last`, `split_at`, `split_first`, `split_last`, `swap`, `fill`,
   `split_at_checked`, `first_chunk`, `last_chunk`, `split_first_chunk`, `split_last_chunk`,
@@ -835,7 +853,8 @@ A function in the crate with one of these names is run, and is not taken for the
 What a raw pointer leads to that a function is given, as long as no
 [`valid(p, n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, atomics that nobody
 else has, threads that a function starts, `async`, `HashMap` and the other collections, `Rc`,
-`Cell`, `RefCell`, files and time, formatting into a text that is then looked at, a `static mut`,
+`Cell`, `RefCell`, files and time, the text that a width, `{:?}` or somebody's `Display` gives,
+`to_uppercase` and `to_lowercase`, a `static mut`,
 and inline assembly.
 
 A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,

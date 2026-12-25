@@ -20,7 +20,7 @@ const MAX_DROPPED: u64 = 16;
 
 /// The standard library's types that own nothing but their arguments. Dropping one
 /// drops those and does nothing else.
-const TRANSPARENT: [&str; 25] = [
+const TRANSPARENT: [&str; 40] = [
     "slice::Iter",
     "slice::IterMut",
     "array::IntoIter",
@@ -47,6 +47,21 @@ const TRANSPARENT: [&str; 25] = [
     "num::Wrapping",
     "marker::PhantomData",
     "fmt::Arguments",
+    "fmt::Error",
+    "str::Utf8Error",
+    "str::ParseBoolError",
+    "str::Chars",
+    "str::CharIndices",
+    "str::Bytes",
+    "str::Lines",
+    "str::SplitWhitespace",
+    "str::SplitAsciiWhitespace",
+    "num::ParseIntError",
+    "num::ParseFloatError",
+    "num::TryFromIntError",
+    "char::CharTryFromError",
+    "char::ParseCharError",
+    "convert::Infallible",
 ];
 
 /// How the type of a closure prints.
@@ -101,7 +116,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// The arguments of a [`TRANSPARENT`] type, or `None` for any other.
-    fn owned_by_std(&self, ty: &Ty) -> Option<Vec<Ty>> {
+    pub(super) fn owned_by_std(&self, ty: &Ty) -> Option<Vec<Ty>> {
         match ty {
             Ty::U128 | Ty::I128 | Ty::Never => Some(Vec::new()),
             Ty::Other(name) => {
@@ -349,7 +364,7 @@ impl<'a> Machine<'_, 'a> {
 }
 
 /// Whether a type is that of a function: `unsafe fn(u8) -> u8`, or `fn() -> T {T::new}`.
-fn is_function(name: &str) -> bool {
+pub(super) fn is_function(name: &str) -> bool {
     let name = name.strip_prefix("unsafe ").unwrap_or(name);
     let name = match name.strip_prefix("extern \"") {
         Some(rest) => rest.split_once("\" ").map_or("", |(_, rest)| rest),

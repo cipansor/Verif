@@ -1,5 +1,6 @@
 //! Making symbolic values, reading parts of them, and merging two of them.
 
+use crate::mir::exec::agree::Learnt;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, ty_label};
@@ -9,8 +10,8 @@ use crate::mir::exec::sizes::LaidOut;
 use crate::mir::exec::sums::Sums;
 use crate::mir::exec::text::Byte;
 use crate::mir::exec::value::{
-    Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Place, Rest, Seq, Slot,
-    Step, Target, Text, Value, constant,
+    Chars, Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Pieces, Place,
+    Rest, Seq, Slot, Step, Target, Text, Value, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
@@ -46,8 +47,14 @@ pub(crate) struct Symbols<'a> {
     next_named: Cell<u32>,
     /// The variables that are part of an element of an input, with the part.
     pub(super) placed: RefCell<BTreeMap<u32, Placed>>,
+    /// What was said of two elements because an input had it wrong.
+    pub(super) learnt: RefCell<Learnt>,
+    /// Whether it was left to the inputs to tell which of them have to be equal.
+    pub(super) put_off: Cell<bool>,
     /// Those of them that are bytes of a text.
-    pub(super) texts: RefCell<BTreeMap<u32, Byte>>,
+    pub(super) bytes: RefCell<BTreeMap<u32, Byte>>,
+    /// Whether what is read is only near something that is read for itself.
+    pub(super) aside: Cell<bool>,
     /// The places of those whose indices are all numbers.
     numbered: RefCell<BTreeSet<(Rc<str>, Vec<u64>)>>,
     /// Whether two of them can be the same part of the same element.
@@ -185,7 +192,10 @@ impl<'a> Symbols<'a> {
             pins: RefCell::default(),
             next_named: Cell::new(first_free),
             placed: RefCell::default(),
-            texts: RefCell::default(),
+            learnt: RefCell::default(),
+            put_off: Cell::default(),
+            bytes: RefCell::default(),
+            aside: Cell::new(false),
             numbered: RefCell::default(),
             can_meet: Cell::new(false),
             quantifiers: RefCell::default(),
@@ -741,12 +751,30 @@ impl<'a> Symbols<'a> {
     /// One element of an origin. The same index is the same element on every path, and what
     /// is known of two that turn out to be the same is left to [`Symbols::decide`].
     fn origin_element(&self, origin: u32, at: Index) -> Value {
+        if self.aside.get() {
+            let value = self.element_of(origin, at);
+            self.byte(origin, at, &value, false);
+            return value;
+        }
         self.quantifiers.borrow_mut().note_read(origin, at);
         let value = self.element_of(origin, at);
-        if self.elements.borrow()[origin as usize].text {
+        if self.is_of_text(origin) {
             self.byte(origin, at, &value, true);
+        } else if matches!(&value, Value::Lazy(l) if l.cell.get().is_some()) {
+            // It may have been near another one before.
+            let mut bytes = self.bytes.borrow_mut();
+            if !bytes.is_empty() {
+                let v = self.force(&value).word().map(smt::index);
+                if let Some(byte) = v.and_then(|v| bytes.get_mut(&v)) {
+                    byte.asked = true;
+                }
+            }
         }
         value
+    }
+
+    pub(super) fn is_of_text(&self, origin: u32) -> bool {
+        self.elements.borrow()[origin as usize].text
     }
 
     /// The byte of a text that is there to say of others that they are in a character.
@@ -758,8 +786,8 @@ impl<'a> Symbols<'a> {
     /// Note that an element is a byte of a text, and whether something else than that asked.
     fn byte(&self, origin: u32, at: Index, value: &Value, asked: bool) -> Option<Var> {
         let v = self.force(value).word()?;
-        let mut texts = self.texts.borrow_mut();
-        let byte = texts.entry(smt::index(v)).or_insert_with(|| Byte::new(origin, at, asked));
+        let mut bytes = self.bytes.borrow_mut();
+        let byte = bytes.entry(smt::index(v)).or_insert_with(|| Byte::new(origin, at, asked));
         byte.asked |= asked;
         Some(v)
     }
@@ -909,10 +937,10 @@ impl<'a> Symbols<'a> {
                 None => Value::Unknown,
             },
             (Value::Seq(s), Step::Elem(i)) => self.element(&s, i),
-            (Value::Seq(s), Step::Window(from, len)) => Value::Seq(Seq {
+            (Value::Seq(s), Step::Window(from, len, text)) => Value::Seq(Seq {
                 len,
                 growable: false,
-                text: Text::No,
+                text: if text { Text::Utf8 } else { Text::No },
                 contents: match constant(from) {
                     Some(0) => s.contents.clone(),
                     _ => Rc::new(Contents::From(from, s.contents.clone())),
@@ -985,7 +1013,7 @@ impl<'a> Symbols<'a> {
                 len: if x.len == y.len { x.len } else { smt::ite(c, x.len, y.len) },
                 room: x.room.zip(y.room).map(|(a, b)| smt::ite(c, a, b)),
                 growable: x.growable && y.growable,
-                text: Text::No,
+                text: if x.is_text() && y.is_text() { Text::Utf8 } else { Text::No },
                 contents: if x.contents == y.contents {
                     x.contents.clone()
                 } else {
@@ -1025,6 +1053,20 @@ impl<'a> Symbols<'a> {
                 back: word(*back, *b2),
             },
             (Iter::Range(x), Iter::Range(y)) => Iter::Range(self.select(c, x, y)),
+            (Iter::Pieces(x), Iter::Pieces(y))
+                if x.at == y.at && x.of == y.of && x.by == y.by && x.sought == y.sought =>
+            {
+                let (front, back) = (word(x.front, y.front), word(x.back, y.back));
+                let done = smt::or(smt::and(c, x.done), smt::and(smt::not(c), y.done));
+                let left = x.left.zip(y.left).map(|(a, b)| word(a, b));
+                Iter::Pieces(Pieces { front, back, done, left, ..x.clone() })
+            }
+            (Iter::Chars(x), Iter::Chars(y))
+                if x.at == y.at && x.of == y.of && x.placed == y.placed =>
+            {
+                let (front, back) = (word(x.front, y.front), word(x.back, y.back));
+                Iter::Chars(Chars { front, back, ..x.clone() })
+            }
             (Iter::At(x), Iter::At(y)) => {
                 Iter::At(Target::Either(c, Rc::new(x.clone()), Rc::new(y.clone())))
             }
@@ -1057,6 +1099,28 @@ impl<'a> Symbols<'a> {
                 Iter::Elements { of: of.clone(), len: *len, front, back }
             }
             Iter::Range(v) => Iter::Range(self.havoc(v, label, false)),
+            Iter::Pieces(p) => {
+                let (front, back) = (self.hidden(USIZE_WIDTH), self.hidden(USIZE_WIDTH));
+                let len = self.settled(p.of.len);
+                self.assume(smt::ule(front, len));
+                self.assume(smt::ule(back, smt::sub(len, front)));
+                self.assume(self.is_boundary(&p.of, front)?);
+                self.assume(self.is_boundary(&p.of, smt::sub(len, back))?);
+                let done = self.hidden(1).eq_val(1);
+                let left = p.left.map(|_| self.hidden(USIZE_WIDTH));
+                Iter::Pieces(Pieces { front, back, done, left, ..p.clone() })
+            }
+            Iter::Chars(c) => {
+                let (front, back) = (self.hidden(USIZE_WIDTH), self.hidden(USIZE_WIDTH));
+                let len = self.settled(c.of.len);
+                let end = smt::sub(len, back);
+                // It is between two characters at both ends.
+                self.assume(smt::ule(front, len));
+                self.assume(smt::ule(back, smt::sub(len, front)));
+                self.assume(self.is_boundary(&c.of, front)?);
+                self.assume(self.is_boundary(&c.of, end)?);
+                Iter::Chars(Chars { front, back, ..c.clone() })
+            }
             // Where it is does not change, and what is there is a place of its own.
             Iter::At(place) => Iter::At(place.clone()),
             Iter::Copied(x) => Iter::Copied(inner(x)?),
@@ -1110,6 +1174,12 @@ impl<'a> Symbols<'a> {
                 of == other && len == n
             }
             (Iter::Range(any), Iter::Range(now)) => self.stands_for(any, now),
+            (Iter::Pieces(x), Iter::Pieces(y)) => {
+                x.at == y.at && x.of == y.of && x.by == y.by && x.sought == y.sought
+            }
+            (Iter::Chars(x), Iter::Chars(y)) => {
+                x.at == y.at && x.of == y.of && x.placed == y.placed
+            }
             (Iter::At(place), Iter::At(now)) => place == now,
             (Iter::Copied(x), Iter::Copied(y)) | (Iter::Rev(x), Iter::Rev(y)) => {
                 self.moved_from(x, y)

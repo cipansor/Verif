@@ -40,8 +40,12 @@ everything is decided. The gap is in what can be read and not in what can be pro
    needs arithmetic with more than that, the path that leads to it is still read from the start,
    and a loop brings many of those: 64 loops in a row take 0.4 seconds, and 128 of them 1.5. *Done
    when* twice as many take twice as long.
-5. **`str::chars` and formatting.** A text as its characters, and `write!` into something that is
-   only counted.
+5. **More of texts.** What a format with a width or `{:?}` writes, `write!`, `to_uppercase`, a
+   `split` by a text that is not a constant, `collect` of characters into a `String`, and that a
+   number of more than 8 bits comes back from its text: `x.to_string().parse() == Ok(x)`. A loop
+   that puts a shorter part of a `&str` or a `&[T]` into the variable that held it,
+   `rest = &rest[1..]`, forgets what the variable leads to. *Done when* `percent-encoding` and
+   `semver` are decided.
 6. **What a cell has**: `Cell`, `RefCell` and an atomic that a function made itself. A write goes to
    what is behind a `&` then, and a loop, a call and `old(…)` have to know of it.
 7. **Sorting any number of elements**: the result is in order and has the same elements. Today

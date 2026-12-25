@@ -159,17 +159,17 @@ impl<'a> Machine<'_, 'a> {
                 self.takes_as_true(&mut st, is_bad);
                 bad
             }
-            "unwrap_or" => self.cx.select(is_good, &good, &c.arg(1)),
+            "unwrap_or" => self.either_way(&st, is_good, &good, &c.arg(1)),
             "unwrap_or_default" => {
                 let default = self
                     .default_of(&ret)
                     .ok_or_else(|| c.refuse("on a payload whose default value is not modelled"))?;
-                self.cx.select(is_good, &good, &default)
+                self.either_way(&st, is_good, &good, &default)
             }
             "unwrap_or_else" => {
                 let args = if s.good == 0 { vec![bad] } else { Vec::new() };
                 let other = self.apply(&mut st, is_bad, &c.arg(1), args, &ret, depth)?;
-                self.cx.select(is_good, &good, &other)
+                self.either_way(&st, is_good, &good, &other)
             }
             "copied" | "cloned" => {
                 let def = result.clone().ok_or_else(need)?;
@@ -216,13 +216,13 @@ impl<'a> Machine<'_, 'a> {
             }
             "map_or" => {
                 let v = self.apply(&mut st, is_good, &c.arg(2), vec![good], &ret, depth)?;
-                self.cx.select(is_good, &v, &c.arg(1))
+                self.either_way(&st, is_good, &v, &c.arg(1))
             }
             "map_or_else" => {
                 let args = if s.good == 0 { vec![bad] } else { Vec::new() };
                 let b = self.apply(&mut st, is_bad, &c.arg(1), args, &ret, depth)?;
                 let a = self.apply(&mut st, is_good, &c.arg(2), vec![good], &ret, depth)?;
-                self.cx.select(is_good, &a, &b)
+                self.either_way(&st, is_good, &a, &b)
             }
             "is_some_and" | "is_ok_and" => {
                 Value::Bool(self.test(&mut st, is_good, &c.arg(1), vec![good], depth)?)
@@ -232,14 +232,14 @@ impl<'a> Machine<'_, 'a> {
                 let def = result.clone().ok_or_else(need)?;
                 let none = if s.good == 0 { vec![bad] } else { Vec::new() };
                 let kept = Value::Enum(EnumValue::new(def, s.bad, none));
-                self.cx.select(is_good, &v, &kept)
+                self.either_way(&st, is_good, &v, &kept)
             }
             "or_else" => {
                 let args = if s.good == 0 { vec![bad] } else { Vec::new() };
                 let v = self.apply(&mut st, is_bad, &c.arg(1), args, &ret, depth)?;
                 let def = result.clone().ok_or_else(need)?;
                 let kept = Value::Enum(EnumValue::new(def, s.good, vec![good]));
-                self.cx.select(is_good, &kept, &v)
+                self.either_way(&st, is_good, &kept, &v)
             }
             "filter" => {
                 let def = result.clone().ok_or_else(need)?;
@@ -252,20 +252,20 @@ impl<'a> Machine<'_, 'a> {
                 let def = result.clone().ok_or_else(need)?;
                 let kept = Value::Enum(EnumValue::new(def, s.good, vec![good]));
                 let o = other(self, &st)?;
-                self.cx.select(is_good, &kept, &Value::Enum(o))
+                self.either_way(&st, is_good, &kept, &Value::Enum(o))
             }
             "and" => {
                 let def = result.clone().ok_or_else(need)?;
                 let none = if s.good == 0 { vec![bad] } else { Vec::new() };
                 let kept = Value::Enum(EnumValue::new(def, s.bad, none));
                 let o = other(self, &st)?;
-                self.cx.select(is_good, &Value::Enum(o), &kept)
+                self.either_way(&st, is_good, &Value::Enum(o), &kept)
             }
             "xor" if s.good == 1 => {
                 let def = result.clone().ok_or_else(need)?;
                 let o = other(self, &st)?;
                 let theirs = o.is(1).ok_or_else(need)?;
-                let v = self.cx.select(is_good, &good, &o.first(1));
+                let v = self.either_way(&st, is_good, &good, &o.first(1));
                 either(def, s, smt::xor(is_good, theirs), vec![v], vec![])
             }
             "ok_or" => {

@@ -44,7 +44,7 @@ pub(crate) enum Value {
     Iter(Box<Iter>),
     /// A `core::fmt::Arguments`, as the message it formats to, and whether formatting it
     /// runs only the library.
-    Message(Rc<str>, bool),
+    Message(Rc<str>, bool, Option<Rc<[Value]>>),
     /// An input nothing has looked at yet.
     Lazy(Lazy),
 }
@@ -316,8 +316,9 @@ pub(crate) enum Step {
     /// The payload of a variant, by position. A [`Step::Field`] follows.
     Payload(u32),
     Elem(Index),
-    /// `len` elements from `from` on: what a subslice pattern names.
-    Window(Var, Var),
+    /// So many elements from one on, and whether they are a `str`: they begin and end between
+    /// two characters of a text then.
+    Window(Var, Var, bool),
     /// What a `Box` owns.
     Unbox,
     /// The same address, read as another type. Nothing can be read or written there,
@@ -326,6 +327,18 @@ pub(crate) enum Step {
     /// The last step to where a raw pointer leads that is counted from the first element of a
     /// sequence, or from a single value.
     Cursor(Cursor),
+}
+
+impl Step {
+    /// So many elements of a sequence from one on.
+    pub(crate) fn window(from: Var, len: Var) -> Step {
+        Step::Window(from, len, false)
+    }
+
+    /// A part of a text that is one as well.
+    pub(crate) fn cut(from: Var, len: Var) -> Step {
+        Step::Window(from, len, true)
+    }
 }
 
 /// Where a raw pointer is in a sequence.
@@ -433,13 +446,13 @@ impl Loc {
     pub(crate) fn step(&self, step: Step) -> Loc {
         let mut path = self.path.clone();
         match (path.last().copied(), step) {
-            (Some(Step::Window(from, _)), Step::Elem(i)) => {
+            (Some(Step::Window(from, ..)), Step::Elem(i)) => {
                 path.pop();
                 path.push(Step::Elem(i.plus(from)));
             }
-            (Some(Step::Window(outer, _)), Step::Window(from, len)) => {
+            (Some(Step::Window(outer, ..)), Step::Window(from, len, text)) => {
                 path.pop();
-                path.push(Step::Window(Index::of(from).plus(outer).word(), len));
+                path.push(Step::Window(Index::of(from).plus(outer).word(), len, text));
             }
             _ => path.push(step),
         }
@@ -668,6 +681,8 @@ pub(crate) enum Iter {
     },
     /// `ops::Range` or `ops::RangeInclusive`, as the record it is.
     Range(Value),
+    Chars(Chars),
+    Pieces(Pieces),
     /// `&mut I`: the iterator at a place, and what is not asked for stays there.
     At(Target),
     Copied(Box<Iter>),
@@ -744,7 +759,8 @@ impl Iter {
                 i.is_counted()
             }
             Iter::Take(i, _) | Iter::StepBy(i, ..) | Iter::Map(i, _) => i.is_counted(),
-            Iter::Elements { .. } | Iter::Queue(_) | Iter::Lost => false,
+            Iter::Elements { .. } | Iter::Chars(_) | Iter::Pieces(_) => false,
+            Iter::Queue(_) | Iter::Lost => false,
             Iter::Filter(..) | Iter::FilterMap(..) => false,
             Iter::TakeWhile(..) | Iter::SkipWhile(..) => false,
             Iter::Front(..) | Iter::Past(..) | Iter::Kept(..) => false,
@@ -767,6 +783,8 @@ impl Iter {
             Iter::Elements {
                 of: Elements::Borrowed(at) | Elements::Parts { of: at, .. }, ..
             }
+            | Iter::Chars(Chars { at, .. })
+            | Iter::Pieces(Pieces { at, .. })
             | Iter::At(at) => f(at),
             Iter::Elements { of: Elements::Drained(_, left), .. } => f(&left.at),
             _ => {
@@ -780,8 +798,8 @@ impl Iter {
     /// The iterators that this one asks.
     pub(crate) fn asks_mut(&mut self) -> [Option<&mut Iter>; 2] {
         match self {
-            Iter::Elements { .. } | Iter::Range(_) | Iter::At(_) => [None, None],
-            Iter::Queue(_) | Iter::Lost => [None, None],
+            Iter::Elements { .. } | Iter::Range(_) | Iter::Chars(_) | Iter::At(_) => [None, None],
+            Iter::Pieces(_) | Iter::Queue(_) | Iter::Lost => [None, None],
             Iter::Zip(a, b) | Iter::Chain(a, b) => [Some(a), Some(b)],
             Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Skip(i, _) => {
                 [Some(i), None]
@@ -792,6 +810,50 @@ impl Iter {
             Iter::Front(i, _) | Iter::Past(i, _) | Iter::Kept(i, _) => [Some(i), None],
         }
     }
+}
+
+/// The characters of a text, or what is left of them: those in the bytes `front..len - back`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Chars {
+    /// Where the text is. Nobody writes there as long as this is used.
+    pub(crate) at: Target,
+    pub(crate) of: Seq,
+    pub(crate) front: Var,
+    pub(crate) back: Var,
+    /// Whether each of them comes with the index where it begins, as `char_indices` gives it.
+    pub(crate) placed: bool,
+}
+
+/// The parts of a text, or what is left of them: those of the bytes `front..len - back`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Pieces {
+    pub(crate) at: Target,
+    pub(crate) of: Seq,
+    pub(crate) by: Cutter,
+    /// The pattern that is between them.
+    pub(crate) sought: Value,
+    pub(crate) front: Var,
+    pub(crate) back: Var,
+    /// Whether the last one was given.
+    pub(crate) done: Pred,
+    /// How many more are given at most, for `splitn`.
+    pub(crate) left: Option<Var>,
+}
+
+/// What the parts of a text are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cutter {
+    /// What is between two matches. Whether what is behind the `last` one is a part even where
+    /// it is empty.
+    At { last: bool },
+    /// The same with the match at its end.
+    After,
+    /// The same without the end of the line.
+    Line,
+    /// What is between two matches and not empty.
+    Word,
+    /// The match itself, and whether it comes with where it is.
+    Match { placed: bool },
 }
 
 /// Where the item at an index is, for each index that was asked for.

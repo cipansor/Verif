@@ -56,7 +56,7 @@ impl Machine<'_, '_> {
                     (Shape::Pointer { to, raw: false, .. }, Some(at)) => {
                         let Shape::Array(_, n) = shape(&to) else { return None };
                         let n = self.cx.array_len(&n)?;
-                        (n, Value::Ref(at.step(Step::Window(usize_word(0), n))))
+                        (n, Value::Ref(at.step(Step::window(usize_word(0), n))))
                     }
                     _ => return None,
                 };
@@ -139,7 +139,14 @@ impl Machine<'_, '_> {
         }
     }
 
-    fn put_behind(&mut self, st: State, c: &StdCall<'_>, at: Target, s: Seq, items: Seq) -> Model {
+    pub(super) fn put_behind(
+        &mut self,
+        st: State,
+        c: &StdCall<'_>,
+        at: Target,
+        s: Seq,
+        items: Seq,
+    ) -> Model {
         let len = self.cx.settled(s.len);
         let args = vec![c.arg(0), self.literal(Value::Seq(items))];
         let call = Call { args, ..c.call.clone() };
@@ -310,15 +317,18 @@ impl Machine<'_, '_> {
         if part.elem != s.elem {
             return None;
         }
+        // Behind a text that it begins with, or in front of one that it ends with, there is
+        // one again.
+        let text = s.is_text() && part.is_text();
         let n = self.cx.settled(part.len);
         let rest = smt::sub(len, n);
         let (there, left) = match c.method() {
             "strip_prefix" => (usize_word(0), n),
             _ => (rest, usize_word(0)),
         };
-        let window = self.cx.part(&Value::Seq(s), Step::Window(there, n));
+        let window = self.cx.part(&Value::Seq(s), Step::window(there, n));
         let same = self.order(&st, &window, &Value::Seq(part), crate::mir::parse::BinOp::Eq)?;
-        let rest = Value::Ref(at.step(Step::Window(left, rest)));
+        let rest = Value::Ref(at.step(Step::Window(left, rest, text)));
         Some(one(st, Value::some(&def, smt::and(smt::ule(n, len), same), rest)))
     }
 }

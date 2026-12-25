@@ -828,7 +828,7 @@ fn update(cx: &Symbols<'_>, v: &mut Value, path: &[Step], new: Value) -> Result<
             set_element(Rc::make_mut(&mut s.contents), *at, value);
             Ok(())
         }
-        (Value::Seq(s), Step::Window(from, len)) if rest.is_empty() => {
+        (Value::Seq(s), Step::Window(from, len, _)) if rest.is_empty() => {
             let Value::Seq(new) = new else { return Err(Lost) };
             let (outer, inner) = (s.contents.clone(), new.contents);
             s.text = Text::No;

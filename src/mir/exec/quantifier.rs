@@ -15,10 +15,10 @@
 //! only after the search has been made again with every range cut down to a few indices and
 //! every property spelled out for each of them.
 
-use crate::mir::exec::symbols::{Placed, Symbols};
+use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::text::goes_on;
 use crate::mir::exec::value::Index;
 use crate::smt::{self, Pred, Var, Verdict};
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -111,6 +111,9 @@ pub(crate) struct Quantifier {
     reads: Vec<(u32, Distance)>,
     /// The elements it is about whatever the number.
     fixed: Vec<(u32, Var)>,
+    /// The texts of which it says that each character is one of ASCII, and how far the byte is
+    /// from the number.
+    ascii: Vec<(u32, Var)>,
 }
 
 /// How the index of an element depends on the number a property is asked about.
@@ -166,8 +169,8 @@ impl Quantifiers {
 
 /// What a formula mentions: the elements, and the quantifiers.
 #[derive(Default, PartialEq)]
-struct Mentions {
-    elements: Vec<u32>,
+pub(super) struct Mentions {
+    pub(super) elements: Vec<u32>,
     /// With whether the formula can need it to hold, and whether it can need it not to.
     quantifiers: Vec<(u32, bool, bool)>,
     sums: Vec<u32>,
@@ -221,14 +224,43 @@ impl<'a> Symbols<'a> {
         }
         let holds = self.hidden(1);
         let of_probe = |at: Var| smt::variables(&[at.0]).contains(&smt::index(probe));
-        let mut fixed = self.read(&self.mentions(seen).elements);
+        let mut fixed = self.read(&self.mentions(seen, &[]).elements);
         fixed.retain(|(_, at)| !of_probe(*at));
         let (witness, reads) = (self.hidden(w), distances(reads, probe));
-        let q = Quantifier { holds, range, property, witness, reads, fixed };
+        let ascii = self.all_ascii(&range, seen, probe, &reads);
+        let q = Quantifier { holds, range, property, witness, reads, fixed, ascii };
         let mut known = self.quantifiers.borrow_mut();
         known.all.insert(smt::index(holds), Rc::new(q));
         known.same.insert(key, holds);
         holds.eq_val(1)
+    }
+
+    /// The texts of which a property says that a byte is one of ASCII where a character begins.
+    /// Then every byte of the range is, and that is what a byte read later has to be told: what
+    /// is said of characters says nothing of a byte inside one.
+    fn all_ascii(
+        &self,
+        range: &Range,
+        seen: Pred,
+        probe: Var,
+        reads: &[(u32, Distance)],
+    ) -> Vec<(u32, Var)> {
+        let there = smt::and(seen, range.holds(probe));
+        let of_text = reads.iter().filter_map(|(origin, d)| match d {
+            Distance::Plus(by) if self.is_of_text(*origin) => Some((*origin, *by)),
+            _ => None,
+        });
+        let is_said = |(origin, by): &(u32, Var)| {
+            let byte = self.beside(*origin, Index::of(smt::add(probe, *by)));
+            let there = smt::and(there, self.is_text(&[smt::index(byte)]));
+            let says = |p| smt::prove(smt::implies(there, p)) == Verdict::Valid;
+            let ascii = smt::ult_const(byte, 0x80);
+            says(smt::or(ascii, goes_on(byte))) && !says(ascii)
+        };
+        match range.closed || range.signed || smt::bits(probe) != 64 {
+            true => Vec::new(),
+            false => of_text.filter(is_said).collect(),
+        }
     }
 
     /// Say of a quantifier that what it says of each number in `0..to` and the next holds of
@@ -245,11 +277,12 @@ impl<'a> Symbols<'a> {
         known.chains.entry(id).or_insert_with(|| Rc::new(Chain { to, related, reads }));
     }
 
-    fn mentions(&self, of: Pred) -> Mentions {
+    /// What a formula mentions, and these numbers.
+    pub(super) fn mentions(&self, of: Pred, also: &[Var]) -> Mentions {
         let (placed, quantifiers) = (self.placed.borrow(), self.quantifiers.borrow());
         let sums = self.sums.borrow();
         let mut out = Mentions::default();
-        for (v, yes, no) in smt::needs(of) {
+        for (v, yes, no) in smt::needs(of, also) {
             if placed.contains_key(&v) {
                 out.elements.push(v);
             }
@@ -263,12 +296,12 @@ impl<'a> Symbols<'a> {
         out
     }
 
-    /// The inputs these are elements of, and at which index. Those that are only there to say
-    /// that others are part of a text are left out.
+    /// The inputs these are elements of, and at which index. Those that were only looked at
+    /// because they are near one of a text are left out.
     fn read(&self, elements: &[u32]) -> Vec<(u32, Var)> {
-        let (placed, texts) = (self.placed.borrow(), self.texts.borrow());
+        let (placed, bytes) = (self.placed.borrow(), self.bytes.borrow());
         let mut read = Vec::new();
-        for v in elements.iter().filter(|v| texts.get(v).is_none_or(|b| b.asked)) {
+        for v in elements.iter().filter(|v| bytes.get(v).is_none_or(|b| b.asked)) {
             let place = &placed[v].place;
             let origin = place.shape.split('[').next().and_then(|o| o.parse().ok());
             let (Some(origin), Some(at)) = (origin, place.at.first()) else { continue };
@@ -277,49 +310,6 @@ impl<'a> Symbols<'a> {
             }
         }
         read
-    }
-
-    /// That equal indices have equal elements, for every two of these.
-    fn agreement(&self, elements: &[u32]) -> Pred {
-        let placed = self.placed.borrow();
-        // Of two whose indices are numbers it is known whether they are the same, and there can
-        // be hundreds of those: they are only looked up. Any other can be any.
-        let mut fixed: BTreeMap<(&str, Vec<u64>), &Placed> = BTreeMap::new();
-        let mut others: BTreeMap<&str, Vec<&Placed>> = BTreeMap::new();
-        let mut all = smt::truth(true);
-        let mut agree = |a: &Placed, b: &Placed| {
-            let mut same = smt::truth(true);
-            for (x, y) in a.place.at.iter().zip(&b.place.at) {
-                match (x, y) {
-                    (Index::At(x), Index::At(y)) if x == y => {}
-                    (Index::At(_), Index::At(_)) => return,
-                    (x, y) => same = smt::and(same, smt::eq(x.word(), y.word())),
-                }
-            }
-            all = smt::and(all, smt::implies(same, smt::eq(a.var, b.var)));
-        };
-        for p in elements.iter().map(|v| &placed[v]) {
-            let numbers = p.place.at.iter().map(|i| match i {
-                Index::At(k) => Some(*k),
-                Index::Sym(_) => None,
-            });
-            match numbers.collect::<Option<Vec<_>>>() {
-                Some(at) => match fixed.entry((&p.place.shape, at)) {
-                    Entry::Occupied(same) => agree(p, same.get()),
-                    Entry::Vacant(free) => _ = free.insert(p),
-                },
-                None => others.entry(&p.place.shape).or_default().push(p),
-            }
-        }
-        for (shape, group) in &others {
-            let first = (*shape, Vec::new());
-            let numbered = fixed.range(first..).take_while(|((s, _), _)| s == shape);
-            let numbered: Vec<&Placed> = numbered.map(|(_, p)| *p).collect();
-            for (i, a) in group.iter().enumerate() {
-                numbered.iter().chain(&group[..i]).for_each(|b| agree(a, b));
-            }
-        }
-        all
     }
 
     /// Run a property, and take up what it relied on as part of the answer.
@@ -381,7 +371,17 @@ impl<'a> Symbols<'a> {
                     let within = q.range.holds(at);
                     let fact = match i {
                         0 => smt::or(holds, smt::and(within, smt::not(p))),
-                        _ => smt::implies(smt::and(holds, within), p),
+                        _ => {
+                            let there = smt::and(holds, within);
+                            let ascii = q.ascii.iter().map(|(o, by)| {
+                                self.goes_on_as_ascii(
+                                    *o,
+                                    smt::add(q.range.from, *by),
+                                    smt::add(at, *by),
+                                )
+                            });
+                            smt::implies(there, smt::and(p, smt::all(&ascii.collect::<Vec<_>>())))
+                        }
                     };
                     let fact = smt::and(fact, relied);
                     self.quantifiers.borrow_mut().facts.insert(key, fact);
@@ -448,6 +448,9 @@ impl<'a> Symbols<'a> {
     }
 
     fn cannot_be(&self, question: Pred, ask: &dyn Fn(Pred) -> Option<bool>, rounds: usize) -> bool {
+        let ask =
+            &|known| self.where_they_agree(question, known, ask, &|v| *v == Some(true), &smt::held);
+        self.put_off.set(false);
         let mut known = smt::truth(true);
         let mut budget = MAX_INSTANCES;
         for round in 0..=rounds {
@@ -470,27 +473,19 @@ impl<'a> Symbols<'a> {
         false
     }
 
+    /// The numbers at which the quantifiers that a question can need to fail do so.
+    fn witnesses(&self, m: &Mentions) -> BTreeSet<u32> {
+        let known = self.quantifiers.borrow();
+        let failing = m.quantifiers.iter().filter(|(.., no)| *no);
+        failing.map(|(q, ..)| smt::index(known.all[q].witness)).collect()
+    }
+
     /// Whether there is nothing to add to any question.
     fn has_no_facts(&self) -> bool {
         !self.can_meet.get()
             && self.quantifiers.borrow().all.is_empty()
             && self.sums.borrow().is_empty()
-            && self.texts.borrow().is_empty()
-    }
-
-    /// What is known, that equal elements are equal, since an index can be an element itself, and
-    /// that a text is one.
-    fn agree(&self, question: Pred, mut known: Pred) -> (Pred, Mentions) {
-        let mut m = self.mentions(smt::and(question, known));
-        loop {
-            let text = self.is_text(&m.elements);
-            known = smt::and(known, smt::and(self.agreement(&m.elements), text));
-            let more = self.mentions(smt::and(question, known));
-            if more.elements == m.elements {
-                return (known, more);
-            }
-            m = more;
-        }
+            && self.bytes.borrow().is_empty()
     }
 
     /// Ask whether something can be, with the facts about it that the answer needs.
@@ -503,6 +498,10 @@ impl<'a> Symbols<'a> {
         ask: &dyn Fn(Pred) -> Verdict,
         settled: &dyn Fn(&Verdict) -> bool,
     ) -> Verdict {
+        let is_found = |v: &Verdict| !settled(v) && *v != Verdict::Unknown;
+        let number = |i: u32| smt::found(i).unwrap_or(0);
+        let ask = &|known| self.where_they_agree(question, known, ask, &is_found, &number);
+        self.put_off.set(false);
         let mut known = smt::truth(true);
         // Most questions need no facts at all.
         let mut answer = ask(known);
@@ -514,10 +513,17 @@ impl<'a> Symbols<'a> {
         }
         let mut budget = MAX_INSTANCES;
         let (mut more, mut m) = self.agree(question, known);
-        let asked = self.read(&m.elements);
-        for _ in 0..ROUNDS {
+        let mut asked = self.read(&m.elements);
+        let witnesses = self.witnesses(&m);
+        for round in 0..ROUNDS {
             let facts = self.instances(&m, &asked, &mut budget);
             (more, m) = self.agree(question, smt::and(more, facts));
+            if round == 0 && !m.sums.is_empty() {
+                // Where what the question says of each is wrong is something it is about too.
+                let there = |at: Var| smt::variables(&[at.0]).iter().any(|v| witnesses.contains(v));
+                let more = self.read(&m.elements).into_iter().filter(|(_, at)| there(*at));
+                asked.extend(more);
+            }
             if more == known {
                 break;
             }
@@ -575,19 +581,25 @@ impl<'a> Symbols<'a> {
         ask: &dyn Fn(Pred) -> Verdict,
         settled: &dyn Fn(&Verdict) -> bool,
     ) -> Verdict {
-        let mut small = smt::truth(true);
         let about = self.agree(question, known).1;
-        for (q, ..) in &about.quantifiers {
-            small = smt::and(small, self.quantifiers.borrow().all[q].range.at_most(SMALL));
-        }
-        for s in &about.sums {
-            small = smt::and(small, smt::ule_const(self.terms(*s), SMALL.into()));
-        }
+        let no_longer = |most: u64| {
+            let ranges = about.quantifiers.iter();
+            let ranges = ranges.map(|(q, ..)| self.quantifiers.borrow().all[q].range.at_most(most));
+            let sums = about.sums.iter().map(|s| smt::ule_const(self.terms(*s), most.into()));
+            smt::all(&ranges.chain(sums).collect::<Vec<Pred>>())
+        };
+        // Longer ones only where there is nothing among the short ones.
+        let (mut most, mut small) = (SMALL, no_longer(SMALL));
         // What is left when the sizes that were tried are not it.
         let mut left = known;
         for _ in 0..TRIES {
-            let near = smt::and(left, small);
-            let v = ask(near);
+            let mut near = smt::and(left, small);
+            let mut v = ask(near);
+            if settled(&v) && most == SMALL {
+                (most, small) = (SPELLED_OUT, no_longer(SPELLED_OUT));
+                near = smt::and(left, small);
+                v = ask(near);
+            }
             if settled(&v) || v == Verdict::Unknown {
                 return Verdict::Unknown;
             }
@@ -597,7 +609,7 @@ impl<'a> Symbols<'a> {
                 all.into_iter().filter_map(|i| Some((i, smt::found(i)?))).collect()
             };
             let number = |t: Var| smt::evaluate(t, |i| input.get(&i).copied());
-            let Some((exact, sizes)) = self.written_out(question, known, &number, SMALL) else {
+            let Some((exact, sizes)) = self.written_out(question, known, &number, most) else {
                 break;
             };
             match ask(exact) {

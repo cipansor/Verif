@@ -189,7 +189,7 @@ impl Symbols<'_> {
         if let (Some(n), true) = (self.number_of(loc.slot), loc.path.is_empty()) {
             return n;
         }
-        if let Some(Step::Window(from, _)) = loc.path.last().copied() {
+        if let Some(Step::Window(from, ..)) = loc.path.last().copied() {
             loc.path.pop();
             loc.path.push(Step::Cursor(Cursor::to(from)));
         }
@@ -560,7 +560,7 @@ impl<'a> Machine<'_, 'a> {
             // A pointer to a slice is one to each of its elements.
             Some(Step::Window(..)) => {
                 let first = first_element(loc);
-                let Some(Step::Window(_, len)) = loc.path.last() else { return };
+                let Some(Step::Window(_, len, _)) = loc.path.last() else { return };
                 (first, *len)
             }
             _ => (loc.clone(), n),
@@ -885,7 +885,7 @@ impl<'a> Machine<'_, 'a> {
                     return Some(loc.clone());
                 }
                 if let Shape::Array(x, n) = &wanted {
-                    let all = Step::Window(c.at, self.cx.array_len(n)?);
+                    let all = Step::window(c.at, self.cx.array_len(n)?);
                     return (self.cx.layouts.bare(x) == inside && !c.one).then(|| of.step(all));
                 }
                 if let Shape::Array(..) = self.cx.layouts.shape(&inside) {
@@ -912,7 +912,7 @@ impl<'a> Machine<'_, 'a> {
                             true => loc.clone(),
                             false => {
                                 let (of, c) = first.cursor()?;
-                                of.step(Step::Window(c.at, all))
+                                of.step(Step::window(c.at, all))
                             }
                         });
                     }
@@ -976,7 +976,7 @@ impl<'a> Machine<'_, 'a> {
             }
             match loc.cursor() {
                 Some((of, c)) if c.view.is_none() && !c.one => {
-                    Target::At(of.step(Step::Window(c.at, n)))
+                    Target::At(of.step(Step::window(c.at, n)))
                 }
                 _ => {
                     lost = true;
@@ -1010,7 +1010,7 @@ const BEHIND: &str = "a raw pointer is used behind the last element of a `Vec`";
 /// The first element of a sequence, and which of the others can be reached from there.
 fn first_element(loc: &Loc) -> Loc {
     match loc.path.last() {
-        Some(Step::Window(from, len)) => {
+        Some(Step::Window(from, len, _)) => {
             let of = loc.before(loc.path.len() - 1);
             let within = Some((*from, *len));
             of.step(Step::Cursor(Cursor { within, ..Cursor::to(*from) }))

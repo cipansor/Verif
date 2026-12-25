@@ -65,21 +65,26 @@ pub(crate) fn variables(roots: &[Term]) -> std::vec::Vec<u32> {
 
 /// The index of every variable that a formula depends on, with whether the formula can need
 /// it to be true and whether it can need it to be false. Of a variable of one bit that only
-/// connectives lead to, often just one of the two.
+/// connectives lead to, often just one of the two. Those of the numbers in `also` are there too,
+/// as ones that can be needed to be anything.
 #[cfg(feature = "std")]
-pub(crate) fn needs(p: Pred) -> std::vec::Vec<(u32, bool, bool)> {
+pub(crate) fn needs(p: Pred, also: &[Var]) -> std::vec::Vec<(u32, bool, bool)> {
     const TRUE: u8 = 1;
     const FALSE: u8 = 2;
     with_engine(|e| {
         let root = e.terms.open(p.0);
-        e.cone.collect(&e.terms, [root].into_iter());
+        let also: std::vec::Vec<Id> = also.iter().map(|t| e.terms.open(t.0)).collect();
+        e.cone.collect(&e.terms, also.iter().copied().chain([root]));
         let ids = e.cone.ids();
         let mut need = std::vec![0u8; ids.len()];
         let mut out = std::vec::Vec::new();
         // What uses a term comes after it.
         for (i, &id) in ids.iter().enumerate().rev() {
             if id == root {
-                need[i] = TRUE;
+                need[i] |= TRUE;
+            }
+            if also.contains(&id) {
+                need[i] = TRUE | FALSE;
             }
             let node = e.terms.node(id);
             let pass = match node.op {

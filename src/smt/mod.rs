@@ -93,7 +93,7 @@ pub(crate) use ops::{const_of, either, truth_of};
 pub(crate) use pins::pinned_vars;
 pub use query::{find_model, prove, prove_equiv, prove_implies};
 #[cfg(feature = "std")]
-pub(crate) use query::{found, until};
+pub(crate) use query::{found, held, until};
 pub use subst::{substitute, substitute_word};
 pub use term::{Pred, Var};
 #[cfg(feature = "std")]

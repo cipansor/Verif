@@ -15,7 +15,7 @@ use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{
-    Elements, EnumValue, Gone, Iter, Perhaps, Queue, Seq, Step, Target, Value, constant,
+    Chars, Elements, EnumValue, Gone, Iter, Perhaps, Queue, Seq, Step, Target, Value, constant,
 };
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{BinOp, Int, Num, Real, Ty};
@@ -29,24 +29,24 @@ const MAX_ITEMS: usize = 64;
 const MAX_OPEN: usize = 16;
 
 /// An item, and the condition that there was one.
-struct Pulled {
-    some: Pred,
-    item: Value,
+pub(super) struct Pulled {
+    pub(super) some: Pred,
+    pub(super) item: Value,
     /// How many positions are left behind it, where steps are counted and it is known.
     left: Option<Var>,
 }
 
 impl Pulled {
-    fn new(some: Pred, item: Value) -> Pulled {
+    pub(super) fn new(some: Pred, item: Value) -> Pulled {
         Pulled { some, item, left: None }
     }
 
-    fn none() -> Pulled {
+    pub(super) fn none() -> Pulled {
         Pulled::new(smt::truth(false), Value::Unknown)
     }
 
     /// Whether there is an item, when that is the same for every input.
-    fn settled(&self) -> Option<bool> {
+    pub(super) fn settled(&self) -> Option<bool> {
         smt::truth_of(self.some)
     }
 }
@@ -262,10 +262,6 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Option<Vec<(State, Value)>>, Stuck> {
         let depth = c.call.depth;
         let boxed = |it: Iter| Value::Iter(Box::new(it));
-        let fixed = |m: &Self, i: usize| match m.cx.force(&c.arg(i)) {
-            Value::Word(v, _) => m.fixed(v),
-            _ => None,
-        };
         // The adapters only wrap what they are given. On a `&mut I` that is the `&mut`.
         let it = at.clone().map_or_else(|| whole.clone(), Iter::At);
         let adapted = match c.method() {
@@ -330,9 +326,8 @@ impl<'a> Machine<'_, 'a> {
             "next" | "next_back" | "nth" => {
                 let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
                 if c.method() == "nth" {
-                    let n = fixed(self, 1).filter(|n| *n <= MAX_ITEMS as u64);
-                    let n = n.ok_or_else(|| c.refuse("at a position that is not a constant"))?;
-                    self.skip(&mut st, &mut it, usize_word(n), depth, c.name())?;
+                    let n = c.arg(1).word().ok_or_else(|| c.refuse("at an unknown position"))?;
+                    self.skip(&mut st, &mut it, self.cx.settled(n), depth, c.name())?;
                 }
                 let p = match c.method() {
                     "next_back" => self.pull_back(&mut st, &mut it, depth, c.name())?,
@@ -549,9 +544,13 @@ impl<'a> Machine<'_, 'a> {
                 Value::some(&def, some, best)
             }
             "collect" => {
-                let Shape::Vec(elem) = self.cx.layouts.shape(&c.call.ret) else { return Ok(None) };
+                let to = self.cx.layouts.shape(&c.call.ret);
                 let all = std::mem::replace(&mut it, Iter::nothing());
-                self.gathered(&mut st, all, elem, depth, c.name())?
+                match to {
+                    Shape::Vec(elem) => self.gathered(&mut st, all, elem, depth, c.name())?,
+                    Shape::String => self.gathered_text(&mut st, all, c)?,
+                    _ => return Ok(None),
+                }
             }
             _ => return Ok(None),
         };
@@ -636,15 +635,27 @@ impl<'a> Machine<'_, 'a> {
 
     /// Pull items until there are no more, or until `step` says it is done. From then on the
     /// iterator is not asked, and what is left of it is what there was.
-    fn each(
+    pub(super) fn each(
         &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        depth: u32,
+        name: &str,
+        step: impl FnMut(&mut Self, &mut State, Pulled) -> Result<Pred, Stuck>,
+    ) -> Result<(), Stuck> {
+        self.each_unless(smt::truth(false), st, it, depth, name, step)
+    }
+
+    /// The same where it can be `stopped` before the first of them.
+    fn each_unless(
+        &mut self,
+        mut stopped: Pred,
         st: &mut State,
         it: &mut Iter,
         depth: u32,
         name: &str,
         mut step: impl FnMut(&mut Self, &mut State, Pulled) -> Result<Pred, Stuck>,
     ) -> Result<(), Stuck> {
-        let mut stopped = smt::truth(false);
         let mut open = 0;
         let mut next = it.clone();
         for _ in 0..=MAX_ITEMS {
@@ -721,7 +732,9 @@ impl<'a> Machine<'_, 'a> {
                 self.leave(st, place, if whole { Iter::nothing() } else { Iter::Lost })?;
                 there
             }
-            Iter::Elements { .. } | Iter::Range(_) | Iter::Queue(_) | Iter::Lost => it.clone(),
+            Iter::Elements { .. } | Iter::Range(_) => it.clone(),
+            Iter::Chars(_) | Iter::Pieces(_) => it.clone(),
+            Iter::Queue(_) | Iter::Lost => it.clone(),
             Iter::Copied(i) => Iter::Copied(inner(i, whole)?),
             Iter::Enumerate(i, n) => Iter::Enumerate(inner(i, whole)?, *n),
             Iter::Rev(i) => Iter::Rev(inner(i, whole)?),
@@ -775,6 +788,8 @@ impl<'a> Machine<'_, 'a> {
                 Pulled::new(some, item)
             }
             Iter::Range(v) => self.range_next(v, false).ok_or_else(|| unknown(name))?,
+            Iter::Chars(c) => self.char_next(c, false).ok_or_else(|| no_text(name))?,
+            Iter::Pieces(p) => self.next_piece(st, p, false, name)?,
             Iter::At(place) => self.pull_there(st, place, false, depth, name)?,
             Iter::Copied(inner) => {
                 let p = self.pull(st, inner, depth, name)?;
@@ -985,6 +1000,8 @@ impl<'a> Machine<'_, 'a> {
                 Pulled::new(some, self.cx.element_at(of, at))
             }
             Iter::Range(v) => self.range_next(v, true).ok_or_else(|| unknown(name))?,
+            Iter::Chars(c) => self.char_next(c, true).ok_or_else(|| no_text(name))?,
+            Iter::Pieces(p) => self.next_piece(st, p, true, name)?,
             Iter::At(place) => self.pull_there(st, place, true, depth, name)?,
             Iter::Copied(inner) => {
                 let p = self.pull_back(st, inner, depth, name)?;
@@ -1167,7 +1184,14 @@ impl<'a> Machine<'_, 'a> {
                 self.skip(st, inner, n, depth, name)?;
             }
             it => {
-                let n = constant(n).ok_or_else(|| format!("`{name}` {NOT_FIXED}"))?;
+                let Some(n) = constant(n) else {
+                    let (none, mut gone) = (smt::eq_const(n, 0), 0);
+                    return self.each_unless(none, st, it, depth, name, |m, _, p| {
+                        m.discards(&p, name)?;
+                        gone += 1;
+                        Ok(smt::ule_const(n, gone))
+                    });
+                };
                 if n > MAX_ITEMS as u64 {
                     return Err(format!("`{name}` past more items than are followed"));
                 }
@@ -1233,6 +1257,27 @@ impl<'a> Machine<'_, 'a> {
             start
         };
         Some(Pulled::new(some, Value::Word(item, int)))
+    }
+
+    /// `Chars::next` or its `next_back`. One with nothing left stays as it is.
+    fn char_next(&self, it: &mut Chars, back: bool) -> Option<Pulled> {
+        let end = it.end(self.cx);
+        let some = smt::ult(it.front, end);
+        if smt::truth_of(some) == Some(false) {
+            return Some(Pulled::none());
+        }
+        let c = match back {
+            true => self.cx.char_before(&it.of, end)?,
+            false => self.cx.char_at(&it.of, it.front)?,
+        };
+        // It is in what is left as a whole, since that ends between two characters.
+        self.cx.assume(smt::implies(some, smt::ule(c.width, smt::sub(end, it.front))));
+        let by = smt::ite(some, c.width, usize_word(0));
+        match back {
+            true => it.back = smt::add(it.back, by),
+            false => it.front = smt::add(it.front, by),
+        }
+        Some(Pulled::new(some, it.item(c)))
     }
 
     /// How many items are left, where reaching them runs nothing.
@@ -1363,6 +1408,10 @@ fn stopped(name: &str) -> Stuck {
 
 fn destroys(name: &str) -> Stuck {
     format!("`{name}` destroys items whose destructor is not modelled")
+}
+
+fn no_text(name: &str) -> Stuck {
+    format!("`{name}` on a text that is not known")
 }
 
 fn unknown(name: &str) -> Stuck {

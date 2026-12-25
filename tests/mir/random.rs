@@ -13,7 +13,8 @@
 //! than they do. There the true table need not be proved, but what is wrong still must not be.
 //!
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does, and
-//! `VERIF_RANDOM_SHOW` prints the programs left undecided for a reason that contains it.
+//! `VERIF_RANDOM_SHOW` prints the programs left undecided for a reason that contains it. With
+//! `VERIF_RANDOM_KEEP` the source that was checked is left in the file of that name.
 
 use crate::support::{SPEC, compile_and_run, rustc};
 use std::collections::BTreeMap;

@@ -7,17 +7,20 @@
 
 mod atomic;
 mod convert;
+mod convey;
 mod enums;
 mod fmt;
 mod iter;
 mod numeric;
 mod open;
 mod ops;
+mod pieces;
 mod ptr;
 mod search;
 mod seq;
 mod slices;
 mod sort;
+mod text;
 
 use crate::mir::exec::call::{Call, Returns};
 use crate::mir::exec::callee::CalleeName;
@@ -25,9 +28,11 @@ use crate::mir::exec::destructor::FREED;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
+use crate::mir::exec::models::numeric::enum_def;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Show;
+use crate::mir::exec::text::is_char;
 use crate::mir::exec::value::{Seq, Value};
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{Int, Ty};
@@ -74,6 +79,9 @@ impl<'a> Machine<'_, 'a> {
         if let Some(v) = self.hidden_function(&mut st, &c) {
             return Some(Ok(vec![(st, v)]));
         }
+        if let Some(done) = self.text_function(st.clone(), &c) {
+            return Some(done);
+        }
         if let Some(done) = self.pointer_function(st.clone(), &c) {
             return Some(done);
         }
@@ -102,7 +110,7 @@ impl<'a> Machine<'_, 'a> {
             Shape::Box(_) => self.box_method(st, &c),
             Shape::Enum(def) if def.is_std() => self.enum_method(st, &c),
             Shape::Record(def) if def.is_std() => self.range_method(st, &c),
-            _ => self.free_function(st, &c),
+            _ => self.chars_method(st.clone(), &c).or_else(|| self.free_function(st, &c)),
         }
     }
 
@@ -129,6 +137,14 @@ impl<'a> Machine<'_, 'a> {
                 Some(Value::Bool(smt::truth(runs)))
             }
             ("char" | "", "from_digit") => self.digit(st, c),
+            ("char" | "", "from_u32") => {
+                let Value::Word(v, Int::U32) = self.cx.force(&c.arg(0)) else { return None };
+                let def = enum_def(self, &c.call.ret)?;
+                let there = is_char(v);
+                // Where there is none, nothing is said of it.
+                let made = smt::ite(there, v, smt::word(0, 32));
+                Some(Value::some(&def, there, Value::Word(made, Int::Char)))
+            }
             ("hint" | "", "spin_loop") => Some(Value::unit()),
             ("hint" | "", "assert_unchecked") => {
                 let Value::Bool(holds) = self.cx.force(&c.arg(0)) else { return None };
@@ -281,6 +297,18 @@ impl<'a> Machine<'_, 'a> {
         let mem = Memory::select(self.cx, cond, &one.mem, &outside.mem);
         *st = State::either(one, outside, mem);
         Ok(value)
+    }
+
+    /// One value where `cond` holds and another where it does not. A function that was never
+    /// called because it cannot come to that gives none, and then it is the other one.
+    pub(super) fn either_way(&self, st: &State, cond: Pred, a: &Value, b: &Value) -> Value {
+        let cannot_be = |cond: Pred| self.never(smt::and(st.path, cond));
+        match (a, b) {
+            (Value::Unknown, Value::Unknown) => Value::Unknown,
+            (Value::Unknown, b) if cannot_be(cond) => b.clone(),
+            (a, Value::Unknown) if cannot_be(smt::not(cond)) => a.clone(),
+            _ => self.cx.select(cond, a, b),
+        }
     }
 
     /// Call a function value where `cond` holds.

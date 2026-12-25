@@ -592,17 +592,12 @@ impl<'a> Machine<'_, 'a> {
                 let Target::At(loc) = &at else { return None };
                 let Some((Step::Elem(i), before)) = loc.path.split_last() else { return None };
                 let of = loc.before(before.len());
-                let one_of = of.step(Step::Window(i.word(), usize_word(1)));
+                let one_of = of.step(Step::window(i.word(), usize_word(1)));
                 Some(one(st, Value::Ref(Target::At(one_of))))
             }
             ("ptr" | "", "drop_in_place") => {
                 let at = pointer!(0);
                 self.drop_behind(st, c, &at, &ty?)
-            }
-            ("str" | "", "from_utf8_unchecked" | "from_utf8_unchecked_mut") => {
-                // That the bytes are text is not looked at, and nothing is made of it here.
-                let at = self.cx.force(&c.arg(0));
-                matches!(at, Value::Ref(_)).then(|| one(st, at))
             }
             _ => None,
         }
@@ -807,11 +802,17 @@ impl<'a> Machine<'_, 'a> {
                     if def.name.ends_with("Inclusive") {
                         return None;
                     }
-                    let inside = smt::and(smt::ule(from, to), smt::ule(to, len));
+                    let text = self.is_text_type(c);
+                    let inside = match text {
+                        true if !s.is_text() => return None,
+                        true => self.goes_between(s, false, (from, to))?,
+                        false => smt::and(smt::ule(from, to), smt::ule(to, len)),
+                    };
                     let outside = smt::not(inside);
                     self.memory_if(st, outside, "`get_unchecked` of a range out of bounds");
                     st.assume(inside);
-                    Some(Ok(Value::Ref(at.step(Step::Window(from, smt::sub(to, from))))))
+                    let part = Step::Window(from, smt::sub(to, from), text);
+                    Some(Ok(Value::Ref(at.step(part))))
                 }
                 _ => None,
             },

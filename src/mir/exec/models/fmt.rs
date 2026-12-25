@@ -3,12 +3,24 @@
 use crate::mir::exec::layout::{Shape, type_name};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::StdCall;
+use crate::mir::exec::models::convey::behind;
+use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::{Frame, State};
-use crate::mir::exec::value::{Index, Seq, Text, Value, constant};
+use crate::mir::exec::text::encoded;
+use crate::mir::exec::value::{Contents, Index, Seq, Text, Value, constant};
 use crate::mir::parse::path::{std_path, type_args, type_head};
-use crate::mir::parse::{Operand, Ty, decode_format_template, join_format_pieces};
-use crate::smt;
+use crate::mir::parse::{Int, Operand, Ty, decode_format_template, join_format_pieces};
+use crate::smt::{self, Var};
 use std::collections::BTreeSet;
+use std::rc::Rc;
+
+/// A literal as a text.
+fn written_out(literal: &str) -> Seq {
+    let Value::Seq(s) = Value::bytes(literal.as_bytes(), Some(literal)) else {
+        unreachable!("a sequence")
+    };
+    s
+}
 
 impl<'a> Machine<'_, 'a> {
     /// `core::fmt::rt::Argument::new_display(..)` and `fmt::Arguments::new(..)`.
@@ -26,9 +38,17 @@ impl<'a> Machine<'_, 'a> {
         let ret = type_name(&c.call.ret)?;
         if ret.contains("fmt::rt::Argument") {
             // The message keeps a `{}` where the argument goes. All that is kept of the
-            // argument is whether writing it runs only the library.
+            // argument is what it is, and whether writing it runs only the library.
             let plain = c.path.generics.first().is_some_and(|t| self.is_printed_by_std(t));
-            return Some(Ok(Value::Bool(smt::truth(plain))));
+            let v = self.follow(st, &c.arg(0));
+            // A text is written with its quotes and escapes for `{:?}`.
+            let has_quotes = matches!(v, Value::Seq(_) | Value::Word(_, Int::Char));
+            let is_itself = match c.method() {
+                "new_display" => plain,
+                "new_debug" => plain && !has_quotes,
+                _ => false,
+            };
+            return Some(Ok(Value::Message("".into(), plain, is_itself.then(|| [v].into()))));
         }
         if !ret.contains("fmt::Arguments") {
             return None;
@@ -41,27 +61,136 @@ impl<'a> Machine<'_, 'a> {
                 _ => None,
             }
         };
-        let message = match c.method() {
-            "from_str" | "from_str_nonconst" => self.text(st, &c.arg(0)),
-            "new_const" => self.pieces(st, &c.arg(0)).map(|p| join_format_pieces(&p, 0)),
-            "new_v1" => {
-                self.pieces(st, &c.arg(0)).zip(count(1)).map(|(p, n)| join_format_pieces(&p, n))
+        // The literals, how many arguments there are, and whether each is written once, in
+        // order and with nothing asked for but the thing itself.
+        let (pieces, count, in_order) = match c.method() {
+            "from_str" | "from_str_nonconst" => {
+                (self.text(st, &c.arg(0)).map(|t| vec![t]), Some(0), true)
             }
-            "new" => self
-                .bytes(st, &c.arg(0))
-                .and_then(|b| decode_format_template(&b))
-                .zip(count(1))
-                .map(|(p, n)| join_format_pieces(&p, n)),
+            "new_const" => (self.pieces(st, &c.arg(0)), Some(0), true),
+            "new_v1" => (self.pieces(st, &c.arg(0)), count(1), true),
+            "new" => match self.bytes(st, &c.arg(0)).and_then(|b| decode_format_template(&b)) {
+                Some((pieces, in_order)) => (Some(pieces), count(1), in_order),
+                None => (None, None, false),
+            },
             _ => return None,
         };
         // The last argument is the list of what is written.
-        let plain = match self.follow(st, &c.arg(1)) {
+        let written: Vec<(bool, Option<Rc<[Value]>>)> = match self.follow(st, &c.arg(1)) {
             Value::Seq(s) if c.call.args.len() > 1 => (0..constant(s.len).unwrap_or(0))
-                .map(|k| self.cx.force(&self.cx.element(&s, Index::At(k))))
-                .all(|v| matches!(v, Value::Bool(p) if smt::truth_of(p) == Some(true))),
-            _ => c.call.args.len() < 2,
+                .map(|k| match self.cx.force(&self.cx.element(&s, Index::At(k))) {
+                    Value::Message(_, plain, what) => (plain, what),
+                    _ => (false, None),
+                })
+                .collect(),
+            _ if c.call.args.len() > 1 => vec![(false, None)],
+            _ => Vec::new(),
         };
-        Some(Ok(message.map_or(Value::Unknown, |m| Value::Message(m.into(), plain))))
+        let plain = written.iter().all(|(plain, _)| *plain);
+        let Some((pieces, count)) = pieces.zip(count) else { return Some(Ok(Value::Unknown)) };
+        let is_whole = in_order
+            && written.len() == count
+            && (count..=count + 1).contains(&pieces.len())
+            && written.iter().all(|(_, what)| what.is_some());
+        // A literal and an argument, one after the other.
+        let parts = is_whole.then(|| {
+            let mut parts = Vec::new();
+            let mut arguments = written.iter().filter_map(|(_, what)| what.as_deref());
+            for literal in &pieces {
+                parts.push(Value::Seq(written_out(literal)));
+                parts.extend(arguments.next().into_iter().flatten().cloned());
+            }
+            parts.into()
+        });
+        Some(Ok(Value::Message(join_format_pieces(&pieces, count).into(), plain, parts)))
+    }
+
+    /// What a value is as a text, or all that a message is made of.
+    pub(super) fn written(&self, v: &Value) -> Option<Seq> {
+        let Value::Message(_, true, parts) = v else { return self.as_text(v) };
+        let mut all = written_out("");
+        for part in parts.as_deref()? {
+            let part = self.as_text(part)?;
+            if constant(part.len) != Some(0) {
+                all = if constant(all.len) == Some(0) { part } else { behind(all, part, self.cx) };
+            }
+        }
+        Some(all)
+    }
+
+    /// What `Display` of the library writes for a value, where that is described.
+    fn as_text(&self, v: &Value) -> Option<Seq> {
+        match self.cx.force(v) {
+            Value::Seq(s) if s.is_text() => Some(s),
+            Value::Word(c, Int::Char) => Some(encoded(c)),
+            Value::Word(n, int) => self.number_as_text(n, int),
+            Value::Bool(p) => {
+                let either = |yes: Value, no: Value| match self.cx.select(p, &yes, &no) {
+                    Value::Seq(s) => Some(s),
+                    _ => None,
+                };
+                either(Value::Seq(written_out("true")), Value::Seq(written_out("false")))
+            }
+            _ => None,
+        }
+    }
+
+    /// The digits of a number, without a zero in front, and behind a `-` if it is below zero.
+    fn number_as_text(&self, n: Var, int: Int) -> Option<Seq> {
+        const WIDE: u8 = 72;
+        if int.width() > 64 {
+            return None;
+        }
+        let n = self.cx.settled(n);
+        let wide = |k: u128| smt::word(k, WIDE);
+        let minus = match int.is_signed() {
+            true => smt::slt(n, smt::word(0, int.width())),
+            false => smt::truth(false),
+        };
+        // Of the least one this is the number that it is without the sign.
+        let size = smt::ite(minus, smt::sub(smt::word(0, int.width()), n), n);
+        let size = smt::truncate(size, WIDE);
+        let most = u128::from(u64::MAX) >> (64 - int.width());
+        let places = most.ilog10() + 1;
+        // From the first digit to the last one, and all of them add up to the number.
+        let digits: Vec<Var> = match smt::const_of(size) {
+            Some(k) => {
+                let digit = |p| smt::word(k / 10u128.pow(p) % 10, 8);
+                (0..places).rev().map(digit).collect()
+            }
+            None => {
+                let digits: Vec<Var> = (0..places).map(|_| self.cx.hidden(8)).collect();
+                let mut sum = wide(0);
+                for (d, p) in digits.iter().zip((0..places).rev()) {
+                    self.cx.assume(smt::ult_const(*d, 10));
+                    let digit = smt::truncate(*d, WIDE);
+                    sum = smt::add(sum, smt::mul(digit, wide(10u128.pow(p))));
+                }
+                self.cx.assume(smt::eq(sum, size));
+                digits
+            }
+        };
+        let mut count = usize_word(1);
+        for p in 1..places {
+            let more = smt::uge_const(size, 10u128.pow(p));
+            count = smt::ite(more, usize_word(u64::from(p) + 1), count);
+        }
+        let digit = |d: &Var| Value::Word(smt::add(*d, smt::word(b'0'.into(), 8)), Int::U8);
+        let Value::Seq(all) = Value::array(Ty::U8, digits.iter().map(digit).collect()) else {
+            return None;
+        };
+        let of = smt::sub(all.len, count);
+        let digits = Seq {
+            len: count,
+            text: Text::Utf8,
+            contents: Rc::new(Contents::From(of, all.contents.clone())),
+            ..all
+        };
+        let below = behind(written_out("-"), digits.clone(), self.cx);
+        match self.cx.select(minus, &Value::Seq(below), &Value::Seq(digits)) {
+            Value::Seq(s) => Some(s),
+            _ => None,
+        }
     }
 
     fn is_printed_by_std(&self, ty: &Ty) -> bool {
@@ -88,7 +217,7 @@ impl<'a> Machine<'_, 'a> {
             "write_str" | "write_char" | "pad" => {}
             "write_fmt" => {
                 // An argument is written by its type's own `fmt`.
-                if !matches!(self.follow(st, &c.arg(1)), Value::Message(_, true)) {
+                if !matches!(self.follow(st, &c.arg(1)), Value::Message(_, true, _)) {
                     return Some(Err(c.refuse("of values whose `fmt` would have to be run")));
                 }
             }
@@ -130,7 +259,7 @@ impl<'a> Machine<'_, 'a> {
     ) -> String {
         let short = Self::short_name(name);
         if let ("assert_failed", [kind, .., own]) = (short, args) {
-            let Value::Message(asked, _) = self.operand(frame, st, kind) else {
+            let Value::Message(asked, ..) = self.operand(frame, st, kind) else {
                 return "assertion failed".into();
             };
             let own = match self.operand(frame, st, own) {
@@ -138,13 +267,13 @@ impl<'a> Machine<'_, 'a> {
                 _ => None,
             };
             return match own {
-                Some(Value::Message(own, _)) => format!("{asked}: {own}"),
+                Some(Value::Message(own, ..)) => format!("{asked}: {own}"),
                 _ => asked.to_string(),
             };
         }
         for a in args {
             match self.operand(frame, st, a) {
-                Value::Message(m, _) => return m.to_string(),
+                Value::Message(m, ..) => return m.to_string(),
                 v @ Value::Ref(_) => {
                     if let Some(t) = self.text(st, &v) {
                         return t;

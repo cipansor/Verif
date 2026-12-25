@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 impl<'a> Machine<'_, 'a> {
     /// The integer behind any references.
-    fn number(&self, st: &State, v: &Value) -> Option<(Var, Int)> {
+    pub(super) fn number(&self, st: &State, v: &Value) -> Option<(Var, Int)> {
         match self.follow(st, v) {
             Value::Word(v, int) => Some((v, int)),
             _ => None,
@@ -44,6 +44,9 @@ impl<'a> Machine<'_, 'a> {
             };
             return Some(Ok(vec![(st, Value::some(&def, when, item))]));
         }
+        if c.method() == "from_str_radix" {
+            return self.read_in_radix(st, c);
+        }
         if c.method().ends_with("e_bytes") {
             let done = self.bytes_of(&st, c)?;
             return Some(Ok(vec![(st, done)]));
@@ -51,6 +54,9 @@ impl<'a> Machine<'_, 'a> {
         if c.method().ends_with("_digit") && !c.method().starts_with("is_ascii") {
             let done = self.digit(&st, c)?;
             return Some(one(st, done));
+        }
+        if let Some(done) = self.char_method(&mut st, c) {
+            return Some(done.map(|v| vec![(st, v)]));
         }
         let op = intrinsics::classify(c.method())?;
         let done = self.numeric(&mut st, c, op);

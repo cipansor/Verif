@@ -38,15 +38,15 @@ pub(crate) struct Answer {
 #[derive(Clone)]
 enum Code<'a> {
     Body(&'a MirFn),
-    /// A function of the library, by its path.
-    Library(Rc<str>),
+    /// A function of the library, by its path, and the type of what it gives where that is known.
+    Library(Rc<str>, Ty),
 }
 
 impl Code<'_> {
     fn is(&self, other: &Code<'_>) -> bool {
         match (self, other) {
             (Code::Body(f), Code::Body(g)) => std::ptr::eq(*f, *g),
-            (Code::Library(f), Code::Library(g)) => f == g,
+            (Code::Library(f, t), Code::Library(g, u)) => f == g && t == u,
             _ => false,
         }
     }
@@ -268,6 +268,19 @@ impl<'a> Symbols<'a> {
             .map_err(|why| format!("`{}` cannot be used in a contract: {why}", short(&f.name)))
     }
 
+    /// What a function of the library gives, by its path, for arguments of these types.
+    pub(crate) fn run_library(
+        &self,
+        name: &str,
+        args: Vec<(Value, Ty)>,
+        ret: Ty,
+        mem: &Memory,
+    ) -> Result<Answer, String> {
+        let args = args.into_iter().map(|(v, ty)| self.passed(v, &ty, mem)).collect();
+        self.answer(Code::Library(name.into(), ret), args, mem, true)
+            .map_err(|why| format!("`{}` cannot be used in a contract: {why}", short(name)))
+    }
+
     /// What a closure or a function gives that changes nothing.
     pub(crate) fn apply(
         &self,
@@ -287,7 +300,8 @@ impl<'a> Symbols<'a> {
                     let Resolved::Elsewhere = env.resolve(&self.layouts, name) else {
                         return Err(why);
                     };
-                    return self.answer(Code::Library(name.clone()), args, mem, false);
+                    let code = Code::Library(name.clone(), Ty::Other("?".into()));
+                    return self.answer(code, args, mem, false);
                 }
             },
             Value::Closure(ty, _) => {
@@ -368,8 +382,8 @@ impl<'a> Symbols<'a> {
         let st = State::new(smt::truth(true), mem.clone());
         let returned = match code {
             Code::Body(f) => m.run_function(f, args, st, 0)?,
-            Code::Library(name) => {
-                m.invoke(st, Value::Fn(name.clone()), args, Ty::Other("?".into()), 0)?
+            Code::Library(name, ret) => {
+                m.invoke(st, Value::Fn(name.clone()), args, ret.clone(), 0)?
             }
         };
         if let Some(why) = m.report.unknown_paths.first() {

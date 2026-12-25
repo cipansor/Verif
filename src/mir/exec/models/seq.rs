@@ -44,6 +44,8 @@ impl<'a> Machine<'_, 'a> {
             }
             (Shape::Vec(_), "from_raw_parts") => return self.vec_of_parts(st, c),
             (Shape::Array(..), "map") => return self.made_array(st, c),
+            (Shape::String, "from_utf8" | "from_utf8_unchecked") => return self.read_utf8(st, c),
+            (Shape::Str, "from_utf8" | "from_utf8_unchecked") => return self.read_utf8(st, c),
             // A `String` is its bytes.
             (Shape::String, "into_bytes") => {
                 let v @ Value::Seq(_) = self.cx.force(&c.arg(0)) else { return None };
@@ -72,6 +74,18 @@ impl<'a> Machine<'_, 'a> {
         let done = |st: State, v: Value| Some(one(st, v));
         if let Some(v) = self.raw_seq_method(&mut st, c, &at, &s) {
             return Some(v.map(|v| vec![(st, v)]));
+        }
+        if matches!(shape, Shape::Str | Shape::String) {
+            match c.method() {
+                "parse" => return self.parse(st, c),
+                "to_uppercase" | "to_lowercase" => {
+                    return Some(self.some_text(&st, c).map(|v| vec![(st, v)]));
+                }
+                _ => {}
+            }
+            if let Some(done) = self.text_method(st.clone(), c, (&at, &s, len)) {
+                return done;
+            }
         }
         match c.method() {
             "len" => done(st, Value::usize(len)),
@@ -132,7 +146,7 @@ impl<'a> Machine<'_, 'a> {
                                 false => smt::truth(false),
                             };
                             let inside = smt::and(smt::ule(from, to), smt::ule(to, len));
-                            let window = at.step(Step::Window(from, smt::sub(to, from)));
+                            let window = at.step(Step::window(from, smt::sub(to, from)));
                             let some = smt::and(inside, smt::not(wraps));
                             return done(st, Value::some(&def, some, Value::Ref(window)));
                         }
@@ -150,8 +164,8 @@ impl<'a> Machine<'_, 'a> {
                 let Value::Word(mid, _) = self.cx.force(&c.arg(1)) else { return None };
                 let mid = self.cx.settled(mid);
                 self.panic_if(&mut st, smt::ult(len, mid), "mid > len");
-                let left = at.step(Step::Window(usize_word(0), mid));
-                let right = at.step(Step::Window(mid, smt::sub(len, mid)));
+                let left = at.step(Step::window(usize_word(0), mid));
+                let right = at.step(Step::window(mid, smt::sub(len, mid)));
                 done(st, Value::tuple(vec![Value::Ref(left), Value::Ref(right)]))
             }
             "split_first" | "split_first_mut" | "split_last" | "split_last_mut"
@@ -164,7 +178,7 @@ impl<'a> Machine<'_, 'a> {
                     false => (less, usize_word(0)),
                 };
                 let one = Value::Ref(at.step(Step::Elem(Index::of(one))));
-                let rest = Value::Ref(at.step(Step::Window(rest, less)));
+                let rest = Value::Ref(at.step(Step::window(rest, less)));
                 let some = smt::not(smt::eq_const(len, 0));
                 done(st, Value::some(&def, some, Value::tuple(vec![one, rest])))
             }
@@ -205,16 +219,12 @@ impl<'a> Machine<'_, 'a> {
             }
             "starts_with" | "ends_with" => {
                 let Value::Seq(part) = self.follow(&st, &c.arg(1)) else { return None };
-                // A `[char]` is no text, but any one of the characters in it.
-                if part.elem == Ty::Char && s.elem == Ty::U8 {
-                    return None;
-                }
                 let n = self.cx.settled(part.len);
                 let from = match c.method() {
                     "starts_with" => usize_word(0),
                     _ => smt::sub(len, n),
                 };
-                let window = self.cx.part(&Value::Seq(s), Step::Window(from, n));
+                let window = self.cx.part(&Value::Seq(s), Step::window(from, n));
                 let same = self.order(&st, &window, &Value::Seq(part), BinOp::Eq)?;
                 done(st, Value::Bool(smt::and(smt::ule(n, len), same)))
             }
@@ -247,9 +257,7 @@ impl<'a> Machine<'_, 'a> {
             "push" | "pop" | "clear" | "push_str" | "extend_from_slice" | "truncate" | "insert"
             | "remove" | "swap_remove" | "retain"
                 if s.growable
-                    && (shape != Shape::String
-                        || c.method().contains("push_str")
-                        || c.method() == "clear") =>
+                    && (shape != Shape::String || matches!(c.method(), "push_str" | "clear")) =>
             {
                 self.grow(st, c, at, s, len)
             }
@@ -268,6 +276,7 @@ impl<'a> Machine<'_, 'a> {
             {
                 self.search(st, c, s, len)
             }
+            m if m.contains("ascii") => self.ascii_method(st, c, (&at, &s, len)),
             _ if matches!(shape, Shape::Slice(_) | Shape::Array(..)) => {
                 self.slice_method(st, c, (at, s, len))
             }
@@ -299,7 +308,13 @@ impl<'a> Machine<'_, 'a> {
     ///
     /// A `Vec` moves its elements to a larger buffer when one more does not fit, and never to
     /// a smaller one by itself.
-    fn buffers(&mut self, st: State, at: &Target, s: Seq, need: Var) -> Vec<(State, Seq, bool)> {
+    pub(super) fn buffers(
+        &mut self,
+        st: State,
+        at: &Target,
+        s: Seq,
+        need: Var,
+    ) -> Vec<(State, Seq, bool)> {
         let Some(room) = s.room else { return vec![(st, s, false)] };
         let fits = smt::ule(need, room);
         let another = || Some(self.cx.room_from(need, &s.elem));
@@ -565,10 +580,11 @@ impl<'a> Machine<'_, 'a> {
         let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
         let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
         let len = self.cx.settled(s.len);
-        let text =
-            matches!(self.cx.layouts.shape(c.path.self_ty.as_ref()?), Shape::Str | Shape::String);
+        if self.is_text_type(c) {
+            return self.cut_text(st, c, (&at, &s, len));
+        }
         match self.cx.force(&c.arg(1)) {
-            Value::Word(i, Int::Usize) if !text => {
+            Value::Word(i, Int::Usize) => {
                 let i = self.cx.settled(i);
                 let label = match constant(i) {
                     Some(k) => format!("index out of bounds: the index is {k}"),
@@ -577,12 +593,10 @@ impl<'a> Machine<'_, 'a> {
                 self.panic_if(&mut st, smt::not(smt::ult(i, len)), label);
                 Some(one(st, Value::Ref(at.step(Step::Elem(Index::of(i))))))
             }
-            // Cutting a `str` also panics inside a character, which the bytes alone
-            // would have to be read to rule out.
-            Value::Record(def, ends) if def.is_std() && !text => {
+            Value::Record(def, ends) if def.is_std() => {
                 let (from, to) = self.ends(&def, &ends, len)?;
                 self.cut(&mut st, def.name.ends_with("Inclusive"), (from, to), len);
-                let window = Step::Window(from, smt::sub(to, from));
+                let window = Step::window(from, smt::sub(to, from));
                 Some(one(st, Value::Ref(at.step(window))))
             }
             _ => None,

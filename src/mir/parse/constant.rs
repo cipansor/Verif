@@ -143,7 +143,11 @@ pub fn join_format_pieces(pieces: &[String], args: usize) -> String {
 /// [`join_format_pieces`] gives the `new_v1` shape. A malformed template is
 /// refused rather than guessed at, so a printer change surfaces as an unmodelled
 /// panic rather than as a wrong message.
-pub fn decode_format_template(bytes: &[u8]) -> Option<Vec<String>> {
+///
+/// With the pieces comes whether every placeholder is for the next argument and has the default
+/// options.
+pub fn decode_format_template(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
+    let mut is_plain = true;
     let mut pieces = Vec::new();
     let mut lit = String::new();
     let mut i = 0usize;
@@ -157,7 +161,7 @@ pub fn decode_format_template(bytes: &[u8]) -> Option<Vec<String>> {
         i += 1;
         if n == 0 {
             pieces.push(lit);
-            return Some(pieces);
+            return Some((pieces, is_plain));
         } else if n < 0x80 {
             let end = i + n as usize;
             let s = bytes.get(i..end)?;
@@ -172,6 +176,7 @@ pub fn decode_format_template(bytes: &[u8]) -> Option<Vec<String>> {
             pieces.push(std::mem::take(&mut lit));
         } else {
             // Custom options: the low bits say which words follow, in order.
+            is_plain = false;
             if n & 1 != 0 {
                 i += 4;
             }

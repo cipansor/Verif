@@ -118,7 +118,7 @@ fn a_byte_string_literal_decodes_to_raw_bytes() {
 fn the_byte_template_decodes_to_the_same_pieces_as_new_v1() {
     // `panic!("bad {}", x)`, as stable prints it.
     let pieces = decode_format_template(&[0x04, b'b', b'a', b'd', b' ', 0xC0, 0x00]);
-    assert_eq!(pieces.as_deref(), Some(&["bad ".to_string(), String::new()][..]));
+    assert_eq!(pieces, Some((vec!["bad ".to_string(), String::new()], true)));
     // `panic!("fmt {} and {}", x, y)`.
     let mut t = vec![0x04];
     t.extend_from_slice(b"fmt ");
@@ -128,7 +128,10 @@ fn the_byte_template_decodes_to_the_same_pieces_as_new_v1() {
     t.push(0xC0);
     t.push(0x00);
     let pieces = decode_format_template(&t).expect("a well-formed template");
-    assert_eq!(pieces, vec!["fmt ".to_string(), " and ".to_string(), String::new()]);
+    assert_eq!(pieces.0, vec!["fmt ".to_string(), " and ".to_string(), String::new()]);
+    // One with a width is not just what the argument is.
+    let wide = decode_format_template(&[0xC2, 0x03, 0x00, 0x00]);
+    assert_eq!(wide, Some((vec![String::new(), String::new()], false)));
     // A template that never terminates is refused.
     assert_eq!(decode_format_template(&[0x04, b'a']), None);
 }

@@ -106,6 +106,8 @@ fn is_adapter(m: &str) -> bool {
         "iter"
             | "into_iter"
             | "bytes"
+            | "chars"
+            | "char_indices"
             | "copied"
             | "cloned"
             | "rev"
@@ -124,8 +126,10 @@ pub(super) fn iterates(e: &Expr) -> bool {
     match e {
         Expr::Range(..) => true,
         // `Option` has methods called `map` and `copied` too.
-        Expr::Method(of, m, _) if matches!(&m[..], "iter" | "bytes" | "windows") => !iterates(of),
-        Expr::Method(of, m, _) => is_adapter(m) && iterates(of),
+        Expr::Method(of, m, _) if !iterates(of) => {
+            matches!(&m[..], "iter" | "bytes" | "chars" | "char_indices" | "windows")
+        }
+        Expr::Method(_, m, _) => is_adapter(m),
         _ => false,
     }
 }
@@ -192,6 +196,17 @@ impl Eval<'_, '_> {
 
     /// `of.all(..)` and the other methods that answer for a whole sequence.
     pub(super) fn whole(&self, of: &Expr, m: &str, args: &[Expr]) -> Result<Truth, String> {
+        if matches!(m, "contains" | "starts_with" | "ends_with") && !matches!(of, Expr::Range(..)) {
+            let (k, s) = self.sequence(of)?;
+            // Whether it begins with another text is asked byte by byte, however long that is.
+            if s.is_text() && (m == "contains" || self.is_a_character(args)?) {
+                let found = self.of_text(of, m, args, &k)?;
+                return match found.value {
+                    Value::Bool(p) => Ok(Truth::is(p).given(found.given)),
+                    _ => Err(self.no_method(of, m)),
+                };
+            }
+        }
         match (m, args) {
             ("all" | "any", [Expr::Closure(params, body)]) => {
                 let p = single(params)?;
@@ -242,7 +257,7 @@ impl Eval<'_, '_> {
                     "starts_with" => a,
                     _ => {
                         let from = less(m_len, n);
-                        let end = cx.part(&Value::Seq(a), Step::Window(from, n));
+                        let end = cx.part(&Value::Seq(a), Step::window(from, n));
                         let Value::Seq(end) = end else { unreachable!("part of a sequence") };
                         end
                     }
@@ -252,6 +267,11 @@ impl Eval<'_, '_> {
             }
             _ => Err(format!("a contract cannot call the method `{m}` like this")),
         }
+    }
+
+    fn is_a_character(&self, args: &[Expr]) -> Result<bool, String> {
+        let [p] = args else { return Ok(false) };
+        Ok(matches!(self.settled(&self.known(p, None)?), Value::Word(_, Int::Char)))
     }
 
     /// `(a..b).contains(&x)`
@@ -345,8 +365,13 @@ impl Eval<'_, '_> {
     }
 
     fn adapted(&self, of: &Expr, m: &str, args: &[Expr], free: Int) -> Result<Walk, String> {
-        if m == "windows" {
-            return self.windows(of, args);
+        match m {
+            "windows" => return self.windows(of, args),
+            "chars" | "char_indices" if args.is_empty() => return self.characters(of, m),
+            "iter" | "into_iter" if !iterates(of) && self.sequence(of)?.1.is_text() => {
+                return Err(format!("`{}` is a text: its bytes are `bytes()`", show(of)));
+            }
+            _ => {}
         }
         let mut walk = self.walk(of, free)?;
         let inner = walk.item.clone();
@@ -425,6 +450,25 @@ impl Eval<'_, '_> {
         Ok(walk)
     }
 
+    /// `s.chars()` and `s.char_indices()`: at each byte of the text where a character begins.
+    fn characters(&self, of: &Expr, m: &str) -> Result<Walk, String> {
+        let (k, s) = self.sequence(of)?;
+        if !s.is_text() {
+            return Err(self.no_method(of, m));
+        }
+        let unknown = || "a text that is not known here".to_string();
+        let (len, places) = (self.s.cx.settled(s.len), m == "char_indices");
+        let text = s.clone();
+        let item: Item = Rc::new(move |eval, i| {
+            let c = eval.s.cx.char_at(&text, i).ok_or_else(unknown)?;
+            let c = Value::Word(c.value, Int::Char);
+            Ok(Known::plain(if places { Value::tuple(vec![Value::usize(i), c]) } else { c }))
+        });
+        let kept: Question =
+            Rc::new(move |eval, i| Ok(Truth::is(eval.s.cx.begins(&s, i).ok_or_else(unknown)?)));
+        Ok(Walk { given: k.given, kept: Some(kept), ..Walk::over(len, item) })
+    }
+
     fn windows(&self, of: &Expr, args: &[Expr]) -> Result<Walk, String> {
         let (k, s) = self.sequence(of)?;
         let [n] = args else { return Err("`windows` takes one number".into()) };
@@ -434,7 +478,7 @@ impl Eval<'_, '_> {
         };
         let len = self.s.cx.settled(s.len);
         let item: Item = Rc::new(move |eval, i| {
-            let window = Step::Window(i, smt::word(n.into(), 64));
+            let window = Step::window(i, smt::word(n.into(), 64));
             Ok(Known::plain(eval.s.cx.part(&Value::Seq(s.clone()), window)))
         });
         Ok(Walk { given: k.given, ..Walk::over(less(len, smt::word((n - 1).into(), 64)), item) })

@@ -88,8 +88,11 @@ impl Engine {
             self.why = Some(Why::Stale);
             return None;
         }
-        if let Some(answer) = self.asked.answers.get(&p) {
-            return Some(*answer);
+        match self.asked.answers.get(&p).copied() {
+            Some(false) => return Some(false),
+            // The input may be gone by now, and it can be asked for.
+            Some(true) if self.is_answered_before(p) => return Some(true),
+            _ => {}
         }
         let is_known = self.is_answered_before(p) || self.is_nearby(p);
         let answer = is_known || {
@@ -107,6 +110,12 @@ impl Engine {
         };
         self.asked.answers.insert(p, answer);
         Some(answer)
+    }
+
+    /// The number of a variable in the input for which the last question was a yes.
+    pub(super) fn held(&self, index: u32) -> u128 {
+        let last = self.asked.inputs.front();
+        last.and_then(|input| input.numbers.get(index as usize).copied()).unwrap_or(0)
     }
 
     /// Whether an input that was found for something else is one for this.

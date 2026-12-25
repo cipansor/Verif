@@ -8,6 +8,7 @@
 use crate::mir::exec::call::Call;
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::cfg::{Cfg, successors};
+use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::layout::{RecordDef, Shape, ty_label, type_name};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::models::{Model, StdCall};
@@ -42,7 +43,7 @@ enum Work {
     Is(Var),
     /// What an iterator goes over while it looks for the next item, and what it calls.
     /// With how many items `nth` leaves out before.
-    Next(Iter, Option<Var>),
+    Next(Box<Iter>, Option<Var>),
 }
 
 /// What dropping a value of a type takes.
@@ -144,8 +145,19 @@ impl<'a> Machine<'_, 'a> {
             ) => {
                 return Some(Work::Nothing);
             }
-            ("str" | "", "from_utf8_unchecked" | "from_utf8_unchecked_mut") => {
+            ("str" | "", "from_utf8_unchecked" | "from_utf8_unchecked_mut" | "must_use") => {
                 return Some(Work::Nothing);
+            }
+            ("str" | "", "from_utf8" | "from_utf8_mut") => {
+                return self.len_of(st, &c.arg(0)).map(Work::Is);
+            }
+            ("fmt" | "", "format") => {
+                // As long as what it is made of. A number has only so many digits.
+                let Value::Message(_, true, Some(parts)) = self.follow(st, &c.arg(0)) else {
+                    return None;
+                };
+                let lengths = parts.iter().filter_map(|p| self.len_of(st, p));
+                return Some(Work::Is(lengths.fold(number(0), plus)));
             }
             _ => {}
         }
@@ -168,6 +180,9 @@ impl<'a> Machine<'_, 'a> {
             },
             Shape::Int(_) | Shape::Bool | Shape::Float(_) => {
                 c.path.impl_in.as_deref()?;
+                if c.method() == "from_str_radix" {
+                    return self.len_of(st, &c.arg(0)).map(Work::Is);
+                }
                 // `then(f)`.
                 Some(if c.method() == "then" { Work::Calls } else { Work::Nothing })
             }
@@ -177,7 +192,14 @@ impl<'a> Machine<'_, 'a> {
                 self.for_each_of(st, self.cx.array_len(&n)?, Some(&c.arg(1)))
             }
             Shape::Array(elem, _) => self.seq_work(st, c, &elem),
-            Shape::Str | Shape::String => self.seq_work(st, c, &Ty::U8),
+            Shape::Str | Shape::String => match self.text_work(st, c) {
+                Some(work) => work,
+                None => self.seq_work(st, c, &Ty::U8),
+            },
+            // What is left of the text that it goes over.
+            Shape::Iter { .. } => {
+                matches!(c.method(), "as_str" | "offset" | "remainder").then_some(Work::Nothing)
+            }
             Shape::Box(_) => Some(Work::Nothing),
             Shape::Enum(def) if def.is_std() => match c.method() {
                 "cloned" => {
@@ -238,6 +260,10 @@ impl<'a> Machine<'_, 'a> {
             ("ToOwned" | "ToString", _) if long(held) => {
                 self.each_clone(self.len_of(st, &c.arg(0))?, &self.element(held)?)
             }
+            ("FromStr", "from_str") => match self.is_plain(ty, 0) {
+                true => Some(Work::Is(self.len_of(st, &c.arg(0))?)),
+                false => Some(Work::Calls),
+            },
             ("Clone", "clone") if long(held) => {
                 self.each_clone(self.len_of(st, &c.arg(0))?, &self.element(held)?)
             }
@@ -300,8 +326,8 @@ impl<'a> Machine<'_, 'a> {
                 let args = type_args(&ty_label(c.path.self_ty.as_ref()?));
                 self.is_plain(args.last()?.referent(), 0).then_some(Work::Nothing)
             }
-            "next" | "next_back" => Some(Work::Next(it(self)?, None)),
-            "nth" => Some(Work::Next(it(self)?, Some(c.arg(1).word()?))),
+            "next" | "next_back" => Some(Work::Next(Box::new(it(self)?), None)),
+            "nth" => Some(Work::Next(Box::new(it(self)?), Some(c.arg(1).word()?))),
             "all" | "any" | "count" | "find" | "fold" | "for_each" | "last" | "max" | "min"
             | "max_by" | "max_by_key" | "min_by" | "min_by_key" | "position" | "product"
             | "sum" | "collect" => {
@@ -351,6 +377,83 @@ impl<'a> Machine<'_, 'a> {
         };
         let over = left.map_or(first, |left| smt::sub(first, left));
         Some((times(narrow(over), each + 1), left.is_some()))
+    }
+
+    /// What is only there for a text, or takes another time than for a slice. The inner `None`
+    /// is where that is not known.
+    fn text_work(&self, st: &State, c: &StdCall<'_>) -> Option<Option<Work>> {
+        let len = |i: usize| self.len_of(st, &c.arg(i));
+        let all = |n: Option<Var>| n.map(Work::Is);
+        let behind = |more: Option<Var>| {
+            let (n, at) = (len(0)?, c.arg(1).word()?);
+            let moved = smt::ite(smt::ule(at, n), smt::sub(n, at), number(0));
+            Some(Work::Is(plus(moved, more?)))
+        };
+        Some(match c.method() {
+            "chars"
+            | "char_indices"
+            | "is_char_boundary"
+            | "lines"
+            | "split_whitespace"
+            | "split_ascii_whitespace"
+            | "from_utf8_unchecked"
+            | "into_string" => Some(Work::Nothing),
+            // The pattern is looked at, and the text only when parts are asked for.
+            "split" | "rsplit" | "split_inclusive" | "split_terminator" | "rsplit_terminator"
+            | "matches" | "rmatches" | "match_indices" | "rmatch_indices" => {
+                all(self.pattern_takes(st, &c.arg(1)).map(|(once, _)| once))
+            }
+            "splitn" | "rsplitn" => all(self.pattern_takes(st, &c.arg(2)).map(|(once, _)| once)),
+            "find" | "rfind" | "contains" | "split_once" | "rsplit_once" | "trim_matches"
+            | "trim_start_matches" | "trim_end_matches" | "trim_left_matches"
+            | "trim_right_matches" => self
+                .pattern_takes(st, &c.arg(1))
+                .zip(len(0))
+                .map(|((once, each), n)| Work::Is(plus(times(n, each), once))),
+            "starts_with" | "ends_with" | "strip_prefix" | "strip_suffix" => {
+                let is_text = matches!(self.follow(st, &c.arg(1)), Value::Seq(s) if s.is_text());
+                let takes = self.pattern_takes(st, &c.arg(1));
+                all(takes.map(|(once, each)| if is_text { once } else { number(each) }))
+            }
+            "trim"
+            | "trim_start"
+            | "trim_end"
+            | "trim_left"
+            | "trim_right"
+            | "is_ascii"
+            | "make_ascii_lowercase"
+            | "make_ascii_uppercase"
+            | "to_ascii_lowercase"
+            | "to_ascii_uppercase"
+            | "from_utf8" => all(len(0)),
+            "eq_ignore_ascii_case" => {
+                all(len(0).zip(len(1)).map(|(a, b)| smt::ite(smt::ult(a, b), a, b)))
+            }
+            "parse" => match c.path.generics.first() {
+                Some(ty) if self.is_plain(ty, 0) => all(len(0)),
+                _ => Some(Work::Calls),
+            },
+            "insert_str" => behind(len(2)),
+            "retain" => {
+                let each = self.one_call(st, &c.arg(1));
+                all(len(0).zip(each).map(|(n, each)| times(n, each + 1)))
+            }
+            _ => return None,
+        })
+    }
+
+    /// What it takes to look for a pattern: once, and for each place in the text.
+    fn pattern_takes(&self, st: &State, pattern: &Value) -> Option<(Var, u64)> {
+        match self.follow(st, pattern) {
+            Value::Word(..) => Some((number(0), 1)),
+            Value::Seq(s) if s.is_text() => Some((self.cx.settled(s.len), 1)),
+            // Any of these characters.
+            Value::Seq(s) => Some((number(0), constant(self.cx.settled(s.len))?.max(1))),
+            f @ (Value::Fn(_) | Value::Closure(..)) => {
+                Some((number(0), self.one_call(st, &f)?.checked_add(1)?))
+            }
+            _ => None,
+        }
     }
 
     fn seq_work(&self, st: &State, c: &StdCall<'_>, elem: &Ty) -> Option<Work> {
@@ -584,6 +687,13 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
             Iter::Range(v) => self.numbers_left(v)?,
+            // A character has one byte or more.
+            Iter::Chars(c) => wide(smt::sub(c.end(self.cx), c.front)),
+            Iter::Pieces(p) => {
+                // One more is given behind the last match.
+                let one = smt::ite(p.done, smt::word(0, 128), smt::word(1, 128));
+                smt::add(wide(smt::sub(p.end(self.cx), p.front)), one)
+            }
             Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
                 Value::Iter(it) => self.positions_left(st, &it)?,
                 v => self.numbers_left(&v)?,
@@ -647,9 +757,10 @@ impl<'a> Machine<'_, 'a> {
     /// What one position takes in the closures of an iterator.
     pub(crate) fn closures_take(&self, st: &State, it: &Iter) -> Option<u64> {
         Some(match it {
-            Iter::Elements { .. } | Iter::Range(_) | Iter::Lost => 0,
+            Iter::Elements { .. } | Iter::Range(_) | Iter::Chars(_) | Iter::Lost => 0,
             Iter::Queue(q) if q.items.is_empty() => 0,
             Iter::Queue(q) => q.gone.as_ref()?.each,
+            Iter::Pieces(p) => self.pattern_takes(st, &p.sought)?.1 - 1,
             Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
                 Value::Iter(it) => self.closures_take(st, &it)?,
                 _ => 0,
@@ -861,7 +972,13 @@ impl<'a> Machine<'_, 'a> {
                 let held = def.variants.iter().flat_map(|v| &v.payload.fields);
                 held.map(|f| of(&f.ty)).fold(own(&def.name), Glue::max)
             }
-            Shape::Opaque(_) => Glue::Long,
+            Shape::Opaque(name) if is_function(&name) => Glue::Nothing,
+            // An error of the library has nothing to give back.
+            Shape::Opaque(_) => match self.owned_by_std(ty) {
+                Some(held) if held.is_empty() => Glue::Nothing,
+                Some(held) if held.iter().all(|t| of(t) == Glue::Nothing) => Glue::Constant,
+                _ => Glue::Long,
+            },
         }
     }
 }
@@ -871,11 +988,12 @@ fn looks_for(st: &State, it: &Iter, m: &Machine<'_, '_>) -> bool {
     match it {
         Iter::Filter(..) | Iter::FilterMap(..) | Iter::SkipWhile(..) | Iter::Skip(..) => true,
         Iter::Kept(..) | Iter::Past(..) | Iter::Queue(_) | Iter::Lost => true,
+        Iter::Pieces(_) => true,
         Iter::At(at) => match m.follow(st, &Value::Ref(Target::clone(at))) {
             Value::Iter(it) => looks_for(st, &it, m),
             _ => false,
         },
-        Iter::Elements { .. } | Iter::Range(_) => false,
+        Iter::Elements { .. } | Iter::Range(_) | Iter::Chars(_) => false,
         Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => {
             looks_for(st, i, m)
         }
