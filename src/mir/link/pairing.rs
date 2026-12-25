@@ -2,8 +2,16 @@
 
 use crate::mir::parse::path::{is_path_suffix, tail};
 use crate::mir::spec::Specs;
+use crate::mir::spec::krate::Owner;
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// The place of the last `impl` in a name, and what the name goes on with.
+fn last_block(name: &str) -> Option<(&str, &str)> {
+    let from = name.rfind("<impl at ")? + 9;
+    let end = from + name[from..].find('>')?;
+    Some((&name[from..end], &name[end + 1..]))
+}
 
 /// The same pairing asked the other way round.
 pub(super) fn invert(pairs: &[Option<usize>], len: usize) -> Vec<Option<usize>> {
@@ -64,7 +72,57 @@ impl<'a> Places<'a> {
         found
     }
 
-    pub(super) fn read(&mut self, name: &str) -> Printed {
+    /// The names of the functions of a dump, or of its constants, in the order it has them.
+    ///
+    /// The `impl`s that a macro makes are all where the macro has the word `impl`, and
+    /// what is in them is printed under one name. The dump goes through the crate as the
+    /// source reader does, so where both have as many items of a name in the `impl`s at a
+    /// place, the first is the first.
+    pub(super) fn read_all(&mut self, names: &[&str]) -> Vec<Printed> {
+        let mut alike: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+        for (n, name) in names.iter().enumerate() {
+            if let Some((at, item)) = last_block(name) {
+                alike.entry((at, item)).or_default().push(n);
+            }
+        }
+        let mut out: Vec<Printed> = names.iter().map(|name| self.read(name)).collect();
+        for ((at, item), named) in alike {
+            let hits = self.at(at);
+            if hits.len() < 2 {
+                continue;
+            }
+            let with: Vec<usize> = hits.into_iter().filter(|&i| self.has(i, item)).collect();
+            let agree = with.len() == named.len()
+                && with.iter().zip(&named).all(|(&i, &n)| {
+                    let before = names[n].find("<impl at ").map_or("", |at| &names[n][..at]);
+                    let outer = self.specs.krate.impls[i].within.split("<impl#").next();
+                    let (before, outer) =
+                        (before.trim_end_matches("::"), outer.unwrap_or("").trim_end_matches("::"));
+                    before == outer || (!before.is_empty() && is_path_suffix(outer, before))
+                });
+            for (&n, &i) in named.iter().zip(&with).filter(|_| agree) {
+                let within = &self.specs.krate.impls[i].within;
+                let own = format!("<impl#{i}>{item}");
+                let path = if within.is_empty() { own } else { format!("{within}::{own}") };
+                let path = (!path.contains(['{', '['])).then_some(path);
+                out[n] = Printed { path, block: Some(i) };
+            }
+        }
+        out
+    }
+
+    /// Whether an `impl` has the item that a name goes on with, as far as the source says it.
+    fn has(&self, block: usize, item: &str) -> bool {
+        let krate = &self.specs.krate;
+        let owner = Owner::Impl(block);
+        let name = item.trim_start_matches("::").split("::").next().unwrap_or("");
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        krate.impls[block].derived
+            || krate.fns.iter().any(|f| f.owner == owner && f.has_body && f.name == name)
+            || krate.consts.iter().any(|c| c.owner == owner && tail(&c.path) == name)
+    }
+
+    fn read(&mut self, name: &str) -> Printed {
         let mut path = String::new();
         let mut block = None;
         let mut rest = name;
@@ -88,16 +146,25 @@ impl<'a> Places<'a> {
         Printed { path: Some(parts.join("::").replace("r#", "")), block }
     }
 
-    /// The `impl` at `FILE:LINE:COL: LINE:COL`, whose name continues `before`.
-    fn block(&mut self, at: &str, before: &str) -> Option<usize> {
-        let (start, _) = at.rsplit_once(": ")?;
-        let mut parts = start.rsplitn(3, ':');
-        let col = parts.next()?.parse().ok()?;
-        let line = parts.next()?.parse().ok()?;
-        let files = self.files(parts.next()?);
+    /// The `impl`s at `FILE:LINE:COL: LINE:COL`, in the order of the source.
+    fn at(&mut self, at: &str) -> Vec<usize> {
+        let place = |at: &str| -> Option<(usize, usize, String)> {
+            let (start, _) = at.rsplit_once(": ")?;
+            let mut parts = start.rsplitn(3, ':');
+            let col = parts.next()?.parse().ok()?;
+            let line = parts.next()?.parse().ok()?;
+            Some((line, col, parts.next()?.to_string()))
+        };
+        let Some((line, col, file)) = place(at) else { return Vec::new() };
+        let files = self.files(&file);
         let hits = files.iter().filter_map(|f| self.at.get(&(*f, line, col))).flatten();
+        hits.copied().collect()
+    }
+
+    /// The one of them whose name continues `before`.
+    fn block(&mut self, at: &str, before: &str) -> Option<usize> {
         let within = before.trim_end_matches("::");
-        let mut hits = hits.copied().filter(|&i| {
+        let mut hits = self.at(at).into_iter().filter(|&i| {
             let have = &self.specs.krate.impls[i].within;
             within.is_empty() || have == within || is_path_suffix(have, within)
         });

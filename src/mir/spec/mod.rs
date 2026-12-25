@@ -26,6 +26,7 @@
 //! * `token` is Rust's lexer, so a brace in a string or a comment is never code.
 //! * `cfg` decides which items the build has.
 //! * `read` walks the items of every file and records them in `krate`.
+//! * `macros` says which items a `macro_rules!` macro of the crate makes.
 //! * `names` finds the declaration a path means, the way Rust does.
 //! * `clause` reads what a contract says.
 //!
@@ -37,6 +38,7 @@ mod cfg;
 mod clause;
 mod contract;
 pub(crate) mod krate;
+mod macros;
 pub(crate) mod names;
 mod read;
 mod specs;

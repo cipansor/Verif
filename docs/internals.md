@@ -20,8 +20,11 @@ not understood becomes an unknown statement and leaves the function `incomplete`
 
 **The source has the rest**: contracts, the names and order of fields, the numbers of variants,
 which trait an `impl` is of. `src/mir/spec/` reads it with Rust's own tokens, follows the
-modules of the crate, and leaves out what a `#[cfg]` leaves out. A type that cannot be read for
-certain is one about which nothing is known.
+modules of the crate, leaves out what a `#[cfg]` leaves out, and expands the `macro_rules!`
+macros of the crate wherever an item can be. A type that cannot be read for certain is one about
+which nothing is known. The dump prints what is in the `impl`s that a macro makes under one
+name, for they are all in one place. It goes through the crate in the order that the reader
+does, so where both have as many of them, the first is the first.
 
 **A function is run with unknown inputs.** `src/mir/exec/` holds for each variable a value with
 the shape of its type, whose numbers are formulas, and for each path the conditions that it

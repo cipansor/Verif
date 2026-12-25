@@ -54,6 +54,33 @@ Several clauses of one kind all have to hold. A function that cannot panic is sh
 whether its contract says something about it or not, so `ensures: true` asks for just that.
 `cargo verif --all-functions` asks it of all functions.
 
+A contract inside a `macro_rules!` macro is one for each function that the macro makes, and
+what the macro is given is in it:
+
+```rust
+macro_rules! capped {
+    ($name:ident, $t:ty, $max:expr) => {
+        pub struct $name($t);
+        impl $name {
+            spec! {
+                requires: x <= $max,
+                ensures: ret.0 == x,
+            }
+            pub fn new(x: $t) -> Self {
+                assert!(x <= $max);
+                $name(x)
+            }
+        }
+    };
+}
+capped!(Percent, u8, 100);
+capped!(Reading, u16, 4095);
+```
+
+This checks `Percent::new` and `Reading::new`. It has to be a `spec!` block, as Rust replaces no
+`$max` in documentation. A macro of another crate, or one that is called among the statements of
+a function, is not expanded, and a contract that is in there is reported as not checked.
+
 A clause that cannot be read makes the function `skipped`, which is a failure. So does a word
 that is nearly a clause, such as `ensuers:`. A contract that `rustc` would find wrong, had it
 been code, is refused: `ret == 300` for a `u8`, or a comparison of a `u8` with a `u16`.

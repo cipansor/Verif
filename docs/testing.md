@@ -45,7 +45,12 @@ loops, whose steps are counted as they run, and `keepers.rs` those that change a
 `invariant`, on every value that it can have. The true contract must
 not be refuted, and that it returns something else must not be proved. Neither may a program of
 `cursors.rs` that ends with something undefined. Most of what was wrong lately was found this
-way. The rest of `tests/mir/` has sources with contracts that are known to hold or not, and a
+way.
+
+**The compiler says what a macro expands to.** `tests/mir/macros.rs` makes macros at random and
+compares, token for token, what is read of them with what `rustc` prints.
+
+The rest of `tests/mir/` has sources with contracts that are known to hold or not, and a
 counterexample is written as a `#[test]` and has to fail when it is run.
 
 **Long functions say what a proof costs.** `tests/mir/long.rs` writes functions with a hundred

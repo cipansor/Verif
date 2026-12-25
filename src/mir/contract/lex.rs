@@ -104,7 +104,12 @@ pub(super) fn tokens(text: &str) -> Result<Vec<Tok>, String> {
             rest = &rest[len..];
         } else {
             let op = OPS.iter().find(|o| rest.starts_with(**o));
-            let op = op.ok_or_else(|| format!("unexpected character `{c}`"))?;
+            let op = op.ok_or_else(|| match c {
+                '$' => "unexpected character `$`: a macro replaces nothing in documentation, and \
+                        what is said there is said by `spec! { … }`"
+                    .to_string(),
+                c => format!("unexpected character `{c}`"),
+            })?;
             out.push(Tok::Op(op));
             rest = &rest[op.len()..];
         }

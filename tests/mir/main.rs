@@ -64,6 +64,7 @@ mod library;
 mod long;
 mod loop_contracts;
 mod loops;
+mod macros;
 mod numbers;
 mod places;
 mod pointers;

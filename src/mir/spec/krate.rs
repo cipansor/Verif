@@ -4,7 +4,7 @@ use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
 pub(crate) use crate::mir::spec::token::Pos;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub(crate) type ScopeId = usize;
@@ -33,12 +33,23 @@ pub(crate) struct Crate {
     pub(crate) strays: Vec<Stray>,
     /// Functions with a contract that a `cfg` leaves out of this build.
     pub(crate) left_out: Vec<Stray>,
+    /// What may be made by the macros that were not expanded.
+    pub(crate) not_seen: NotSeen,
     /// True before the 2018 edition, whose paths start elsewhere.
     pub(crate) edition_2015: bool,
     /// True once the types in it are resolved.
     pub(crate) settled: bool,
     /// The text of every file.
     pub(crate) text: String,
+}
+
+/// What the items that a macro makes can be about, where the macro was not expanded.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NotSeen {
+    /// The names of the macros.
+    pub(crate) calls: BTreeSet<String>,
+    /// Every name in what they were given, and in those of them that are the crate's.
+    pub(crate) words: BTreeSet<String>,
 }
 
 /// Somewhere in the source.

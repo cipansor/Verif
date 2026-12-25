@@ -1,0 +1,408 @@
+//! What the crate's own macros make: their functions have contracts, bodies and types like
+//! any other, and which body is whose has to be right.
+//!
+//! The expander is compared with the compiler's on macros that nobody chose. Each has rules
+//! made at random, and is called with tokens that one of them takes. What it says in a contract
+//! has to be, token for token, what `rustc` expands the same rule to.
+//!
+//! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does.
+
+use crate::support::{Dice, Files, SPEC, probe_opts, rustc, sweep, told_apart};
+use std::fmt::Write;
+use std::process::Command;
+use verif::mir::spec;
+
+#[test]
+fn a_contract_in_a_macro_is_one_for_every_function_it_makes() {
+    told_apart(
+        "pub trait Tr { const K: usize; fn one() -> Self; fn id(self) -> Self;
+             fn k(self) -> usize where Self: Sized { Self::K } }
+         macro_rules! implement {
+             ($($(#[$doc:meta])* $t:ident),* $(,)?) => { $(
+                 impl Tr for $t {
+                     const K: usize = <$t>::MAX as usize;
+                     /// ensures: ret == 1
+                     fn one() -> Self { 1 }
+                     /// ensures: ret == self
+                     fn id(self) -> $t { self }
+                 }
+             )* };
+         }
+         implement!(u8, #[doc = \"x\"] u16, /** y */ u64,);
+         mod inner { use super::Tr; implement!(u32); pub mod deep { use super::Tr; implement!(i8); } }
+         spec! { ensures: ret == 255 } pub fn of_u8() -> usize { <u8 as Tr>::K }
+         spec! { ensures: ret == 65535 } pub fn of_u16() -> usize { 7u16.k() }
+         spec! { ensures: ret == 4294967295 } pub fn of_u32() -> usize { u32::k(7) }
+         spec! { ensures: ret == 127 } pub fn of_i8() -> usize { <i8 as Tr>::k(7) }
+         spec! { ensures: ret == 127 } pub fn of_u8_cannot_prove_this() -> usize { 7u8.k() }
+         spec! { ensures: ret == 255 } pub fn of_i8_cannot_prove_this() -> usize { 7i8.k() }",
+    );
+}
+
+#[test]
+fn what_a_macro_is_given_is_in_the_contract_too() {
+    told_apart(
+        "macro_rules! capped {
+             ($n:ident, $t:ty, $max:expr) => {
+                 #[derive(Clone, Copy, PartialEq)]
+                 pub struct $n { a: $t }
+                 impl $n {
+                     spec! { requires: a <= $max, ensures: ret.a == a }
+                     pub fn new(a: $t) -> Self { assert!(a <= $max); $n { a } }
+                     spec! { ensures: ret == $max * 2 }
+                     pub fn twice() -> $t { $max * 2 }
+                     spec! { ensures: ret == $max * 2 + 1 }
+                     pub fn twice_cannot_prove_this() -> $t { $max * 2 }
+                     spec! { requires: i < 3, ensures: ret == $max + i as $t }
+                     pub const fn at(i: usize) -> $t { let t = &[$max, $max + 1, $max + 2]; t[i] }
+                 }
+             };
+         }
+         capped!(A, u8, 100);
+         capped!(B, u16, 1000 + 1);
+         spec! { ensures: ret == 7 }
+         fn both() -> u16 { let (a, b) = (A::new(3), B::new(4)); a.a as u16 + b.clone().a }
+         spec! { ensures: ret == 8 }
+         fn both_cannot_prove_this() -> u16 { let (a, b) = (A::new(3), B::new(4)); a.a as u16 + b.a }",
+    );
+}
+
+#[test]
+fn a_loop_in_a_macro_has_its_invariant_each_time() {
+    told_apart(
+        "macro_rules! up {
+             ($($name:ident $t:ty, $by:literal;)*) => { $(
+                 /// ensures: ret == n
+                 pub fn $name(n: $t) -> $t {
+                     let mut i: $t = 0;
+                     /// invariant: i <= n
+                     /// variant: n - i
+                     while i < n { i += $by; }
+                     i
+                 }
+             )* };
+         }
+         up! { up8 u8, 1; up64 u64, 1; up8_cannot_prove_this u8, 2; up64_cannot_prove_this u64, 2; }",
+    );
+}
+
+/// Which macro a name is depends on where it is said.
+#[test]
+fn a_macro_is_the_last_of_its_name_in_scope() {
+    told_apart(
+        "macro_rules! f { ($n:ident) => { /// ensures: ret == 1
+             pub fn $n() -> u8 { 1 } } }
+         f!(a);
+         mod m { f!(b); macro_rules! f { ($n:ident) => { /// ensures: ret == 2
+             pub fn $n() -> u8 { 1 } } } f!(c_cannot_prove_this); }
+         f!(d);
+         #[macro_use] mod n { macro_rules! f { ($n:ident) => { /// ensures: ret == 3
+             pub fn $n() -> u8 { 3 } } } }
+         f!(e);
+         macro_rules! outer { ($d:tt $name:ident $v:literal) => { macro_rules! $name {
+             ($d($d f:ident)*) => { $d( spec! { ensures: ret == $v } fn $d f() -> u8 { $v } )* } } } }
+         outer!($ nine 9);
+         nine!(g h);
+         macro_rules! add {
+             (@ $n:ident; $($all:tt)*) => { /// ensures: ret == 10
+                 fn $n() -> u8 { $($all)* } };
+             ($n:ident; $($all:tt)*, $x:literal $($rest:tt)*) => { compile_error!(\"\"); };
+             ($n:ident $x:literal $(, $rest:literal)*) => { add!(@ $n; $x $(+ $rest)*); };
+         }
+         add!(ten 1, 2, 3, 4);
+         add!(eleven_cannot_prove_this 1, 2, 3, 5);",
+    );
+}
+
+/// What was matched as a type is no longer its tokens, and a name still is.
+#[test]
+fn a_macro_that_is_handed_on_what_another_matched_takes_the_right_rule() {
+    told_apart(
+        "macro_rules! which {
+             ($n:ident u8) => { /// ensures: ret == 1
+                 fn $n() -> u8 { 1 } };
+             ($n:ident 7) => { /// ensures: ret == 2
+                 fn $n() -> u8 { 2 } };
+             ($n:ident $t:ty) => { /// ensures: ret == 3
+                 fn $n() -> u8 { 3 } };
+             ($n:ident $e:expr) => { /// ensures: ret == 4
+                 fn $n() -> u8 { 4 } };
+         }
+         macro_rules! by_type { ($n:ident $t:ty) => { which!($n $t); } }
+         macro_rules! by_name { ($n:ident $t:ident) => { which!($n $t); } }
+         macro_rules! by_token { ($n:ident $t:tt) => { which!($n $t); } }
+         by_type!(a u8); by_name!(b u8); by_token!(c u8); by_token!(d 7);
+         spec! { ensures: ret == 3 } fn of_a() -> u8 { a() }
+         spec! { ensures: ret == 1 } fn of_b() -> u8 { b() }
+         spec! { ensures: ret == 1 } fn of_c() -> u8 { c() }
+         spec! { ensures: ret == 2 } fn of_d() -> u8 { d() }
+         spec! { ensures: ret == 1 } fn of_a_cannot_prove_this() -> u8 { a() }",
+    );
+}
+
+/// The items that a macro is handed are where they were written.
+#[test]
+fn an_item_that_goes_through_a_macro_is_itself() {
+    told_apart(
+        "macro_rules! items { ($($i:item)*) => { $( #[allow(unused)] $i )* } }
+         items! {
+             /// ensures: ret == a
+             pub fn same(a: u8) -> u8 { a }
+             pub struct P(u8);
+             impl P {
+                 /// ensures: ret == self.0
+                 pub fn get(&self) -> u8 { self.0 }
+                 /// ensures: ret == self.0 && ret == 1
+                 pub fn get_cannot_prove_this(&self) -> u8 { self.0 }
+             }
+             const C: u8 = 3;
+             /// ensures: ret == 3
+             fn c() -> u8 { C }
+         }",
+    );
+}
+
+/// A contract that no function is found for is said to be unchecked.
+#[test]
+fn what_is_not_expanded_is_reported() {
+    if rustc().is_none() {
+        return;
+    }
+    let source = "macro_rules! f { ($n:ident) => { /// ensures: ret == 1
+             fn $n() -> u8 { 2 } } }
+         pub fn outer() -> u8 { f!(inner); inner() }";
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    let report = files.verify("f.rs", &probe_opts());
+    assert!(!report.is_clean(), "{report}");
+    assert!(report.to_string().contains("a contract inside the macro `f!`"), "{report}");
+}
+
+/// Tokens of a rule that stand for themselves. A `:` would be a clause's.
+const PLAIN: [&str; 14] =
+    ["a", "b", "+", "=>", "==", ";", ",", "..", "|", "<", "&&", "=", "7", "'a"];
+
+/// Each kind of fragment, and what can be given for one.
+const KINDS: [(&str, &[&str]); 9] = [
+    ("ident", &["x", "yy", "self", "r#in"]),
+    ("tt", &["x", "(p q)", "[1, 2]", "+", "<<=", "{ }", "=>", "'b", "..="]),
+    ("literal", &["1", "-2", "'c'", "0x1f", "true"]),
+    ("lifetime", &["'a", "'long"]),
+    (
+        "ty",
+        &["u8", "&'a [u8; 4]", "Vec<Option<u8>>", "(u8, u16)", "<T as Tr<u8, u8>>::Out", "a::B"],
+    ),
+    (
+        "expr",
+        &[
+            "1",
+            "x + 1",
+            "f::<A, B>(1, 2)",
+            "(1, 2)",
+            "a.b(c)[d] < 3",
+            "x as u8 + 1",
+            "-y",
+            "[1; 2]",
+        ],
+    ),
+    ("path", &["a::b", "Vec::<u8>", "x"]),
+    ("vis", &["", "pub", "pub(crate)", "pub(in a::b)"]),
+    ("block", &["{ x; y }", "{}"]),
+];
+
+enum Part {
+    Plain(&'static str),
+    Var(usize, usize),
+    Group(&'static str, Vec<Part>),
+    Repeat(Vec<Part>, &'static str, &'static str),
+}
+
+struct Maker {
+    dice: Dice,
+    vars: usize,
+}
+
+impl Maker {
+    /// The left side of a rule.
+    fn parts(&mut self, depth: usize) -> Vec<Part> {
+        let mut out = Vec::new();
+        for _ in 0..1 + self.dice.roll(3) {
+            match self.dice.roll(if depth < 2 { 8 } else { 5 }) {
+                0 | 1 => out.push(Part::Plain(self.dice.pick(&PLAIN))),
+                2..=4 => {
+                    let kind = self.dice.roll(KINDS.len());
+                    self.vars += 1;
+                    out.push(Part::Var(self.vars, kind));
+                    if matches!(KINDS[kind].0, "ty" | "expr" | "path" | "vis") {
+                        out.push(Part::Plain(self.dice.pick(&[",", ",", "=>"])));
+                    }
+                }
+                5 => {
+                    let open = self.dice.pick(&["(", "[", "{"]);
+                    out.push(Part::Group(open, self.parts(depth + 1)));
+                }
+                _ => {
+                    let inner = self.parts(depth + 1);
+                    let separator = self.dice.pick(&["", "", ",", ";", "=>", "&&", "|"]);
+                    let op = self.dice.pick(&["*", "*", "+", "?"]);
+                    out.push(Part::Repeat(inner, if op == "?" { "" } else { separator }, op));
+                }
+            }
+        }
+        out
+    }
+
+    /// Something that the left side of a rule takes.
+    fn input(&mut self, of: &[Part]) -> String {
+        let mut out = String::new();
+        for p in of {
+            match p {
+                Part::Plain(t) => write!(out, "{t} ").unwrap(),
+                Part::Var(_, kind) => write!(out, "{} ", self.dice.pick(KINDS[*kind].1)).unwrap(),
+                Part::Group(open, inner) => {
+                    write!(out, "{open} {} {} ", self.input(inner), closing(open)).unwrap();
+                }
+                Part::Repeat(inner, separator, op) => {
+                    let n = match *op {
+                        "?" => self.dice.roll(2),
+                        "+" => 1 + self.dice.roll(3),
+                        _ => self.dice.roll(4),
+                    };
+                    let each: Vec<String> = (0..n).map(|_| self.input(inner)).collect();
+                    out += &each.join(&format!("{separator} "));
+                }
+            }
+        }
+        out
+    }
+
+    /// A right side that uses what the left one binds.
+    fn output(&mut self, of: &[Part]) -> String {
+        let mut out = String::new();
+        for p in of {
+            if self.dice.roll(3) == 0 {
+                write!(out, "{} ", self.dice.pick(&["a", "+", "1", "..=", "'a", "<", "=", "b"]))
+                    .unwrap();
+            }
+            match p {
+                Part::Plain(_) => {}
+                Part::Var(n, _) => {
+                    let twice = if self.dice.roll(4) == 0 { format!(" $v{n}") } else { "".into() };
+                    write!(out, "$v{n}{twice} ").unwrap();
+                }
+                Part::Group(_, inner) if self.dice.roll(2) == 0 => out += &self.output(inner),
+                Part::Group(open, inner) => {
+                    write!(out, "{open}{}{}", self.output(inner), closing(open)).unwrap();
+                }
+                Part::Repeat(inner, ..) if bound(inner) == 0 => {}
+                Part::Repeat(inner, _, op) => {
+                    let separator =
+                        if *op == "?" { "" } else { self.dice.pick(&["", ",", "+", "=="]) };
+                    write!(out, "$( {} ){separator}{op} ", self.output(inner)).unwrap();
+                }
+            }
+        }
+        out
+    }
+}
+
+fn bound(of: &[Part]) -> usize {
+    let one = |p: &Part| match p {
+        Part::Plain(_) => 0,
+        Part::Var(..) => 1,
+        Part::Group(_, inner) | Part::Repeat(inner, ..) => bound(inner),
+    };
+    of.iter().map(one).sum()
+}
+
+fn closing(open: &str) -> &'static str {
+    match open {
+        "(" => ")",
+        "[" => "]",
+        _ => "}",
+    }
+}
+
+fn left(of: &[Part]) -> String {
+    let one = |p: &Part| match p {
+        Part::Plain(t) => t.to_string(),
+        Part::Var(n, kind) => format!("$v{n}:{}", KINDS[*kind].0),
+        Part::Group(open, inner) => format!("{open} {} {}", left(inner), closing(open)),
+        Part::Repeat(inner, separator, op) => format!("$( {} ){separator}{op}", left(inner)),
+    };
+    of.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// A text without its spaces, and without the brackets around the expressions in it: `rustc`
+/// has them, and does not print them.
+fn bare(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '(' | ')')).collect()
+}
+
+#[test]
+fn random_macros_expand_to_what_rustc_says() {
+    let Some(rustc) = rustc() else { return };
+    let (seed, cases, dice) = sweep(120);
+    let cases = cases as usize;
+    let mut make = Maker { dice, vars: 0 };
+    let programs: Vec<String> = (0..cases)
+        .map(|_| {
+            let rules: Vec<Vec<Part>> = (0..1 + make.dice.roll(3)).map(|_| make.parts(0)).collect();
+            let chosen = make.dice.roll(rules.len());
+            let mut text = format!("{SPEC}macro_rules! m {{\n");
+            for r in &rules {
+                let out = make.output(r);
+                writeln!(
+                    text,
+                    "    ({}) => {{ spec! {{ ensures: [ {out} ] }} fn f() {{}}\n        \
+                     const F: &str = stringify!([ {out} ]); }};",
+                    left(r)
+                )
+                .unwrap();
+            }
+            let input = make.input(&rules[chosen]);
+            text = text.replace("($($c:ident : $b:expr),* $(,)?)", "($($t:tt)*)");
+            write!(text, "}}\nm! {{ {input} }}\n").unwrap();
+            text
+        })
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let run = || {
+        let (mut compiled, mut read, mut wrong) = (0, 0, Vec::new());
+        loop {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(text) = programs.get(n) else { return (compiled, read, wrong) };
+            let files = Files::new(&[("m.rs", text)]);
+            let out = Command::new(&rustc)
+                .env("RUSTC_BOOTSTRAP", "1")
+                .args(["--edition", "2021", "--crate-type", "lib", "-Zunpretty=expanded"])
+                .arg(files.path("m.rs"))
+                .output()
+                .unwrap();
+            // Most that are made up mean two things, which the compiler refuses.
+            if !out.status.success() {
+                continue;
+            }
+            let printed = String::from_utf8(out.stdout).unwrap();
+            let from = printed.find("const F: &str").expect("it is there");
+            let want = printed[from..].split('"').nth(1).expect("it is a string");
+            compiled += 1;
+            let specs = spec::extract(text);
+            let Some((_, c)) = specs.contracts().next() else { continue };
+            read += 1;
+            let have = c.ensures.first().map_or("", String::as_str);
+            if bare(have) != bare(&want.replace("\\n", "").replace('\\', "")) {
+                wrong.push(format!("{text}\nrustc: {want}\nhere:  {have}"));
+            }
+        }
+    };
+    let all: Vec<_> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|_| s.spawn(run)).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let compiled: usize = all.iter().map(|a| a.0).sum();
+    let read: usize = all.iter().map(|a| a.1).sum();
+    let wrong: Vec<String> = all.into_iter().flat_map(|a| a.2).collect();
+    assert!(wrong.is_empty(), "seed {seed}: {} of {read}\n{}", wrong.len(), wrong.join("\n\n"));
+    eprintln!("seed {seed}: {read} of {compiled} expanded, of {cases} made");
+    assert!(compiled * 5 > cases && read * 4 > compiled * 3, "{read} of {compiled} of {cases}");
+}

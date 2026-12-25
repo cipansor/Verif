@@ -15,7 +15,7 @@ mod pairing;
 mod tests;
 
 use crate::mir::link::instances::{Instances, fill};
-use crate::mir::link::pairing::{Places, Printed, invert, pair};
+use crate::mir::link::pairing::{Places, invert, pair};
 use crate::mir::parse::path::{split_last, tail, type_head};
 use crate::mir::parse::{At, Const, ConstItem, MirFn, MirProgram, Operand, Ty};
 use crate::mir::spec::krate::{Generic, Item, LoopDef, Owner, Place, Pos, SourceFn, TraitId};
@@ -76,7 +76,8 @@ impl<'a> Linked<'a> {
     pub(crate) fn new(prog: &'a MirProgram, specs: &'a Specs) -> Linked<'a> {
         let krate = &specs.krate;
         let mut places = Places::new(specs);
-        let printed: Vec<Printed> = prog.fns.iter().map(|f| places.read(&f.name)).collect();
+        let names: Vec<&str> = prog.fns.iter().map(|f| f.name.as_str()).collect();
+        let printed = places.read_all(&names);
 
         let paths: Vec<&str> = krate.fns.iter().map(|f| f.path.as_str()).collect();
         let usable = |i: usize| krate.fns[i].has_body && krate.fns[i].sure();
@@ -86,8 +87,10 @@ impl<'a> Linked<'a> {
             let args: Vec<&Ty> = f.arg_locals.iter().filter_map(|l| f.ty_of(*l)).collect();
             *s = s.filter(|s| krate.fns[*s].agrees(&args, &f.ret_ty));
         }
-        let consts: Vec<Printed> = prog.consts.iter().map(|c| places.read(&c.name)).collect();
-        let statics: Vec<Printed> = prog.statics.iter().map(|c| places.read(&c.name)).collect();
+        let names: Vec<&str> = prog.consts.iter().map(|c| c.name.as_str()).collect();
+        let consts = places.read_all(&names);
+        let names: Vec<&str> = prog.statics.iter().map(|c| c.name.as_str()).collect();
+        let statics = places.read_all(&names);
         let paths: Vec<&str> = krate.consts.iter().map(|c| c.path.as_str()).collect();
         let pairs = pair(&consts, &paths, &|_| true);
 
@@ -285,6 +288,18 @@ impl<'a> Linked<'a> {
         let mut hits = hits.by_ref().filter(|c| c.name == name);
         let first = hits.next()?;
         hits.next().is_none().then_some(&first.item)
+    }
+
+    /// The definition of a constant that `rustc` lifted out of a function. Functions that a
+    /// macro makes print alike, and then so do theirs.
+    pub(crate) fn promoted(&self, body: usize, number: &str) -> Option<&'a ConstItem> {
+        let name = format!("{}::{number}", self.prog.fns[body].name);
+        let first = self.prog.fns.len();
+        let mut hits = self.loose_consts.iter().filter(|&&i| {
+            self.prog.consts[i].name == name && self.impl_of[first + i] == self.impl_of[body]
+        });
+        let hit = hits.next()?;
+        hits.next().is_none().then_some(&self.prog.consts[*hit].item)
     }
 
     /// The const parameters in effect in a body.

@@ -2,8 +2,8 @@
 //!
 //! The reader knows Rust's items and nothing of its expressions: a body is searched for
 //! the items declared in it and otherwise passed over. What it does not know it says: a
-//! contract over something that is not a function, or inside a macro's definition, ends
-//! up in [`Crate::strays`] rather than nowhere.
+//! contract over something that is not a function, or inside a macro that is not expanded,
+//! ends up in [`Crate::strays`] rather than nowhere.
 
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{Int, Ty};
@@ -12,8 +12,11 @@ use crate::mir::spec::cfg::{Attr, CfgSet, Presence, attr_value, expand};
 use crate::mir::spec::clause::{looks_like_block, read_block, read_docs};
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::krate::*;
+use crate::mir::spec::macros::{Macro, item_end};
 use crate::mir::spec::token::{Kind, Pos, Token, Tokens, plain};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Read a crate from its root file, following `mod name;`.
 ///
@@ -21,7 +24,18 @@ use std::path::{Path, PathBuf};
 /// module is a stray.
 pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
     let krate = Crate { edition_2015: build.edition_2015, ..Crate::default() };
-    let mut r = Reader { krate, cfg: &build.cfg, open: Vec::new(), loops: Vec::new() };
+    let mut r = Reader {
+        krate,
+        cfg: &build.cfg,
+        open: Vec::new(),
+        loops: Vec::new(),
+        macros: Vec::new(),
+        in_scope: Vec::new(),
+        expanded: BTreeSet::new(),
+        depth: 0,
+        bodies: 0,
+        parts: 0,
+    };
     r.krate.scopes.push(Scope::default());
     let dir = path.map(|p| p.parent().unwrap_or(Path::new("")).to_path_buf());
     let file = Source { file: 0, dir: dir.clone(), children: dir };
@@ -29,6 +43,7 @@ pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crat
     for l in std::mem::take(&mut r.loops) {
         r.stray(l.at.file, l.at.pos, "a contract over a loop that is in no function");
     }
+    r.what_is_not_seen();
     r.krate
 }
 
@@ -39,7 +54,21 @@ struct Reader<'c> {
     open: Vec<PathBuf>,
     /// The loops with a contract in the function being read.
     loops: Vec<LoopDef>,
+    /// Every macro of the crate met so far, each with the line of a contract in it.
+    macros: Vec<(Rc<Macro>, Option<Place>)>,
+    /// Those that are in scope here, by their numbers.
+    in_scope: Vec<usize>,
+    /// Those that were expanded somewhere.
+    expanded: BTreeSet<usize>,
+    /// How many expansions this is inside of, and how many bodies.
+    depth: usize,
+    bodies: usize,
+    /// How many parts of macro inputs were numbered.
+    parts: usize,
 }
+
+/// How deep macros may expand to one another. It is the limit of `rustc`.
+const MAX_EXPANSIONS: usize = 128;
 
 /// The file an item is in, and where the modules it declares are.
 #[derive(Clone, Debug)]
@@ -96,12 +125,41 @@ impl Reader<'_> {
     fn file(&mut self, path: Option<PathBuf>, text: &str, src: Source, scope: ScopeId) {
         self.krate.files.push(path);
         self.krate.text.push_str(text);
-        match Tokens::read(text) {
+        match Tokens::of_file(text, src.file) {
             Ok(t) => {
                 let end = t.list.len();
                 Items { r: self, t: &t, src, inline: false }.items(scope, 0, end, Owner::Free);
             }
             Err(e) => self.stray(src.file, Pos::default(), format!("the file cannot be read: {e}")),
+        }
+    }
+
+    /// Go from the macro calls that were not expanded to what the macros that they name could
+    /// make, and report the contracts among that.
+    fn what_is_not_seen(&mut self) {
+        let not_seen = &mut self.krate.not_seen;
+        let mut left: Vec<String> = not_seen.calls.iter().cloned().collect();
+        while let Some(name) = left.pop() {
+            for (m, _) in self.macros.iter().filter(|(m, _)| m.name == name) {
+                for word in &m.words {
+                    if self.macros.iter().any(|(m, _)| m.name == *word)
+                        && not_seen.calls.insert(word.clone())
+                    {
+                        left.push(word.clone());
+                    }
+                    not_seen.words.insert(word.clone());
+                }
+            }
+        }
+        for (n, (m, contract)) in self.macros.iter().enumerate() {
+            let Some(at) = contract else { continue };
+            if !self.expanded.contains(&n) || self.krate.not_seen.calls.contains(&m.name) {
+                let what = format!(
+                    "a contract inside the macro `{}!`, whose functions this reader does not see",
+                    m.name
+                );
+                self.krate.strays.push(Stray { at: *at, what });
+            }
         }
     }
 
@@ -148,6 +206,15 @@ impl<'s> Items<'_, '_, 's> {
         self.abandon(front, "at the end of its block, with no function after it", end);
     }
 
+    /// Read the items in a body, and forget the macros defined there.
+    fn within_body(&mut self, scope: ScopeId, from: usize, end: usize) {
+        let known = self.r.in_scope.len();
+        self.r.bodies += 1;
+        self.body(scope, from, end);
+        self.r.bodies -= 1;
+        self.r.in_scope.truncate(known);
+    }
+
     /// Read the items declared among the statements of a body.
     fn body(&mut self, scope: ScopeId, from: usize, end: usize) {
         let mut i = from;
@@ -175,7 +242,7 @@ impl<'s> Items<'_, '_, 's> {
             (i, statement) = match self.t.text(i) {
                 "{" | "}" | ";" => (i + 1, true),
                 "!" if self.macro_at(i) => {
-                    self.search_macro(i + 1);
+                    self.not_expanded(i - 1, i + 1);
                     (self.t.after(i + 1), self.t.text(i + 1) == "{")
                 }
                 _ => (i + 1, false),
@@ -222,7 +289,7 @@ impl<'s> Items<'_, '_, 's> {
                 contract.refuse(contract.line, why);
             }
         }
-        let at = Place { file: self.src.file, pos: self.t.at(i) };
+        let at = self.place(i);
         // Past the loop's own label and first word.
         let mut inside = i + 1;
         while !matches!(self.t.text(inside - 1), "while" | "for" | "loop") {
@@ -247,12 +314,73 @@ impl<'s> Items<'_, '_, 's> {
             && self.t.ident(i - 1).is_some_and(|n| !NOT_MACROS.contains(&n))
     }
 
-    /// Report a contract inside a macro's tokens, which nothing here expands.
-    fn search_macro(&mut self, open: usize) {
-        if let Some(line) = self.contract_in(open, self.t.close(open)) {
-            let what = "a contract inside a macro, whose functions this reader does not see";
-            self.r.stray(self.src.file, Pos { line, col: 1 }, what);
+    /// Note the macro call whose path starts at `from` and whose input is in the brackets at
+    /// `open`, and report a contract in that: nothing here expands it.
+    fn not_expanded(&mut self, from: usize, open: usize) {
+        let t = self.t;
+        for i in from..t.close(open) {
+            let Some(word) = t.ident(i) else { continue };
+            self.r.krate.not_seen.words.insert(word.to_string());
+            if t.text(i + 1) == "!" {
+                self.r.krate.not_seen.calls.insert(word.to_string());
+            }
         }
+        if let Some(line) = self.contract_in(open, t.close(open)) {
+            let what = "a contract inside a macro, whose functions this reader does not see";
+            self.r.stray(t.file(open), Pos { line, col: 1 }, what);
+        }
+    }
+
+    /// Take in the definition of the macro called `name` whose rules are in the brackets at
+    /// `open`.
+    fn define(&mut self, name: &str, open: usize, presence: Presence, attrs: &[Attr]) {
+        let t = self.t;
+        // One in a body is in scope in its block, and which block this is nobody keeps.
+        let sure = presence == Presence::Yes && self.r.bodies == 0;
+        let exported = attrs.iter().any(|a| t.ident(a.from) == Some("macro_export"));
+        let m = Macro::read(name, t, open, sure, exported);
+        let contract = self.contract_in(open, t.close(open));
+        let at = contract.map(|line| Place { file: t.file(open), pos: Pos { line, col: 1 } });
+        self.r.in_scope.push(self.r.macros.len());
+        self.r.macros.push((Rc::new(m), at));
+    }
+
+    /// The crate's macro that a call from `from` to the `!` at `bang` names, if it is certain.
+    fn macro_named(&self, from: usize, bang: usize) -> Option<usize> {
+        let t = self.t;
+        let name = t.ident(bang - 1)?;
+        let is = |n: &usize| self.r.macros[*n].0.name == name;
+        if from + 1 == bang {
+            return self.r.in_scope.iter().copied().rfind(is);
+        }
+        // By its path only one that is exported is certain, which is at the crate's root.
+        let root = matches!(t.text(from), "crate" | "$crate") && from + 3 == bang;
+        let mut all = (0..self.r.macros.len()).filter(|n| is(n) && self.r.macros[*n].0.exported);
+        let first = all.next().filter(|_| root)?;
+        all.next().is_none().then_some(first)
+    }
+
+    /// Read the items that the macro call from `from` to the `!` at `bang` makes.
+    fn call(&mut self, scope: ScopeId, from: usize, bang: usize, owner: Owner, sure: bool) {
+        let t = self.t;
+        let open = bang + 1;
+        let found = self.macro_named(from, bang).filter(|_| sure && self.r.depth < MAX_EXPANSIONS);
+        if let Some(n) = found {
+            let m = Rc::clone(&self.r.macros[n].0);
+            if let Ok(made) = m.expand(t, open, &mut self.r.parts) {
+                self.r.expanded.insert(n);
+                self.r.depth += 1;
+                let (end, src) = (made.list.len(), self.src.clone());
+                Items { r: self.r, t: &made, src, inline: self.inline }.items(scope, 0, end, owner);
+                self.r.depth -= 1;
+                return;
+            }
+        }
+        self.not_expanded(from, open);
+    }
+
+    fn place(&self, i: usize) -> Place {
+        Place { file: self.t.file(i), pos: self.t.at(i) }
     }
 
     /// The line of the first contract among some tokens, in either spelling.
@@ -350,7 +478,8 @@ impl<'s> Items<'_, '_, 's> {
     ) -> Option<(FnContract, Place)> {
         let contract = self.contract(front)?;
         let line = if contract.line == 0 { self.t.at(k).line } else { contract.line };
-        let place = Place { file: self.src.file, pos: Pos { line, col: 1 } };
+        let file = self.t.file(k);
+        let place = Place { file, pos: Pos { line, col: 1 } };
         let own = FnContract {
             invariants: contract.invariants.clone(),
             line: contract.line,
@@ -358,12 +487,12 @@ impl<'s> Items<'_, '_, 's> {
         };
         if let Some((line, text)) = contract.unknown.first() {
             let what = format!("a contract over `struct {name}`: {text}");
-            self.r.stray(self.src.file, Pos { line: *line, col: 1 }, what);
+            self.r.stray(file, Pos { line: *line, col: 1 }, what);
         } else if contract != own {
             let what = format!(
                 "a contract over `struct {name}`, of which only an `invariant:` can be said"
             );
-            self.r.stray(self.src.file, place.pos, what);
+            self.r.stray(file, place.pos, what);
         } else {
             return Some((own, place));
         }
@@ -376,7 +505,7 @@ impl<'s> Items<'_, '_, 's> {
         }
         if let Some(c) = self.contract(&mut front) {
             let line = if c.line == 0 { self.t.at(i).line } else { c.line };
-            self.r.stray(self.src.file, Pos { line, col: 1 }, format!("a contract {whose}"));
+            self.r.stray(self.t.file(i), Pos { line, col: 1 }, format!("a contract {whose}"));
         }
     }
 
@@ -464,12 +593,12 @@ impl<'s> Items<'_, '_, 's> {
         }
         let word = t.text(k);
         let name = t.ident(k + 1).unwrap_or("");
-        let after = self.item_end(k, end);
+        let after = item_end(t, k, end);
         if word == "fn" {
             let contract = self.contract(&mut front);
             if presence == Presence::No {
                 if let Some(c) = contract {
-                    self.left_out(scope, name, c.line);
+                    self.left_out(scope, name, k, c.line);
                 }
                 return after;
             }
@@ -487,7 +616,7 @@ impl<'s> Items<'_, '_, 's> {
         }
         if presence == Presence::No {
             if self.contract_in(k, after).is_some() {
-                self.left_out(scope, name, t.at(k).line);
+                self.left_out(scope, name, k, t.at(k).line);
             }
             return after;
         }
@@ -543,13 +672,16 @@ impl<'s> Items<'_, '_, 's> {
                 self.items(scope, self.open_of(body) + 1, body, owner);
             }
             _ => {
-                if let Some(bang) = macro_bang(t, k, end) {
-                    // `macro_rules! name { … }` has its name in between.
-                    let open =
-                        if t.kind(bang + 1) == Some(Kind::Open) { bang + 1 } else { bang + 2 };
-                    if t.kind(open) == Some(Kind::Open) {
-                        self.search_macro(open);
+                if word == "macro_rules" && t.kind(k + 3) == Some(Kind::Open) {
+                    let name = t.ident(k + 2).unwrap_or("");
+                    self.define(name, k + 3, presence, &attrs);
+                } else if let Some(bang) = macro_bang(t, k, end) {
+                    if t.kind(bang + 1) == Some(Kind::Open) {
+                        self.call(scope, k, bang, owner, presence == Presence::Yes);
                     }
+                } else if let Some(open) = (k..after).find(|&i| t.text(i) == "{") {
+                    // `macro name { … }`, and whatever else there is.
+                    self.not_expanded(k, open);
                 }
             }
         }
@@ -561,32 +693,10 @@ impl<'s> Items<'_, '_, 's> {
         (0..close).rev().find(|&i| self.t.close(i) == close).unwrap_or(close)
     }
 
-    /// The index after an item that starts at `k`: after its body, or after its `;`.
-    fn item_end(&self, k: usize, end: usize) -> usize {
-        let t = self.t;
-        // Only these end at a brace; the brace in `const X: T = { … };` is a value's.
-        let value = matches!(t.text(k), "const" | "static" | "type" | "use");
-        let mut i = k;
-        let mut angles = 0usize;
-        while i < end {
-            match t.text(i) {
-                ";" => return i + 1,
-                // The braces of `Ring<{ N }>` are not a body.
-                "{" if !value && angles == 0 => return t.after(i),
-                "<" if !value => angles += 1,
-                ">" => angles = angles.saturating_sub(1),
-                _ => {}
-            }
-            // `name!(…);` and `struct S(…);` go on to the semicolon.
-            i = t.after(i);
-        }
-        end
-    }
-
     /// Note a function that is not in this build, when it has a contract.
-    fn left_out(&mut self, scope: ScopeId, name: &str, line: usize) {
+    fn left_out(&mut self, scope: ScopeId, name: &str, k: usize, line: usize) {
         let path = join(&self.r.krate.scopes[scope].path, plain(name));
-        let at = Place { file: self.src.file, pos: Pos { line, col: 1 } };
+        let at = Place { file: self.t.file(k), pos: Pos { line, col: 1 } };
         self.r.krate.left_out.push(Stray { at, what: path });
     }
 
@@ -672,7 +782,7 @@ impl<'s> Items<'_, '_, 's> {
             path: path.clone(),
             owner,
             scope,
-            at: Place { file: self.src.file, pos: t.at(start) },
+            at: self.place(start),
             presence,
             exported: false,
             contract,
@@ -686,7 +796,7 @@ impl<'s> Items<'_, '_, 's> {
         if has_body {
             let inner = self.r.scope(scope, path, generics, self.r.krate.scopes[scope].owner);
             let outer = std::mem::take(&mut self.r.loops);
-            self.body(inner, stop + 1, t.close(stop));
+            self.within_body(inner, stop + 1, t.close(stop));
             self.r.krate.fns[id].loops = std::mem::replace(&mut self.r.loops, outer);
         }
         (t.after(stop)).min(end)
@@ -933,7 +1043,7 @@ impl<'s> Items<'_, '_, 's> {
                     TraitRef { path: type_text(t, from, to), args: vec![], id: TraitId::Unknown };
                 let within = self.r.krate.scopes[scope].path.clone();
                 self.r.krate.impls.push(ImplDef {
-                    at: Place { file: self.src.file, pos: t.at(from) },
+                    at: self.place(from),
                     scope,
                     within,
                     params: params.to_vec(),
@@ -974,7 +1084,7 @@ impl<'s> Items<'_, '_, 's> {
         let inner = join(&within, &format!("<impl#{id}>"));
         let inner = self.r.scope(scope, inner, params.clone(), Owner::Impl(id));
         self.r.krate.impls.push(ImplDef {
-            at: Place { file: self.src.file, pos: t.at(start) },
+            at: self.place(start),
             scope: inner,
             within,
             params,
@@ -1051,7 +1161,7 @@ impl<'s> Items<'_, '_, 's> {
         }
         if let Some(e) = eq {
             let inner = self.r.scope(scope, path, Vec::new(), self.r.krate.scopes[scope].owner);
-            self.body(inner, e + 1, after - 1);
+            self.within_body(inner, e + 1, after - 1);
         }
     }
 
@@ -1123,6 +1233,17 @@ impl<'s> Items<'_, '_, 's> {
         let inner = self.r.scope(scope, path.clone(), Vec::new(), Owner::Free);
         self.r.krate.scopes[inner].module = inner;
         self.declare(scope, name, Item::Module(inner), presence, private);
+        let known = self.r.in_scope.len();
+        self.module_items(inner, k, name, path, attrs);
+        // The macros of a module are in scope after it only where it says so.
+        if !attrs.iter().any(|a| t.ident(a.from) == Some("macro_use")) {
+            self.r.in_scope.truncate(known);
+        }
+    }
+
+    /// Read the items of the module at `k`, here or in a file of its own.
+    fn module_items(&mut self, inner: ScopeId, k: usize, name: &str, path: String, attrs: &[Attr]) {
+        let t = self.t;
         let given = attrs.iter().find(|a| t.ident(a.from) == Some("path"));
         let directory = plain(name);
         if t.text(k + 2) == "{" {
@@ -1134,7 +1255,7 @@ impl<'s> Items<'_, '_, 's> {
             return;
         }
         let at = t.at(k);
-        let file = self.src.file;
+        let file = t.file(k);
         let unread = |r: &mut Reader<'_>, why: &str| {
             r.stray(file, at, format!("the module `{path}`, whose contracts were not read: {why}"));
         };

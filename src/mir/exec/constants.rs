@@ -137,9 +137,8 @@ impl<'a> Machine<'_, 'a> {
                 }
             },
         };
-        let name = format!("{}::{number}", env.prog.fns[body].name);
         let consts = env.const_params(body);
-        Some(Definition { item: env.loose_const(&name)?, bindings, consts })
+        Some(Definition { item: env.promoted(body, number)?, bindings, consts })
     }
 
     /// Evaluate a constant's body. rustc has done so already, so it has one way

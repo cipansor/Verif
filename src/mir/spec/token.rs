@@ -34,8 +34,44 @@ pub(super) struct Token<'s> {
     pub(super) kind: Kind,
     pub(super) text: &'s str,
     pub(super) at: Pos,
+    /// The file it is in, by its number in the crate.
+    pub(super) file: usize,
     /// The byte offset it starts at.
-    start: usize,
+    pub(super) start: usize,
+    /// The part of a macro's input that it came with, when a macro was handed that as one
+    /// thing: what `$e:expr` stands for is an expression, and no longer its tokens.
+    pub(super) part: Option<Part>,
+}
+
+impl Token<'_> {
+    pub(super) fn end(&self) -> usize {
+        self.start + self.text.len()
+    }
+}
+
+/// See [`Token::part`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Part {
+    pub(super) id: usize,
+    pub(super) kind: Fragment,
+}
+
+/// What a macro asks for with `$x:ident`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fragment {
+    Ident,
+    Lifetime,
+    Literal,
+    Tt,
+    Ty,
+    Path,
+    Expr,
+    Block,
+    Item,
+    Vis,
+    Meta,
+    /// One that is not read here.
+    Other,
 }
 
 /// A file's tokens, with every bracket matched.
@@ -48,9 +84,20 @@ pub(super) struct Tokens<'s> {
 }
 
 impl<'s> Tokens<'s> {
-    /// Read a whole file. `Err` says what could not be read, and where.
+    /// Read some text. `Err` says what could not be read, and where.
     pub(super) fn read(text: &'s str) -> Result<Tokens<'s>, String> {
-        let list = Lexer::new(text).run()?;
+        Self::of_file(text, 0)
+    }
+
+    /// Read a whole file of the crate.
+    pub(super) fn of_file(text: &'s str, file: usize) -> Result<Tokens<'s>, String> {
+        let mut list = Lexer::new(text).run()?;
+        list.iter_mut().for_each(|t| t.file = file);
+        Self::of(list)
+    }
+
+    /// Match the brackets of some tokens.
+    pub(super) fn of(list: Vec<Token<'s>>) -> Result<Tokens<'s>, String> {
         let mut close: Vec<usize> = (0..list.len()).collect();
         let mut open: Vec<usize> = Vec::new();
         for (i, t) in list.iter().enumerate() {
@@ -101,6 +148,11 @@ impl<'s> Tokens<'s> {
         self.list.get(i).or(self.list.last()).map(|t| t.at).unwrap_or_default()
     }
 
+    /// The file that the token at `i` is in.
+    pub(super) fn file(&self, i: usize) -> usize {
+        self.list.get(i).or(self.list.last()).map(|t| t.file).unwrap_or_default()
+    }
+
     /// The name at `i`, without a raw one's prefix, or `None` for any other token.
     pub(super) fn ident(&self, i: usize) -> Option<&'s str> {
         let t = self.list.get(i).filter(|t| t.kind == Kind::Ident)?;
@@ -121,7 +173,7 @@ impl<'s> Tokens<'s> {
                 out.push(' ');
             }
             out.push_str(t.text);
-            end = Some(t.start + t.text.len());
+            end = Some(t.end());
         }
         out
     }
@@ -259,7 +311,8 @@ impl<'s> Lexer<'s> {
             let Some(kind) = self.token(c).map_err(|e| format!("line {}: {e}", at.line))? else {
                 continue;
             };
-            self.out.push(Token { kind, text: &self.text[start..self.at], at, start });
+            let text = &self.text[start..self.at];
+            self.out.push(Token { kind, text, at, file: 0, start, part: None });
         }
         Ok(self.out)
     }
@@ -406,8 +459,15 @@ fn raw_string(s: &str) -> Option<usize> {
     s[hashes..].starts_with('"').then_some(hashes)
 }
 
-/// The value of a string literal token, with its escapes undone.
+/// The value of a string literal token, with its escapes undone. Documentation that a macro
+/// was handed is one too.
 pub(super) fn string_value(literal: &str) -> Option<String> {
+    if let Some(line) = literal.strip_prefix("///") {
+        return Some(line.to_string());
+    }
+    if let Some(block) = literal.strip_prefix("/**") {
+        return Some(block.trim_end_matches("*/").to_string());
+    }
     if let Some(hashes) = raw_string(literal) {
         let open = literal.find('"')? + 1;
         return Some(literal[open..literal.len() - 1 - hashes].to_string());
