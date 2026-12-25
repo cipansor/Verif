@@ -1394,3 +1394,40 @@ fn a_method_of_an_impl_that_was_not_read_is_noticed() {
     let of = |name: &str| pick(&report.outcomes, name).is_verified();
     assert_eq!((of("a"), of("b")), (false, true));
 }
+
+/// `a == b` in a contract was a comparison of the parts for a type whose `impl` of `PartialEq`
+/// names the trait by another name, or is in a file that was not read.
+#[test]
+fn an_equality_that_somebody_wrote_is_noticed() {
+    let Some(_) = rustc() else { return };
+    let source = "macro_rules! spec { ($($t:tt)*) => {} }
+         mod names { pub use std::cmp::PartialEq as Same; }
+         use names::Same as Alike;
+         pub struct A(u8, u8);
+         impl Alike for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }
+         pub struct B(u8, u8);
+         include!(\"more.in\");
+         #[derive(PartialEq)]
+         pub struct D(u8, u8);
+         impl PartialEq<u8> for D { fn eq(&self, o: &u8) -> bool { self.0 == *o } }
+         pub struct N(u8);
+         spec! { ensures: ret == (*a == *b) }
+         pub fn a(a: &A, b: &A) -> bool { a.0 == b.0 && a.1 == b.1 }
+         spec! { ensures: ret == (*a == *b) }
+         pub fn b(a: &B, b: &B) -> bool { a.0 == b.0 && a.1 == b.1 }
+         spec! { ensures: ret == (*a == *b) }
+         pub fn c(a: &Option<B>, b: &Option<B>) -> bool {
+             match (a, b) { (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1, _ => a.is_none() && b.is_none() }
+         }
+         spec! { ensures: ret == (*a == *b) }
+         pub fn d(a: &D, b: &D) -> bool { a.0 == b.0 && a.1 == b.1 }
+         spec! { ensures: ret == (*a == *b) }
+         pub fn e(a: &D, b: &D) -> bool { a.0 == b.0 }
+         ";
+    let more = "impl PartialEq for B { fn eq(&self, o: &B) -> bool { self.0 == o.0 } }";
+    let files = Files::new(&[("f.rs", source), ("more.in", more)]);
+    let report = files.verify("f.rs", &probe_opts());
+    let of = |name: &str| pick(&report.outcomes, name).is_verified();
+    let all = ["a", "b", "c", "d", "e"].map(of);
+    assert_eq!(all, [false, false, false, true, false]);
+}

@@ -39,7 +39,7 @@ pub(crate) struct Index {
 /// `impl`s by the kind of their type.
 type ByKind = BTreeMap<String, Vec<usize>>;
 
-/// The kind of a parameter, which any type can stand for.
+/// The kind of a parameter, which any type can stand for, and of a type that was not found.
 const ANY: &str = "";
 
 /// A path and each end of it.
@@ -99,6 +99,7 @@ impl Crate {
             let b = &self.impls[i];
             let kind = match &b.ty {
                 Ty::Other(n) if b.params.iter().any(|p| p.name == *n) => ANY.to_string(),
+                Ty::Other(n) if self.is_not_found(type_head(n)) => ANY.to_string(),
                 ty => self.kind(ty),
             };
             let id = b.of.as_ref().map(|of| of.id.clone());
@@ -116,6 +117,15 @@ impl Crate {
                 }
             };
             of.entry(kind).or_default().push(i);
+        }
+    }
+
+    /// Whether a name may be of a type that the crate declares, and it is not certain of which.
+    fn is_not_found(&self, name: &str) -> bool {
+        match self.type_named(name) {
+            Ok(Some(_)) => false,
+            Ok(None) => name.starts_with(['<', '?', '{']) || !name.contains("::"),
+            Err(()) => true,
         }
     }
 
@@ -234,11 +244,6 @@ impl Crate {
     /// Every `impl` of a trait of the crate.
     pub(crate) fn impls_of(&self, t: usize) -> impl Iterator<Item = &ImplDef> {
         self.all(self.index.of_a_trait.get(&t)).into_iter().map(|i| &self.impls[i])
-    }
-
-    /// Those of the traits of a name that are not the crate's.
-    pub(crate) fn impls_of_another(&self, name: &str) -> impl Iterator<Item = &ImplDef> {
-        self.all(self.index.of_another.get(name)).into_iter().map(|i| &self.impls[i])
     }
 
     fn all(&self, of: Option<&ByKind>) -> Vec<usize> {

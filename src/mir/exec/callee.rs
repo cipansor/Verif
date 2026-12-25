@@ -465,6 +465,30 @@ impl<'a> Linked<'a> {
         known.or_else(|| self.is_unread(method).then(|| "&_".to_string()))
     }
 
+    /// Whether what a trait of the library does for a type of the crate can be code that
+    /// somebody wrote. If not, `#[derive]` made it of the same for each part of the type, or
+    /// there is none.
+    pub(crate) fn does_itself(&self, layouts: &Layouts<'_>, ty: &Ty, of: (&str, &str)) -> bool {
+        let (name, method) = of;
+        let krate = &self.specs.krate;
+        let known = krate.impls_for(ImplOf::Another(name), ty);
+        let known = known.into_iter().map(|i| &krate.impls[i]);
+        let is_it = |b: &ImplDef| match (&b.ty, ty) {
+            (Ty::Other(a), Ty::Other(b)) => layouts.same_head(type_head(a), type_head(b)),
+            _ => false,
+        };
+        if known.clone().any(|b| b.derived && is_it(b)) {
+            return false;
+        }
+        let may_be_one = |b: &&ImplDef| {
+            let of = b.of.as_ref().filter(|_| !b.derived);
+            of.is_some_and(|of| tail(&of.path) == name || krate.renames(name))
+        };
+        let unknown = krate.impls_of_unknown().iter().map(|&i| &krate.impls[i]).filter(may_be_one);
+        known.filter(|b| !b.derived).chain(unknown).any(|b| layouts.may_be(&b.ty, ty))
+            || self.is_unread(method)
+    }
+
     /// Whether an `impl` can be for a type, by what it asks of its parameters.
     fn may_be_for(&self, layouts: &Layouts<'_>, b: &ImplDef, ty: &Ty, more: usize) -> bool {
         let Some(bound) = layouts.bound_by(b, ty) else { return false };

@@ -105,6 +105,21 @@ impl<'a> Symbols<'a> {
         self.code.is_some_and(|(env, _)| env.may_have(&self.layouts, ty, method))
     }
 
+    /// Whether a type of the crate can have a `PartialEq` that somebody wrote.
+    pub(crate) fn compares_itself(&self, name: &str) -> bool {
+        self.does_itself(name, ("PartialEq", "eq"))
+    }
+
+    /// Whether what a trait of the library does for a type can be code that somebody wrote.
+    fn does_itself(&self, name: &str, of: (&str, &str)) -> bool {
+        // A tuple has no name.
+        if name.is_empty() || name.starts_with("std::") {
+            return false;
+        }
+        let ty = Ty::Other(name.to_string());
+        self.code.is_none_or(|(env, _)| env.does_itself(&self.layouts, &ty, of))
+    }
+
     /// A pointer to a type, or to any where it is not known, that can have such a method.
     pub(crate) fn pointer_with(&self, to: Option<&Ty>, method: &str) -> Option<String> {
         let (env, _) = self.code?;

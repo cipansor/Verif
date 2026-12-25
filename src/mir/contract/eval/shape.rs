@@ -276,7 +276,7 @@ impl Eval<'_, '_> {
     pub(super) fn equal(&self, a: &Value, b: &Value) -> Result<Pred, String> {
         let cx = self.s.cx;
         let (a, b) = (self.through(a.clone()), self.through(b.clone()));
-        let own = |name: &str| match cx.layouts.compares_itself(name) {
+        let own = |name: &str| match cx.compares_itself(name) {
             true => Err(format!("`{name}` has a `PartialEq` of its own, so compare its parts")),
             false => Ok(()),
         };

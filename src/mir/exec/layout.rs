@@ -349,15 +349,6 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    /// Whether `==` on a type of this crate is code somebody wrote, and not a comparison
-    /// of its parts.
-    pub(crate) fn compares_itself(&self, def: &str) -> bool {
-        self.krate
-            .impls_of_another("PartialEq")
-            .filter(|i| !i.derived)
-            .any(|i| matches!(&i.ty, Ty::Other(name) if self.names(type_head(name), def)))
-    }
-
     /// The shape of a type as the dump prints it.
     pub(crate) fn shape(&self, ty: &Ty) -> Shape {
         if let Some(int) = Int::of(ty) {
