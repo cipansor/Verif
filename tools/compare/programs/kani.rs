@@ -312,3 +312,94 @@ fn check() {
     let ret = push_pop(&mut xs, a, b);
     assert!(ret.0 == Some(b) && ret.1 == n + 1);
 }
+
+//@ add_mod
+#[kani::proof]
+fn check() {
+    let (a, b, m): (u64, u64, u64) = (kani::any(), kani::any(), kani::any());
+    kani::assume(a < m && b < m);
+    let ret = add_mod(a, b, m);
+    assert!(ret as u128 == (a as u128 + b as u128) % m as u128);
+}
+
+//@ clock
+#[kani::proof]
+fn check() {
+    let s: u32 = kani::any();
+    let ret = clock(s);
+    assert!(ret.0 * 3600 + ret.1 * 60 + ret.2 == s && ret.1 < 60 && ret.2 < 60);
+}
+
+//@ mul_high
+#[kani::proof]
+fn check() {
+    let (a, b): (u64, u64) = (kani::any(), kani::any());
+    kani::assume(a < 1 << 63 && b < 1 << 63);
+    let ret = mul_high(a, b);
+    assert!(ret as u128 == (a as u128 * b as u128) >> 64);
+}
+
+//@ unit
+#[kani::proof]
+fn check() {
+    let x: f32 = kani::any();
+    let ret = unit(x);
+    assert!(0.0 <= ret && ret <= 1.0 && (!(0.0 <= x && x <= 1.0) || ret == x));
+}
+
+//@ to_byte
+#[kani::proof]
+fn check() {
+    let t: f32 = kani::any();
+    kani::assume(0.0 <= t && t <= 1.0);
+    let ret = to_byte(t);
+    assert!(ret as f32 <= t * 255.0 && t * 255.0 < ret as f32 + 1.0);
+}
+
+//@ middle
+#[kani::proof]
+fn check() {
+    let (a, b): (f32, f32) = (kani::any(), kani::any());
+    kani::assume(-1.0e6 <= a && a <= b && b <= 1.0e6);
+    let ret = middle(a, b);
+    assert!(a <= ret && ret <= b);
+}
+
+//@ magnitude
+#[kani::proof]
+fn check() {
+    let x: f64 = kani::any();
+    let ret = magnitude(x);
+    assert!(ret == x.abs() || x.is_nan());
+}
+
+//@ copy | bounded
+#[kani::proof]
+#[kani::unwind(9)]
+fn check() {
+    let (from, mut to, n): ([u8; 8], [u8; 8], usize) = (kani::any(), kani::any(), kani::any());
+    kani::assume(n <= 8);
+    copy(&from[..n], &mut to[..n]);
+    assert!((0..n).all(|i| to[i] == from[i]));
+}
+
+//@ swap_at | bounded
+#[kani::proof]
+fn check() {
+    let (mut all, n): ([u32; 8], usize) = (kani::any(), kani::any());
+    let (i, j): (usize, usize) = (kani::any(), kani::any());
+    kani::assume(n <= 8 && i < n && j < n);
+    let (a, b) = (all[i], all[j]);
+    swap_at(&mut all[..n], i, j);
+    assert!(all[i] == b && all[j] == a);
+}
+
+//@ first_word | bounded
+#[kani::proof]
+fn check() {
+    let all: [u8; 8] = kani::any();
+    let s = kani::slice::any_slice_of_array(&all);
+    kani::assume(s.len() >= 4);
+    let ret = first_word(s);
+    assert!(ret == s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16 | (s[3] as u32) << 24);
+}

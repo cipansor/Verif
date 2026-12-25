@@ -1,8 +1,10 @@
 // The functions of `verif.rs` for Verus, with what its proofs need.
 //
-// From `hint` to `end` is what is there for the proof alone: a lemma, an assertion, a function that is
-// only for the specification. The code itself is the same, but for `set` and `swap`, which
-// stand for assignments through an index.
+// From `hint` to `end` is what is there for the proof alone: a lemma, an assertion, a function that
+// is only for the specification. An `axiom` and an `assume_specification` are assumed and not
+// proved: what a function of the standard library does that the one of Verus says nothing about,
+// and that floating point is calculated as IEEE 754 says. The code itself is the same, but for
+// `set` and `swap`, which stand for assignments through an index.
 
 //@ sat_add
 fn sat_add(a: u16, b: u16) -> (ret: u16)
@@ -621,4 +623,185 @@ fn push_pop(xs: &mut Vec<u8>, a: u8, b: u8) -> (ret: (Option<u8>, usize))
     v.push(a);
     v.push(b);
     (v.pop(), v.len())
+}
+
+//@ add_mod
+// hint
+pub assume_specification [u64::overflowing_add] (x: u64, y: u64) -> (ret: (u64, bool))
+    ensures ret.0 == (x + y) % 0x1_0000_0000_0000_0000, ret.1 == (x + y > u64::MAX);
+// end
+fn add_mod(a: u64, b: u64, m: u64) -> (ret: u64)
+    requires a < m, b < m,
+    ensures ret == (a + b) % m as int,
+{
+    let (sum, carry) = a.overflowing_add(b);
+    // hint
+    proof {
+        vstd::arithmetic::div_mod::lemma_mod_multiples_vanish(1, a + b - m, m as int);
+        assert(m * 1 + (a + b - m) == a + b);
+        if a + b >= m { vstd::arithmetic::div_mod::lemma_small_mod((a + b - m) as nat, m as nat); }
+        else { vstd::arithmetic::div_mod::lemma_small_mod((a + b) as nat, m as nat); }
+    }
+    // end
+    if carry || sum >= m { sum.wrapping_sub(m) } else { sum }
+}
+
+//@ clock
+fn clock(s: u32) -> (ret: (u32, u32, u32))
+    ensures ret.0 * 3600 + ret.1 * 60 + ret.2 == s, ret.1 < 60, ret.2 < 60,
+{
+    (s / 3600, s / 60 % 60, s % 60)
+}
+
+//@ mul_high
+fn mul_high(a: u64, b: u64) -> (ret: u64)
+    requires a < 0x8000_0000_0000_0000, b < 0x8000_0000_0000_0000,
+    ensures ret == a * b / 0x1_0000_0000_0000_0000,
+{
+    let (a1, a0) = (a >> 32, a & 0xffff_ffff);
+    let (b1, b0) = (b >> 32, b & 0xffff_ffff);
+    // hint
+    assert(forall|x: u64| #[trigger] (x >> 32) == x / 0x1_0000_0000) by (bit_vector);
+    assert(forall|x: u64| #[trigger] (x & 0xffff_ffff) == x % 0x1_0000_0000) by (bit_vector);
+    assert(a1 * b0 <= 0x7fff_ffff * 0xffff_ffff) by (nonlinear_arith)
+        requires a1 <= 0x7fff_ffff, b0 <= 0xffff_ffff;
+    assert(a0 * b1 <= 0xffff_ffff * 0x7fff_ffff) by (nonlinear_arith)
+        requires a0 <= 0xffff_ffff, b1 <= 0x7fff_ffff;
+    assert(a1 * b1 <= 0x7fff_ffff * 0x7fff_ffff) by (nonlinear_arith)
+        requires a1 <= 0x7fff_ffff, b1 <= 0x7fff_ffff;
+    assert(a0 * b0 <= 0xffff_ffff * 0xffff_ffff) by (nonlinear_arith)
+        requires a0 <= 0xffff_ffff, b0 <= 0xffff_ffff;
+    assert(a * b == a1 * b1 * 0x1_0000_0000_0000_0000 + (a1 * b0 + a0 * b1) * 0x1_0000_0000 + a0 * b0)
+        by (nonlinear_arith)
+        requires a == a1 * 0x1_0000_0000 + a0, b == b1 * 0x1_0000_0000 + b0;
+    // end
+    let mid = a1 * b0 + ((a0 * b0) >> 32);
+    let low = a0 * b1 + (mid & 0xffff_ffff);
+    a1 * b1 + (mid >> 32) + (low >> 32)
+}
+
+//@ unit
+// hint
+use vstd::std_specs::cmp::gt_ensures;
+broadcast axiom fn compares_as_ieee(x: f32, y: f32, o: bool)
+    ensures #[trigger] gt_ensures(x, y, o) ==> o == (x > y);
+// end
+fn unit(x: f32) -> (ret: f32)
+    ensures 0.0f32 <= ret <= 1.0f32, 0.0f32 <= x <= 1.0f32 ==> ret.ieee_eq(x),
+{
+    // hint
+    broadcast use compares_as_ieee;
+    assert(0.0f32 <= 1.0f32 && 0.0f32 <= 0.0f32 && 1.0f32 <= 1.0f32) by (bit_vector);
+    assert(x > 1.0f32 ==> !(x <= 1.0f32)) by (bit_vector);
+    assert(x > 0.0f32 ==> x.ieee_eq(x)) by (bit_vector);
+    assert(x > 0.0f32 && !(x > 1.0f32) ==> 0.0f32 <= x <= 1.0f32) by (bit_vector);
+    assert(!(x > 0.0f32) && 0.0f32 <= x ==> 0.0f32.ieee_eq(x)) by (bit_vector);
+    // end
+    if x > 1.0 { 1.0 } else if x > 0.0 { x } else { 0.0 }
+}
+
+//@ to_byte
+// hint
+use vstd::float::float_cast_spec;
+use vstd::std_specs::ops::{mul_ensures, MulSpec};
+broadcast axiom fn can_multiply(x: f32, y: f32)
+    ensures #[trigger] x.mul_req(y);
+broadcast axiom fn multiplies_as_ieee(x: f32, y: f32, o: f32)
+    ensures #[trigger] mul_ensures(x, y, o) ==> o == x * y;
+broadcast axiom fn casts_as_ieee(x: f32, n: u8)
+    ensures #[trigger] float_cast_spec(x, n) ==> n == x as u8;
+// end
+fn to_byte(t: f32) -> (ret: u8)
+    requires 0.0f32 <= t <= 1.0f32,
+    ensures ret as f32 <= t * 255.0f32, t * 255.0f32 < ret as f32 + 1.0f32,
+{
+    // hint
+    broadcast use {can_multiply, multiplies_as_ieee, casts_as_ieee};
+    assert(0.0f32 <= t <= 1.0f32 ==> ((t * 255.0f32) as u8) as f32 <= t * 255.0f32
+        && t * 255.0f32 < ((t * 255.0f32) as u8) as f32 + 1.0f32) by (bit_vector);
+    // end
+    (t * 255.0) as u8
+}
+
+//@ middle
+// hint
+use vstd::std_specs::ops::*;
+broadcast axiom fn can_calculate(x: f32, y: f32)
+    ensures #[trigger] x.add_req(y), #[trigger] x.sub_req(y), #[trigger] x.mul_req(y);
+broadcast axiom fn adds_as_ieee(x: f32, y: f32, o: f32)
+    ensures #[trigger] add_ensures(x, y, o) ==> o == x + y;
+broadcast axiom fn subtracts_as_ieee(x: f32, y: f32, o: f32)
+    ensures #[trigger] sub_ensures(x, y, o) ==> o == x - y;
+broadcast axiom fn multiplies_as_ieee(x: f32, y: f32, o: f32)
+    ensures #[trigger] mul_ensures(x, y, o) ==> o == x * y;
+#[verifier::rlimit(infinity)]
+proof fn is_between(a: f32, b: f32)
+    requires -1.0e6f32 <= a <= b <= 1.0e6f32,
+    ensures a <= a + (b - a) * 0.5f32 <= b,
+{
+    assert(-1.0e6f32 <= a <= b <= 1.0e6f32 ==> a <= a + (b - a) * 0.5f32 <= b) by (bit_vector);
+}
+// end
+fn middle(a: f32, b: f32) -> (ret: f32)
+    requires -1.0e6f32 <= a <= b <= 1.0e6f32,
+    ensures a <= ret <= b,
+{
+    // hint
+    broadcast use {can_calculate, adds_as_ieee, subtracts_as_ieee, multiplies_as_ieee};
+    proof { is_between(a, b); }
+    // end
+    a + (b - a) * 0.5
+}
+
+//@ magnitude
+// hint
+pub assume_specification [f64::to_bits] (x: f64) -> (ret: u64)
+    ensures ret == f64_to_bits(x);
+pub assume_specification [f64::from_bits] (x: u64) -> (ret: f64)
+    ensures f64_to_bits(ret) == x;
+// end
+fn magnitude(x: f64) -> (ret: f64)
+    ensures f64_to_bits(ret) == f64_to_bits(x) % 0x8000_0000_0000_0000,
+{
+    // hint
+    assert(forall|x: u64| #[trigger] (x & !0x8000_0000_0000_0000) == x % 0x8000_0000_0000_0000) by (bit_vector);
+    assert(1u64 << 63 == 0x8000_0000_0000_0000) by (bit_vector);
+    // end
+    f64::from_bits(x.to_bits() & !(1 << 63))
+}
+
+//@ copy
+fn copy(from: &[u8], to: &mut [u8])
+    requires from.len() == old(to).len(),
+    ensures final(to)@ == from@,
+{
+    let (p, q) = (from.as_ptr(), to.as_mut_ptr());
+    let mut i = 0;
+    while i < from.len()
+        invariant i <= from.len(), from.len() == to.len(), forall|k: int| 0 <= k < i ==> to[k] == from[k],
+        decreases from.len() - i,
+    {
+        // SAFETY: `i` is below the length of both.
+        unsafe { *q.add(i) = *p.add(i) };
+        i += 1;
+    }
+}
+
+//@ swap_at
+fn swap_at(s: &mut [u32], i: usize, j: usize)
+    requires i < old(s).len(), j < old(s).len(),
+    ensures final(s)[i as int] == old(s)[j as int], final(s)[j as int] == old(s)[i as int],
+{
+    let p = s.as_mut_ptr();
+    // SAFETY: both are below the length.
+    unsafe { core::ptr::swap(p.add(i), p.add(j)) }
+}
+
+//@ first_word
+fn first_word(s: &[u8]) -> (ret: u32)
+    requires s.len() >= 4,
+    ensures ret == s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16 | (s[3] as u32) << 24,
+{
+    // SAFETY: there are four bytes, and they need not be aligned.
+    u32::from_le(unsafe { s.as_ptr().cast::<u32>().read_unaligned() })
 }

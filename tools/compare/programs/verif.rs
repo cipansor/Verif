@@ -392,3 +392,93 @@ pub fn push_pop(xs: &mut Vec<u8>, a: u8, b: u8) -> (Option<u8>, usize) {
     v.push(b);
     (v.pop(), v.len())
 }
+
+//@ add_mod | wide | carry || sum >= m => sum >= m
+spec! {
+    requires: a < m && b < m,
+    ensures: ret as u128 == (a as u128 + b as u128) % m as u128,
+}
+pub fn add_mod(a: u64, b: u64, m: u64) -> u64 {
+    let (sum, carry) = a.overflowing_add(b);
+    if carry || sum >= m { sum.wrapping_sub(m) } else { sum }
+}
+
+//@ clock | wide | s / 60 % 60 => s / 60 % 24
+spec! { ensures: ret.0 * 3600 + ret.1 * 60 + ret.2 == s && ret.1 < 60 && ret.2 < 60 }
+pub fn clock(s: u32) -> (u32, u32, u32) {
+    (s / 3600, s / 60 % 60, s % 60)
+}
+
+//@ mul_high | wide | a0 * b1 + (mid & 0xffff_ffff) => a0 * b1
+spec! {
+    requires: a < 1 << 63 && b < 1 << 63,
+    ensures: ret as u128 == a as u128 * b as u128 >> 64,
+}
+pub fn mul_high(a: u64, b: u64) -> u64 {
+    let (a1, a0) = (a >> 32, a & 0xffff_ffff);
+    let (b1, b0) = (b >> 32, b & 0xffff_ffff);
+    let mid = a1 * b0 + ((a0 * b0) >> 32);
+    let low = a0 * b1 + (mid & 0xffff_ffff);
+    a1 * b1 + (mid >> 32) + (low >> 32)
+}
+
+//@ unit | floating point | else { 0.0 } => else { x }
+spec! { ensures: 0.0 <= ret && ret <= 1.0 && (!(0.0 <= x && x <= 1.0) || ret == x) }
+pub fn unit(x: f32) -> f32 {
+    if x > 1.0 { 1.0 } else if x > 0.0 { x } else { 0.0 }
+}
+
+//@ to_byte | floating point | t * 255.0 => t * 256.0
+spec! {
+    requires: 0.0 <= t && t <= 1.0,
+    ensures: ret as f32 <= t * 255.0 && t * 255.0 < ret as f32 + 1.0,
+}
+pub fn to_byte(t: f32) -> u8 {
+    (t * 255.0) as u8
+}
+
+//@ middle | floating point | b - a => b + a
+spec! { requires: -1.0e6 <= a && a <= b && b <= 1.0e6, ensures: a <= ret && ret <= b }
+pub fn middle(a: f32, b: f32) -> f32 {
+    a + (b - a) * 0.5
+}
+
+//@ magnitude | floating point | 1 << 63 => 1 << 62
+spec! { ensures: ret == x.abs() || x.is_nan() }
+pub fn magnitude(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() & !(1 << 63))
+}
+
+//@ copy | raw pointers | i < from.len() => i + 1 < from.len()
+spec! { requires: from.len() == to.len(), ensures: (0..to.len()).all(|i| to[i] == from[i]) }
+pub fn copy(from: &[u8], to: &mut [u8]) {
+    let (p, q) = (from.as_ptr(), to.as_mut_ptr());
+    let mut i = 0;
+    spec! { invariant: i <= from.len() && (0..i).all(|k| to[k] == from[k]), variant: from.len() - i }
+    while i < from.len() {
+        // SAFETY: `i` is below the length of both.
+        unsafe { *q.add(i) = *p.add(i) };
+        i += 1;
+    }
+}
+
+//@ swap_at | raw pointers | p.add(j) => p.add(i)
+spec! {
+    requires: i < s.len() && j < s.len(),
+    ensures: s[i] == old(s[j]) && s[j] == old(s[i]),
+}
+pub fn swap_at(s: &mut [u32], i: usize, j: usize) {
+    let p = s.as_mut_ptr();
+    // SAFETY: both are below the length.
+    unsafe { core::ptr::swap(p.add(i), p.add(j)) }
+}
+
+//@ first_word | raw pointers | u32::from_le => u32::from_be
+spec! {
+    requires: s.len() >= 4,
+    ensures: ret == s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16 | (s[3] as u32) << 24,
+}
+pub fn first_word(s: &[u8]) -> u32 {
+    // SAFETY: there are four bytes, and they need not be aligned.
+    u32::from_le(unsafe { s.as_ptr().cast::<u32>().read_unaligned() })
+}

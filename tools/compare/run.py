@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Give the same functions to verif, Kani and Verus, whole and with a bug in each.
 
-    tools/compare/run.py [--only NAME,...] [--tools verif,kani,verus] [--write]
+    tools/compare/run.py [--only NAME,...] [--tools verif,kani,verus] [--long] [--write]
 
 What is run is in `programs/`: `verif.rs` has the functions with their contracts and the
 change that breaks each, `kani.rs` a harness for every one, and `verus.rs` the functions
 once more in its own language. Every run starts from a source file and has no cache. A tool
 that is not installed is left out; `KANI`, `VERUS` and `VERIF` say where one is.
 
-`--write` puts the tables in `docs/comparison.md` and the README, between their `compare`
-markers.
+`--long` asks for functions of more and more lines instead, and how long that takes.
+
+`--write` puts the tables in `docs/comparison.md` and the README, between their markers.
 """
 
 import argparse
@@ -117,12 +118,12 @@ class Tool:
             head += "#![feature(stmt_expr_attributes, proc_macro_hygiene)]\n"
         return head + CONTRACT.sub(strip, body) + "\n" + harness
 
-    def command(self, file, name):
+    def command(self, file, name, text):
         if self.name == "verif":
             return [self.path, str(file), "--edition", "2024", "--no-cache", "--function", name]
         if self.name == "verus":
             return [self.path, "--crate-type=lib", str(file)]
-        more = ["-Z", "loop-contracts"] if "loop_invariant" in KANI[name][1] else []
+        more = ["-Z", "loop-contracts"] if "loop_invariant" in text else []
         return [self.path, str(file), *more]
 
     def verdict(self, code, out):
@@ -146,12 +147,13 @@ class Tool:
 
     def run(self, name, bug, dir):
         text = self.source(name, bug)
-        if text is None:
-            return ("absent", 0.0, "")
+        return self.ask(name, text, dir) if text else ("absent", 0.0, "")
+
+    def ask(self, name, text, dir):
         file = Path(dir) / f"{name}.rs"
         file.write_text(text)
         start = time.monotonic()
-        proc = subprocess.Popen(self.command(file, name), cwd=dir, text=True, env=ENV,
+        proc = subprocess.Popen(self.command(file, name, text), cwd=dir, text=True, env=ENV,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             out, _ = proc.communicate(timeout=LIMIT)
@@ -161,6 +163,53 @@ class Tool:
             out, _ = proc.communicate()
             code = None
         return (self.verdict(code, out), time.monotonic() - start, out)
+
+
+# Functions of any length: the line that is there for each element of `a`, and by how much it
+# makes the result larger at most.
+LONG = {"sums": ("s += a[{}] as u32;", 255), "branches": ("if a[{}] > 100 {{ s += 1; }}", 1)}
+SIZES = (16, 32, 64, 128, 256, 512)
+
+
+def long_function(tool, kind, n, most):
+    """`n` lines after one another, and that the result is no more than `most`."""
+    line, _ = LONG[kind]
+    lines = "\n".join("    " + line.format(i) for i in range(n))
+    body = f"{{\n    let mut s = 0u32;\n{lines}\n    s\n}}\n"
+    head = f"fn {kind}(a: &[u8; {n}]) ->"
+    if tool.name == "verif":
+        return f"{SPEC}spec! {{ ensures: ret <= {most} }}\npub {head} u32 {body}"
+    if tool.name == "kani":
+        return (f"{head} u32 {body}\n#[kani::proof]\nfn check() {{\n"
+                f"    let a: [u8; {n}] = kani::any();\n    assert!({kind}(&a) <= {most});\n}}\n")
+    # Its own limit ends before the time does.
+    return (f"use vstd::prelude::*;\nverus! {{\n#[verifier::rlimit(infinity)]\n"
+            f"{head} (ret: u32)\n    ensures ret <= {most},\n{body}}}\n")
+
+
+def long_functions(tools):
+    """A table of how long each tool needs for more and more lines."""
+    out = ["| | lines | " + " | ".join(NAMES[t.name] for t in tools) + " |",
+           "|---|---|" + "---|" * len(tools)]
+    with tempfile.TemporaryDirectory() as dir:
+        for kind, (_, each) in LONG.items():
+            late = set()
+            for n in SIZES:
+                cells = []
+                for t in tools:
+                    if t in late:
+                        cells.append("—")
+                        continue
+                    said, took, _ = t.ask(kind, long_function(t, kind, n, each * n), dir)
+                    print(f"{kind:10}{n:4} {t.name:7}{said:9}{took:7.2f}", flush=True)
+                    if said != "proved":
+                        late.add(t)
+                    # With one less it is false.
+                    elif t.ask(kind, long_function(t, kind, n, each * n - 1), dir)[0] == "proved":
+                        sys.exit(f"{t.name} proved what is false of {n} {kind}")
+                    cells.append(f"{took:.2f} s" if said == "proved" else SAID.get(said, said))
+                out.append(f"| {kind} | {n} | " + " | ".join(cells) + " |")
+    return out
 
 
 def find(name, *guesses):
@@ -175,6 +224,7 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--tools", default="verif,kani,verus")
     ap.add_argument("--show", action="store_true", help="print what a tool said")
+    ap.add_argument("--long", action="store_true", help="functions of more and more lines")
     ap.add_argument("--write", action="store_true", help="put the tables in the documents")
     args = ap.parse_args()
     known = {
@@ -183,6 +233,12 @@ def main():
         "verus": find("verus", "verus"),
     }
     tools = [known[t] for t in args.tools.split(",") if known[t]]
+    if args.long:
+        lines = long_functions(tools)
+        print("\n".join(lines))
+        if args.write:
+            into("docs/comparison.md", [*lines, "", measured(tools)], "long")
+        return
     names = [n for n in VERIF if not args.only or n in args.only.split(",")]
     rows = {}
     with tempfile.TemporaryDirectory() as dir:
@@ -218,17 +274,19 @@ def summary(names, tools, rows):
     return out
 
 
+SAID = {"found": "not proved", "refused": "not read", "time": "no answer in time",
+        "absent": "—", "unknown": "not decided", "bound": "not up to the bound"}
+
+
 def table(names, tools, rows):
     """One row a function: how long each tool took to prove it, or what it said instead."""
-    said = {"found": "not proved", "refused": "not read", "time": "no answer in time",
-            "absent": "—", "unknown": "not decided", "bound": "not up to the bound"}
     out = ["| | " + " | ".join(NAMES[t.name] for t in tools) + " |", "|---|" + "---|" * len(tools)]
     for n in names:
         cells = []
         for t in tools:
             whole, took, _ = rows[n, t.name][0]
             limit = " *" if is_bounded(t, n) else ""
-            cells.append(f"{took:.2f} s{limit}" if whole == "proved" else said.get(whole, whole))
+            cells.append(f"{took:.2f} s{limit}" if whole == "proved" else SAID.get(whole, whole))
         out.append(f"| `{n}` | " + " | ".join(cells) + " |")
     return out
 
@@ -259,20 +317,22 @@ def version(tool):
     return next((w for w in words if re.match(r"\d+\.\d+", w)), "?")
 
 
-def write(names, tools, rows, when=None):
+def measured(tools):
     with_ = ", ".join(f"{NAMES[t.name]} {version(t)}" for t in tools)
-    when = when or datetime.date.today().isoformat()
-    how = (f"Measured on {when} with {with_}, on {os.cpu_count()} processors. No run may take"
-           f" longer than {LIMIT} s.")
+    return (f"Measured on {datetime.date.today().isoformat()} with {with_}, on {os.cpu_count()}"
+            f" processors. No run may take longer than {LIMIT} s.")
+
+
+def write(names, tools, rows):
     short = summary(names, tools, rows)
     into("README.md", short)
     each = ["Seconds until a function was proved. A `*` is a proof up to a bound.", ""]
-    into("docs/comparison.md", [*short, "", how, "", beside(names), "", *each, *table(names, tools, rows)])
+    into("docs/comparison.md", [*short, "", measured(tools), "", beside(names), "", *each, *table(names, tools, rows)])
 
 
-def into(name, lines):
+def into(name, lines, marker="compare"):
     """Put lines between the markers of a document."""
-    begin, end = "<!-- compare:begin -->\n", "<!-- compare:end -->"
+    begin, end = f"<!-- {marker}:begin -->\n", f"<!-- {marker}:end -->"
     text = (ROOT / name).read_text()
     if text.count(begin) != 1 or text.count(end) != 1:
         sys.exit(f"{name} needs one {begin.strip()} and one {end}")
@@ -283,7 +343,8 @@ def into(name, lines):
 NAMES = {"verif": "`verif`", "kani": "Kani", "verus": "Verus"}
 BUGS = {"next_light": ("Light::Yellow => Light::Red", "Light::Yellow => Light::Green")}
 VERIF, KANI, VERUS = (sections(f"{t}.rs") for t in ("verif", "kani", "verus"))
-ENV = dict(os.environ)
+# Verus runs out of its usual stack for 512 lines, long before the time is up.
+ENV = {"RUST_MIN_STACK": str(2 << 30), **os.environ}
 
 if __name__ == "__main__":
     main()

@@ -120,15 +120,15 @@ It does not read atomics, threads or maps. A function that needs one of them is 
 
 ## Next to other tools
 
-Thirty small functions with a contract for each, and the same with a bug in it, given to three
+Forty small functions with a contract for each, and the same with a bug in it, given to three
 tools on one machine:
 
 <!-- compare:begin -->
 | | proved | of those, only up to a bound | bugs found | wrong answers | time |
 |---|---|---|---|---|---|
-| `verif` | 30 of 30 | 0 | 30 | 0 | 6 s |
-| Kani | 30 of 30 | 9 | 30 | 0 | 279 s |
-| Verus | 29 of 30 | 0 | 29 | 0 | 32 s |
+| `verif` | 40 of 40 | 0 | 40 | 0 | 7 s |
+| Kani | 38 of 40 | 12 | 38 | 0 | 511 s |
+| Verus | 36 of 40 | 0 | 36 | 0 | 54 s |
 <!-- compare:end -->
 
 *Up to a bound* is a proof for slices of a few elements, where the others prove it for every

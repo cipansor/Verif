@@ -20,7 +20,7 @@ So a fifth of what such crates have is proved. Most of the rest needs a method o
 a pointer that came from elsewhere, or which elements of an array were written. The reasons in the
 reports decide the order below.
 
-On the 30 functions of [the comparison](docs/comparison.md), which have only what is modelled,
+On the 40 functions of [the comparison](docs/comparison.md), which have only what is modelled,
 everything is decided. The gap is in what can be read and not in what can be proved.
 
 ## Reach
