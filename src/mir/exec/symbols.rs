@@ -7,6 +7,7 @@ use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, VariantDef, ty_label};
 use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
+use crate::mir::exec::sight::Sight;
 use crate::mir::exec::sizes::LaidOut;
 use crate::mir::exec::sums::Sums;
 use crate::mir::exec::text::{Byte, is_char};
@@ -105,6 +106,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) drains: Cell<bool>,
     /// The number that each address is which nothing is at.
     pub(super) nowheres: RefCell<Vec<Var>>,
+    /// How places are looked at as another type.
+    pub(super) sights: RefCell<Vec<Rc<Sight>>>,
     /// The number that the address of each place is, and which life of the place that is.
     pub(super) bases: RefCell<Vec<(Loc, u32, Var)>>,
     /// Those of them of which it is not known how far they are from others in the same memory.
@@ -243,6 +246,7 @@ impl<'a> Symbols<'a> {
             heaps: Cell::new(0),
             drains: Cell::new(false),
             nowheres: RefCell::default(),
+            sights: RefCell::default(),
             bases: RefCell::default(),
             adrift: RefCell::default(),
             told: RefCell::default(),
@@ -971,6 +975,9 @@ impl<'a> Symbols<'a> {
                     Rest::Origin(o) => self.symbolic_element(*o, at, len),
                     Rest::Fill(v) => (**v).clone(),
                     Rest::Each(each) => self.collected(each, at),
+                    Rest::Seen(of, inner) => self.seen_element(of, at, len, &|at, len| {
+                        self.content(&of.had.of, inner, at, len)
+                    }),
                     // No element that there is is read here, so the first that was written
                     // stands for "none of the others".
                     Rest::Nothing => match guards.pop() {
@@ -1031,6 +1038,7 @@ impl<'a> Symbols<'a> {
             }),
             (Value::Boxed(v), Step::Unbox) => *v,
             (v, Step::Cursor(c)) => self.at_cursor(&v, &c),
+            (v, Step::Seen(n)) => self.seen_in(&v, &self.sight(n)),
             _ => Value::Unknown,
         }
     }

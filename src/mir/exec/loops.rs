@@ -716,6 +716,7 @@ fn whole_elements(loc: Loc) -> Loc {
                     | Step::Cursor(_)
                     | Step::Payload(_)
                     | Step::Recast
+                    | Step::Seen(_)
             )
         })
         .unwrap_or(loc.path.len());

@@ -86,6 +86,14 @@ so an input that has them in some order is no counterexample. Behind the element
 nothing was written. With the place goes whether anything may be written there: nothing if the way
 went over a `&`, unless there is a cell, which is not known of a type parameter.
 
+**The same bytes as another type are a step on the way to a place.** `src/mir/exec/sight.rs` takes a
+type apart into so many values of one type with nothing between them, where `repr(C)` or an array
+promises it. When the number of parts of one of two types is a multiple of that of the other, a row
+of the one is a row of the other. The path to a place that is looked at like this has a
+`Step::Seen` in it. A read takes the parts out of what is there and puts the other type together,
+and a write goes the same way back, so that two pointers of different types to one place see what
+the other one wrote.
+
 **A raw pointer that is given leads to a row of its own.** `src/mir/exec/given.rs` reads each
 `valid(p, n)` of the precondition before anything else does, and makes `p` a place in a sequence of
 some length, of which the clause then says that it is at least `n`. Where the clause may also be

@@ -7,6 +7,7 @@
 use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{EnumDef, RecordDef};
 use crate::mir::exec::memory::Memory;
+use crate::mir::exec::sight::Regrouped;
 use crate::mir::parse::{Int, LocalIdx, Num, Ty};
 use crate::smt::{self, Pred, Var};
 use std::cell::{OnceCell, RefCell};
@@ -177,6 +178,25 @@ impl Index {
         }
     }
 
+    pub(crate) fn times(self, by: u64) -> Index {
+        match (self, by) {
+            (i, 1) => i,
+            (Index::At(k), _) => Index::At(k.wrapping_mul(by)),
+            (Index::Sym(v), _) => Index::of(smt::mul(v, smt::word(by.into(), 64))),
+        }
+    }
+
+    /// How often a number goes into it, and what is left.
+    pub(crate) fn divided(self, by: u64) -> (Index, Index) {
+        match self {
+            Index::At(k) => (Index::At(k / by), Index::At(k % by)),
+            Index::Sym(v) => {
+                let (n, left) = smt::divmod(v, smt::word(by.into(), 64));
+                (Index::of(n), Index::of(left))
+            }
+        }
+    }
+
     pub(crate) fn minus(self, by: Var) -> Index {
         match (self, constant(by)) {
             (i, Some(0)) => i,
@@ -213,7 +233,12 @@ impl Contents {
     fn owns(&self) -> bool {
         match self {
             Contents::Base { rest, writes } => {
-                writes.iter().any(|(_, v)| v.owns()) || matches!(rest, Rest::Fill(v) if v.owns())
+                let rest = match rest {
+                    Rest::Fill(v) => v.owns(),
+                    Rest::Seen(_, c) => c.owns(),
+                    _ => false,
+                };
+                rest || writes.iter().any(|(_, v)| v.owns())
             }
             Contents::Either(_, a, b) => a.owns() || b.owns(),
             Contents::From(_, c) | Contents::Back(_, c) => c.owns(),
@@ -225,9 +250,13 @@ impl Contents {
     pub(crate) fn is_known(&self) -> bool {
         match self {
             Contents::Base { rest, writes } => {
-                !matches!(rest, Rest::Unknown)
-                    && !matches!(rest, Rest::Fill(v) if **v == Value::Unknown)
-                    && writes.iter().all(|(_, v)| *v != Value::Unknown)
+                let rest = match rest {
+                    Rest::Unknown => false,
+                    Rest::Fill(v) => **v != Value::Unknown,
+                    Rest::Seen(_, c) => c.is_known(),
+                    _ => true,
+                };
+                rest && writes.iter().all(|(_, v)| *v != Value::Unknown)
             }
             Contents::Either(_, a, b) => a.is_known() && b.is_known(),
             Contents::From(_, c) | Contents::Back(_, c) => c.is_known(),
@@ -248,6 +277,7 @@ impl Contents {
             Contents::Base { rest, writes } => Contents::Base {
                 rest: match rest {
                     Rest::Fill(v) => Rest::Fill(Box::new(f(v))),
+                    Rest::Seen(of, c) => Rest::Seen(of.clone(), c.map(f)),
                     rest => rest.clone(),
                 },
                 writes: writes.iter().map(|(i, v)| (*i, f(v))).collect(),
@@ -278,6 +308,8 @@ pub(crate) enum Rest {
     Fill(Box<Value>),
     /// The items of an iterator, each worked out when it is read.
     Each(Rc<Each>),
+    /// Those that are seen in the elements of another sequence.
+    Seen(Rc<Regrouped>, Rc<Contents>),
 }
 
 /// What was collected, and the memory that its closures read.
@@ -327,6 +359,10 @@ pub(crate) enum Step {
     /// The same address, read as another type. Nothing can be read or written there,
     /// but it is still an address.
     Recast,
+    /// The same bytes, looked at as another type: by the number of a [`Sight`].
+    ///
+    /// [`Sight`]: crate::mir::exec::sight::Sight
+    Seen(u32),
     /// The last step to where a raw pointer leads that is counted from the first element of a
     /// sequence, or from a single value.
     Cursor(Cursor),

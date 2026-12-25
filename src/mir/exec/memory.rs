@@ -796,13 +796,22 @@ fn settle(cx: &Symbols<'_>, v: Value) -> Value {
     }
 }
 
-fn update(cx: &Symbols<'_>, v: &mut Value, path: &[Step], new: Value) -> Result<(), Lost> {
+/// Put a value where a path leads to in another one.
+pub(crate) fn update(
+    cx: &Symbols<'_>,
+    v: &mut Value,
+    path: &[Step],
+    new: Value,
+) -> Result<(), Lost> {
     let Some((step, rest)) = path.split_first() else {
         *v = new;
         return Ok(());
     };
     if matches!(v, Value::Lazy(_)) {
         *v = cx.force(v);
+    }
+    if let Step::Seen(n) = step {
+        return cx.write_seen(v, &cx.sight(*n), rest, new).ok_or(Lost);
     }
     match (v, step) {
         (Value::Record(_, fields) | Value::Closure(_, fields), Step::Field(i)) => {

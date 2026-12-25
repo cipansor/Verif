@@ -51,7 +51,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Show that a pointer to a type is aligned as one of that type has to be.
-    fn aligned(&mut self, st: &mut State, at: &Target, ty: &Ty) {
+    pub(crate) fn aligned(&mut self, st: &mut State, at: &Target, ty: &Ty) {
         let Some((size, align)) = self.cx.layouts.size(&self.cx.layouts.bare(ty)) else { return };
         if align <= 1 || size == 0 {
             return;
@@ -120,7 +120,7 @@ impl<'a> Machine<'_, 'a> {
             let each = (0..few).map(|k| st.mem.moved(self.cx, &at.nth(k).landed()));
             return Some(Many::Few(each.collect()));
         }
-        let slice = self.slice_from(at, n, ty)?;
+        let slice = self.slice_from(st, at, n, ty)?;
         match st.mem.moved(self.cx, &slice) {
             Value::Seq(s) => Some(Many::All(s)),
             _ => None,
@@ -146,7 +146,7 @@ impl<'a> Machine<'_, 'a> {
                 Ok(())
             }
             Many::All(s) => {
-                let slice = self.slice_from(at, n, ty).ok_or_else(lost)?;
+                let slice = self.slice_from(st, at, n, ty).ok_or_else(lost)?;
                 st.mem.put(self.cx, &slice, Value::Seq(s)).map_err(|_| lost())
             }
         }
@@ -382,7 +382,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// A reference to what a raw pointer points at.
-    fn reference(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
+    pub(crate) fn reference(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
         if !self.is_empty_type(ty) {
             self.reach(st, at, usize_word(1), false);
         }
@@ -568,7 +568,7 @@ impl<'a> Machine<'_, 'a> {
                 let at = pointer!(0);
                 let n = self.word_of(&c.arg(1))?;
                 // Whether that many are there is for whoever looks.
-                let slice = self.slice_from(&at, n, &ty?)?;
+                let slice = self.slice_from(&st, &at, n, &ty?)?;
                 Some(one(st, Value::Ptr(slice)))
             }
             ("slice", "from_raw_parts" | "from_raw_parts_mut") => {
@@ -581,19 +581,22 @@ impl<'a> Machine<'_, 'a> {
                 if c.method() == "from_raw_parts_mut" {
                     self.may_write(&st, &at, n);
                 }
-                let Some(slice) = self.slice_from(&at, n, &ty) else {
+                let Some(slice) = self.slice_from(&st, &at, n, &ty) else {
                     return Some(Err(c.refuse("of what is not a sequence of these")));
                 };
                 self.need_written(&st, &slice, &Ty::Slice(Box::new(ty)));
                 Some(one(st, Value::Ref(slice)))
             }
             ("slice", "from_ref" | "from_mut") => {
-                let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-                let Target::At(loc) = &at else { return None };
-                let Some((Step::Elem(i), before)) = loc.path.split_last() else { return None };
-                let of = loc.before(before.len());
-                let one_of = of.step(Step::window(i.word(), usize_word(1)));
-                Some(one(st, Value::Ref(Target::At(one_of))))
+                let (Value::Ref(at), ty) = (self.cx.force(&c.arg(0)), ty?) else { return None };
+                let row = at.map(&mut |loc| {
+                    let (of, from) = match loc.path.last() {
+                        Some(Step::Elem(i)) => (loc.before(loc.path.len() - 1), i.word()),
+                        _ => (self.cx.as_array(loc, &ty), usize_word(0)),
+                    };
+                    Target::At(of.step(Step::window(from, usize_word(1))))
+                });
+                Some(one(st, Value::Ref(row)))
             }
             ("ptr" | "", "drop_in_place") => {
                 let at = pointer!(0);
@@ -739,24 +742,12 @@ impl<'a> Machine<'_, 'a> {
     /// Show that a pointer is to what a box owned, and to all of it.
     fn comes_from_box(&mut self, st: &State, loc: &Loc, case: Pred, held: &Ty) {
         let whole = loc.path.is_empty() && matches!(loc.slot, Slot::Heap(_));
-        if whole && st.mem.is_freed(loc.slot).is_none() && st.mem.room(loc.slot).is_none() {
-            let v = st.mem.held(self.cx, loc);
-            let fits = match (&v, self.cx.layouts.shape(held)) {
-                (Value::Word(_, have), Shape::Int(want)) => *have == want,
-                (Value::Float(have), Shape::Float(want)) => have.real == want,
-                (Value::Bool(_), Shape::Bool) => true,
-                (Value::Record(have, _), Shape::Record(want)) => **have == *want,
-                (Value::Enum(have), Shape::Enum(want)) => have.def == want,
-                (Value::Seq(_), Shape::Array(..) | Shape::Slice(_)) => true,
-                (Value::Seq(_), Shape::Vec(_) | Shape::String) => true,
-                (Value::Owned(..) | Value::Boxed(_), _) => true,
-                (Value::Ptr(_), Shape::Pointer { raw: true, .. }) => true,
-                (Value::Ref(_), Shape::Pointer { raw: false, .. }) => true,
-                _ => false,
-            };
-            if fits {
-                return;
-            }
+        if whole
+            && st.mem.is_freed(loc.slot).is_none()
+            && st.mem.room(loc.slot).is_none()
+            && self.is_one(&st.mem.held(self.cx, loc), held)
+        {
+            return;
         }
         match st.mem.is_freed(loc.slot) {
             Some(true) => self.memory_if(st, case, "a box is made of what was freed"),

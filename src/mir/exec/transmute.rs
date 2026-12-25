@@ -6,7 +6,7 @@ use crate::mir::exec::machine::Machine;
 use crate::mir::exec::rvalue::discriminant;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::text::is_char;
-use crate::mir::exec::value::{EnumValue, Value};
+use crate::mir::exec::value::{EnumValue, Step, Target, Value};
 use crate::mir::parse::{Int, Place, Proj, Ty};
 use crate::mir::spec::krate::{Repr, Rules};
 use crate::smt::{self, Pred, Var};
@@ -103,19 +103,39 @@ impl<'a> Machine<'_, 'a> {
             st.assume(holds);
             return made;
         }
-        if let (Value::Ref(at), Some(Ty::Ref { to: from, .. }), Ty::Ref { to, mutable: false }) =
-            (&v, was, ty)
+        if let (Value::Ref(at), Some(Ty::Ref { to: from, .. }), Ty::Ref { to, .. }) = (&v, was, ty)
         {
-            // The bytes of a text are bytes.
-            if matches!((layouts.shape(from), layouts.shape(to)),
-                (Shape::Str, Shape::Slice(elem)) if elem == Ty::U8)
-            {
-                return Value::Ref(at.clone());
+            if let Some(v) = self.reference_as(st, at, from, to) {
+                return v;
             }
+        }
+        if let Some(v) = was.and_then(|was| self.cx.regrouped_value(&v, was, ty)) {
+            return v;
         }
         let from = was.map_or("what it is".to_string(), |t| format!("`{}`", ty_label(t)));
         self.unknown(format!("a `transmute` of {from} to `{}`", ty_label(ty)));
         Value::Unknown
+    }
+
+    /// A reference as one to another type with the same bytes. `None` where there is no such
+    /// promise.
+    fn reference_as(&mut self, st: &mut State, at: &Target, from: &Ty, to: &Ty) -> Option<Value> {
+        let layouts = &self.cx.layouts;
+        match (layouts.shape(from), layouts.shape(to)) {
+            (Shape::Str, Shape::Slice(Ty::U8)) => {
+                return Some(Value::Ref(at.clone()));
+            }
+            // Whether bytes are a text is not looked at here.
+            (Shape::Str, _) | (_, Shape::Str) => return None,
+            _ => {}
+        }
+        let there = self.cast_pointer(st, at, Some(from), to);
+        let mut found = true;
+        there.each(&mut |loc| found &= !loc.path.contains(&Step::Recast));
+        found.then(|| {
+            self.aligned(st, &there, to);
+            self.reference(st, &there, to)
+        })
     }
 }
 

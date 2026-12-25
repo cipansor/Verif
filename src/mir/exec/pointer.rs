@@ -11,6 +11,7 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::{Memory, set_element};
 use crate::mir::exec::obligation::ObligationKind;
 use crate::mir::exec::rvalue::usize_word;
+use crate::mir::exec::sight::Sight;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
@@ -296,6 +297,15 @@ impl Symbols<'_> {
 
     /// The address that a place has for as long as it is there, which is not null.
     fn base(&self, mem: &Memory, loc: Loc, align: Option<u64>) -> Var {
+        if let Some(Step::Seen(n)) = loc.path.last() {
+            let of = loc.before(loc.path.len() - 1);
+            return match &*self.sight(*n) {
+                Sight::Apart(_) | Sight::One(_) => self.address_of(mem, &of),
+                Sight::Row { from, .. } => {
+                    self.address_of(mem, &of.step(Step::Cursor(Cursor::to(*from))))
+                }
+            };
+        }
         let life = mem.life(loc.slot);
         let known = self.bases.borrow().iter().find(|b| b.0 == loc && b.1 == life).map(|b| b.2);
         let v = match known.or_else(|| self.inside(mem, &loc)) {
@@ -730,6 +740,17 @@ impl<'a> Machine<'_, 'a> {
             let there = there.map_or(smt::truth(false), |(len, _)| smt::ult(first.word(), len));
             self.unless(st, smt::and(when, smt::not(there)), BEHIND);
         }
+        // So can it be than when what is in it was looked at as something else.
+        if let (Some(_), Some(Step::Seen(n))) = (st.mem.room(loc.slot), loc.path.first()) {
+            if let Sight::Row { from, len, .. } = &*self.cx.sight(*n) {
+                let of = Loc::slot(loc.slot);
+                let there = self.cx.elements_at(&st.mem, &of, &Cursor::to(*from));
+                let there = there.map_or(smt::truth(false), |(all, _)| {
+                    smt::and(smt::ule(*len, all), smt::ule(*from, smt::sub(all, *len)))
+                });
+                self.unless(st, smt::and(when, smt::not(there)), BEHIND);
+            }
+        }
         let Some((of, c)) = loc.cursor() else {
             // One value.
             return self.leaves(st, &loc, smt::and(when, smt::ugt_const(n, 1)), OUTSIDE);
@@ -807,10 +828,30 @@ impl<'a> Machine<'_, 'a> {
     /// part of a larger one has something next to it, and whether that may be reached is not
     /// settled in Rust.
     fn leaves(&mut self, st: &State, of: &Loc, when: Pred, message: &str) {
-        match of.path.is_empty() {
+        match self.is_all_there_is(st, of) {
             true => self.memory_if(st, when, message),
             false => self.unless(st, when, message),
         }
+    }
+
+    /// Whether a place is all there is around it: a variable, or what an argument points at,
+    /// also where that is looked at as another type.
+    fn is_all_there_is(&self, st: &State, of: &Loc) -> bool {
+        let Some((last, rest)) = of.path.split_last() else { return true };
+        let Step::Seen(n) = last else { return false };
+        let of = of.before(rest.len());
+        let all = match &*self.cx.sight(*n) {
+            Sight::Apart(parts) => parts.whole,
+            Sight::One(_) => true,
+            // Too few elements are left for one of these where there are any.
+            Sight::Row { from, len, .. } => {
+                let there = self.cx.elements_at(&st.mem, &of, &Cursor::to(*from));
+                constant(*from) == Some(0)
+                    && st.mem.room(of.slot).is_none()
+                    && there.is_some_and(|(all, _)| all == *len)
+            }
+        };
+        all && self.is_all_there_is(st, &of)
     }
 
     fn leaves_from(&mut self, st: &State, of: &Loc, c: &Cursor, when: Pred, message: &str) {
@@ -955,117 +996,6 @@ impl<'a> Machine<'_, 'a> {
         });
     }
 
-    /// The same address as a pointer to another type.
-    ///
-    /// `from` is the type that it points at now, where that is known.
-    pub(crate) fn cast_pointer(
-        &self,
-        st: &State,
-        at: &Target,
-        from: Option<&Ty>,
-        to: &Ty,
-    ) -> Target {
-        let casts = at.casts();
-        let before = at.uncast();
-        // rustc looks at an address through a `*const ()`. That the pointer was cast before is
-        // still known then.
-        if *to == Ty::Unit {
-            let once = before.step(Step::Recast);
-            return if casts > 0 { once.step(Step::Recast) } else { once };
-        }
-        let from = from.filter(|t| casts == 0 && **t != Ty::Unit).map(|t| self.cx.layouts.bare(t));
-        let to = self.cx.layouts.bare(to);
-        before.map(&mut |loc| {
-            if matches!(loc.slot, Slot::Nowhere(_)) {
-                return Target::At(loc.clone());
-            }
-            let cast = self.cast_loc(st, loc, from.as_ref(), &to);
-            Target::At(cast.unwrap_or_else(|| loc.step(Step::Recast)))
-        })
-    }
-
-    fn cast_loc(&self, st: &State, loc: &Loc, from: Option<&Ty>, to: &Ty) -> Option<Loc> {
-        if from.is_some_and(|from| self.cx.layouts.alike(from, to)) {
-            return Some(loc.clone());
-        }
-        let wanted = self.cx.layouts.shape(to);
-        let held = |loc: &Loc| self.cx.force(&st.mem.held(self.cx, loc));
-        // An integer out of others, from `at` elements or units on.
-        let view = |of: &Loc, elem: &Ty, c: Cursor| -> Option<Loc> {
-            let plain = |t: &Ty| Int::of(t).filter(|i| *i != Int::Char);
-            let (have, want) = (plain(&self.cx.layouts.bare(elem))?, plain(to)?);
-            let (elem, wide) = (have.width() / 8, want.width() / 8);
-            let old = c.view.map_or(elem, |v| v.unit);
-            let unit = old.min(wide);
-            let at = smt::mul(c.at, usize_word(u64::from(old / unit)));
-            let view = View { int: want, unit, elem };
-            let view = (unit != elem || want != have).then_some(view);
-            Some(of.step(Step::Cursor(Cursor { at, view, ..c })))
-        };
-        if let Some((of, c)) = loc.cursor() {
-            let elem = match (held(&of), c.one) {
-                (Value::Seq(s), false) => s.elem,
-                (Value::Word(_, int), true) => int.ty(),
-                _ => return None,
-            };
-            let inside = self.cx.layouts.bare(&elem);
-            if c.view.is_none() {
-                if inside == *to {
-                    return Some(loc.clone());
-                }
-                if let Shape::Array(x, n) = &wanted {
-                    let all = Step::window(c.at, self.cx.array_len(n)?);
-                    return (self.cx.layouts.bare(x) == inside && !c.one).then(|| of.step(all));
-                }
-                if let Shape::Array(..) = self.cx.layouts.shape(&inside) {
-                    return self.cast_loc(st, &loc.landed(), None, to);
-                }
-            }
-            return view(&of, &elem, c);
-        }
-        match held(loc) {
-            Value::Seq(s) => {
-                let first = first_element(loc);
-                let inside = self.cx.layouts.bare(&s.elem);
-                if inside == *to {
-                    return Some(first);
-                }
-                match &wanted {
-                    Shape::Slice(x) if self.cx.layouts.bare(x) == inside => {
-                        return Some(loc.clone());
-                    }
-                    Shape::Str if inside == Ty::U8 => return Some(loc.clone()),
-                    Shape::Array(x, n) if self.cx.layouts.bare(x) == inside => {
-                        let all = self.cx.array_len(n)?;
-                        return Some(match self.cx.settled(s.len) == all {
-                            true => loc.clone(),
-                            false => {
-                                let (of, c) = first.cursor()?;
-                                of.step(Step::window(c.at, all))
-                            }
-                        });
-                    }
-                    _ => {}
-                }
-                let (of, c) = first.cursor()?;
-                view(&of, &s.elem, c)
-            }
-            Value::Word(_, int) if int.ty() == *to => Some(loc.clone()),
-            Value::Word(_, int) => view(loc, &int.ty(), Cursor::single()),
-            Value::Float(f) => (f.real.ty() == *to).then(|| loc.clone()),
-            Value::Bool(_) => (wanted == Shape::Bool).then(|| loc.clone()),
-            Value::Record(have, _) => match &wanted {
-                Shape::Record(want) => (have == *want).then(|| loc.clone()),
-                _ => None,
-            },
-            Value::Enum(have) => match &wanted {
-                Shape::Enum(want) => (have.def == *want).then(|| loc.clone()),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// What is at the end of a raw pointer, to be put elsewhere. Both own the same then.
     pub(crate) fn read_out(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
         if !self.cx.layouts.owns_heap(ty) {
@@ -1094,8 +1024,26 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// Whether what is at a place is a value of this type, as far as can be told from it.
+    pub(crate) fn is_one(&self, v: &Value, ty: &Ty) -> bool {
+        let layouts = &self.cx.layouts;
+        match (v, layouts.shape(&layouts.bare(ty))) {
+            (Value::Word(_, have), Shape::Int(want)) => *have == want,
+            (Value::Float(have), Shape::Float(want)) => have.real == want,
+            (Value::Bool(_), Shape::Bool) => true,
+            (Value::Record(have, _), Shape::Record(want)) => **have == *want,
+            (Value::Enum(have), Shape::Enum(want)) => have.def == want,
+            (Value::Seq(s), Shape::Array(..)) => !s.growable,
+            (Value::Seq(_), Shape::Slice(_) | Shape::Vec(_) | Shape::String) => true,
+            (Value::Owned(..) | Value::Boxed(_), _) => true,
+            (Value::Ptr(_), Shape::Pointer { raw: true, .. }) => true,
+            (Value::Ref(_), Shape::Pointer { raw: false, .. }) => true,
+            _ => false,
+        }
+    }
+
     /// `n` elements from a raw pointer on, as a slice. `None` where they are not elements.
-    pub(crate) fn slice_from(&self, at: &Target, n: Var, elem: &Ty) -> Option<Target> {
+    pub(crate) fn slice_from(&self, st: &State, at: &Target, n: Var, elem: &Ty) -> Option<Target> {
         let mut lost = false;
         let window = at.map(&mut |loc| {
             if matches!(loc.slot, Slot::Nowhere(_)) {
@@ -1104,8 +1052,13 @@ impl<'a> Machine<'_, 'a> {
                 return Target::At(Loc::slot(self.cx.outside(empty)));
             }
             match loc.cursor() {
-                Some((of, c)) if c.view.is_none() && !c.one => {
-                    Target::At(of.step(Step::window(c.at, n)))
+                Some((of, c)) if c.view.is_none() => Target::At(match c.one {
+                    true => self.cx.as_array(&of, elem).step(Step::window(c.at, n)),
+                    false => of.step(Step::window(c.at, n)),
+                }),
+                None if self.is_one(&self.cx.force(&st.mem.held(self.cx, loc)), elem) => {
+                    let one = self.cx.as_array(loc, elem);
+                    Target::At(one.step(Step::window(usize_word(0), n)))
                 }
                 _ => {
                     lost = true;
@@ -1139,7 +1092,7 @@ const OUTSIDE: &str = "a raw pointer is used outside of what it points into";
 const BEHIND: &str = "a raw pointer is used behind the last element of a `Vec`";
 
 /// The first element of a sequence, and which of the others can be reached from there.
-fn first_element(loc: &Loc) -> Loc {
+pub(crate) fn first_element(loc: &Loc) -> Loc {
     match loc.path.last() {
         Some(Step::Window(from, len, _)) => {
             let of = loc.before(loc.path.len() - 1);

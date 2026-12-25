@@ -650,11 +650,34 @@ What is checked is that a pointer
 `drop_in_place`, and `MaybeUninit`, `ManuallyDrop` and `NonNull` are modelled. An integer is read
 as others of another size out of the bytes that it has in memory, in the order of the target.
 
+A `#[repr(C)]` or `#[repr(transparent)]` struct whose fields are all of one type is those fields in a
+row, and a pointer to it can be cast to one to an array, to its first field, or to another struct
+that begins like it. A pointer to a slice of them can go to the parts, and the other way round:
+
+```rust
+#[repr(C)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+/// ensures: ret.len() == bytes.len() / 3
+/// ensures: (0..ret.len()).all(|i| ret[i].g == bytes[3 * i + 1])
+pub fn pixels(bytes: &[u8]) -> &[Rgb] {
+    unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / 3) }
+}
+```
+
+Numbers of the same size are also seen as each other: a `u16` as an `i16`, an `f32` as a `u32`. What
+Rust promises nothing of is not looked into: a struct without `repr(C)`, one with a gap, an owner,
+and what would have to be a valid `bool` or `char`.
+
 `mem::transmute` makes a number, a `bool`, a `char` or an enum without fields of the bytes of
 another one, and what is no value of the type is reported: `transmute::<u8, bool>(x)` needs an
 `x < 2`. Between types that differ only in a lifetime or in what `MaybeUninit` and `ManuallyDrop`
-wrap, the value stays what it is. Any other `transmute`, and a read of a field of a `union`, leaves
-the function `incomplete`.
+wrap, the value stays what it is, and between types that are laid out alike it has the same parts.
+Any other `transmute`, and a read of a field of a `union`, leaves the function `incomplete`.
 
 A clause can compare raw pointers, and use `is_null()`, `add(n)`, `sub(n)`, `offset_from(q)`,
 `xs.as_ptr()` and `v.capacity()`.
