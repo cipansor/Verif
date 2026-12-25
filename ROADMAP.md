@@ -29,11 +29,14 @@ everything is decided. The gap is in what can be read and not in what can be pro
    says of one function now, and which elements of a `[MaybeUninit<T>; CAP]` were written. *Done when* `httparse`'s cursor, `fixedbitset`'s blocks
    and the `push`, `pop` and `insert` of `arrayvec` are decided. Behind that: `valid` of a pointer
    that is found behind another one, and of one that is passed to a function without a body.
-2. **Dropping a value of a type parameter**, which can run anything. What it cannot do is change
-   what it has no reference to.
+2. **What the traits of the library promise of a type parameter**: that `cmp` is an order and `eq`
+   goes with it, that `next` of an `ExactSizeIterator` comes as often as `len` says. Today a method
+   of [code that the caller brings](docs/mir.md#code-that-the-caller-brings) can give anything, and a
+   function that needs more is `incomplete`. With it, a `steps` that counts each call of such code
+   once, and says so, and a function that is given and passed on to an iterator:
+   `xs.iter().any(f)`.
 3. **More of a type parameter with [few types](docs/mir.md#a-type-parameter-with-few-types).** A
-   private trait with an `impl` for whatever has another one, and a `T: Clone` or `T: Ord` without a
-   contract, of which only what the trait promises is known.
+   private trait with an `impl` for whatever has another one.
    *Done when* `heapless::Vec::push` is decided.
 4. **Time that grows with the length of a function, and no faster.** That is so of checks in a row,
    which mostly follow from what the function requires and what was tested last. Where a question

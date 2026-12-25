@@ -8,6 +8,7 @@ use crate::mir::verify::report::{FnOutcome, Reason, Site};
 #[cfg(test)]
 use crate::mir::{parse, spec::Specs};
 use crate::smt::Verdict;
+use std::collections::BTreeSet;
 
 /// Verify one function of a parsed dump.
 #[cfg(test)]
@@ -67,19 +68,23 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
         Err(reason) => skip(reason),
     };
     let whole = run(&Subject::of(env, of.body), options);
-    if matches!(whole, FnOutcome::Verified { .. } | FnOutcome::Failed { .. }) {
+    let hangs = matches!(&whole, FnOutcome::Verified { as_long_as, .. } if !as_long_as.is_empty());
+    if matches!(whole, FnOutcome::Verified { .. } | FnOutcome::Failed { .. }) && !hangs {
         return whole;
     }
-    // What was not decided for whatever its types are can be for each that there is.
+    // What was not decided for whatever its types are can be for each that there is, and what
+    // their methods do is known then.
     let choices = match env.choices(&exec::Layouts::new(&env.specs.krate), of.body) {
         Ok(choices) => choices,
+        Err(_) if hangs => return whole,
         Err(why) => return also(whole, why),
     };
     let options = of.options();
-    let (mut proved, mut left) = ((0, 0), None);
+    let (mut proved, mut names, mut left) = ((0, 0), BTreeSet::new(), None);
     for c in &choices {
         match run(&Subject::with(env, of.body, c), options) {
-            FnOutcome::Verified { obligations, panics_ruled_out } => {
+            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as } => {
+                names.extend(as_long_as);
                 proved = (proved.0 + obligations, proved.1 + panics_ruled_out);
             }
             FnOutcome::Failed { kind, detail, clause, at } if c.sure => {
@@ -109,8 +114,13 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
     }
     match (choices.is_empty(), left) {
         (true, _) => whole,
+        (_, Some(_)) if hangs => whole,
         (_, Some(left)) => left,
-        (_, None) => FnOutcome::Verified { obligations: proved.0, panics_ruled_out: proved.1 },
+        (_, None) => FnOutcome::Verified {
+            obligations: proved.0,
+            panics_ruled_out: proved.1,
+            as_long_as: names.into_iter().collect(),
+        },
     }
 }
 
@@ -144,6 +154,7 @@ fn outcome(env: &Linked<'_>, report: &exec::MirReport) -> FnOutcome {
     FnOutcome::Verified {
         obligations: report.obligations.len(),
         panics_ruled_out: report.panics_ruled_out(),
+        as_long_as: report.brought.iter().map(|name| readable(name)).collect(),
     }
 }
 

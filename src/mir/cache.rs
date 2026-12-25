@@ -16,15 +16,15 @@ use std::path::{Path, PathBuf};
 /// A decided outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Cached {
-    Verified { obligations: usize, panics_ruled_out: usize },
+    Verified { obligations: usize, panics_ruled_out: usize, as_long_as: Vec<String> },
     Failed { kind: String, detail: String, clause: Option<String>, at: Vec<Site> },
 }
 
 impl Cached {
     pub(crate) fn to_outcome(&self) -> FnOutcome {
         match self.clone() {
-            Cached::Verified { obligations, panics_ruled_out } => {
-                FnOutcome::Verified { obligations, panics_ruled_out }
+            Cached::Verified { obligations, panics_ruled_out, as_long_as } => {
+                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as }
             }
             Cached::Failed { kind, detail, clause, at } => {
                 FnOutcome::Failed { kind, detail, clause, at }
@@ -35,8 +35,8 @@ impl Cached {
     /// `None` for an outcome that is not kept.
     pub(crate) fn of(outcome: &FnOutcome) -> Option<Cached> {
         match outcome.clone() {
-            FnOutcome::Verified { obligations, panics_ruled_out } => {
-                Some(Cached::Verified { obligations, panics_ruled_out })
+            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as } => {
+                Some(Cached::Verified { obligations, panics_ruled_out, as_long_as })
             }
             FnOutcome::Failed { kind, detail, clause, at } => {
                 Some(Cached::Failed { kind, detail, clause, at })
@@ -90,9 +90,12 @@ impl Store {
         for (name, c) in entries {
             let mut fields = vec![name.clone()];
             match c {
-                Known::Outcome(Cached::Verified { obligations, panics_ruled_out }) => {
+                Known::Outcome(Cached::Verified { obligations, panics_ruled_out, as_long_as }) => {
                     fields.insert(0, "V".into());
                     fields.extend([obligations.to_string(), panics_ruled_out.to_string()]);
+                    // A line that ends too early must not be a proof of more.
+                    fields.push(as_long_as.len().to_string());
+                    fields.extend(as_long_as.iter().cloned());
                 }
                 Known::Bound(bound) => {
                     fields.insert(0, "B".into());
@@ -130,9 +133,10 @@ fn entry(line: &str) -> Option<(String, Known)> {
         Some(Site { file, line: line.parse().ok()?, col: col.parse().ok()? })
     };
     let (name, c) = match fields.as_slice() {
-        [tag, name, a, b] if tag == "V" => {
+        [tag, name, a, b, n, names @ ..] if tag == "V" && n.parse() == Ok(names.len()) => {
             let (obligations, panics_ruled_out) = (a.parse().ok()?, b.parse().ok()?);
-            (name, Known::Outcome(Cached::Verified { obligations, panics_ruled_out }))
+            let as_long_as = names.to_vec();
+            (name, Known::Outcome(Cached::Verified { obligations, panics_ruled_out, as_long_as }))
         }
         [tag, name] if tag == "B" => (name, Known::Bound(None)),
         [tag, name, bound] if tag == "B" => (name, Known::Bound(Some(bound.clone()))),
@@ -266,8 +270,13 @@ mod tests {
             let (kind, detail) = ("k\tk".into(), detail.into());
             Known::Outcome(Cached::Failed { kind, detail, clause, at })
         };
+        let proved = |obligations, names: &[&str]| {
+            let as_long_as = names.iter().map(|n| n.to_string()).collect();
+            Known::Outcome(Cached::Verified { obligations, panics_ruled_out: 1, as_long_as })
+        };
         let entries: Entries = [
-            ("a", Known::Outcome(Cached::Verified { obligations: 3, panics_ruled_out: 1 })),
+            ("a", proved(3, &[])),
+            ("d", proved(0, &["`f`", "the drop of `T`"])),
             ("steps of a", Known::Bound(Some("2 * s.len() + 16".into()))),
             ("steps of b", Known::Bound(None)),
             ("b\n", failed("line\nline\r\\t\\", Some(""))),
@@ -277,7 +286,7 @@ mod tests {
         .into();
         store.save(&entries).unwrap();
         assert_eq!(store.load(), entries);
-        std::fs::write(&store.file, "V\ta\tx\t1\nF\tshort\nF\ta\tk\td\t\t1:x:f\nnothing\n")
+        std::fs::write(&store.file, "V\ta\tx\t1\t0\nV\ta\t2\t1\nV\ta\t2\t1\t2\t`f`\nF\tshort\nF\ta\tk\td\t\t1:x:f\nnothing\n")
             .unwrap();
         assert!(store.load().is_empty(), "a line that is not whole is no verdict");
         std::fs::remove_dir_all(&dir).unwrap();

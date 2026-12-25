@@ -1,0 +1,502 @@
+//! Code that whoever calls a function brings along: the methods of a type parameter, what is
+//! behind a `dyn`, and a function that is an argument. It can do whatever its type lets it, and
+//! a proof says of which it is taken that it does not panic.
+
+use crate::support::{none_is_proved, pick, told_apart, verify_all_src, verify_src};
+use verif::mir::verify::FnOutcome;
+
+/// What a proof hangs on, as the report calls it.
+fn hangs_on(outcomes: &[(String, FnOutcome)], name: &str) -> Vec<String> {
+    match pick(outcomes, name) {
+        FnOutcome::Verified { as_long_as, .. } => as_long_as.clone(),
+        o => panic!("`{name}` has to be verified, got: {o}"),
+    }
+}
+
+/// A closure can give back any value of its type each time, and nothing else is known of it. As
+/// it promises nothing, what is found with one is a counterexample.
+#[test]
+fn a_function_that_is_given_can_give_anything() {
+    told_apart(
+        r#"
+/// ensures: ret <= 200
+pub fn capped<F: Fn(u8) -> u8>(f: F, x: u8) -> u8 {
+    let y = f(x);
+    if y > 200 { 200 } else { y }
+}
+
+/// ensures: ret <= 199
+pub fn capped_cannot_prove_this<F: Fn(u8) -> u8>(f: F, x: u8) -> u8 {
+    let y = f(x);
+    if y > 200 { 200 } else { y }
+}
+
+/// ensures: ret
+pub fn twice_cannot_prove_this<F: Fn() -> u8>(f: F) -> bool {
+    f() == f()
+}
+
+/// ensures: ret <= 127
+pub fn by_impl(f: impl FnOnce() -> u8) -> u8 {
+    f() / 2
+}
+
+/// ensures: ret <= 126
+pub fn by_impl_cannot_prove_this(f: impl FnOnce() -> u8) -> u8 {
+    f() / 2
+}
+
+/// ensures: ret >= 1
+pub fn by_pointer(f: fn(u8) -> u8) -> u8 {
+    f(3).max(1)
+}
+
+/// ensures: ret >= 2
+pub fn by_pointer_cannot_prove_this(f: fn(u8) -> u8) -> u8 {
+    f(3).max(1)
+}
+
+/// ensures: ret.is_some() == o.is_some()
+pub fn in_the_library<F: Fn(u8) -> u8>(o: Option<u8>, f: F) -> Option<u8> {
+    o.map(f)
+}
+
+/// ensures: ret == o
+pub fn in_the_library_cannot_prove_this<F: Fn(u8) -> u8>(o: Option<u8>, f: F) -> Option<u8> {
+    o.map(f)
+}
+
+/// ensures: ret <= n
+pub fn counted<F: Fn(u32) -> bool>(f: F, n: u32) -> u32 {
+    let mut s = 0;
+    for i in 0..n {
+        if f(i) {
+            s += 1;
+        }
+    }
+    s
+}
+
+/// ensures: ret < n || n == 0
+pub fn counted_cannot_prove_this<F: Fn(u32) -> bool>(f: F, n: u32) -> u32 {
+    let mut s = 0;
+    for i in 0..n {
+        if f(i) {
+            s += 1;
+        }
+    }
+    s
+}
+"#,
+    );
+}
+
+/// What it gives back overflows, and the report says for which value.
+#[test]
+fn a_counterexample_says_what_a_function_gave() {
+    let Some(o) =
+        verify_src("f", "/// ensures: true\npub fn f(g: impl Fn(u8) -> u8) -> u8 { g(1) + 1 }")
+    else {
+        return;
+    };
+    assert!(matches!(&o, FnOutcome::Failed { detail, .. } if detail == "g(..) = 255"), "got: {o}");
+}
+
+/// It can write whatever it gets a `&mut` of, wherever that is in what it is given, and nothing
+/// else.
+#[test]
+fn what_is_given_is_changed_and_nothing_else() {
+    told_apart(
+        r#"
+/// ensures: ret == *x && *y == old(*y)
+pub fn one<F: FnMut(&mut u32)>(mut f: F, x: &mut u32, y: &mut u32) -> u32 {
+    f(x);
+    *x
+}
+
+/// ensures: ret == old(*x)
+pub fn one_cannot_prove_this<F: FnMut(&mut u32)>(mut f: F, x: &mut u32) -> u32 {
+    f(x);
+    *x
+}
+
+/// ensures: ret == 0
+pub fn behind_a_dyn_cannot_prove_this(f: &mut dyn FnMut(&mut u32)) -> u32 {
+    let mut n = 0;
+    f(&mut n);
+    n
+}
+
+/// ensures: ret == 0
+pub fn by_pointer_cannot_prove_this(f: fn(&mut u32)) -> u32 {
+    let mut n = 0;
+    f(&mut n);
+    n
+}
+
+/// ensures: ret == 0
+pub fn in_an_option_cannot_prove_this(f: Option<Box<dyn Fn(&mut u32)>>) -> u32 {
+    let mut n = 0;
+    if let Some(f) = f {
+        f(&mut n);
+    }
+    n
+}
+
+/// ensures: xs.len() == old(xs.len())
+pub fn a_slice_stays_as_long<F: Fn(&mut [u8])>(f: F, xs: &mut [u8]) {
+    f(xs)
+}
+
+/// ensures: xs.len() == old(xs.len())
+pub fn a_vec_does_not_cannot_prove_this<F: Fn(&mut Vec<u8>)>(f: F, xs: &mut Vec<u8>) {
+    f(xs)
+}
+
+/// requires: xs.len() == 4
+/// ensures: xs[0] == old(xs[0])
+pub fn a_part<F: Fn(&mut [u8])>(f: F, xs: &mut [u8]) {
+    f(&mut xs[1..3])
+}
+
+/// requires: xs.len() == 4
+/// ensures: xs[1] == old(xs[1])
+pub fn a_part_cannot_prove_this<F: Fn(&mut [u8])>(f: F, xs: &mut [u8]) {
+    f(&mut xs[1..3])
+}
+
+/// ensures: ret == 0
+pub fn in_a_loop_cannot_prove_this<F: FnMut(&mut u32)>(mut f: F, n: u32) -> u32 {
+    let mut s = 0;
+    for _ in 0..n {
+        f(&mut s);
+    }
+    s
+}
+
+/// ensures: ret == x
+pub fn a_shared_one<F: Fn(&u32)>(f: F, x: u32) -> u32 {
+    f(&x);
+    x
+}
+"#,
+    );
+}
+
+/// The same of a method, of which its trait may promise what is not known here: nothing false
+/// is proved, and where it hangs on that, nothing is refuted either.
+#[test]
+fn a_method_of_a_type_parameter_can_do_anything() {
+    let trait_ = r#"
+pub struct Two { pub a: u32, pub b: u32 }
+pub struct Guard<'a> { pub at: &'a mut u32 }
+pub trait Tr {
+    type Lock<'a>;
+    fn take(&mut self, x: &mut u32);
+    fn view(&self, x: &u32);
+    fn pair(&self, x: (&mut u32, u8));
+    fn opt(&self, x: Option<&mut u32>);
+    fn lock<'a>(&self, x: &'a mut u32) -> Self::Lock<'a>;
+    fn guard<'a>(&self, x: &'a mut u32) -> Guard<'a>;
+    fn pick<'a>(&self, x: &'a mut Two) -> &'a mut u32;
+    fn all(&self, x: &mut [&mut u32]);
+    fn boxed(&self, x: &mut Option<Box<u32>>);
+    fn turn<'a>(&self, x: &mut &'a u32);
+    fn see<'a>(&self, x: &'a u32) -> &'a u32;
+    fn calls(&self, f: &mut dyn FnMut(u32));
+    fn goes_over<I: Iterator<Item = u32>>(&self, i: I);
+    fn raw(&self, p: *mut u32);
+}
+"#;
+    let of = |rest: &str| format!("{trait_}{rest}");
+    told_apart(&of(r#"
+/// ensures: ret == old(*x)
+pub fn only_seen<T: Tr>(t: &T, x: &mut u32) -> u32 { t.view(x); *x }
+
+/// ensures: ret == *x
+pub fn given_back<T: Tr>(t: &T, x: &u32) -> u32 { t.see(x); *x }
+
+/// ensures: *y == old(*y)
+pub fn another<T: Tr>(t: &mut T, x: &mut u32, y: &mut u32) { t.take(x) }
+"#));
+    none_is_proved(&of(r#"
+/// ensures: ret == old(*x)
+pub fn taken<T: Tr>(t: &mut T, x: &mut u32) -> u32 { t.take(x); *x }
+/// ensures: ret == old(*x)
+pub fn in_a_pair<T: Tr>(t: &T, x: &mut u32) -> u32 { t.pair((x, 1)); *x }
+/// ensures: ret == old(*x)
+pub fn in_an_option<T: Tr>(t: &T, x: &mut u32) -> u32 { t.opt(Some(x)); *x }
+/// ensures: ret == old(*x)
+pub fn until_it_is_dropped<T: Tr>(t: &T, x: &mut u32) -> u32 { { let _g = t.lock(x); } *x }
+/// ensures: ret == old(*x)
+pub fn through_what_it_gives<T: Tr>(t: &T, x: &mut u32) -> u32 { { *t.guard(x).at = 5; } *x }
+/// ensures: x.a == old(x.a)
+pub fn one_of_two<T: Tr>(t: &T, x: &mut Two) { *t.pick(x) = 5; }
+/// ensures: *x == old(*x)
+pub fn in_a_row<T: Tr>(t: &T, x: &mut u32, y: &mut u32) { t.all(&mut [x, y]) }
+/// ensures: ret == 1
+pub fn in_a_box<T: Tr>(t: &T) -> u32 {
+    let mut o = Some(Box::new(1));
+    t.boxed(&mut o);
+    o.map_or(1, |b| *b)
+}
+/// ensures: ret == 0
+pub fn where_it_leads<T: Tr>(t: &T) -> u32 { let a = 0; let mut r = &a; t.turn(&mut r); *r }
+/// ensures: ret == *x
+pub fn what_it_shows<T: Tr>(t: &T, x: &u32) -> u32 { *t.see(x) }
+/// ensures: ret == 0
+pub fn by_a_closure<T: Tr>(t: &T) -> u32 { let mut n = 0; t.calls(&mut |x| n = x); n }
+/// ensures: ret == 0
+pub fn by_an_iterator<T: Tr>(t: &T, v: &[u32]) -> u32 {
+    let mut n = 0;
+    t.goes_over(v.iter().map(|x| { n = *x; *x }));
+    n
+}
+/// ensures: ret == 0
+pub fn by_a_raw_pointer<T: Tr>(t: &T) -> u32 { let mut n = 0; t.raw(&raw mut n); n }
+"#));
+}
+
+/// The library's own traits, of a type that is not known.
+#[test]
+fn what_the_library_asks_of_a_type_parameter() {
+    told_apart(
+        r#"
+/// ensures: ret.len() == xs.len()
+pub fn all<T: Clone>(xs: &[T]) -> Vec<T> { xs.to_vec() }
+/// ensures: ret.len() == xs.len() + 1
+pub fn all_cannot_prove_this<T: Clone>(xs: &[T]) -> Vec<T> { xs.to_vec() }
+
+/// ensures: ret.is_some() == x.is_some()
+pub fn cloned<T: Clone>(x: &Option<T>) -> Option<T> { x.clone() }
+/// ensures: ret.is_some()
+pub fn cloned_cannot_prove_this<T: Clone>(x: &Option<T>) -> Option<T> { x.clone() }
+
+/// ensures: xs.len() == 0
+pub fn cleared<T>(xs: &mut Vec<T>) { xs.clear() }
+/// ensures: xs.len() == 1
+pub fn cleared_cannot_prove_this<T>(xs: &mut Vec<T>) { xs.clear() }
+
+/// ensures: ret.is_some() == (i < xs.len())
+pub fn at<T: Clone>(xs: &[T], i: usize) -> Option<T> { xs.get(i).cloned() }
+/// ensures: ret.is_some()
+pub fn at_cannot_prove_this<T: Clone>(xs: &[T], i: usize) -> Option<T> { xs.get(i).cloned() }
+"#,
+    );
+    none_is_proved(
+        r#"
+/// ensures: ret
+pub fn itself<T: PartialEq>(a: T) -> bool { a == a }
+/// ensures: ret
+pub fn a_clone<T: Clone + PartialEq>(a: Vec<T>) -> bool { a.clone() == a }
+/// ensures: ret == a
+pub fn each_time<T: Clone + Into<u32>>(t: T, a: u32) -> u32 {
+    let b: u32 = t.clone().into();
+    if a == b { b } else { t.into() }
+}
+/// ensures: ret == 0
+pub fn a_sum<T: std::ops::Add<Output = u8>>(a: T, b: T) -> u8 { a + b }
+/// ensures: true
+pub fn a_byte<T: AsRef<[u8]>>(t: T) -> u8 { t.as_ref()[0] }
+"#,
+    );
+}
+
+/// What is dropped with a value of a type parameter is not here. What is dropped beside it is.
+#[test]
+fn a_drop_of_a_type_parameter_hides_no_other() {
+    let own = "pub struct Own(pub u8);
+impl Drop for Own { fn drop(&mut self) { assert!(self.0 != 7); } }
+pub struct Mixed<T> { pub own: Own, pub t: T }
+";
+    told_apart(&format!(
+        "{own}
+/// ensures: true
+pub fn alone<T>(_x: T) {{}}
+/// ensures: true
+pub fn both_cannot_prove_this<T>(_m: Mixed<T>) {{}}
+/// requires: m.own.0 < 7
+/// ensures: true
+pub fn both<T>(m: Mixed<T>) {{}}
+/// requires: xs.len() == 2 && xs[0].own.0 < 7
+/// ensures: true
+pub fn each_cannot_prove_this<T>(xs: Vec<Mixed<T>>) {{}}
+/// ensures: ret
+pub fn always_the_same<T>() -> bool {{
+    std::mem::needs_drop::<T>() == std::mem::needs_drop::<T>()
+}}
+/// ensures: ret
+pub fn one_that_has_a_drop_cannot_prove_this<T>() -> bool {{ std::mem::needs_drop::<T>() }}
+/// ensures: !ret
+pub fn one_that_has_none_cannot_prove_this<T>() -> bool {{ std::mem::needs_drop::<T>() }}
+"
+    ));
+}
+
+/// A proof says what it hangs on, and so does one that is from the cache or of a crate's own
+/// few types.
+#[test]
+fn a_proof_names_the_code_that_is_not_here() {
+    let Some(outcomes) = verify_all_src(
+        r#"
+/// ensures: true
+pub fn add<T: std::ops::Add<Output = T> + Clone>(a: &T, b: T) -> T { a.clone() + b }
+/// ensures: true
+pub fn call<F: Fn(u8) -> u8>(f: &F) -> u8 { f(1) }
+/// ensures: true
+pub fn dropped<T>(x: Vec<T>) {}
+/// ensures: ret == x
+pub fn none<T>(x: u8) -> u8 { x }
+"#,
+    ) else {
+        return;
+    };
+    let names = hangs_on(&outcomes, "add");
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].contains("Add>::add") && names[1].contains("Clone>::clone"), "{names:?}");
+    assert_eq!(hangs_on(&outcomes, "call"), ["`f`"]);
+    assert_eq!(hangs_on(&outcomes, "dropped"), ["the drop of `Vec<T>`"]);
+    assert!(hangs_on(&outcomes, "none").is_empty());
+    let said = pick(&outcomes, "add").to_string();
+    assert!(said.ends_with("do not panic") && said.contains(", as long as `<T as "), "{said}");
+}
+
+/// Nobody can add a type to a trait that only the crate can name, so what its methods do is
+/// known, panics included.
+#[test]
+fn the_few_types_of_a_trait_say_more() {
+    let Some(outcomes) = verify_all_src(
+        r#"
+mod own {
+    pub trait Tr { fn get(&self) -> u8; fn less(&self) -> u8; }
+    impl Tr for u8 { fn get(&self) -> u8 { *self / 2 } fn less(&self) -> u8 { *self - 1 } }
+    impl Tr for bool { fn get(&self) -> u8 { 1 } fn less(&self) -> u8 { 0 } }
+}
+/// ensures: true
+pub fn quiet<T: own::Tr>(t: T) { t.get(); }
+/// ensures: true
+pub fn loud<T: own::Tr>(t: T) { t.less(); }
+"#,
+    ) else {
+        return;
+    };
+    assert!(hangs_on(&outcomes, "quiet").is_empty());
+    let o = pick(&outcomes, "loud");
+    assert!(matches!(o, FnOutcome::Failed { .. }), "`0 - 1` for a `u8`, got: {o}");
+}
+
+/// A function of the crate that is not followed is not one that was given.
+#[test]
+fn a_function_that_got_lost_was_not_given() {
+    none_is_proved(
+        r#"
+fn boom(x: u8) -> u8 { x + 1 }
+fn calm(x: u8) -> u8 { x }
+/// ensures: true
+pub fn one_of_two(c: bool, x: u8) -> u8 {
+    let f: fn(u8) -> u8 = if c { boom } else { calm };
+    f(x)
+}
+/// ensures: true
+pub fn of_many(i: usize, x: u8) -> u8 {
+    let f: [fn(u8) -> u8; 2] = [boom, calm];
+    f[i % 2](x)
+}
+/// ensures: true
+pub fn put_there(f: &mut fn(u8) -> u8, c: bool, x: u8) -> u8 {
+    if c { *f = boom; }
+    f(x)
+}
+/// ensures: true
+pub fn passed_on<G: Fn(fn(u8) -> u8) -> u8>(g: G) -> u8 { g(boom) }
+"#,
+    );
+}
+
+/// How long it takes is not known either.
+#[test]
+fn no_bound_is_proved_over_code_that_is_not_here() {
+    none_is_proved(
+        r#"
+/// steps: 1000
+pub fn called<F: Fn(u8) -> u8>(x: u8, f: &F) -> u8 { f(x) }
+/// steps: 1000
+pub fn mapped<F: Fn(u8) -> u8>(x: Option<u8>, f: F) -> Option<u8> { x.map(f) }
+/// steps: 1000 * xs.len() + 1000
+pub fn copied<T: Clone>(xs: &[T]) -> Vec<T> { xs.to_vec() }
+/// steps: 1000 * xs.len() + 1000
+pub fn filled<T: Clone>(xs: &mut [T], t: T) { xs.fill(t) }
+/// steps: 1000 * xs.len() + 1000
+pub fn cleared<T>(xs: &mut Vec<T>) { xs.clear() }
+/// steps: 1000
+pub fn dropped<T>(_x: T) {}
+/// steps: 1000
+pub fn replaced<T>(x: &mut T, y: T) { *x = y }
+/// steps: 1000
+pub fn thrown_away<T>(x: Option<T>, y: T) -> T { x.unwrap_or(y) }
+"#,
+    );
+}
+
+/// It is given each struct with its invariant and leaves it with that. Whoever is given one that
+/// has it broken for a while could rely on it.
+#[test]
+fn it_keeps_what_is_always_true_of_a_struct() {
+    let Some(outcomes) = verify_all_src(
+        r#"
+/// invariant: self.len <= 8
+pub struct V { len: usize, buf: [u8; 8] }
+impl V {
+    /// ensures: ret <= 8
+    pub fn lent<F: FnOnce(&mut V)>(&mut self, f: F) -> usize { f(self); self.len }
+    /// ensures: ret <= 7
+    pub fn lent_cannot_prove_this<F: FnOnce(&mut V)>(&mut self, f: F) -> usize { f(self); self.len }
+    /// ensures: true
+    pub fn given<F: FnOnce() -> V>(f: F) -> u8 { let v = f(); v.buf[v.len.min(7)] }
+    /// ensures: true
+    pub fn mended<F: FnOnce(&mut V)>(&mut self, f: F) { self.len = 0; f(self); }
+    /// ensures: true
+    pub fn broken_cannot_prove_this<F: FnOnce(&mut V)>(&mut self, f: F) {
+        self.len = 9;
+        f(self);
+        self.len = 0;
+    }
+    /// ensures: true
+    pub fn shown_cannot_prove_this<F: Fn(&V)>(&mut self, f: F) { self.len = 9; f(self); self.len = 0; }
+    /// ensures: true
+    pub fn a_field_cannot_prove_this<F: FnOnce(&mut usize)>(&mut self, f: F) { f(&mut self.len); }
+    /// ensures: true
+    pub fn each<F: Fn(&mut [V])>(xs: &mut [V], f: F) -> u8 {
+        f(xs);
+        if xs.len() > 1 && xs[1].len > 0 { xs[1].buf[xs[1].len - 1] } else { 0 }
+    }
+    /// ensures: true
+    pub fn last<F: FnOnce(&mut V)>(&mut self, f: F) -> u8 {
+        f(self);
+        if self.len > 0 { self.buf[self.len - 1] } else { 0 }
+    }
+}
+/// ensures: true
+pub fn one_that_breaks_it_cannot_prove_this(v: &mut V) -> u8 {
+    let last = v.last(|v| v.len = 9);
+    v.len = 0;
+    last
+}
+/// ensures: true
+pub fn one_that_does_not(v: &mut V) -> u8 {
+    let last = v.last(|v| v.len = 7);
+    v.len = 0;
+    last
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(outcomes.len(), 11, "{outcomes:?}");
+    for (name, o) in &outcomes {
+        match name.ends_with("_cannot_prove_this") {
+            true => assert!(matches!(o, FnOutcome::Failed { .. }), "{name}: {o}"),
+            false => assert!(o.is_verified(), "{name}: {o}"),
+        }
+    }
+}

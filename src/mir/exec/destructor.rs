@@ -69,35 +69,55 @@ const CLOSURE: &str = "{closure@";
 
 pub(crate) const FREED: &str = "what was freed is freed again";
 
+/// What is run when a value is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Runs {
+    Nothing,
+    /// If anything, then what came with a type parameter.
+    Brought,
+    /// A destructor that is known, or what stands behind a `dyn`.
+    Something,
+}
+
 impl<'a> Machine<'_, 'a> {
     /// Whether dropping a value of this type runs any code.
     pub(crate) fn needs_drop(&self, ty: &Ty) -> Result<bool, Stuck> {
-        self.has_glue(ty, &mut BTreeSet::new())
+        self.dropped(ty).map(|runs| runs != Runs::Nothing)
     }
 
-    fn has_glue(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> Result<bool, Stuck> {
+    /// What dropping a value of this type runs.
+    pub(super) fn dropped(&self, ty: &Ty) -> Result<Runs, Stuck> {
+        self.glue_of(ty, &mut BTreeSet::new())
+    }
+
+    fn glue_of(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> Result<Runs, Stuck> {
         // What is in a `ManuallyDrop` or a `MaybeUninit` is not dropped with it.
         if self.cx.layouts.wrapped(ty).is_some() {
-            return Ok(false);
+            return Ok(Runs::Nothing);
         }
         // A recursive type owns nothing its first occurrence does not.
         if !seen.insert(ty_label(ty)) {
-            return Ok(false);
+            return Ok(Runs::Nothing);
         }
         let any = |tys: Vec<Ty>, seen: &mut BTreeSet<String>| {
+            let mut most = Runs::Nothing;
             for t in tys {
-                if self.has_glue(&t, seen)? {
-                    return Ok(true);
+                most = most.max(self.glue_of(&t, seen)?);
+                if most == Runs::Something {
+                    break;
                 }
             }
-            Ok(false)
+            Ok(most)
         };
+        if self.is_brought(ty) {
+            return Ok(Runs::Brought);
+        }
         if matches!(ty, Ty::Other(_)) && self.destructor(ty)?.is_some() {
-            return Ok(true);
+            return Ok(Runs::Something);
         }
         match self.cx.layouts.shape(ty) {
-            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str | Shape::String => Ok(false),
-            Shape::Pointer { .. } | Shape::Iter { .. } => Ok(false),
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str => Ok(Runs::Nothing),
+            Shape::String | Shape::Pointer { .. } | Shape::Iter { .. } => Ok(Runs::Nothing),
             Shape::Record(def) => any(def.fields.iter().map(|f| f.ty.clone()).collect(), seen),
             Shape::Enum(def) => {
                 let fields = def.variants.iter().flat_map(|v| &v.payload.fields);
@@ -107,7 +127,12 @@ impl<'a> Machine<'_, 'a> {
                 any(vec![t], seen)
             }
             // A function, or a pointer to one.
-            Shape::Opaque(name) if is_function(&name) => Ok(false),
+            Shape::Opaque(name) if is_function(&name) => Ok(Runs::Nothing),
+            // The value has to say what is there. An `impl Tr` is an argument's type or that of
+            // what a function of the crate returned.
+            Shape::Opaque(name) if name.starts_with("dyn ") || name.starts_with("impl ") => {
+                Ok(Runs::Something)
+            }
             Shape::Opaque(name) => match self.owned_by_std(ty) {
                 Some(args) => any(args, seen),
                 None => Err(format!("drop of `{name}` is not modelled")),
@@ -250,8 +275,10 @@ impl<'a> Machine<'_, 'a> {
                 _ => Err(format!("drop of `{}` is not modelled", ty_label(ty))),
             };
         }
-        if !self.needs_drop(ty)? {
-            return Ok(vec![st]);
+        match self.dropped(ty)? {
+            Runs::Nothing => return Ok(vec![st]),
+            Runs::Brought => return Ok(vec![self.drop_brought(st, ty)]),
+            Runs::Something => {}
         }
         let mut states = vec![st];
         if let Some((i, bound)) = self.destructor(ty)? {
@@ -305,7 +332,17 @@ impl<'a> Machine<'_, 'a> {
                 }
                 Ok(out)
             }
-            Shape::Opaque(name) => Err(format!("drop of `{name}` is not modelled")),
+            Shape::Opaque(name) => {
+                let mut out = Vec::new();
+                for st in states {
+                    match self.cx.force(&st.mem.read_target(self.cx, at)) {
+                        Value::Brought(_) => out.push(self.drop_brought(st, ty)),
+                        v if self.inert(&v) => out.push(st),
+                        _ => return Err(format!("drop of `{name}` is not modelled")),
+                    }
+                }
+                Ok(out)
+            }
             _ => Ok(states),
         }
     }
@@ -365,6 +402,11 @@ impl<'a> Machine<'_, 'a> {
 
 /// Whether a type is that of a function: `unsafe fn(u8) -> u8`, or `fn() -> T {T::new}`.
 pub(super) fn is_function(name: &str) -> bool {
+    // `for<'a> fn(&'a u8)`
+    let name = match name.strip_prefix("for<") {
+        Some(rest) => rest.split_once("> ").map_or("", |(_, rest)| rest),
+        None => name,
+    };
     let name = name.strip_prefix("unsafe ").unwrap_or(name);
     let name = match name.strip_prefix("extern \"") {
         Some(rest) => rest.split_once("\" ").map_or("", |(_, rest)| rest),

@@ -35,6 +35,10 @@ pub enum FnOutcome {
         obligations: usize,
         /// How many of those were panics `rustc` or the standard library put there.
         panics_ruled_out: usize,
+        /// What was called that came with a type parameter or an argument, so that it is not
+        /// here, such as `<T as Add>::add`. The proof is for whatever it does, but that it does
+        /// not panic is for whoever brings it to see to.
+        as_long_as: Vec<String>,
     },
     /// A definite failure, with the obligation that failed.
     Failed {
@@ -61,6 +65,9 @@ pub enum FnOutcome {
     },
 }
 
+/// How much of the code that a proof hangs on is named in a line. The JSON has all of it.
+const MAX_NAMED: usize = 4;
+
 impl FnOutcome {
     /// True only for [`FnOutcome::Verified`]. `Incomplete` is not a pass.
     pub fn is_verified(&self) -> bool {
@@ -71,10 +78,26 @@ impl FnOutcome {
 impl fmt::Display for FnOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FnOutcome::Verified { obligations, panics_ruled_out } => write!(
-                f,
-                "verified ({obligations} obligation(s), {panics_ruled_out} panic(s) ruled out)"
-            ),
+            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as } => {
+                write!(
+                    f,
+                    "verified ({obligations} obligation(s), {panics_ruled_out} panic(s) ruled out)"
+                )?;
+                let (first, more) = match as_long_as.as_slice() {
+                    [] => return Ok(()),
+                    [one] => return write!(f, ", as long as {one} does not panic"),
+                    [first, more @ ..] => (first, more),
+                };
+                write!(f, ", as long as {first}")?;
+                let last = more.len() - 1;
+                for (i, name) in more.iter().enumerate().take(MAX_NAMED - 1) {
+                    write!(f, "{} {name}", if i == last { " and" } else { "," })?;
+                }
+                if more.len() >= MAX_NAMED {
+                    write!(f, " and {} more", more.len() + 1 - MAX_NAMED)?;
+                }
+                write!(f, " do not panic")
+            }
             FnOutcome::Failed { kind, detail, clause, .. } => {
                 write!(f, "FAILED: {kind}")?;
                 if let Some(clause) = clause {

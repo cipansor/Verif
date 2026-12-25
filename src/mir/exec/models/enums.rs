@@ -1,6 +1,6 @@
 //! `Option`, `Result` and the `?` operator.
 
-use crate::mir::exec::call::{Call, Returns};
+use crate::mir::exec::call::{Call, Passed, Returns};
 use crate::mir::exec::layout::{EnumDef, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
@@ -65,7 +65,7 @@ impl<'a> Machine<'_, 'a> {
                     "then" => Ok(c.arg(1)),
                     _ => {
                         let ret = c.call.ret.clone();
-                        self.apply(&mut st, equal, &c.arg(1), Vec::new(), &ret, c.call.depth)
+                        self.apply(&mut st, equal, &c.arg(1), Vec::new().into(), &ret, c.call.depth)
                     }
                 };
                 match next {
@@ -104,6 +104,10 @@ impl<'a> Machine<'_, 'a> {
         st.absorb(self.cx);
         let is_bad = smt::not(is_good);
         let (good, bad) = (e.first(s.good), e.first(s.bad));
+        let held = |v: &Value, k: u32| {
+            let ty = e.def.variants.get(k as usize).and_then(|v| v.payload.fields.first());
+            Passed { args: vec![v.clone()], tys: ty.map(|f| f.ty.clone()).into_iter().collect() }
+        };
         let depth = c.call.depth;
         let ret = c.call.ret.clone();
         let result = enum_def(self, &ret);
@@ -136,7 +140,7 @@ impl<'a> Machine<'_, 'a> {
                 | "is_ok_and"
                 | "is_err_and"
         );
-        if discards && place.is_none() && self.needs_drop(ty)? {
+        if discards && place.is_none() && !self.throws_away(&mut st, ty) {
             return Err(c.refuse("destroys a value whose destructor is not modelled"));
         }
         let v = match method {
@@ -167,14 +171,15 @@ impl<'a> Machine<'_, 'a> {
                 self.either_way(&st, is_good, &good, &default)
             }
             "unwrap_or_else" => {
-                let args = if s.good == 0 { vec![bad] } else { Vec::new() };
+                let args = if s.good == 0 { held(&bad, s.bad) } else { Vec::new().into() };
                 let other = self.apply(&mut st, is_bad, &c.arg(1), args, &ret, depth)?;
                 self.either_way(&st, is_good, &good, &other)
             }
             "copied" | "cloned" => {
                 let def = result.clone().ok_or_else(need)?;
                 let held = result_ty(s.good as usize);
-                if self.needs_drop(&held)? {
+                // What is copied has no drop, whatever type it is.
+                if method == "cloned" && !self.clones_with(&mut st, &held) {
                     return Ok(None);
                 }
                 let v = match smt::truth_of(is_good) {
@@ -206,36 +211,46 @@ impl<'a> Machine<'_, 'a> {
             "map" => {
                 let def = result.clone().ok_or_else(need)?;
                 let ty = result_ty(s.good as usize);
-                let v = self.apply(&mut st, is_good, &c.arg(1), vec![good], &ty, depth)?;
+                let v = self.apply(&mut st, is_good, &c.arg(1), held(&good, s.good), &ty, depth)?;
                 either(def, s, is_good, vec![v], if s.good == 0 { vec![bad] } else { vec![] })
             }
             "map_err" => {
                 let def = result.clone().ok_or_else(need)?;
-                let v = self.apply(&mut st, is_bad, &c.arg(1), vec![bad], &result_ty(1), depth)?;
+                let v = self.apply(
+                    &mut st,
+                    is_bad,
+                    &c.arg(1),
+                    held(&bad, s.bad),
+                    &result_ty(1),
+                    depth,
+                )?;
                 either(def, s, is_good, vec![good], vec![v])
             }
             "map_or" => {
-                let v = self.apply(&mut st, is_good, &c.arg(2), vec![good], &ret, depth)?;
+                let v =
+                    self.apply(&mut st, is_good, &c.arg(2), held(&good, s.good), &ret, depth)?;
                 self.either_way(&st, is_good, &v, &c.arg(1))
             }
             "map_or_else" => {
-                let args = if s.good == 0 { vec![bad] } else { Vec::new() };
+                let args = if s.good == 0 { held(&bad, s.bad) } else { Vec::new().into() };
                 let b = self.apply(&mut st, is_bad, &c.arg(1), args, &ret, depth)?;
-                let a = self.apply(&mut st, is_good, &c.arg(2), vec![good], &ret, depth)?;
+                let a =
+                    self.apply(&mut st, is_good, &c.arg(2), held(&good, s.good), &ret, depth)?;
                 self.either_way(&st, is_good, &a, &b)
             }
             "is_some_and" | "is_ok_and" => {
-                Value::Bool(self.test(&mut st, is_good, &c.arg(1), vec![good], depth)?)
+                Value::Bool(self.test(&mut st, is_good, &c.arg(1), held(&good, s.good), depth)?)
             }
             "and_then" => {
-                let v = self.apply(&mut st, is_good, &c.arg(1), vec![good], &ret, depth)?;
+                let v =
+                    self.apply(&mut st, is_good, &c.arg(1), held(&good, s.good), &ret, depth)?;
                 let def = result.clone().ok_or_else(need)?;
                 let none = if s.good == 0 { vec![bad] } else { Vec::new() };
                 let kept = Value::Enum(EnumValue::new(def, s.bad, none));
                 self.either_way(&st, is_good, &v, &kept)
             }
             "or_else" => {
-                let args = if s.good == 0 { vec![bad] } else { Vec::new() };
+                let args = if s.good == 0 { held(&bad, s.bad) } else { Vec::new().into() };
                 let v = self.apply(&mut st, is_bad, &c.arg(1), args, &ret, depth)?;
                 let def = result.clone().ok_or_else(need)?;
                 let kept = Value::Enum(EnumValue::new(def, s.good, vec![good]));
@@ -245,7 +260,7 @@ impl<'a> Machine<'_, 'a> {
                 let def = result.clone().ok_or_else(need)?;
                 let slot = self.cx.outside(good.clone());
                 let item = Value::Ref(Target::At(crate::mir::exec::value::Loc::slot(slot)));
-                let keep = self.test(&mut st, is_good, &c.arg(1), vec![item], depth)?;
+                let keep = self.test(&mut st, is_good, &c.arg(1), vec![item].into(), depth)?;
                 either(def, s, keep, vec![good], vec![])
             }
             "or" => {
@@ -276,7 +291,7 @@ impl<'a> Machine<'_, 'a> {
             "ok_or_else" => {
                 let def = result.clone().ok_or_else(need)?;
                 let ty = result_ty(1);
-                let e = self.apply(&mut st, is_bad, &c.arg(1), Vec::new(), &ty, depth)?;
+                let e = self.apply(&mut st, is_bad, &c.arg(1), Vec::new().into(), &ty, depth)?;
                 either(def, &Sides { good: 0, bad: 1 }, is_good, vec![good], vec![e])
             }
             "ok" | "err" => {
@@ -338,7 +353,8 @@ impl<'a> Machine<'_, 'a> {
         } else {
             let name =
                 format!("<{} as std::convert::From<{}>>::from", ty_label(&to), ty_label(&from));
-            let call = Call { name, args: vec![error], ret: to, depth: c.call.depth };
+            let tys = vec![from];
+            let call = Call { name, args: vec![error], ret: to, depth: c.call.depth, tys };
             self.dispatch(st, &call)
         };
         let wrap = |v| Value::Enum(EnumValue::new(def.clone(), 1, vec![v]));

@@ -383,7 +383,7 @@ impl<'a> Symbols<'a> {
         let returned = match code {
             Code::Body(f) => m.run_function(f, args, st, 0)?,
             Code::Library(name, ret) => {
-                m.invoke(st, Value::Fn(name.clone()), args, ret.clone(), 0)?
+                m.invoke(st, Value::Fn(name.clone()), args.into(), ret.clone(), 0)?
             }
         };
         if let Some(why) = m.report.unknown_paths.first() {

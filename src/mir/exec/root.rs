@@ -207,6 +207,9 @@ impl<'a> Machine<'_, 'a> {
             return Ok(());
         }
         let inherited = claim.filter(|c| c.inherited);
+        // A closure is given what the function has that it is in.
+        let outside = !f.name.contains("{closure#");
+        let by = Maker { outside, ..self.cx.caller };
         let mut locals = Vec::new();
         for (i, &l) in f.arg_locals.iter().enumerate() {
             // A trait's contract calls the parameters what the trait does. The two lists
@@ -231,7 +234,7 @@ impl<'a> Machine<'_, 'a> {
                     Value::Float(Float::of(v, real))
                 }
                 Shape::Bool => Value::Bool(self.cx.argument(l, 1, &name, Show::Bool).eq_val(1)),
-                _ => self.cx.handed(&ty, &name),
+                _ => self.cx.any_at(&ty, &name, None, by),
             };
             locals.push((l, value.clone()));
             self.root.param_names.push(name.clone());

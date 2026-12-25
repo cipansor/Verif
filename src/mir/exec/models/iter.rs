@@ -411,7 +411,7 @@ impl<'a> Machine<'_, 'a> {
                 let (f, ret) = (c.arg(2), c.call.ret.clone());
                 self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
                     let args = vec![acc.clone(), p.item.clone()];
-                    let next = m.apply(st, p.some, &f, args, &ret, depth)?;
+                    let next = m.apply(st, p.some, &f, args.into(), &ret, depth)?;
                     acc = m.cx.select(p.some, &next, &acc);
                     Ok(smt::truth(false))
                 })?;
@@ -420,7 +420,7 @@ impl<'a> Machine<'_, 'a> {
             "for_each" => {
                 let f = c.arg(1);
                 self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
-                    m.apply(st, p.some, &f, vec![p.item.clone()], &Ty::Unit, depth)?;
+                    m.apply(st, p.some, &f, vec![p.item.clone()].into(), &Ty::Unit, depth)?;
                     Ok(smt::truth(false))
                 })?;
                 Value::unit()
@@ -431,7 +431,7 @@ impl<'a> Machine<'_, 'a> {
                 let mut stop = smt::truth(false);
                 self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
                     let live = smt::and(p.some, smt::not(stop));
-                    let yes = m.test(st, live, &f, vec![p.item.clone()], depth)?;
+                    let yes = m.test(st, live, &f, vec![p.item.clone()].into(), depth)?;
                     let ends = if all { smt::and(live, smt::not(yes)) } else { yes };
                     stop = smt::or(stop, ends);
                     Ok(stop)
@@ -449,7 +449,7 @@ impl<'a> Machine<'_, 'a> {
                     m.discards(&p, c.name())?;
                     let live = smt::and(p.some, smt::not(found));
                     let arg = if find { m.borrowed(&p.item) } else { p.item.clone() };
-                    let yes = m.test(st, live, &f, vec![arg], depth)?;
+                    let yes = m.test(st, live, &f, vec![arg].into(), depth)?;
                     let item = if find { p.item.clone() } else { Value::usize(at_index) };
                     hit = m.replaced(found, yes, item, &hit);
                     found = smt::or(found, yes);
@@ -499,7 +499,7 @@ impl<'a> Machine<'_, 'a> {
                     let mut better = p.some;
                     if smt::truth_of(both) != Some(false) {
                         let args = vec![m.borrowed(&best), m.borrowed(&p.item)];
-                        let asked = m.apply(st, both, &f, args, &untyped(), depth)?;
+                        let asked = m.apply(st, both, &f, args.into(), &untyped(), depth)?;
                         let above = match m.cx.force(&asked) {
                             Value::Enum(order) => order.is(2),
                             _ => None,
@@ -525,7 +525,7 @@ impl<'a> Machine<'_, 'a> {
                 self.each(&mut st, &mut it, depth, c.name(), |m, st, p| {
                     m.discards(&p, &name)?;
                     let arg = m.borrowed(&p.item);
-                    let key = m.apply(st, p.some, &f, vec![arg], &untyped(), depth)?;
+                    let key = m.apply(st, p.some, &f, vec![arg].into(), &untyped(), depth)?;
                     let better = match smt::truth_of(some) {
                         Some(false) => p.some,
                         _ if p.settled() == Some(false) => p.some,
@@ -823,7 +823,7 @@ impl<'a> Machine<'_, 'a> {
                 let p = self.pull_where(st, smt::not(*ended), inner, depth, name)?;
                 self.discards(&p, name)?;
                 let arg = self.borrowed(&p.item);
-                let some = self.test(st, p.some, &f, vec![arg], depth)?;
+                let some = self.test(st, p.some, &f, vec![arg].into(), depth)?;
                 *ended = smt::or(*ended, smt::and(p.some, smt::not(some)));
                 Pulled::new(some, p.item)
             }
@@ -836,7 +836,7 @@ impl<'a> Machine<'_, 'a> {
             }
             Iter::Map(inner, f) => {
                 let p = self.pull(st, inner, depth, name)?;
-                let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
+                let item = self.apply(st, p.some, f, vec![p.item].into(), &untyped(), depth)?;
                 self.if_reached(st, p.some, item)
             }
             // The second is asked only when the first had none left.
@@ -1018,7 +1018,7 @@ impl<'a> Machine<'_, 'a> {
             Iter::Queue(q) => self.take_first(q, true),
             Iter::Map(inner, f) => {
                 let p = self.pull_back(st, inner, depth, name)?;
-                let item = self.apply(st, p.some, f, vec![p.item], &untyped(), depth)?;
+                let item = self.apply(st, p.some, f, vec![p.item].into(), &untyped(), depth)?;
                 self.if_reached(st, p.some, item)
             }
             // Those that are skipped are not asked for from the back.
@@ -1108,10 +1108,11 @@ impl<'a> Machine<'_, 'a> {
             Iter::Filter(inner, f) => self.each(st, inner, depth, name, |m, st, p| {
                 m.discards(&p, name)?;
                 let arg = m.borrowed(&p.item);
-                Ok(keep(m.test(st, p.some, f, vec![arg], depth)?, p.item, p.left))
+                Ok(keep(m.test(st, p.some, f, vec![arg].into(), depth)?, p.item, p.left))
             })?,
             Iter::FilterMap(inner, f) => self.each(st, inner, depth, name, |m, st, p| {
-                let made = m.apply(st, p.some, f, vec![p.item.clone()], &untyped(), depth)?;
+                let made =
+                    m.apply(st, p.some, f, vec![p.item.clone()].into(), &untyped(), depth)?;
                 let made = m.cx.some_of(&made);
                 let (some, item) = match p.settled() {
                     Some(false) => (smt::truth(false), Value::Unknown),
@@ -1125,7 +1126,7 @@ impl<'a> Machine<'_, 'a> {
                     m.discards(&p, name)?;
                     let arg = m.borrowed(&p.item);
                     let asked = smt::and(p.some, smt::not(begun));
-                    let still = m.test(st, asked, f, vec![arg], depth)?;
+                    let still = m.test(st, asked, f, vec![arg].into(), depth)?;
                     begun = smt::or(begun, smt::and(asked, smt::not(still)));
                     Ok(keep(smt::and(p.some, begun), p.item, p.left))
                 })?;

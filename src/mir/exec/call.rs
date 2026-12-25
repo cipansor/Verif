@@ -10,7 +10,7 @@ use crate::mir::exec::obligation::{Divergence, ObligationKind};
 use crate::mir::exec::root::{Names, Promises, Whose};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::plus;
-use crate::mir::exec::value::{Loc, Maker, Target, Value};
+use crate::mir::exec::value::{Loc, Maker, Step, Target, Value};
 use crate::mir::parse::path::{split_last, type_head};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
@@ -20,6 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// How deep calls are run with an input of a known size.
 const MAX_CALLS: u32 = 32;
+
+/// How many references and boxes there can be around a function that is called.
+const MAX_AROUND: u32 = 8;
 
 /// The states a call can return in, each with what it returned.
 pub(crate) type Returns = Vec<(State, Value)>;
@@ -34,6 +37,28 @@ pub(crate) struct Call {
     pub(crate) ret: Ty,
     /// How many calls deep the caller is.
     pub(crate) depth: u32,
+    /// The types of the arguments, where they are known.
+    pub(crate) tys: Vec<Ty>,
+}
+
+/// What is passed on to a function value, with the type of each where it is known.
+#[derive(Clone, Debug)]
+pub(crate) struct Passed {
+    pub(crate) args: Vec<Value>,
+    pub(crate) tys: Vec<Ty>,
+}
+
+impl From<Vec<Value>> for Passed {
+    fn from(args: Vec<Value>) -> Passed {
+        let ty = |v: &Value| match v {
+            Value::Word(_, int) => int.ty(),
+            Value::Bool(_) => Ty::Bool,
+            Value::Float(f) => f.real.ty(),
+            Value::Lazy(l) => l.ty.clone(),
+            _ => Ty::Other("?".into()),
+        };
+        Passed { tys: args.iter().map(ty).collect(), args }
+    }
 }
 
 impl<'a> Machine<'_, 'a> {
@@ -46,16 +71,18 @@ impl<'a> Machine<'_, 'a> {
         dest: &Place,
     ) -> Result<Returns, Stuck> {
         let ret = self.place_ty(frame, dest).unwrap_or(Ty::Other("?".into()));
+        let ty = |a: &Operand| self.operand_ty(frame, a).unwrap_or(Ty::Other("?".into()));
+        let tys: Vec<Ty> = args.iter().map(ty).collect();
         let args: Vec<Value> = args.iter().map(|a| self.passed(frame, &mut st, a)).collect();
         self.as_compiled(&mut st);
         st.absorb(self.cx);
         match callee {
             Callee::Indirect(p) => {
                 let f = self.read_place(frame, &st, p);
-                self.invoke(st, f, args, ret, frame.depth)
+                self.invoke(st, f, Passed { args, tys }, ret, frame.depth)
             }
             Callee::Name(name) => {
-                let call = Call { name: name.clone(), args, ret, depth: frame.depth };
+                let call = Call { name: name.clone(), args, ret, depth: frame.depth, tys };
                 if frame.call == 0 {
                     if let Some(done) = self.recursive_call(&st, &call) {
                         return done;
@@ -84,16 +111,24 @@ impl<'a> Machine<'_, 'a> {
                 return Ok(vec![(st, v)]);
             }
         }
-        if let Some(done) = self.counted_model(st.clone(), c) {
+        let declared = self.env.declared(&self.cx.layouts, &c.name);
+        if declared.is_none_or(|f| f.contract.is_none()) {
+            if let Some(done) = self.call_brought(&st, c, true) {
+                return done;
+            }
+        }
+        if let Some(done) = self.counted_model(st.clone(), &self.with_code(c)) {
             return done;
         }
         if self.owed.is_some() {
             return Err(format!("it calls `{}`, whose body is not here", c.name));
         }
-        let declared = self.env.declared(&self.cx.layouts, &c.name);
         match declared.and_then(|f| Some((f, f.contract.as_ref()?))) {
             Some((f, contract)) => self.call_by_contract(st, c, f, contract),
-            None => Err(format!("call to unmodelled function `{}`", c.name)),
+            None => match self.call_brought(&st, c, false) {
+                Some(done) => done,
+                None => Err(format!("call to unmodelled function `{}`", c.name)),
+            },
         }
     }
 
@@ -114,27 +149,36 @@ impl<'a> Machine<'_, 'a> {
         self.run_body(f, args, st, depth + 1)
     }
 
-    /// Call a function value or a closure.
+    /// Call a function value or a closure, with arguments of these types.
     pub(crate) fn invoke(
         &mut self,
         st: State,
         f: Value,
-        mut args: Vec<Value>,
+        Passed { mut args, tys }: Passed,
         ret: Ty,
         depth: u32,
     ) -> Result<Returns, Stuck> {
         // `call_mut` passes the closure by reference, and what it captured by value
         // lives there between calls.
-        let (at, held) = match self.cx.force(&f) {
-            Value::Ref(at) => {
-                let held = st.mem.read_target(self.cx, &at);
-                (Some(at), held)
-            }
-            v => (None, v),
-        };
+        let (mut at, mut held) = (None, self.cx.force(&f));
+        for _ in 0..MAX_AROUND {
+            held = self.cx.force(&match held {
+                Value::Ref(to) => {
+                    let there = st.mem.read_target(self.cx, &to);
+                    at = Some(to);
+                    there
+                }
+                // Calling a `Box<dyn Fn()>` calls what is in it.
+                Value::Boxed(inner) => {
+                    at = at.map(|at| at.step(Step::Unbox));
+                    *inner
+                }
+                _ => break,
+            });
+        }
         match held {
             Value::Fn(name) => {
-                self.dispatch(st, &Call { name: name.to_string(), args, ret, depth })
+                self.dispatch(st, &Call { name: name.to_string(), args, ret, depth, tys })
             }
             Value::Closure(ref ty, _) => {
                 let body = self.env.closure_body(ty)?;
@@ -149,7 +193,10 @@ impl<'a> Machine<'_, 'a> {
                 args.insert(0, this);
                 self.run_function(body, args, st, depth)
             }
-            _ => Err("indirect call through a value that is not known".into()),
+            _ => match self.given_code(&st, &f).filter(|_| self.owed.is_none()) {
+                Some(name) => self.visit_function(st, &name, &args, &tys, &ret),
+                None => Err("indirect call through a value that is not known".into()),
+            },
         }
     }
 
@@ -279,7 +326,7 @@ impl<'a> Machine<'_, 'a> {
 
     fn unchanging_value(&self, st: &State, v: &Value, ty: &Ty, depth: usize) -> bool {
         match (self.cx.layouts.shape(ty), v) {
-            (Shape::Opaque(_), Value::Unknown) => true,
+            (Shape::Opaque(_), Value::Unknown | Value::Brought(_)) => true,
             // What stands behind a type parameter or a `dyn` can be known all the same.
             (Shape::Opaque(_) | Shape::Record(_), Value::Record(def, fields)) => fields
                 .iter()

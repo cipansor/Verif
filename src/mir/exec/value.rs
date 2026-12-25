@@ -45,6 +45,10 @@ pub(crate) enum Value {
     /// A `core::fmt::Arguments`, as the message it formats to, and whether formatting it
     /// runs only the library.
     Message(Rc<str>, bool, Option<Rc<[Value]>>),
+    /// A function, or a value behind a `dyn Tr`, that whoever calls the function gave it, by
+    /// the name of the argument. Unlike of an unknown one it is certain that no function of the
+    /// crate got lost here.
+    Brought(Rc<str>),
     /// An input nothing has looked at yet.
     Lazy(Lazy),
 }
@@ -910,17 +914,23 @@ pub(crate) struct Maker {
     /// of a slice. Only then does an invariant say something of what else is in it, as of a
     /// const parameter. `None` for always.
     pub(crate) there: Option<Pred>,
+    /// Whether it comes from outside of the function that is verified, so that a function in it
+    /// is none that is known here.
+    pub(crate) outside: bool,
 }
 
 impl Maker {
     /// Whoever calls the function.
-    pub(crate) const CALLER: Maker = Maker { alone: true, kept: true, there: None };
+    pub(crate) const CALLER: Maker = Maker { alone: true, kept: true, there: None, outside: false };
     /// A callee that is known to keep the invariants, or whoever has what it returned.
-    pub(crate) const KEEPER: Maker = Maker { alone: false, kept: true, there: None };
+    pub(crate) const KEEPER: Maker =
+        Maker { alone: false, kept: true, there: None, outside: false };
     /// A callee, or an earlier round of a loop.
-    pub(crate) const ANYWHERE: Maker = Maker { alone: false, kept: false, there: None };
+    pub(crate) const ANYWHERE: Maker =
+        Maker { alone: false, kept: false, there: None, outside: false };
     /// Nobody: it is there to ask what is true of any value of the type.
-    pub(crate) const NOBODY: Maker = Maker { alone: true, kept: false, there: None };
+    pub(crate) const NOBODY: Maker =
+        Maker { alone: true, kept: false, there: None, outside: false };
 
     /// The same, of a part that is only there when `when` is true.
     pub(crate) fn when(self, when: Pred) -> Maker {

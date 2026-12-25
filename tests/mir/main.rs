@@ -41,9 +41,11 @@
 #[path = "../../examples/mir_targets/actuator.rs"]
 mod actuator;
 mod arrays;
+mod brought;
 mod calls;
 mod chains;
 mod closed;
+mod closures;
 mod consts;
 mod contract_reader;
 mod corpus;

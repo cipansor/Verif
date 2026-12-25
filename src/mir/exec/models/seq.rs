@@ -183,7 +183,7 @@ impl<'a> Machine<'_, 'a> {
                 done(st, Value::some(&def, some, Value::tuple(vec![one, rest])))
             }
             "to_vec" | "to_owned" | "to_string" => {
-                if !self.copies(&s.elem) {
+                if !self.clones_with(&mut st, &s.elem) {
                     return None;
                 }
                 let text = matches!(shape, Shape::Str | Shape::String);
@@ -193,8 +193,11 @@ impl<'a> Machine<'_, 'a> {
             "bytes" if matches!(shape, Shape::Str | Shape::String) => {
                 done(st, Value::Iter(Box::new(Iter::Copied(Box::new(Self::elements(at, len))))))
             }
+            // Each takes the place of one that is dropped.
             "fill"
-                if matches!(shape, Shape::Slice(_) | Shape::Array(..)) && self.copies(&s.elem) =>
+                if matches!(shape, Shape::Slice(_) | Shape::Array(..))
+                    && self.clones_with(&mut st, &s.elem)
+                    && self.throws_away(&mut st, &s.elem) =>
             {
                 let rest = Rest::Fill(Box::new(c.arg(1)));
                 let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
@@ -203,7 +206,9 @@ impl<'a> Machine<'_, 'a> {
                     Err(_) => fail("of a place that could not be followed"),
                 }
             }
-            "copy_from_slice" | "clone_from_slice" if self.copies(&s.elem) => {
+            "copy_from_slice" | "clone_from_slice"
+                if self.clones_with(&mut st, &s.elem) && self.throws_away(&mut st, &s.elem) =>
+            {
                 let Value::Seq(from) = self.follow(&st, &c.arg(1)) else {
                     return fail("from a slice that is not known");
                 };
@@ -443,7 +448,7 @@ impl<'a> Machine<'_, 'a> {
                 Value::some(&def, some, item)
             }
             "clear" => {
-                if self.needs_drop(&s.elem).unwrap_or(true) {
+                if !self.throws_away(&mut st, &s.elem) {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
                 let s = Seq { len: usize_word(0), text: Text::No, ..s };
@@ -453,7 +458,7 @@ impl<'a> Machine<'_, 'a> {
                 Value::unit()
             }
             "retain" => {
-                if self.needs_drop(&s.elem).unwrap_or(true) {
+                if !self.throws_away(&mut st, &s.elem) {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
                 let elem = s.elem.clone();
@@ -469,7 +474,7 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
             "truncate" => {
-                if self.needs_drop(&s.elem).unwrap_or(true) {
+                if !self.throws_away(&mut st, &s.elem) {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
                 let n = self.cx.force(&c.arg(1)).word()?;
@@ -524,7 +529,9 @@ impl<'a> Machine<'_, 'a> {
                     return Some(Err(c.refuse("of a text that is not known")));
                 };
                 // The other two get the elements themselves.
-                if matches!(c.method(), "push_str" | "extend_from_slice") && !self.copies(&s.elem) {
+                if matches!(c.method(), "push_str" | "extend_from_slice")
+                    && !self.clones_with(&mut st, &s.elem)
+                {
                     return None;
                 }
                 let extra = self.cx.settled(more.len);

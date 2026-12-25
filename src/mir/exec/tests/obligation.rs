@@ -183,6 +183,7 @@ fn a_report_with_an_unknown_path_is_never_proved() {
         obligations: vec![ob(ObligationKind::Postcondition, Verdict::Valid)],
         unknown_paths: vec![Unexplored { why: "loop budget exhausted".into(), at: Vec::new() }],
         returned_paths: 1,
+        brought: Default::default(),
     };
     assert!(!report.is_proved(), "an unexplored path means the verification is incomplete");
 }
@@ -200,6 +201,7 @@ fn a_decided_failure_outranks_an_undecided_obligation() {
         ],
         unknown_paths: vec![],
         returned_paths: 1,
+        brought: Default::default(),
     };
 
     let failure = report
@@ -227,6 +229,7 @@ fn panics_ruled_out_counts_only_discharged_panics() {
         ],
         unknown_paths: vec![],
         returned_paths: 1,
+        brought: Default::default(),
     };
     assert_eq!(report.panics_ruled_out(), 1);
 }
@@ -240,6 +243,7 @@ fn a_vacuous_precondition_is_a_finding_not_a_pass() {
         obligations: vec![ob(ObligationKind::VacuousPrecondition, Verdict::Unsat)],
         unknown_paths: vec![],
         returned_paths: 1,
+        brought: Default::default(),
     };
     assert!(!report.is_proved(), "an unsatisfiable precondition proves nothing");
     let failure = report.first_failure().expect("the vacuity is a decided failure");

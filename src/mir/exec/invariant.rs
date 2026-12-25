@@ -590,6 +590,8 @@ impl<'a> Machine<'_, 'a> {
                 }
                 _ => missing(w),
             },
+            // What it does with a value is what everybody outside of the crate can do.
+            (Shape::Opaque(_), Value::Brought(_)) => {}
             // Whoever calls a function of the crate finds the invariants kept.
             (Shape::Opaque(_), Value::Fn(name)) if self.is_checked(&name) => {}
             (Shape::Opaque(name), v) => {

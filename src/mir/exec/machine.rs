@@ -212,6 +212,12 @@ impl<'m, 'a> Machine<'m, 'a> {
                 open.push(why.clone());
             }
         }
+        if verdict == Verdict::Unknown && open.is_empty() {
+            let methods = self.report.brought.iter().filter(|name| name.starts_with("`<"));
+            open.extend(methods.take(3).map(|name| {
+                format!("it hangs on what {name} gives, and nothing here says what that is")
+            }));
+        }
         if verdict == Verdict::Unknown && self.cx.left_some_out() {
             open.push(
                 "an invariant was not taken up of a value that is deep inside another".into(),
@@ -239,15 +245,17 @@ impl<'m, 'a> Machine<'m, 'a> {
             let ask = |known| smt::until::prove_implies(smt::and(path, known), goal, deadline);
             self.cx.decide(smt::and(path, smt::not(goal)), &ask, &|v| v.is_proved())
         };
-        self.vouched(path, &ask, &|v| v.is_proved())
+        self.vouched(path, smt::and(path, smt::not(goal)), &ask, &|v| v.is_proved())
     }
 
-    /// The answer to a question about `path`. One that is not `good` has to be so without what
-    /// the library leaves open: an input that fails only where a result means nothing need not
-    /// fail with the library that there is.
+    /// The answer to a question about `path`, for which an input is one that `wrong` is true of.
+    /// One that is not `good` has to be so without what the library leaves open: an input that
+    /// fails only where a result means nothing need not fail with the library that there is.
+    /// Nor may it be about what a method gave that nobody here has.
     fn vouched(
         &self,
         path: Pred,
+        wrong: Pred,
         ask: &dyn Fn(Pred) -> Verdict,
         good: &dyn Fn(&Verdict) -> bool,
     ) -> Verdict {
@@ -255,7 +263,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         if good(&answer) || answer == Verdict::Unknown {
             return answer;
         }
-        if self.cx.left_some_out() {
+        if self.cx.left_some_out() || self.cx.is_about_a_guess(wrong) {
             return Verdict::Unknown;
         }
         if self.unsaid.is_empty() {
@@ -275,7 +283,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             let ask = |known| smt::until::find_model(smt::and(path, known), deadline);
             self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
         };
-        self.vouched(path, &ask, &|v| *v == Verdict::Unsat)
+        self.vouched(path, path, &ask, &|v| *v == Verdict::Unsat)
     }
 
     /// Whether a path need not be followed, because no input takes it.

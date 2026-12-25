@@ -374,6 +374,45 @@ exported again by a `pub use`, has types that nobody here has seen, and so has o
 looked up for each type, and where it is not certain that the type has it, a counterexample is
 reported as undecided. More than 64 ways to choose the types are not tried.
 
+### Code that the caller brings
+
+Every other method of a type parameter is code that nobody has here, and so are what is behind a
+`dyn Trait` and a closure or function that is an argument. What is shown of a function holds
+whatever such code does: it can give back any value of its type, each time another one, and leave
+any behind each `&mut` that it is given.
+
+```rust
+/// ensures: ret <= 200
+pub fn capped<F: Fn(u8) -> u8>(f: F, x: u8) -> u8 {
+    f(x).min(200)
+}
+
+/// ensures: ret.len() == xs.len() && xs.len() == old(xs.len())
+pub fn both<T: Clone>(xs: &mut [T], change: impl Fn(&mut [T])) -> Vec<T> {
+    change(xs);
+    xs.to_vec()
+}
+```
+
+Only that it does not panic is for whoever brings it to see to. A proof that needs it says of what:
+
+```text
+  capped      verified (1 obligation(s), 0 panic(s) ruled out), as long as `f` and the drop of `F`
+              do not panic
+```
+
+A closure promises nothing, so what goes wrong for a value that one gives is a counterexample:
+`f(..) = 255`. A trait may promise something in its documentation. Where it hangs on what one of its
+methods gives, the function is `incomplete`, and an `ensures` over the method, in a trait of the
+crate, is the way to say it.
+
+It keeps [what is always true of a struct](#what-is-always-true-of-a-struct), as the rest of the
+crate does, so it may only be given a value for which that holds.
+
+Such code can reach what it is given and nothing else. A call that gives it a raw pointer, or a
+closure or a function of the crate, is refused: that one would be run in there. How long it takes is
+not known, so no `steps` is proved over it.
+
 ### Recursion
 
 A function that calls itself is proved by induction if it has a `decreases` clause, a number
@@ -755,6 +794,10 @@ Only `verified` is a proof, and `cargo verif` exits with 0 only when everything 
 A counterexample names the arguments: `a = 2147483648, b = 0`. For a loop with an invariant it
 is a state in the middle of the function, which may be one that no run gets to. Then the
 invariant says too little. `--emit-test` writes the ones that panic as a `#[test]`.
+
+A `verified` that ends in `as long as …` hangs on [code that the caller
+brings](#code-that-the-caller-brings), and names it. With `--format json` it is the list
+`as_long_as`.
 
 A `requires` that no input satisfies is a failure and not a proof of everything, and so is a
 callee that never returns if its contract is to be believed.

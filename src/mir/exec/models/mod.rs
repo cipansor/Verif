@@ -22,7 +22,7 @@ mod slices;
 mod sort;
 mod text;
 
-use crate::mir::exec::call::{Call, Returns};
+use crate::mir::exec::call::{Call, Passed, Returns};
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::destructor::FREED;
 use crate::mir::exec::layout::Shape;
@@ -123,7 +123,7 @@ impl<'a> Machine<'_, 'a> {
             ("vec" | "", "from_elem" | "from_elem_global") => {
                 let elem = c.path.generics.first()?.clone();
                 let Value::Word(len, Int::Usize) = self.cx.force(&c.arg(1)) else { return None };
-                let copies = self.copies(&elem);
+                let copies = self.clones_with(st, &elem);
                 self.has_to_fit(st, len, &elem);
                 let all = Seq::filled(elem, len, c.arg(0));
                 copies.then(|| self.cx.vec(all))
@@ -132,10 +132,7 @@ impl<'a> Machine<'_, 'a> {
                 let (size, align) = self.cx.size_of(c.path.generics.first()?)?;
                 Some(Value::usize(if m == "size_of" { size } else { align }))
             }
-            ("mem" | "", "needs_drop") => {
-                let runs = self.needs_drop(c.path.generics.first()?).ok()?;
-                Some(Value::Bool(smt::truth(runs)))
-            }
+            ("mem" | "", "needs_drop") => self.has_to_be_dropped(c.path.generics.first()?),
             ("char" | "", "from_digit") => self.digit(st, c),
             ("char" | "", "from_u32") => {
                 let Value::Word(v, Int::U32) = self.cx.force(&c.arg(0)) else { return None };
@@ -317,7 +314,7 @@ impl<'a> Machine<'_, 'a> {
         st: &mut State,
         cond: Pred,
         f: &Value,
-        args: Vec<Value>,
+        args: Passed,
         ret: &Ty,
         depth: u32,
     ) -> Result<Value, Stuck> {
@@ -332,7 +329,7 @@ impl<'a> Machine<'_, 'a> {
         st: &mut State,
         cond: Pred,
         f: &Value,
-        args: Vec<Value>,
+        args: Passed,
         depth: u32,
     ) -> Result<Pred, Stuck> {
         if smt::truth_of(cond) == Some(false) {

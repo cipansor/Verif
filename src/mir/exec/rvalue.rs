@@ -28,6 +28,21 @@ impl<'a> Machine<'_, 'a> {
         p.proj.iter().try_fold(from, |ty, step| self.cx.layouts.part_ty(&ty, step, &mut variant))
     }
 
+    /// The type of an operand, where the dump says it.
+    pub(crate) fn operand_ty(&self, frame: &Frame<'a>, o: &Operand) -> Option<Ty> {
+        match o {
+            Operand::Copy(p) | Operand::Move(p) => self.place_ty(frame, p),
+            Operand::Const(c) => match c {
+                Const::UInt(_, ty) => ty.clone(),
+                Const::Float(_, real) => Some(real.ty()),
+                Const::Bool(_) => Some(Ty::Bool),
+                Const::Unit => Some(Ty::Unit),
+                Const::Str(_) => Some(Ty::parse("&str")),
+                Const::Bytes(_) | Const::Other(_) => None,
+            },
+        }
+    }
+
     /// Where a place is, or `None` when it goes through a pointer nothing is known
     /// about, or into the raw parts of a `Box`.
     pub(crate) fn locate(&self, frame: &Frame<'a>, st: &State, p: &Place) -> Option<Target> {
@@ -714,10 +729,14 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
             (v @ (Value::Fn(_) | Value::Closure(..)), _) if kind.contains("FnPointer") => v,
-            // `Box<[T; N]>` to `Box<[T]>`.
+            // `Box<[T; N]>` to `Box<[T]>`, and to `Box<dyn Tr>`, which says less of the same value.
             (v @ Value::Boxed(_), ty) if kind.contains("Unsize") => match self.cx.layouts.shape(ty)
             {
-                Shape::Box(to) if matches!(self.cx.layouts.shape(&to), Shape::Slice(_)) => v,
+                Shape::Box(to) => match self.cx.layouts.shape(&to) {
+                    Shape::Slice(_) => v,
+                    Shape::Opaque(name) if name.starts_with("dyn ") => v,
+                    _ => Value::Unknown,
+                },
                 _ => Value::Unknown,
             },
             _ => Value::Unknown,

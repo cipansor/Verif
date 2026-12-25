@@ -3,6 +3,7 @@
 use crate::mir::parse::At;
 use crate::mir::parse::path::{tail, type_head};
 use crate::smt::Verdict;
+use std::collections::BTreeSet;
 
 /// What an obligation is about, for the report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +280,9 @@ pub struct MirReport {
     pub unknown_paths: Vec<Unexplored>,
     /// Paths explored to a `return`.
     pub returned_paths: usize,
+    /// The code that was called and is not here: what came with a type parameter, a `dyn` or a
+    /// function that is given. That it does not panic is for whoever brings it to see to.
+    pub brought: BTreeSet<String>,
 }
 
 impl MirReport {

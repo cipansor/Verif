@@ -33,13 +33,20 @@ impl<'a> Machine<'_, 'a> {
             let held = def.variants.get(1)?.payload.fields.first()?.ty.clone();
             let item = match c.method() {
                 "then" => {
-                    match self.apply(&mut st, when, &c.arg(1), Vec::new(), &held, c.call.depth) {
+                    match self.apply(
+                        &mut st,
+                        when,
+                        &c.arg(1),
+                        Vec::new().into(),
+                        &held,
+                        c.call.depth,
+                    ) {
                         Ok(v) => v,
                         Err(why) => return Some(Err(why)),
                     }
                 }
                 // The value is dropped where it is not used.
-                _ if self.needs_drop(&held).unwrap_or(true) => return None,
+                _ if !self.throws_away(&mut st, &held) => return None,
                 _ => c.arg(1),
             };
             return Some(Ok(vec![(st, Value::some(&def, when, item))]));

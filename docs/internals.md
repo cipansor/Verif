@@ -32,7 +32,14 @@ does, so where both have as many of them, the first is the first.
 
 **A generic function is run as it is written, or once for each type that it can have.** What is
 true of it with a type of which nothing is known is true for all of them, and most of the time that
-is enough. A call of a method of the trait leads nowhere then. If the trait cannot be named outside
+is enough. A call of a method of the trait is one of code that is not here: `src/mir/exec/brought.rs`
+gives any value for the result and for what is behind each `&mut` that the call passes. It is right
+to change no more, because a value of a type that is not known holds nothing that is known, and
+because what could lead further is looked for and refused. Two kinds of values look alike in that: a
+function that the caller gave, and one of the crate that was lost track of. The second must not be
+taken for the first, so one that comes with an argument is a value of its own, `Value::Brought`. A
+trait can promise more of a method than any value, and an input that needs a value which one gave is
+no counterexample for that reason. If the trait cannot be named outside
 of the crate, `src/mir/exec/closed.rs` puts each type that has it in the place of the parameter. Which
 types those are must not be guessed: one that is missed is a false proof. Whether a trait can be
 named is read in the source, through each `pub use`. That no `impl` was overlooked is what the dump

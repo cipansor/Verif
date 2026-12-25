@@ -806,6 +806,7 @@ impl<'a> Machine<'_, 'a> {
                     args: Vec::new(),
                     ret: Ty::Other("_".into()),
                     depth: 0,
+                    tys: Vec::new(),
                 };
                 let path = CalleeName::parse(name);
                 let of = path.trait_path.as_deref().map(tail).and_then(asked_by);

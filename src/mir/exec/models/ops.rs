@@ -1,6 +1,6 @@
 //! Calls through a trait of the standard library.
 
-use crate::mir::exec::call::Call;
+use crate::mir::exec::call::{Call, Passed};
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{Shape, ty_label, type_name};
@@ -55,8 +55,11 @@ impl<'a> Machine<'_, 'a> {
             }
             ("Clone", "clone") => self.clone_of(st, c),
             ("Fn" | "FnMut" | "FnOnce", "call" | "call_mut" | "call_once") => {
-                let args = match self.cx.force(&c.arg(1)) {
-                    Value::Record(_, args) => args,
+                let args = match (self.cx.force(&c.arg(1)), c.call.tys.get(1)) {
+                    (Value::Record(_, args), Some(Ty::Tuple(tys))) => {
+                        Passed { args, tys: tys.clone() }
+                    }
+                    (Value::Record(_, args), _) => args.into(),
                     _ => return Some(Err(c.refuse("with arguments that are not known"))),
                 };
                 Some(self.invoke(st, c.arg(0), args, c.call.ret.clone(), c.call.depth))
@@ -227,16 +230,17 @@ impl<'a> Machine<'_, 'a> {
     /// Whether a clone of a value of this type is certainly the same value, whatever it owns.
     pub(crate) fn copies(&self, ty: &Ty) -> bool {
         // The clone of what has a place of its own on the heap has another one.
-        !(self.cx.heaps.get() > 0 && self.cx.layouts.owns_heap(ty)) && self.clones(ty)
+        !(self.cx.heaps.get() > 0 && self.cx.layouts.owns_heap(ty)) && self.clones(ty, &|_| false)
     }
 
-    /// Whether a clone of a value of this type has the same in it.
-    fn clones(&self, ty: &Ty) -> bool {
+    /// Whether a clone of a value of this type has the same in it, but for the parts of the types
+    /// that `other` is true of.
+    pub(crate) fn clones(&self, ty: &Ty, other: &dyn Fn(&Ty) -> bool) -> bool {
         let library = |s: &Shape| match s {
             Shape::Record(def) => def.name.is_empty() || def.is_std(),
             Shape::Enum(def) => def.is_std(),
             Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } => !mutable,
-            Shape::Opaque(_) => false,
+            Shape::Opaque(name) => other(&Ty::Other(name.clone())),
             _ => true,
         };
         match self.cx.layouts.shape(ty) {
@@ -319,9 +323,9 @@ impl<'a> Machine<'_, 'a> {
 
     /// `x.clone()`: a copy, for a type made of the library's own parts. A type the
     /// crate declares may do anything in its `clone`.
-    fn clone_of(&mut self, st: State, c: &StdCall<'_>) -> Model {
+    fn clone_of(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
-        let copied = self.clones(ty);
+        let copied = self.clones(ty, &|_| false);
         let std_iter = type_name(ty).is_some_and(|n| {
             crate::mir::parse::path::std_path(n).is_some() || n.starts_with("std::slice::Iter")
         });
@@ -334,7 +338,7 @@ impl<'a> Machine<'_, 'a> {
                 let v = st.mem.whole(self.cx, &v);
                 Some(one(st, v))
             }
-            _ => None,
+            v => self.clones_with(&mut st, ty).then(|| one(st, v)),
         }
     }
 }

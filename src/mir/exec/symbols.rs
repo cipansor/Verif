@@ -1,6 +1,7 @@
 //! Making symbolic values, reading parts of them, and merging two of them.
 
 use crate::mir::exec::agree::Learnt;
+use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, VariantDef, ty_label};
@@ -126,6 +127,9 @@ pub(crate) struct Symbols<'a> {
     pub(super) nested: Cell<u32>,
     /// Whether there was an input whose invariant was left out.
     pub(super) not_relied: Cell<bool>,
+    /// The first variable that was made after something was made up that a trait may promise
+    /// more of.
+    guessed_from: Cell<Option<u32>>,
     /// Why an invariant could not be used.
     pub(super) trouble: RefCell<Option<String>>,
 }
@@ -173,8 +177,12 @@ pub(crate) enum Show {
 /// number there.
 const NAMED: char = '\u{1}';
 
+/// In front of a label of what a method gave that nobody here has, and whose trait may promise
+/// something of it. A counterexample that is about one may be none.
+pub(super) const GUESSED: char = '\u{2}';
+
 fn plain(label: &str) -> String {
-    label.replace(NAMED, "")
+    label.replace([NAMED, GUESSED], "")
 }
 
 /// How many inputs a counterexample shows.
@@ -231,6 +239,7 @@ impl<'a> Symbols<'a> {
             nested: Cell::new(0),
             not_relied: Cell::new(false),
             trouble: RefCell::default(),
+            guessed_from: Cell::default(),
         }
     }
 
@@ -363,7 +372,7 @@ impl<'a> Symbols<'a> {
             out += &symbolic.next()?.to_string();
             out += part.find(']').map_or("", |i| &part[i..]);
         }
-        Some(out)
+        Some(out.replace(GUESSED, ""))
     }
 
     /// The variables made so far, by the name a counterexample would give them.
@@ -573,8 +582,26 @@ impl<'a> Symbols<'a> {
                 let of = Elements::Borrowed(Target::At(Loc::slot(self.outside(rest))));
                 Value::Iter(Box::new(Iter::Elements { of, len, front: zero, back: zero }))
             }
+            Shape::Opaque(name) if by.outside && is_code(&name) => {
+                Value::Brought(plain(label).into())
+            }
             Shape::Opaque(_) => Value::Unknown,
         }
+    }
+
+    /// Something is made up from now on of which a trait may promise more than is known here.
+    pub(super) fn begins_to_guess(&self) {
+        if self.guessed_from.get().is_none() {
+            self.guessed_from.set(Some(self.next_named.get()));
+        }
+    }
+
+    /// Whether a condition may be about something that was made up like that.
+    pub(super) fn is_about_a_guess(&self, p: Pred) -> bool {
+        let Some(from) = self.guessed_from.get() else { return false };
+        let names = self.names.borrow();
+        let guessed = |v: &u32| names.get(v).is_none_or(|(label, _)| label.contains(GUESSED));
+        smt::variables(&[p.0]).iter().any(|v| *v >= from && guessed(v))
     }
 
     /// An arbitrary tag of an enum, assumed to be one of the variants that there can be.
@@ -1259,6 +1286,7 @@ impl<'a> Symbols<'a> {
             | Value::Fn(_)
             | Value::Closure(..)
             | Value::Message(..)
+            | Value::Brought(_)
             | Value::Unknown => Value::Unknown,
         }
     }
@@ -1299,4 +1327,10 @@ fn covers(writes: &[(Index, Value)], len: Option<u64>) -> bool {
 fn char_domain(v: Var) -> Pred {
     let surrogate = smt::and(smt::uge_const(v, 0xD800), smt::ule_const(v, 0xDFFF));
     smt::and(smt::ule_const(v, 0x10_FFFF), smt::not(surrogate))
+}
+
+/// Whether a type is that of a function or of what is behind a `dyn Tr`: code, and not only a
+/// value.
+fn is_code(name: &str) -> bool {
+    is_function(name) || name.starts_with("dyn ") || name.starts_with("impl ")
 }

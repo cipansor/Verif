@@ -343,9 +343,18 @@ pub(crate) fn none_is_proved(source: &str) {
         assert!(!o.is_verified(), "`{name}` does not hold: {o}");
     }
     let said = report.outcomes.len() + report.missing.len() + report.left_out.len();
-    // One over a declaration is not checked but believed.
-    let declared = source.lines().filter(|l| l.trim().starts_with("fn ") && l.ends_with(';'));
-    let claims = source.matches("ensures:").count() - declared.count();
+    let (mut claims, mut over) = (0, 0);
+    for line in source.lines() {
+        over += line.matches("ensures:").count();
+        over += usize::from(over == 0 && line.contains("steps:"));
+        if line.contains("fn ") {
+            // One over a declaration is not checked but believed.
+            let is_declared = line.trim().starts_with("fn ") && line.ends_with(';');
+            claims += if is_declared { 0 } else { over };
+            over = 0;
+        }
+    }
+    claims += over;
     assert!(said >= claims, "{claims} contracts, and {said} are in the report:\n{report}");
 }
 
@@ -435,6 +444,18 @@ pub(super) fn agrees(
     wanted: &[(String, usize, bool)],
     show: impl Fn(usize) -> String,
 ) {
+    agrees_within(4, dir, text, wanted, show);
+}
+
+/// The same, with so many seconds for each. How far one gets in them depends on what else the
+/// machine does, so it has to be some more than most need.
+pub(super) fn agrees_within(
+    seconds: u64,
+    dir: &std::path::Path,
+    text: &str,
+    wanted: &[(String, usize, bool)],
+    show: impl Fn(usize) -> String,
+) {
     let src = dir.join("check.rs");
     std::fs::write(&src, text).unwrap();
     // Where to leave what was checked, to look at one of them on its own.
@@ -443,7 +464,7 @@ pub(super) fn agrees(
     }
     let opts = MirOptions {
         edition: Some(Edition::Rust2021),
-        time_budget: Some(std::time::Duration::from_secs(4)),
+        time_budget: Some(std::time::Duration::from_secs(seconds)),
         jobs: 4,
         ..MirOptions::default()
     };

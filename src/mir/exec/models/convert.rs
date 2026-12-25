@@ -22,7 +22,7 @@ const MAX_JOINED: u64 = 16;
 
 impl Machine<'_, '_> {
     /// `Vec::from(..)`, `s.try_into()` and the like, from a sequence.
-    pub(super) fn sequence_conversion(&mut self, st: State, c: &StdCall<'_>) -> Model {
+    pub(super) fn sequence_conversion(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let arg = self.cx.force(&c.arg(0));
         let (at, s) = match &arg {
             Value::Ref(at) => (Some(at), st.mem.read_target(self.cx, at)),
@@ -33,7 +33,7 @@ impl Machine<'_, '_> {
         let shape = |ty: &Ty| self.cx.layouts.shape(ty);
         let fixed = |s: Seq| Value::Seq(Seq { growable: false, room: None, ..s });
         match (c.method(), shape(&c.call.ret)) {
-            ("from" | "into", _) if at.is_some() && !self.copies(&s.elem) => None,
+            ("from" | "into", _) if at.is_some() && !self.clones_with(&mut st, &s.elem) => None,
             ("from" | "into", to @ (Shape::Vec(_) | Shape::String)) => {
                 let v = self.cx.vec(if to == Shape::String { s.into_text() } else { s });
                 Some(one(st, v))
@@ -194,7 +194,7 @@ impl Machine<'_, '_> {
             "resize" if drops => refuse(),
             "resize" => {
                 let (n, v) = (self.word_of(&c.arg(1))?, c.arg(2));
-                if !self.copies(&s.elem) {
+                if !self.clones_with(&mut st, &s.elem) {
                     return None;
                 }
                 let more = smt::ite(smt::ult(len, n), smt::sub(n, len), usize_word(0));
@@ -213,7 +213,7 @@ impl Machine<'_, '_> {
                     Err(_) => Err(lost()),
                 })
             }
-            "drain" if drops => refuse(),
+            "drain" if !self.throws_away(&mut st, &s.elem) => refuse(),
             // What is not taken from the iterator is gone as well, once that is dropped. Until
             // then nothing is known of the `Vec`, and never if it is forgotten.
             "drain" => {

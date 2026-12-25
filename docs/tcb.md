@@ -50,6 +50,11 @@ whose precondition is checked at the call. A recursive call is replaced by the c
 only when a `decreases` clause gets smaller with each call. Some functions of the standard
 library have a model of what is documented for them.
 
+**Code that the caller brings.** The methods of a type parameter that can be any type, what is
+behind a `dyn`, and a function that is an argument, are taken to give anything and to change what
+they are given a `&mut` of. That they do not panic is believed, and the report names each. A method
+that a trait's contract is over is taken to keep the contract, whoever wrote the type.
+
 **`unsafe` blocks.** What a raw pointer is used for is checked: that it stays in what it was made
 from, that something was written there which was not freed or moved, that it is aligned, that
 nothing is freed twice, that nothing is written where a `&` leads, and that the bytes a `str` is
