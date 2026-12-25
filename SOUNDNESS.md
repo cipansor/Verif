@@ -182,6 +182,7 @@ programs that were wrong for one reason.
 | 140 | An `impl` that names `PartialEq` by another name, as after `use std::cmp::PartialEq as Same`, or that is in a file that was not read, was not noticed, and `ret == (a == b)` was proved of a function that compares all the parts where that `impl` compares one of them | false proof | `an_equality_that_somebody_wrote_is_noticed` (`tests/mir/traits.rs`) | `0eeeffb` | 2026-12-25 |
 | 141 | In a contract `c.clone()` was the value of `c`, whatever `Clone` the type has: `ensures: ret == c.clone().0` was proved of a function that returns `c.0`, and refuted of one that returns `c.clone().0`. The same for `to_owned`, `to_vec` and `cloned`, in an `Option`, a tuple and a sequence, and for `as_deref` with a `Deref` of the crate | false proof | `a_clone_in_a_contract_is_the_one_of_the_type` (`tests/mir/traits.rs`) | `db40511` | 2026-12-25 |
 | 142 | A function that reads `const { assert!(N > 0) }`, or a constant that asserts it, was refuted with an `N` of 0, for which it does not compile | false refutation | `a_constant_that_panics_rules_a_size_out` (`tests/mir/consts.rs`) | `7d8f34b` | 2026-12-25 |
+| 143 | `size_of::<S>() == 4` was refuted for `struct S(u32)`, whose size rustc chooses and no input does | false refutation | `a_size_that_rustc_chooses_is_not_an_input` (`tests/mir/unsafe_code.rs`) | `b577944` | 2026-12-25 |
 
 ## What this says about a proof
 
