@@ -197,6 +197,9 @@ programs that were wrong for one reason.
 | 155 | the address of a field had nothing to do with that of its struct, so that `&s.b` is four bytes after `&s` in a `#[repr(C)]` struct was refuted | false refutation | `a_field_is_where_its_struct_has_it` (`tests/mir/casts.rs`) | `16bab9e` | 2026-12-25 |
 | 156 | a contract about a type called `Vec`, `String` or `Box` in a crate with `#![no_std]`, where it is of a dependency and does something else | false proof | `what_is_called_as_the_library_calls_it_is_not_always_the_library` (`tests/mir/found.rs`) | `dd082a8` | 2026-12-25 |
 | 157 | what a closure frees under a condition was still there afterwards: with `x.map` and a closure that sets an `Option<Box<u8>>` to `None`, a raw pointer into that box could be read | false proof | `what_a_closure_frees_is_gone` (`tests/mir/unsafe_code.rs`) | `c8c407b` | 2026-12-25 |
+| 158 | a method of an `Option` or a `Result` that throws a value away (`ok_or`, `map_or`, `xor`, `zip`, `filter`, `insert`, and others) did not run its destructor, so that one that panics was not seen | false proof | `what_an_option_throws_away_is_dropped` (`tests/mir/drops.rs`) | `50c0ff5` | 2026-12-25 |
+| 159 | a box that a closure or an iterator holds was not freed when the library drops that, so that a pointer to what was in it could still be read | false proof | `what_the_library_frees_is_gone` (`tests/mir/unsafe_code.rs`) | `50c0ff5` | 2026-12-25 |
+| 160 | one of two boxes, of which only one had a place of its own, came out as a box of which nothing is known, and dropping that freed neither: a pointer into `x.unwrap_or(b)` could be read after it was gone | false proof | `random_owners_are_freed_when_the_machine_frees_them` (`tests/mir/owners.rs`) | `50c0ff5` | 2026-12-25 |
 
 ## What this says about a proof
 
