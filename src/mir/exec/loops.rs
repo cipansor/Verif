@@ -19,8 +19,10 @@ use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::ObligationKind;
 use crate::mir::exec::root::{Names, Promises, Whose};
+use crate::mir::exec::span::Keeps;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
+use crate::mir::parse::Ty;
 use crate::mir::parse::{At, Int, LocalIdx, MirFn, Operand, Stmt, Term};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::{LoopDef, SourceFn};
@@ -311,7 +313,12 @@ impl<'a> Machine<'_, 'a> {
                 // What it owns can be somewhere else by then, or freed.
                 let any = head.mem.whole(self.cx, &now);
                 head.mem.free(self.cx, &now, false);
-                let any = self.cx.havoc(&any, &label, replaced.contains(loc));
+                let keeps = match replaced.contains(loc) {
+                    true => Keeps::Nothing,
+                    false => Keeps::Shape(&head.mem),
+                };
+                let ty = self.type_at(frame, &head.mem, loc);
+                let any = self.cx.havoc(&any, ty.as_ref(), &label, keeps);
                 if head.mem.write(self.cx, loc, any, || Value::Unknown).is_err() {
                     return Err(format!("`{label}` changes in the loop and cannot be followed"));
                 }
@@ -369,10 +376,12 @@ impl<'a> Machine<'_, 'a> {
                         settled = false;
                     }
                 }
+            }
+            for st in std::iter::once(&before).chain(&inner.came_back) {
                 for loc in &changed {
                     let any = head.mem.read(self.cx, loc);
                     let now = st.mem.whole(self.cx, &st.mem.held(self.cx, loc));
-                    if !replaced.contains(loc) && !self.cx.stands_for(&any, &now) {
+                    if !replaced.contains(loc) && !self.is_covered(&any, st, &now) {
                         replaced.push(loc.clone());
                         settled = false;
                     }
@@ -692,6 +701,20 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// The source name of a place, for a counterexample.
+    /// The type of a variable, or of a field, where that is said.
+    fn type_at(&self, frame: &Frame<'a>, mem: &Memory, loc: &Loc) -> Option<Ty> {
+        match (loc.slot, loc.path.split_last()) {
+            (Slot::Local { call, local }, None) if call == frame.call => {
+                frame.f.locals.get(&local).cloned()
+            }
+            (_, Some((Step::Field(i), of))) => match mem.held(self.cx, &loc.before(of.len())) {
+                Value::Record(def, _) => def.fields.get(*i as usize).map(|f| f.ty.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn place_name(&self, frame: &Frame<'a>, loc: &Loc) -> String {
         match loc.slot {
             Slot::Local { call: 0, local } if frame.f.local_names.contains_key(&local) => {

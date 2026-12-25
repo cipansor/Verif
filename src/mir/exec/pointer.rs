@@ -170,6 +170,7 @@ impl Symbols<'_> {
                 }
                 _ => smt::truth(true),
             },
+            Value::Ref(at) if at.is_window() => self.is_inside(mem, at).unwrap_or(smt::truth(true)),
             Value::Record(_, vs) => all(vs),
             _ => smt::truth(true),
         }

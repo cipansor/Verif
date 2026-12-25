@@ -124,13 +124,16 @@ different afterwards is made arbitrary as well, until no other one is. So nothin
 listed, and a write through three references and a `push` is found as an assignment is.
 
 **An invariant that nobody wrote is guessed and then proved.** `src/mir/exec/infer.rs` takes the
-numbers that a loop changes and everything simple that could be true of them: that one only goes
-up, is at most another one, goes as fast, gets what another one loses, or stops at a constant that
-the function compares something with. How many elements are in front of a raw pointer is such a
-number, so that `while p < end` stays inside of the slice. All that are true at the start are assumed for one round, the ones that it breaks
-are dropped, and so on until it breaks none. What is left holds in every round, by induction, and
-nothing has to be believed. A function with such a loop counts as proved only when the loop is
-also shown to end, since nobody said that it need not.
+numbers that a loop changes and everything simple that could be true of them: that one only goes up,
+is at most another one, goes as fast, gets what another one loses, or stops at a constant that the
+function compares something with. How many elements are in front of a raw pointer is such a number,
+so that `while p < end` stays inside of the slice. A slice has two, how long it is and how much is
+in front of it, for a loop that makes it shorter: `rest = &rest[1..]`. Where such a variable leads
+is kept as any part of the sequence that it was in, when every round leaves it in there, and
+forgotten when one does not (`span.rs`). All that are true at the start are assumed for one round,
+the ones that it breaks are dropped, and so on until it breaks none. What is left holds in every
+round, by induction, and nothing has to be believed. A function with such a loop counts as proved
+only when the loop is also shown to end, since nobody said that it need not.
 
 **An invariant of a struct comes with the value, and not with the function.** Inputs are made when
 something looks at them, and `src/mir/exec/invariant.rs` gives each its invariant then. So one that

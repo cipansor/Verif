@@ -85,6 +85,7 @@ mod scanner;
 mod sequences;
 mod shared;
 mod sights;
+mod spans;
 mod steps;
 mod support;
 mod texts;

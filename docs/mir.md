@@ -184,6 +184,14 @@ pub fn position(s: &[u32], x: u32) -> usize {
     i
 }
 
+/// ensures: ret.len() <= s.len() && (ret.is_empty() || ret[0] != b' ')
+pub fn trimmed(mut s: &[u8]) -> &[u8] {
+    while let [b' ', rest @ ..] = s {
+        s = rest;
+    }
+    s
+}
+
 /// ensures: ret.len() == s.len()
 pub fn doubled(s: &[u32]) -> Vec<u32> {
     let mut out = Vec::new();

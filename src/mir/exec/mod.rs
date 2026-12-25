@@ -44,6 +44,7 @@ mod root;
 mod rvalue;
 pub(crate) mod sight;
 mod sizes;
+pub(crate) mod span;
 mod state;
 mod steps;
 mod sums;

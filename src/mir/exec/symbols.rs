@@ -9,6 +9,7 @@ use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sight::Sight;
 use crate::mir::exec::sizes::LaidOut;
+use crate::mir::exec::span::Keeps;
 use crate::mir::exec::sums::Sums;
 use crate::mir::exec::text::{Byte, is_char};
 use crate::mir::exec::value::{
@@ -1178,8 +1179,8 @@ impl<'a> Symbols<'a> {
     }
 
     /// The same iterator after any number of items.
-    fn havoc_iter(&self, it: &Iter, label: &str) -> Option<Iter> {
-        let inner = |x: &Iter| self.havoc_iter(x, label).map(Box::new);
+    fn havoc_iter(&self, it: &Iter, label: &str, keeps: Keeps<'_>) -> Option<Iter> {
+        let inner = |x: &Iter| self.havoc_iter(x, label, keeps).map(Box::new);
         Some(match it {
             Iter::Elements { of, len, .. } => {
                 let (front, back) = (self.hidden(USIZE_WIDTH), self.hidden(USIZE_WIDTH));
@@ -1188,7 +1189,7 @@ impl<'a> Symbols<'a> {
                 self.assume(smt::ule(back, smt::sub(*len, front)));
                 Iter::Elements { of: of.clone(), len: *len, front, back }
             }
-            Iter::Range(v) => Iter::Range(self.havoc(v, label, false)),
+            Iter::Range(v) => Iter::Range(self.havoc(v, None, label, keeps)),
             Iter::Pieces(p) => {
                 let (front, back) = (self.hidden(USIZE_WIDTH), self.hidden(USIZE_WIDTH));
                 let len = self.settled(p.of.len);
@@ -1252,6 +1253,9 @@ impl<'a> Symbols<'a> {
             (Value::Iter(_), _) => false,
             (Value::Ptr(any), Value::Ptr(now)) => any.covers(&now),
             (Value::Ptr(_), _) => false,
+            (Value::Ref(Target::At(any)), now) if Target::At(any.clone()).is_window() => {
+                matches!(now, Value::Ref(now) if self.is_span_of(any, &now))
+            }
             // Any number, any variant with anything in it, or nothing at all.
             _ => true,
         }
@@ -1282,10 +1286,10 @@ impl<'a> Symbols<'a> {
 
     /// An arbitrary value of the type this one has, keeping what a write to a part of it
     /// cannot change: a length that is not that of a `Vec`, an enum's list of variants,
-    /// what an iterator goes over. Where the whole value may be another one, `whole`, that
-    /// is not known either.
-    pub(crate) fn havoc(&self, v: &Value, label: &str, whole: bool) -> Value {
-        let again = |v: &Value, label: &str| self.havoc(v, label, whole);
+    /// what an iterator goes over, the sequence that a slice is a part of. Where the whole value
+    /// may be another one that is not known either.
+    pub(crate) fn havoc(&self, v: &Value, ty: Option<&Ty>, label: &str, keeps: Keeps<'_>) -> Value {
+        let whole = keeps.nothing();
         match v {
             Value::Word(_, int) => self.word(self.var(int.width(), label, Show::Int(*int)), *int),
             Value::Float(Float { real, .. }) => {
@@ -1296,7 +1300,7 @@ impl<'a> Symbols<'a> {
             Value::Record(def, fields) => {
                 let parts = fields.iter().zip(&def.fields).enumerate().map(|(i, (v, f))| {
                     let name = f.name.clone().unwrap_or_else(|| i.to_string());
-                    again(v, &format!("{label}.{name}"))
+                    self.havoc(v, Some(&f.ty), &format!("{label}.{name}"), keeps)
                 });
                 Value::Record(def.clone(), parts.collect())
             }
@@ -1318,10 +1322,10 @@ impl<'a> Symbols<'a> {
                 let kind = if s.is_text() { Kind::Str } else { Kind::Fixed };
                 self.sequence(s.elem.clone(), s.len, kind, label, None, Maker::ANYWHERE)
             }
-            Value::Boxed(v) => Value::Boxed(Box::new(again(v, label))),
+            Value::Boxed(v) => Value::Boxed(Box::new(self.havoc(v, None, label, keeps))),
             Value::Lazy(l) => self.given(&l.ty, label),
             Value::Iter(_) if whole => Value::Unknown,
-            Value::Iter(it) => match self.havoc_iter(it, label) {
+            Value::Iter(it) => match self.havoc_iter(it, label, keeps) {
                 Some(it) => Value::Iter(Box::new(it)),
                 None => Value::Unknown,
             },
@@ -1330,10 +1334,17 @@ impl<'a> Symbols<'a> {
                 Some(at) => Value::Ptr(at),
                 None => Value::Unknown,
             },
+            // A part of the same sequence.
+            Value::Ref(at) => {
+                let at = match keeps {
+                    Keeps::Shape(mem) => self.any_span(mem, at, ty, label),
+                    Keeps::Nothing => None,
+                };
+                at.map_or(Value::Unknown, Value::Ref)
+            }
             // A pointer or a function that a loop replaces could be any of them, which
             // is more than this can say.
-            Value::Ref(_)
-            | Value::Ptr(_)
+            Value::Ptr(_)
             | Value::Owned(..)
             | Value::Tag(..)
             | Value::Fn(_)

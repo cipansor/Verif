@@ -8,6 +8,7 @@ use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
 use crate::mir::exec::root::{Names, Promises, Whose};
+use crate::mir::exec::span::Keeps;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::plus;
 use crate::mir::exec::value::{Loc, Maker, Step, Target, Value};
@@ -473,7 +474,7 @@ impl<'a> Machine<'_, 'a> {
                 Some((_, Ty::Ref { to, .. })) if !matches!(**to, Ty::Slice(_)) => {
                     self.cx.any_at(to, param, None, by)
                 }
-                _ => self.cx.havoc(&old, param, false),
+                _ => self.cx.havoc(&old, None, param, Keeps::Shape(&st.mem)),
             };
             st.mem
                 .write_target(self.cx, at, any)

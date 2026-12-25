@@ -21,12 +21,15 @@ const MAX_LIMITS: usize = 6;
 const MAX_GUESSES: usize = 96;
 
 /// A number that a state has, by the place where it is: a word, how many elements there are, what
-/// an iterator went over already, or how many there are in front of a raw pointer.
+/// an iterator went over already, or how many there are in front of a raw pointer. A slice has
+/// two of them.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Number {
     at: Loc,
     /// The type, and none for the items of an iterator.
     int: Option<Int>,
+    /// How many elements there are in front of a slice, and not how many it has.
+    front: bool,
 }
 
 /// Where a number that a loop changes may stop.
@@ -81,6 +84,10 @@ impl<'a> Machine<'_, 'a> {
         match (v, n.int) {
             (Value::Word(v, int), Some(as_)) if int == as_ => Some(unsigned(v, int)),
             (Value::Seq(s), Some(Int::Usize)) => Some(smt::truncate(s.len, 128)),
+            (Value::Ref(Target::At(to)), Some(Int::Usize)) => {
+                let part = self.cx.span(&st.mem, &to)?;
+                Some(smt::truncate(if n.front { part.from } else { part.len }, 128))
+            }
             (Value::Ptr(Target::At(to)), Some(Int::Usize)) => {
                 Some(smt::truncate(to.cursor()?.1.at, 128))
             }
@@ -97,11 +104,11 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn number_at(&self, st: &State, at: &Loc) -> Option<Number> {
         let int = match self.cx.force(&st.mem.read(self.cx, at)) {
             Value::Word(_, int) if int != Int::Char && int.width() <= 64 => Some(int),
-            Value::Seq(_) | Value::Ptr(_) => Some(Int::Usize),
+            Value::Seq(_) | Value::Ptr(_) | Value::Ref(_) => Some(Int::Usize),
             Value::Iter(_) | Value::Record(..) => None,
             _ => return None,
         };
-        let n = Number { at: at.clone(), int };
+        let n = Number { at: at.clone(), int, front: false };
         self.number_in(st, &n).map(|_| n)
     }
 
@@ -111,7 +118,12 @@ impl<'a> Machine<'_, 'a> {
         for loc in changed.iter().filter(|l| l.slot != Slot::Steps) {
             for n in 0..=loc.path.len() {
                 let at = loc.before(n);
-                out.extend(self.number_at(st, &at).filter(|n| !out.contains(n)));
+                let Some(n) = self.number_at(st, &at).filter(|n| !out.contains(n)) else {
+                    continue;
+                };
+                let is_slice = matches!(self.cx.force(&st.mem.read(self.cx, &at)), Value::Ref(_));
+                let front = is_slice.then(|| Number { front: true, ..n.clone() });
+                out.extend([n].into_iter().chain(front));
             }
         }
         out

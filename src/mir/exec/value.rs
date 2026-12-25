@@ -587,6 +587,11 @@ impl Target {
         }
     }
 
+    /// Whether it is certainly a part of a sequence, by its first element and its length.
+    pub(crate) fn is_window(&self) -> bool {
+        matches!(self, Target::At(loc) if matches!(loc.path.last(), Some(Step::Window(..))))
+    }
+
     /// Any place in the sequence that this one is in. `None` when it is in none.
     pub(crate) fn moved_to(&self, any: impl FnOnce() -> Var) -> Option<Target> {
         let Target::At(loc) = self else { return None };
