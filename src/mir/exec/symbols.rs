@@ -9,7 +9,7 @@ use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sizes::LaidOut;
 use crate::mir::exec::sums::Sums;
-use crate::mir::exec::text::Byte;
+use crate::mir::exec::text::{Byte, is_char};
 use crate::mir::exec::value::{
     Chars, Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Pieces, Place,
     Rest, Seq, Slot, Step, Target, Text, Value, constant,
@@ -424,7 +424,7 @@ impl<'a> Symbols<'a> {
     /// An arbitrary number of a type, held in `v`.
     pub(crate) fn word(&self, v: Var, int: Int) -> Value {
         if int == Int::Char {
-            self.assume(char_domain(v));
+            self.assume(is_char(v));
         }
         Value::Word(v, int)
     }
@@ -1352,12 +1352,6 @@ fn covers(writes: &[(Index, Value)], len: Option<u64>) -> bool {
     len.is_some_and(|n| {
         n <= writes.len() as u64 && (0..n).all(|k| writes.iter().any(|(i, _)| *i == Index::At(k)))
     })
-}
-
-/// The Unicode scalar values: every code point but the surrogates.
-fn char_domain(v: Var) -> Pred {
-    let surrogate = smt::and(smt::uge_const(v, 0xD800), smt::ule_const(v, 0xDFFF));
-    smt::and(smt::ule_const(v, 0x10_FFFF), smt::not(surrogate))
 }
 
 /// Whether a type is that of a function or of what is behind a `dyn Tr`: code, and not only a

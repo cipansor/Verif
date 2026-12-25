@@ -111,3 +111,77 @@ pub fn the_same_vec_cannot_prove_this(v: Vec<u8>) -> Vec<u8> {
 "#,
     );
 }
+
+/// `transmute` makes a value of the same bytes, which have to be one of the type.
+#[test]
+fn bytes_are_only_made_a_value_that_there_is() {
+    told_apart(
+        r#"
+use std::mem::{ManuallyDrop, MaybeUninit, transmute};
+#[derive(Clone, Copy, PartialEq)]
+#[repr(i8)]
+pub enum Sign { Below = -1, None = 0, Above = 1 }
+spec! { requires: x == 255 || x == 1, ensures: (ret == Sign::Below) == (x == 255) }
+pub fn an_enum(x: u8) -> Sign { unsafe { transmute(x) } }
+spec! { ensures: ret as i8 == s as i8 }
+pub fn a_number(s: Sign) -> u8 { unsafe { transmute(s) } }
+spec! { requires: x < 2, ensures: ret == (x == 1) }
+pub fn a_truth(x: u8) -> bool { unsafe { transmute(x) } }
+spec! { requires: x < 0xD800, ensures: ret as u32 == x }
+pub fn a_letter(x: u32) -> char { unsafe { transmute(x) } }
+spec! { ensures: ret == c as u32 }
+pub fn of_a_letter(c: char) -> u32 { unsafe { transmute(c) } }
+spec! { ensures: ret.len() == v.len() && (v.is_empty() || ret[0] == v[0]) }
+pub fn lasting<'a>(v: &'a [u8]) -> &'static [u8] { unsafe { transmute(v) } }
+spec! { ensures: ret.len() == v.len() }
+pub fn of_a_text(v: &str) -> &[u8] { unsafe { transmute(v) } }
+spec! { ensures: ret.len() == v.len() }
+pub fn less_known(v: &mut [u8]) -> &mut [MaybeUninit<u8>] { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn of_any_type<T>(v: &T) -> &ManuallyDrop<T> { unsafe { transmute(v) } }
+
+spec! { ensures: ret == Sign::None }
+pub fn an_enum_cannot_prove_this(x: u8) -> Sign { unsafe { transmute(x) } }
+spec! { ensures: ret == 0 }
+pub fn a_number_cannot_prove_this(s: Sign) -> u8 { unsafe { transmute(s) } }
+spec! { ensures: true }
+pub fn a_truth_cannot_prove_this(x: u8) -> bool { unsafe { transmute(x) } }
+spec! { ensures: true }
+pub fn a_letter_cannot_prove_this(x: u32) -> char { unsafe { transmute(x) } }
+spec! { ensures: true }
+pub fn shared_cannot_prove_this(v: &[u8]) -> &mut [u8] {
+    #[allow(mutable_transmutes)]
+    unsafe { transmute(v) }
+}
+"#,
+    );
+    none_is_proved(
+        r#"
+use std::mem::{MaybeUninit, transmute};
+#[derive(Clone, Copy)]
+pub struct Of<T> { pub x: T }
+spec! { ensures: v.is_empty() || ret[0] >= 0 }
+pub fn signed_cannot_prove_this(v: &[u8]) -> &[i8] { unsafe { transmute(v) } }
+spec! { ensures: ret.len() == v.len() }
+pub fn wider_cannot_prove_this(v: &[u8]) -> &[u16] { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn longer_cannot_prove_this(v: &[u8; 4]) -> &[u8; 8] { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn text_cannot_prove_this(v: &[u8]) -> &str { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn inside_cannot_prove_this(v: Of<u8>) -> Of<bool> { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn behind_cannot_prove_this(v: &Of<u8>) -> &Of<bool> { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn pair_cannot_prove_this(v: [u8; 2]) -> [bool; 2] { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn address_cannot_prove_this(v: usize) -> &'static u8 { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn unwritten_cannot_prove_this(v: MaybeUninit<u8>) -> u8 { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn unwritten_row_cannot_prove_this(v: &[MaybeUninit<u8>]) -> &[u8] { unsafe { transmute(v) } }
+spec! { ensures: true }
+pub fn any_cannot_prove_this<T: Copy>(v: &T) -> &[T; 1] { unsafe { transmute(v) } }
+"#,
+    );
+}

@@ -1,0 +1,110 @@
+//! The same bytes as a value of another type.
+
+use crate::mir::exec::float::Float;
+use crate::mir::exec::layout::{EnumDef, Layouts, Shape, ty_label};
+use crate::mir::exec::machine::Machine;
+use crate::mir::exec::rvalue::discriminant;
+use crate::mir::exec::state::State;
+use crate::mir::exec::text::is_char;
+use crate::mir::exec::value::{EnumValue, Value};
+use crate::mir::parse::{Int, Ty};
+use crate::mir::spec::krate::{Repr, Rules};
+use crate::smt::{self, Pred, Var};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+impl Layouts<'_> {
+    /// The integer that a value of an enum without fields is, where its type says which.
+    fn tag_of(&self, def: &EnumDef) -> Option<Int> {
+        match self.repr(&def.name)? {
+            Repr { rules: Rules::Tag(int), align: None, .. } if def.is_fieldless() => Some(int),
+            _ => None,
+        }
+    }
+}
+
+impl Machine<'_, '_> {
+    /// `transmute`, to what is no raw pointer. Bytes that are no value of the type may not be
+    /// made one, and of what is not known to be one it is said that it is not.
+    pub(crate) fn transmuted(
+        &mut self,
+        st: &mut State,
+        v: Value,
+        was: Option<&Ty>,
+        ty: &Ty,
+    ) -> Value {
+        let layouts = &self.cx.layouts;
+        let shared = was.is_some_and(|t| matches!(layouts.bare(t), Ty::Ref { mutable: false, .. }));
+        if shared && matches!(layouts.bare(ty), Ty::Ref { mutable: true, .. }) {
+            self.memory_if(st, smt::truth(true), "a `&` is made a `&mut`");
+        }
+        let layouts = &self.cx.layouts;
+        if let Some(was) = was.filter(|was| layouts.alike(was, ty)) {
+            if self.cx.layouts.drops_uninit(was, ty) {
+                match (&v, self.cx.layouts.bare(ty)) {
+                    (Value::Ref(at), Ty::Ref { to, .. }) => self.need_written(st, at, &to),
+                    _ if self.is_whole(&v, ty) => {}
+                    _ => self.unknown("a value is made where nothing may have been written"),
+                }
+            }
+            return v;
+        }
+        let bits = match &v {
+            Value::Word(x, int) => Some((*x, int.width())),
+            Value::Float(x) => self.cx.exact_bits(x).map(|bits| (bits, x.real.width())),
+            Value::Bool(p) => Some((smt::ite(*p, smt::word(1, 8), smt::word(0, 8)), 8)),
+            Value::Enum(e) => layouts.tag_of(&e.def).zip(e.tag).map(|(int, tag)| {
+                let bits = discriminant(&e.def, tag, int);
+                (bits, int.width())
+            }),
+            _ => None,
+        };
+        let is = |width: u8| bits.filter(|(_, have)| *have == width).map(|(x, _)| x);
+        let made: Option<(Value, Pred)> = match layouts.shape(ty) {
+            Shape::Int(int) => is(int.width()).map(|x| {
+                let holds = if int == Int::Char { is_char(x) } else { smt::truth(true) };
+                (Value::Word(x, int), holds)
+            }),
+            Shape::Float(real) => {
+                is(real.width()).map(|x| (Value::Float(Float::of(x, real)), smt::truth(true)))
+            }
+            Shape::Bool => is(8).map(|x| (Value::Bool(smt::eq_const(x, 1)), smt::ule_const(x, 1))),
+            Shape::Enum(def) => layouts
+                .tag_of(&def)
+                .and_then(|int| Some(with_discriminant(&def, is(int.width())?, int))),
+            _ => None,
+        };
+        if let Some((made, holds)) = made {
+            let what = "bytes are made a value that its type does not have";
+            self.memory_if(st, smt::not(holds), what);
+            st.assume(holds);
+            return made;
+        }
+        if let (Value::Ref(at), Some(Ty::Ref { to: from, .. }), Ty::Ref { to, mutable: false }) =
+            (&v, was, ty)
+        {
+            // The bytes of a text are bytes.
+            if matches!((layouts.shape(from), layouts.shape(to)),
+                (Shape::Str, Shape::Slice(elem)) if elem == Ty::U8)
+            {
+                return Value::Ref(at.clone());
+            }
+        }
+        let from = was.map_or("what it is".to_string(), |t| format!("`{}`", ty_label(t)));
+        self.unknown(format!("a `transmute` of {from} to `{}`", ty_label(ty)));
+        Value::Unknown
+    }
+}
+
+/// The variant with a discriminant, and when there is one.
+fn with_discriminant(def: &Rc<EnumDef>, x: Var, int: Int) -> (Value, Pred) {
+    let width = def.tag_width();
+    let is = |d: i128| smt::eq_const(x, int.bits(d));
+    let all: Vec<Pred> = def.variants.iter().map(|v| is(v.discriminant)).collect();
+    let tag = all.iter().enumerate().rev().fold(smt::word(0, width), |rest, (k, is)| {
+        smt::ite(*is, smt::word(k as u128, width), rest)
+    });
+    let payload = (0..all.len() as u32).map(|k| (k, Vec::new())).collect::<BTreeMap<_, _>>();
+    let value = Value::Enum(EnumValue { def: def.clone(), tag: Some(tag), payload });
+    (value, smt::any(&all))
+}

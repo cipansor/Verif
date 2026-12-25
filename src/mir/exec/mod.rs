@@ -49,6 +49,7 @@ mod symbols;
 #[cfg(test)]
 mod tests;
 mod text;
+mod transmute;
 mod value;
 mod within;
 

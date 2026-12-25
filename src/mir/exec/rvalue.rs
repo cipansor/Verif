@@ -649,21 +649,17 @@ impl<'a> Machine<'_, 'a> {
                 self.cx.stands_behind(&at.uncast(), from);
             }
         }
+        let is_address =
+            matches!(v, Value::Ref(_) | Value::Ptr(_)) && Int::of(ty) == Some(Int::Usize);
+        let to_raw = matches!(self.cx.layouts.shape(ty), Shape::Pointer { raw: true, .. });
+        if kind == "Transmute" && !is_address && !to_raw {
+            return self.transmuted(st, v, was, ty);
+        }
         if let Some(int) = Int::of(ty) {
             return match self.untagged(v, Some(int)) {
-                Value::Word(x, from) if kind == "Transmute" => {
-                    let same = from.width() == int.width() && int != Int::Char;
-                    if same { Value::Word(x, int) } else { Value::Unknown }
-                }
                 Value::Word(x, from) => Value::Word(convert(x, from, int), int),
                 Value::Float(x) if kind == "FloatToInt" => float::to_int(&x, int),
-                Value::Float(x) if kind == "Transmute" => match self.cx.exact_bits(&x) {
-                    Some(bits) if x.real.width() == int.width() && int != Int::Char => {
-                        Value::Word(bits, int)
-                    }
-                    _ => Value::Unknown,
-                },
-                Value::Bool(p) if kind != "Transmute" => {
+                Value::Bool(p) => {
                     let w = int.width();
                     Value::Word(smt::ite(p, smt::word(1, w), smt::word(0, w)), int)
                 }
@@ -676,9 +672,6 @@ impl<'a> Machine<'_, 'a> {
         if let Some(real) = Real::of(ty) {
             return match v {
                 Value::Word(n, int) if kind == "IntToFloat" => float::from_int(n, int, real),
-                Value::Word(bits, int) if kind == "Transmute" && int.width() == real.width() => {
-                    Value::Float(Float::of(bits, real))
-                }
                 Value::Float(x) if kind == "FloatToFloat" || x.real == real => {
                     Value::Float(self.cx.resized(&x, real, self.chooses()))
                 }
@@ -710,13 +703,10 @@ impl<'a> Machine<'_, 'a> {
         }
         match (v, ty) {
             (Value::Bool(p), Ty::Bool) => Value::Bool(p),
-            (Value::Ref(at), &Ty::Ref { ref to, mutable }) => {
+            (Value::Ref(at), Ty::Ref { to, .. }) => {
                 // A reference cast to another pointee would read one type's bits as
                 // another's. Dropping an array's length is the one such cast that
                 // reads the same elements.
-                if let (Some(Ty::Ref { mutable: false, .. }), true) = (was, mutable) {
-                    self.memory_if(st, smt::truth(true), "a `&` is made a `&mut`");
-                }
                 let at = at.uncast();
                 let sound = through_box || kind.contains("Unsize") || {
                     match (st.mem.read_target(self.cx, &at), self.cx.layouts.shape(to)) {
