@@ -130,6 +130,17 @@ pub fn join_format_pieces(pieces: &[String], args: usize) -> String {
     out
 }
 
+/// What a format string asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Template {
+    /// The literals: one in front of each argument, and one behind the last.
+    pub pieces: Vec<String>,
+    /// Whether each placeholder is for the next argument.
+    pub in_order: bool,
+    /// Whether none of them asks for anything but the argument.
+    pub is_plain: bool,
+}
+
 /// Decode the `b"…"` template of `Arguments::new::<LEN, N>(const b"…", …)`.
 ///
 /// The encoding is `core`'s own (see `core::fmt::rt` and the comment on
@@ -144,10 +155,8 @@ pub fn join_format_pieces(pieces: &[String], args: usize) -> String {
 /// refused rather than guessed at, so a printer change surfaces as an unmodelled
 /// panic rather than as a wrong message.
 ///
-/// With the pieces comes whether every placeholder is for the next argument and has the default
-/// options.
-pub fn decode_format_template(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
-    let mut is_plain = true;
+pub fn decode_format_template(bytes: &[u8]) -> Option<Template> {
+    let (mut in_order, mut is_plain) = (true, true);
     let mut pieces = Vec::new();
     let mut lit = String::new();
     let mut i = 0usize;
@@ -161,7 +170,7 @@ pub fn decode_format_template(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
         i += 1;
         if n == 0 {
             pieces.push(lit);
-            return Some((pieces, is_plain));
+            return Some(Template { pieces, in_order, is_plain });
         } else if n < 0x80 {
             let end = i + n as usize;
             let s = bytes.get(i..end)?;
@@ -187,6 +196,8 @@ pub fn decode_format_template(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
                 i += 2;
             }
             if n & 8 != 0 {
+                // Which argument it is, where that is not the next one.
+                in_order = false;
                 i += 2;
             }
             if i > bytes.len() {

@@ -32,7 +32,9 @@ does, so where both have as many of them, the first is the first.
 
 **A generic function is run as it is written, or once for each type that it can have.** What is
 true of it with a type of which nothing is known is true for all of them, and most of the time that
-is enough. A call of a method of the trait is one of code that is not here: `src/mir/exec/brought.rs`
+is enough. That the crate has an `impl<U: Copy> Tr for U` does not say what a `T: Tr` does:
+`src/mir/exec/promised.rs` reads in the bounds for which types the caller settles the `impl`, and for
+those none is looked up. A call of a method of the trait is one of code that is not here: `src/mir/exec/brought.rs`
 gives any value for the result and for what is behind each `&mut` that the call passes. It is right
 to change no more, because a value of a type that is not known holds nothing that is known, and
 because what could lead further is looked for and refused. Two kinds of values look alike in that: a

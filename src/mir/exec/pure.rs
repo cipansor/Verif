@@ -196,7 +196,7 @@ impl<'a> Symbols<'a> {
     }
 
     /// Whether what a trait of the library does for a type can be code that somebody wrote.
-    fn does_itself(&self, name: &str, of: (&str, &str)) -> bool {
+    pub(crate) fn does_itself(&self, name: &str, of: (&str, &str)) -> bool {
         // A tuple has no name.
         if name.is_empty() || name.starts_with("std::") {
             return false;

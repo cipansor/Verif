@@ -52,7 +52,8 @@ dependency and shows up in the documentation.
 
 Several clauses of one kind all have to hold. A function that cannot panic is shown not to,
 whether its contract says something about it or not, so `ensures: true` asks for just that.
-`cargo verif --all-functions` asks it of all functions.
+`cargo verif --all-functions` asks it of all functions, those that a macro or a `#[derive(…)]` makes
+too. A derived `eq` of a struct can panic where the `PartialEq` of one of its fields does.
 
 A contract inside a `macro_rules!` macro is one for each function that the macro makes, and
 what the macro is given is in it:
@@ -410,6 +411,9 @@ A closure promises nothing, so what goes wrong for a value that one gives is a c
 `f(..) = 255`. A trait may promise something in its documentation. Where it hangs on what one of its
 methods gives, the function is `incomplete`, and an `ensures` over the method, in a trait of the
 crate, is the way to say it.
+
+A `&dyn Tr` that the function made itself of a reference does what the type behind it does:
+in `let d: &dyn Sensor = &Fixed(7)`, `d.read()` is the one of `Fixed`.
 
 It keeps [what is always true of a struct](#what-is-always-true-of-a-struct), as the rest of the
 crate does, so it may only be given a value for which that holds.
@@ -877,6 +881,14 @@ included. A call to one that is not on this list is `incomplete`.
   numbers, and closures that write something. An `Option` is one as well, and so are
   `iter::once` and `iter::repeat_n`. What `next` or a search leaves is still there, through
   `by_ref` or `for x in &mut it` too.
+- **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,
+  `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked to
+  print. The `Display`, `Debug` and so on of each value of the crate is run. What was written is not
+  known, nor whether that worked, and after an error the rest is not printed.
+- **What goes over the parts of a value**: `==`, `<`, `cmp`, `hash` and `{:?}` of an `Option`, a
+  tuple, a sequence and the like. Where nothing but the library is in it, it does not panic, and with
+  a type parameter in it it does what [such code](#code-that-the-caller-brings) does. With a type
+  of the crate that has a `PartialEq` or a `Debug` that somebody wrote, it is refused in there.
 - **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::forget`,
   `mem::size_of` and `mem::align_of` of any type, `cmp::min`, `cmp::max`, `Default`, `Clone`,
   `PhantomData`, and the arguments of a `panic!`. Where rustc lays a type out as it likes, only

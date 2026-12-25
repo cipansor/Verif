@@ -42,9 +42,8 @@ pub(crate) enum Value {
     /// A closure, by its printed type, with what it captured.
     Closure(Rc<str>, Vec<Value>),
     Iter(Box<Iter>),
-    /// A `core::fmt::Arguments`, as the message it formats to, and whether formatting it
-    /// runs only the library.
-    Message(Rc<str>, bool, Option<Rc<[Value]>>),
+    /// A `core::fmt::Arguments`, or one of the arguments in it.
+    Message(Rc<Message>),
     /// A function, or a value behind a `dyn Tr`, that whoever calls the function gave it, by
     /// the name of the argument. Unlike of an unknown one it is certain that no function of the
     /// crate got lost here.
@@ -871,6 +870,41 @@ pub(crate) enum Cutter {
 
 /// Where the item at an index is, for each index that was asked for.
 pub(crate) type Picks = Rc<RefCell<Vec<(Index, Var)>>>;
+
+/// What is to be printed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Message {
+    /// The text, with a `{}` for each argument.
+    pub(crate) text: String,
+    /// Those arguments that something else than the library prints. `None` where they are not
+    /// known.
+    pub(crate) runs: Option<Vec<Printed>>,
+    /// What it is made of from the first to the last, where all of that is known.
+    pub(crate) parts: Option<Vec<Value>>,
+}
+
+impl Message {
+    pub(crate) fn text(text: impl Into<String>) -> Value {
+        Value::Message(Rc::new(Message { text: text.into(), runs: Some(Vec::new()), parts: None }))
+    }
+
+    /// Whether printing it runs only the library.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.runs.as_ref().is_some_and(Vec::is_empty)
+    }
+}
+
+/// A value that is printed by a trait of [`std::fmt`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Printed {
+    pub(crate) with: Rc<str>,
+    pub(crate) ty: Ty,
+    /// The reference to it.
+    pub(crate) at: Value,
+    /// Whether the library writes something right before it. That can fail, and then this is
+    /// not printed.
+    pub(crate) after_text: bool,
+}
 
 /// What an [`Iter::Elements`] walks.
 #[derive(Clone, Debug, PartialEq)]

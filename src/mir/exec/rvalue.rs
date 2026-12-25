@@ -7,7 +7,7 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::pointer::NOWHERE;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{
-    EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Value,
+    EnumValue, Grant, Index, Loc, Message, Owner, Seq, Slot, Step, Target, Value,
 };
 use crate::mir::parse::path::{tail, type_head};
 use crate::mir::parse::{
@@ -603,7 +603,7 @@ impl<'a> Machine<'_, 'a> {
                 "Ne" => "left != right",
                 _ => return Some(Value::Unknown),
             };
-            return Some(Value::Message(format!("assertion `{says}` failed").into(), true, None));
+            return Some(Message::text(format!("assertion `{says}` failed")));
         }
         // A variant with nothing in it, of an enum that is not known here, such as an
         // `io::ErrorKind`.
@@ -642,6 +642,13 @@ impl<'a> Machine<'_, 'a> {
         kind: &str,
         through_box: bool,
     ) -> Value {
+        if let (Some(from), Some(to), Value::Ref(at) | Value::Ptr(at)) =
+            (was.and_then(pointee), pointee(ty), &v)
+        {
+            if matches!(to, Ty::Other(name) if name.starts_with("dyn ")) {
+                self.cx.stands_behind(&at.uncast(), from);
+            }
+        }
         if let Some(int) = Int::of(ty) {
             return match self.untagged(v, Some(int)) {
                 Value::Word(x, from) if kind == "Transmute" => {
@@ -744,6 +751,14 @@ impl<'a> Machine<'_, 'a> {
             },
             _ => Value::Unknown,
         }
+    }
+}
+
+/// What a reference or a raw pointer points at.
+fn pointee(ty: &Ty) -> Option<&Ty> {
+    match ty {
+        Ty::Ref { to, .. } | Ty::Ptr { to, .. } => Some(to),
+        _ => None,
     }
 }
 

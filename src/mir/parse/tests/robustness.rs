@@ -1,7 +1,7 @@
 //! Totality under mutated input, and string/template decoding.
 
 use crate::mir::parse::constant::{
-    decode_format_template, join_format_pieces, parse_byte_str_literal, parse_str_literal,
+    Template, decode_format_template, join_format_pieces, parse_byte_str_literal, parse_str_literal,
 };
 use crate::mir::parse::ir::{Const, Operand};
 use crate::mir::parse::place::parse_operands;
@@ -117,8 +117,12 @@ fn a_byte_string_literal_decodes_to_raw_bytes() {
 #[test]
 fn the_byte_template_decodes_to_the_same_pieces_as_new_v1() {
     // `panic!("bad {}", x)`, as stable prints it.
-    let pieces = decode_format_template(&[0x04, b'b', b'a', b'd', b' ', 0xC0, 0x00]);
-    assert_eq!(pieces, Some((vec!["bad ".to_string(), String::new()], true)));
+    let of = |pieces: &[&str], in_order, is_plain| {
+        let pieces = pieces.iter().map(|p| p.to_string()).collect();
+        Some(Template { pieces, in_order, is_plain })
+    };
+    let one = decode_format_template(&[0x04, b'b', b'a', b'd', b' ', 0xC0, 0x00]);
+    assert_eq!(one, of(&["bad ", ""], true, true));
     // `panic!("fmt {} and {}", x, y)`.
     let mut t = vec![0x04];
     t.extend_from_slice(b"fmt ");
@@ -127,11 +131,13 @@ fn the_byte_template_decodes_to_the_same_pieces_as_new_v1() {
     t.extend_from_slice(b" and ");
     t.push(0xC0);
     t.push(0x00);
-    let pieces = decode_format_template(&t).expect("a well-formed template");
-    assert_eq!(pieces.0, vec!["fmt ".to_string(), " and ".to_string(), String::new()]);
+    assert_eq!(decode_format_template(&t), of(&["fmt ", " and ", ""], true, true));
     // One with a width is not just what the argument is.
     let wide = decode_format_template(&[0xC2, 0x03, 0x00, 0x00]);
-    assert_eq!(wide, Some((vec![String::new(), String::new()], false)));
+    assert_eq!(wide, of(&["", ""], true, false));
+    // `{1}` is not for the next argument.
+    let other = decode_format_template(&[0xC8, 0x01, 0x00, 0x00]);
+    assert_eq!(other, of(&["", ""], false, false));
     // A template that never terminates is refused.
     assert_eq!(decode_format_template(&[0x04, b'a']), None);
 }

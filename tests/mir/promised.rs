@@ -237,3 +237,92 @@ pub(crate) fn of_the_only_impl_cannot_prove_this<T: own::Tr>(x: &T) -> u8 { own:
 "#,
     ));
 }
+
+/// What is behind a `dyn Tr` that was made of a reference right here is known, and only what
+/// comes with `Tr` goes there.
+#[test]
+fn a_dyn_that_was_made_here_does_as_what_it_was_made_of() {
+    told_apart(
+        r#"
+pub trait Up { fn up(&self) -> u8; }
+pub trait R: Up { fn r(&self) -> u8; }
+pub struct A(pub u8);
+#[repr(transparent)]
+pub struct B(pub A);
+impl Up for A { fn up(&self) -> u8 { 5 } }
+impl Up for B { fn up(&self) -> u8 { 6 } }
+impl R for A { fn r(&self) -> u8 { 1 } }
+impl R for B { fn r(&self) -> u8 { 2 } }
+
+spec! { ensures: ret == 1 }
+pub fn one(a: &A) -> u8 { let d: &dyn R = a; d.r() }
+spec! { ensures: ret == 2 }
+pub fn one_cannot_prove_this(a: &A) -> u8 { let d: &dyn R = a; d.r() }
+spec! { ensures: ret == 5 }
+pub fn above(a: &A) -> u8 { let d: &dyn R = a; d.up() }
+spec! { ensures: ret == 6 }
+pub fn above_cannot_prove_this(a: &A) -> u8 { let d: &dyn R = a; d.up() }
+spec! { ensures: ret == if c { 1 } else { 2 } }
+pub fn either(a: &A, b: &B, c: bool) -> u8 { let d: &dyn R = if c { a } else { b }; d.r() }
+spec! { ensures: ret == 1 }
+pub fn either_cannot_prove_this(a: &A, b: &B, c: bool) -> u8 {
+    let d: &dyn R = if c { a } else { b };
+    d.r()
+}
+spec! { ensures: ret == 12 }
+pub fn a_part(b: &B) -> u8 { let (d, e): (&dyn R, &dyn R) = (&b.0, b); 10 * d.r() + e.r() }
+spec! { ensures: ret == 11 }
+pub fn a_part_cannot_prove_this(b: &B) -> u8 {
+    let (d, e): (&dyn R, &dyn R) = (&b.0, b);
+    10 * d.r() + e.r()
+}
+spec! { ensures: ret == 2 }
+pub fn by_a_raw_pointer(a: &A) -> u8 {
+    let p = a as *const A as *const B as *const dyn R;
+    unsafe { &*p }.r()
+}
+spec! { ensures: ret == 1 }
+pub fn by_a_raw_pointer_cannot_prove_this(a: &A) -> u8 {
+    let p = a as *const A as *const B as *const dyn R;
+    unsafe { &*p }.r()
+}
+fn through<T: R>(t: &T) -> u8 { let d: &dyn R = t; d.r() }
+spec! { ensures: ret == 12 }
+pub fn in_a_generic_function(a: &A, b: &B) -> u8 { 10 * through(a) + through(b) }
+spec! { ensures: ret == 11 }
+pub fn in_a_generic_function_cannot_prove_this(a: &A, b: &B) -> u8 { 10 * through(a) + through(b) }
+
+pub trait Own { fn own(&self) -> u8; }
+impl Own for A { fn own(&self) -> u8 { 3 } }
+impl Own for dyn R { fn own(&self) -> u8 { 4 } }
+spec! { ensures: ret == 4 }
+pub fn of_the_dyn_itself(a: &A) -> u8 { let d: &(dyn R + 'static) = a; d.own() }
+spec! { ensures: ret == 3 }
+pub fn of_the_dyn_itself_cannot_prove_this(a: &A) -> u8 {
+    let d: &(dyn R + 'static) = a;
+    d.own()
+}
+"#,
+    );
+}
+
+/// One place can be that of two types, one after the other.
+#[test]
+fn a_dyn_of_a_place_that_two_types_had_is_not_known() {
+    none_is_proved(
+        r#"
+pub trait R { fn r(&self) -> u8; }
+#[repr(transparent)] pub struct A(pub u8);
+#[repr(transparent)] pub struct B(pub A);
+impl R for A { fn r(&self) -> u8 { 1 } }
+impl R for B { fn r(&self) -> u8 { 2 } }
+spec! { ensures: ret == 1 }
+pub fn both(a: &A) -> u8 {
+    let first: &dyn R = a;
+    let x = first.r();
+    let second = unsafe { &*(a as *const A as *const B as *const dyn R) };
+    if x == 1 { second.r() } else { 1 }
+}
+"#,
+    );
+}

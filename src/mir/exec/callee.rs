@@ -168,7 +168,11 @@ impl<'a> Linked<'a> {
     ) -> Result<Bindings, &'static str> {
         let Some(f) = self.source(body) else {
             // Without the source there are no names to bind the arguments to.
-            return args.is_empty().then(Bindings::new).ok_or(NOT_TOLD_APART);
+            return match (args, self.hashed_by(body)) {
+                ([], None) => Ok(Bindings::new()),
+                ([by], Some(name)) => Ok(Bindings::from([(name.to_string(), by.clone())])),
+                _ => Err(NOT_TOLD_APART),
+            };
         };
         if self.params(body).iter().any(|p| layouts.is_ambiguous(p)) {
             return Err(AMBIGUOUS);

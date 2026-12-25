@@ -109,7 +109,7 @@ impl<'a> Machine<'_, 'a> {
             return v;
         }
         match self.env.resolve(&self.cx.layouts, name) {
-            Resolved::Unsure(_) => Value::Unknown,
+            Resolved::Unsure(_) if !self.env.is_constructor(name) => Value::Unknown,
             // A function by its path. A constant this dump does not define ends here
             // too, and a function value has no number to read.
             _ => Value::Fn(name.into()),

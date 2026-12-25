@@ -1,6 +1,6 @@
 //! The IR a dump is read into: types, places, statements, terminators, functions.
 
-use crate::mir::parse::path::{is_path_suffix, tail};
+use crate::mir::parse::path::{is_path_suffix, tail, without_arguments};
 use crate::mir::parse::ty::{Len, Num, Real, Ty};
 use std::collections::BTreeMap;
 
@@ -450,6 +450,25 @@ impl Term {
 const MAX_FLEETING: usize = 64;
 
 impl MirFn {
+    /// Whether this is what a tuple struct or a variant is as a function: `Some`, for one.
+    pub(crate) fn is_constructor(&self) -> bool {
+        let [block] = &self.blocks[..] else { return false };
+        let mut does = block.stmts.iter().filter(|s| **s != Stmt::Nop);
+        let (Some(Stmt::Assign(to, Rvalue::Adt(name, with))), None) = (does.next(), does.next())
+        else {
+            return false;
+        };
+        let is_arg = |(o, arg): (&Operand, &LocalIdx)| match o {
+            Operand::Move(p) | Operand::Copy(p) => p.local == *arg && p.proj.is_empty(),
+            Operand::Const(_) => false,
+        };
+        let last = |path: &str| without_arguments(path).rsplit("::").next().map(String::from);
+        to.local == 0
+            && with.len() == self.arg_locals.len()
+            && with.iter().zip(&self.arg_locals).all(is_arg)
+            && last(name) == last(&self.name)
+    }
+
     /// Every value that the body reads, but for those that only end up in a message.
     pub(crate) fn operands(&self) -> impl Iterator<Item = &Operand> {
         self.blocks.iter().flat_map(|b| {

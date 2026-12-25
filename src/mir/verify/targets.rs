@@ -3,8 +3,8 @@
 use crate::mir::exec::invariant::unreadable;
 use crate::mir::link::Linked;
 use crate::mir::parse;
-use crate::mir::parse::Ty;
 use crate::mir::parse::path::{is_path_suffix, readable, split_last, tail};
+use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::krate::{Item, Owner, TraitId};
 use crate::mir::verify::report::{Site, Unchecked};
 use crate::mir::verify::touches::Touches;
@@ -61,6 +61,9 @@ impl Targets {
                 Some(body) => out.found.push(Target { label: String::new(), body }),
                 None => out.missing.push(unchecked(&f.path, env.unpaired(s), f.at)),
             }
+        }
+        if all {
+            out.found.extend(without_a_source(env));
         }
         for f in krate.fns.iter().filter(|f| f.contract.is_some() && !f.has_body) {
             // A declaration outside a trait is assumed wherever it is called.
@@ -223,6 +226,15 @@ impl Targets {
         self.left_out.retain(asked);
         (out, unknown)
     }
+}
+
+/// The functions that nobody wrote as they are: what a `#[derive]` or a macro makes.
+fn without_a_source(env: &Linked<'_>) -> Vec<Target> {
+    let is_one = |f: &MirFn| !f.name.contains("{closure") && !f.is_constructor();
+    let all = env.prog.fns.iter().enumerate();
+    all.filter(|(i, f)| env.source(*i).is_none() && is_one(f))
+        .map(|(body, _)| Target { label: String::new(), body })
+        .collect()
 }
 
 /// Where a body is: where the source has it, or else where the first line of it comes from.

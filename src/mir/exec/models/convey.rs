@@ -254,9 +254,8 @@ impl Machine<'_, '_> {
     pub(super) fn written_as_text(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let v = self.follow(&st, &c.arg(0));
         let text = match &v {
-            Value::Word(..) | Value::Bool(_) | Value::Float(_) | Value::Message(_, true, _) => {
-                self.written(&v)
-            }
+            Value::Word(..) | Value::Bool(_) | Value::Float(_) => self.written(&v),
+            Value::Message(m) if m.is_plain() => self.written(&v),
             // What was written by the crate's own `fmt` may have done anything.
             _ => return Some(Err(c.refuse("of values whose `fmt` would have to be run"))),
         };

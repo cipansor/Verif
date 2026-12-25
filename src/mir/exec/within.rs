@@ -1,0 +1,215 @@
+//! What the library does with each part of a value: it compares them, hashes them and prints them
+//! with what their types have for that.
+//!
+//! None of it changes what it looks at or panics by itself, so it matters what of the parts is
+//! run. Where that is only code that came with a type, it can do what such code does.
+
+use crate::mir::exec::brought::Visit;
+use crate::mir::exec::call::{Call, Returns};
+use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::destructor::{Runs, is_function};
+use crate::mir::exec::layout::{Shape, ty_label};
+use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::state::State;
+use crate::mir::exec::symbols::GUESSED;
+use crate::mir::exec::value::{Loc, Printed, Target, Value};
+use crate::mir::parse::Ty;
+use crate::smt;
+use std::cell::Cell;
+use std::collections::BTreeSet;
+
+/// The traits of the library that go over the parts, with the methods that every type has to
+/// have, and then the others.
+const OVER_PARTS: [(&str, &[&str]); 13] = [
+    ("PartialEq", &["eq", "ne"]),
+    ("PartialOrd", &["partial_cmp", "lt", "le", "gt", "ge"]),
+    ("Ord", &["cmp"]),
+    ("Hash", &["hash"]),
+    ("Debug", &["fmt"]),
+    ("Display", &["fmt"]),
+    ("Pointer", &["fmt"]),
+    ("LowerHex", &["fmt"]),
+    ("UpperHex", &["fmt"]),
+    ("Octal", &["fmt"]),
+    ("Binary", &["fmt"]),
+    ("LowerExp", &["fmt"]),
+    ("UpperExp", &["fmt"]),
+];
+
+/// How many references deep a type is looked at.
+const MAX_DEPTH: u32 = 6;
+
+/// The type of what is compared in the end, behind references and in sequences.
+fn part_of(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Ref { to, .. } | Ty::Slice(to) | Ty::Array(to, _) => part_of(to),
+        _ => ty,
+    }
+}
+
+impl<'a> Machine<'_, 'a> {
+    /// What such a method of a type runs, besides the library.
+    pub(super) fn parts_run(&self, ty: &Ty, of: (&str, &str), depth: u32) -> Runs {
+        if depth > MAX_DEPTH {
+            return Runs::Something;
+        }
+        let most = Cell::new(Runs::Nothing);
+        let library = |s: &Shape| {
+            // What `#[derive]` made goes over the parts as the library does.
+            let written = |name: &str| match self.cx.does_itself(name, of) {
+                true => Runs::Something,
+                false => Runs::Nothing,
+            };
+            let runs = match s {
+                Shape::Record(def) if !def.name.is_empty() && !def.is_std() => written(&def.name),
+                Shape::Enum(def) if !def.is_std() => written(&def.name),
+                Shape::Pointer { raw: true, .. } => Runs::Nothing,
+                Shape::Pointer { .. } if of.0 == "Pointer" => Runs::Nothing,
+                Shape::Pointer { to, .. } => self.parts_run(to, of, depth + 1),
+                Shape::Opaque(name) if is_function(name) => Runs::Nothing,
+                Shape::Opaque(name) if self.is_brought(&Ty::Other(name.clone())) => Runs::Brought,
+                Shape::Opaque(_) => Runs::Something,
+                _ => Runs::Nothing,
+            };
+            most.set(most.get().max(runs));
+            runs != Runs::Something
+        };
+        match self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &library) {
+            true => most.get(),
+            false => Runs::Something,
+        }
+    }
+
+    /// Whether there is a type of the crate in values of this one, or one that is not known.
+    fn has_own(&self, ty: &Ty, depth: u32) -> bool {
+        depth > MAX_DEPTH
+            || !self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &|s| match s {
+                Shape::Record(def) => def.name.is_empty() || def.is_std(),
+                Shape::Enum(def) => def.is_std(),
+                Shape::Pointer { to, .. } => !self.has_own(to, depth + 1),
+                Shape::Opaque(name) => {
+                    is_function(name) || self.is_brought(&Ty::Other(name.clone()))
+                }
+                _ => true,
+            })
+    }
+
+    /// Answer a call of such a method where nothing is known of what comes out. `None` for any
+    /// other, and where code of the crate would have to be run.
+    pub(super) fn over_parts(&mut self, st: &State, c: &Call) -> Option<Result<Returns, Stuck>> {
+        if self.owed.is_some() || self.exact {
+            return None;
+        }
+        let path = CalleeName::parse(&c.name);
+        let ty = path.self_ty.as_ref()?;
+        let (tr, methods) = OVER_PARTS.iter().find(|(tr, _)| path.is_std_trait(self.env, tr))?;
+        if !methods.contains(&path.method.as_str()) {
+            return None;
+        }
+        let of = (*tr, methods[0]);
+        if let Some(other) = path.trait_args.first() {
+            // What compares the parts of one type with those of another is in an `impl` that
+            // may be for either.
+            let same = ty_label(part_of(ty)) == ty_label(part_of(other));
+            if !same && (self.has_own(ty, 0) || self.has_own(other, 0)) {
+                return None;
+            }
+        }
+        let mut run = vec![(ty, self.parts_run(ty, of, 0))];
+        run.extend(path.trait_args.iter().map(|ty| (ty, self.parts_run(ty, of, 0))));
+        if *tr == "Hash" {
+            // What a `Hasher` of the library makes of it is never known.
+            let by = path.generics.first()?;
+            run.push((by, self.parts_run(by, ("Hasher", "write"), 0)));
+        }
+        let most = run.iter().map(|(_, runs)| *runs).max()?;
+        if let (Runs::Something, "fmt" | "hash", Ty::Ref { to, .. }) = (most, of.1, ty) {
+            // A reference does as what it points at.
+            let Value::Ref(at) = self.cx.force(c.args.first()?) else { return None };
+            let (_, rest) = c.name.split_once(" as ").filter(|_| *tr != "Pointer")?;
+            let mut c = Call { name: format!("<{} as {rest}", ty_label(to)), ..c.clone() };
+            *c.args.first_mut()? = st.mem.read_target(self.cx, &at);
+            *c.tys.first_mut()? = ty.clone();
+            return Some(self.dispatch(st.clone(), &c));
+        }
+        let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
+        match most {
+            Runs::Something => None,
+            Runs::Nothing => {
+                let mut st = st.clone();
+                self.takes_unknown(
+                    &mut st,
+                    format!("how many steps `{}` takes is not known", c.name),
+                );
+                self.cx.begins_to_guess();
+                let ret = self.cx.given(&c.ret, &label);
+                st.absorb(self.cx);
+                Some(Ok(vec![(st, ret)]))
+            }
+            Runs::Brought => {
+                let (ty, _) = run.iter().find(|(_, runs)| *runs == Runs::Brought)?;
+                let tr = if Some(*ty) == path.generics.first() { "Hasher" } else { tr };
+                let name = format!("the `{tr}` of `{}`", ty_label(ty));
+                let visit = Visit { name: &name, label, args: &c.args, tys: &c.tys, ret: &c.ret };
+                Some(self.visit(st.clone(), &visit))
+            }
+        }
+    }
+
+    /// Print some values one after another, as long as there is no error, and give each state in
+    /// which that ends.
+    pub(super) fn print_all(
+        &mut self,
+        st: State,
+        all: &[Printed],
+        ret: &Ty,
+        depth: u32,
+    ) -> Result<Vec<State>, Stuck> {
+        let to = Ty::Other("std::fmt::Formatter<'_>".into());
+        // Nothing is known of what is written to.
+        let out = Target::At(Loc::slot(self.cx.outside(Value::Unknown)));
+        let (mut going, mut done) = (vec![st], Vec::new());
+        for p in all {
+            if self.parts_run(&p.ty, (&p.with, "fmt"), 0) == Runs::Nothing {
+                continue;
+            }
+            let call = Call {
+                name: format!("<{} as std::fmt::{}>::fmt", ty_label(&p.ty), p.with),
+                args: vec![p.at.clone(), Value::Ref(out.clone())],
+                ret: ret.clone(),
+                depth,
+                tys: vec![
+                    Ty::Ref { to: Box::new(p.ty.clone()), mutable: false },
+                    Ty::Ref { to: Box::new(to.clone()), mutable: true },
+                ],
+            };
+            if p.after_text {
+                let fails = self.cx.given(&Ty::Bool, "the writer fails");
+                let Value::Bool(fails) = self.cx.force(&fails) else {
+                    return Err(format!("whether `{}` is called is not known", call.name));
+                };
+                for st in &mut going {
+                    let mut stops = st.clone();
+                    stops.assume(fails);
+                    st.assume(smt::not(fails));
+                    done.push(stops);
+                }
+            }
+            for st in std::mem::take(&mut going) {
+                for (st, wrote) in self.dispatch(st, &call)? {
+                    let Value::Enum(e) = self.cx.force(&wrote) else {
+                        return Err(format!("`{}` gives a value that is not known", call.name));
+                    };
+                    let failed = e.is(1).ok_or("whether something was printed is not known")?;
+                    let (mut stops, mut goes_on) = (st.clone(), st);
+                    stops.assume(failed);
+                    goes_on.assume(smt::not(failed));
+                    done.extend(Some(stops).filter(|st| !self.never(st.path)));
+                    going.extend(Some(goes_on).filter(|st| !self.never(st.path)));
+                }
+            }
+        }
+        done.append(&mut going);
+        Ok(done)
+    }
+}

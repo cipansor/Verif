@@ -250,7 +250,7 @@ impl<'a> Machine<'_, 'a> {
         match (self.cx.layouts.shape(ty), self.cx.force(v)) {
             (_, Value::Brought(_)) => Ok(()),
             (_, Value::Fn(_) | Value::Closure(..)) => Err("a function of the crate"),
-            (_, Value::Message(_, true, _)) => Ok(()),
+            (_, Value::Message(m)) if m.is_plain() => Ok(()),
             (_, Value::Ptr(_) | Value::Owned(..)) => Err(RAW),
             (Shape::Pointer { raw: true, .. }, _) => Err(RAW),
             (Shape::Pointer { to, mutable, .. }, Value::Ref(at)) => {

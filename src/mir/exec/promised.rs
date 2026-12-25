@@ -10,7 +10,7 @@ use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::closed::{Param, Subject, is_blanket};
 use crate::mir::exec::layout::{Layouts, Named};
 use crate::mir::link::Linked;
-use crate::mir::parse::path::type_head;
+use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Ty, split_top_level};
 use crate::mir::spec::bounds::Bound;
 use crate::mir::spec::krate::{Owner, TraitId, Where};
@@ -25,6 +25,17 @@ pub(crate) struct Promised {
     all: Vec<(Ty, TraitId)>,
     /// Whether there is something besides, of whatever type.
     more: bool,
+}
+
+/// The path in one of the bounds of a `dyn A + B`.
+fn named_in(bound: &str) -> &str {
+    let b = bound.trim();
+    // `for<'a> Tr<'a>`
+    let b = match b.strip_prefix("for<") {
+        Some(rest) => rest.split_once("> ").map_or("", |(_, rest)| rest),
+        None => b,
+    };
+    type_head(b.split('(').next().unwrap_or(b))
 }
 
 impl Linked<'_> {
@@ -121,17 +132,34 @@ impl Layouts<'_> {
         })
     }
 
+    /// Whether a path is one of a method that a `dyn Tr` has because the type behind it has
+    /// the trait: it is of that trait, or of one that this asks for.
+    pub(crate) fn is_of_what_is_behind(&self, path: &CalleeName) -> bool {
+        let (Some(Ty::Other(name)), Some(want)) = (&path.self_ty, &path.trait_path) else {
+            return false;
+        };
+        let Some(bounds) = name.strip_prefix("dyn ") else { return false };
+        let want = self.trait_named(want);
+        split_top_level(bounds, '+').iter().any(|b| match self.trait_named(named_in(b)) {
+            Named::Local(t) => {
+                let itself = Bound { id: TraitId::Local(t), args: type_args(b) };
+                let all = self.krate.with_supers(&itself, &Ty::Other("Self".into()));
+                all.iter().any(|b| want.is(&b.id) && b.args == path.trait_args)
+            }
+            Named::External(name) => {
+                let is = |name: &str| want.is(&TraitId::External(name.into()));
+                let errors = ["std::fmt::Debug", "std::fmt::Display"];
+                is(name) || std_path(name) == Some("error::Error") && errors.into_iter().any(is)
+            }
+            Named::Unclear => false,
+        })
+    }
+
     /// Whether a trait can be one of those in the text of a `dyn A + B`, or one that they ask
     /// for.
     fn is_among(&self, bounds: &str, want: &Named<'_>) -> bool {
         split_top_level(bounds, '+').iter().any(|b| {
-            let b = b.trim();
-            // `for<'a> Tr<'a>`
-            let b = match b.strip_prefix("for<") {
-                Some(rest) => rest.split_once("> ").map_or("", |(_, rest)| rest),
-                None => b,
-            };
-            let name = type_head(b.split('(').next().unwrap_or(b));
+            let name = named_in(b);
             if name.starts_with(['\'', '?']) {
                 return false;
             }

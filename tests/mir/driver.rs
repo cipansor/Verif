@@ -6,7 +6,7 @@ use std::time::Duration;
 use verif::mir::verify::{self, Dump, FileReport, FnOutcome, MirOptions, Unchecked};
 
 /// `name: verdict` for each function, sorted.
-fn verdicts(report: &FileReport) -> Vec<String> {
+pub(super) fn verdicts(report: &FileReport) -> Vec<String> {
     let mut all: Vec<String> =
         report.outcomes.iter().map(|(n, o)| format!("{n}: {}", verdict(o))).collect();
     all.sort();

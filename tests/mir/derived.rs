@@ -1,0 +1,161 @@
+//! What `#[derive]` and macros make, which `--all-functions` checks too, and what the library
+//! does with each part of a value.
+
+use crate::driver::verdicts;
+use crate::support::{Files, none_is_proved, probe_opts, rustc, told_apart};
+use verif::mir::verify::MirOptions;
+
+/// The verdicts on every function of a source, whether it has a contract or not.
+fn on_every_function(source: &str) -> Option<Vec<String>> {
+    rustc()?;
+    let files = Files::new(&[("f.rs", source)]);
+    let every = MirOptions { all_functions: true, ..probe_opts() };
+    Some(verdicts(&files.verify("f.rs", &every)))
+}
+
+/// A part whose own `clone`, `fmt`, `eq` and so on can panic makes what is derived over it panic,
+/// and one of the library does not.
+#[test]
+fn what_is_derived_is_checked_too() {
+    let source = r#"
+use std::cmp::Ordering;
+use std::fmt;
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Fine { pub a: u8, pub b: Vec<Option<i32>>, pub c: (String, [u16; 3]) }
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Kind { #[default] None, One(u8), Two { x: String, y: Vec<Fine> } }
+
+pub struct Bad(u8);
+impl Clone for Bad { fn clone(&self) -> Bad { assert!(self.0 != 1); Bad(self.0) } }
+impl fmt::Debug for Bad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { assert!(self.0 != 2); f.write_str("") }
+}
+impl PartialEq for Bad { fn eq(&self, o: &Bad) -> bool { assert!(self.0 != 3); self.0 == o.0 } }
+impl PartialOrd for Bad {
+    fn partial_cmp(&self, _: &Bad) -> Option<Ordering> { assert!(self.0 != 4); None }
+}
+impl std::hash::Hash for Bad {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) { assert!(self.0 != 5); }
+}
+#[derive(Clone, Debug, PartialEq, PartialOrd, Hash)]
+pub struct Has { pub n: u8, pub bad: Bad }
+
+macro_rules! made { ($n:ident, $e:expr) => { pub fn $n(x: u8) -> u8 { $e / (x | 1) } }; }
+made!(by_a_macro, 100);
+"#;
+    let Some(all) = on_every_function(source) else { return };
+    for ty in ["Fine", "Kind"] {
+        for method in ["clone", "fmt", "eq", "partial_cmp", "cmp", "hash", "default"] {
+            let one = format!("{ty}::{method}: verified");
+            assert!(all.contains(&one), "`{one}` is not in {all:#?}");
+        }
+    }
+    for ty in ["Bad", "Has"] {
+        for method in ["clone", "fmt", "eq", "partial_cmp", "hash"] {
+            let one = format!("{ty}::{method}: failed");
+            assert!(all.contains(&one), "`{one}` is not in {all:#?}");
+        }
+    }
+    assert!(all.iter().any(|n| n == "by_a_macro: verified"), "{all:#?}");
+    // Neither a constructor nor a closure is a function that somebody asked about.
+    assert!(!all.iter().any(|n| n.contains("closure") || n.starts_with("Bad: ")), "{all:#?}");
+}
+
+/// The parts of a type of the library are looked at too, however it holds them.
+#[test]
+fn a_part_that_is_held_by_the_library_is_not_forgotten() {
+    let held = [
+        "Option<Bad>",
+        "Vec<Bad>",
+        "[Bad; 2]",
+        "(u8, Bad)",
+        "Box<Bad>",
+        "&'static Bad",
+        "&'static [Bad]",
+        "std::rc::Rc<Bad>",
+        "std::cell::RefCell<Bad>",
+        "std::cmp::Reverse<Bad>",
+        "std::collections::BTreeMap<u8, Bad>",
+        "Result<u8, Bad>",
+        "std::ops::Range<Bad>",
+        "std::num::Wrapping<Bad>",
+        "std::mem::ManuallyDrop<Bad>",
+    ];
+    let mut source = String::from(
+        r#"
+pub struct Bad(pub u8);
+impl Clone for Bad { fn clone(&self) -> Bad { assert!(self.0 != 1); Bad(self.0) } }
+impl std::fmt::Debug for Bad {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { assert!(self.0 != 2); Ok(()) }
+}
+impl PartialEq for Bad { fn eq(&self, o: &Bad) -> bool { assert!(self.0 != 3); self.0 == o.0 } }
+"#,
+    );
+    for (k, ty) in held.iter().enumerate() {
+        source
+            .push_str(&format!("#[derive(Clone, Debug, PartialEq)]\npub struct T{k}(pub {ty});\n"));
+    }
+    let Some(all) = on_every_function(&source) else { return };
+    for (k, ty) in held.iter().enumerate() {
+        for method in ["clone", "fmt", "eq"] {
+            let name = format!("T{k}::{method}: ");
+            let verdict = all.iter().find_map(|v| v.strip_prefix(&name));
+            // A clone of a reference is that of nothing else.
+            let holds = method == "clone" && ty.starts_with('&');
+            assert_eq!(verdict == Some("verified"), holds, "{ty}: {name}{verdict:?}");
+        }
+    }
+}
+
+/// What compares two types is in an `impl` for one of them, wherever they are held.
+#[test]
+fn a_comparison_with_another_type_is_not_that_of_the_library() {
+    none_is_proved(
+        r#"
+pub struct P(pub u8);
+pub struct Q(pub u8);
+impl PartialEq<Q> for P { fn eq(&self, o: &Q) -> bool { assert!(o.0 != 3); self.0 == o.0 } }
+spec! { ensures: true }
+pub fn itself(a: &P, b: &Q) -> bool { a == b }
+spec! { ensures: true }
+pub fn in_a_vec(a: &Vec<P>, b: &Vec<Q>) -> bool { a == b }
+spec! { ensures: true }
+pub fn in_a_slice(a: &[P], b: &[Q]) -> bool { a == b }
+spec! { ensures: true }
+pub fn in_an_array(a: &[P; 2], b: &[Q; 2]) -> bool { a == b }
+spec! { ensures: true }
+pub fn by_reference(a: &&P, b: &&Q) -> bool { a == b }
+"#,
+    );
+}
+
+/// Of what the library makes of its own parts nothing is known but that it does not panic, and
+/// a type parameter among them brings code with it.
+#[test]
+fn a_comparison_of_many_parts_can_say_anything() {
+    told_apart(
+        r#"
+spec! { ensures: ret || !ret }
+pub fn some<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool { a == b }
+pub struct P(pub Option<u8>);
+pub fn make(x: Option<u8>) -> Option<P> { Some(P(x)) }
+spec! { ensures: ret.is_some() == a.is_some() }
+pub fn a_constructor(a: Option<Option<u8>>) -> Option<P> { a.map(P) }
+spec! { ensures: ret.is_none() }
+pub fn a_constructor_cannot_prove_this(a: Option<Option<u8>>) -> Option<P> { a.map(P) }
+spec! { ensures: ret.is_some() == a.is_some() }
+pub fn of_a_generic_type<T>(a: Option<T>) -> Option<W<T>> { a.map(W::<T>) }
+spec! { ensures: ret.is_none() }
+pub fn of_a_generic_type_cannot_prove_this<T>(a: Option<T>) -> Option<W<T>> { a.map(W::<T>) }
+pub struct W<T>(pub T);
+"#,
+    );
+    none_is_proved(
+        r#"
+spec! { ensures: ret }
+pub fn some<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool { a == b }
+spec! { ensures: !ret }
+pub fn others<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool { a == b }
+"#,
+    );
+}

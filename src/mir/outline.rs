@@ -5,6 +5,7 @@
 //! The oracle needs a nightly compiler with its internals, and this crate must not, so the
 //! lines are all that they share. What the reader refuses is written as `?`.
 
+use crate::mir::parse::path::without_arguments;
 use crate::mir::parse::{Callee, Const, MirFn, Num, Operand, Place, Proj, Rvalue, Stmt, Term, Ty};
 use crate::mir::parse::{UnOp, parse_program};
 
@@ -39,17 +40,7 @@ pub fn guard(message: &str) -> &'static str {
 
 /// The last name of a path, without the generic arguments that are anywhere in it.
 pub fn last_name(path: &str) -> String {
-    let (mut depth, mut before, mut kept) = (0, ' ', String::new());
-    for c in path.trim().chars() {
-        match c {
-            '<' => depth += 1,
-            '>' if before != '-' => depth -= 1,
-            _ if depth == 0 => kept.push(c),
-            _ => {}
-        }
-        before = c;
-    }
-    kept.trim_end_matches(':').rsplit("::").next().unwrap_or("").to_string()
+    without_arguments(path).rsplit("::").next().unwrap_or("").to_string()
 }
 
 fn lines(f: &MirFn) -> Vec<String> {

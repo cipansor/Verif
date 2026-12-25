@@ -21,6 +21,7 @@ mod seq;
 mod slices;
 mod sort;
 mod text;
+mod write;
 
 use crate::mir::exec::call::{Call, Passed, Returns};
 use crate::mir::exec::callee::CalleeName;
@@ -72,6 +73,9 @@ impl<'a> Machine<'_, 'a> {
         let c = StdCall { call, path: CalleeName::parse(&call.name) };
         if c.path.trait_path.is_some() {
             return self.trait_call(st, &c);
+        }
+        if let Some(done) = self.formatter(st.clone(), &c) {
+            return Some(done);
         }
         if let Some(done) = self.format_call(&st, &c) {
             return Some(done.map(|v| vec![(st, v)]));

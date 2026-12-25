@@ -90,6 +90,9 @@ pub(crate) struct Symbols<'a> {
     /// The types of what each closure that was made here took with it, by its own. `None` where
     /// two that are made at one place differ in them.
     pub(super) captured: RefCell<BTreeMap<String, Option<Vec<Ty>>>>,
+    /// The types of the values that a `&dyn Tr` was made of, by where they are. `None` where one
+    /// place was taken for two of them.
+    pub(super) behind: RefCell<Vec<(Target, Option<Ty>)>>,
     /// What the const parameters are that an array can be as long as.
     pub(crate) counts: RefCell<BTreeMap<String, Var>>,
     /// Whether it matters which buffer the elements of a `Vec` are in.
@@ -222,6 +225,7 @@ impl<'a> Symbols<'a> {
             laid_out: RefCell::default(),
             type_params: BTreeSet::new(),
             captured: RefCell::default(),
+            behind: RefCell::default(),
             counts: RefCell::default(),
             minds_buffers: false,
             aligned: RefCell::default(),
@@ -490,6 +494,26 @@ impl<'a> Symbols<'a> {
     /// `&mut` in it points at is not known: it may be a variable that is read later.
     pub(crate) fn given(&self, ty: &Ty, label: &str) -> Value {
         self.any_at(ty, label, None, Maker::ANYWHERE)
+    }
+
+    /// Note that a value of this type is seen as a `dyn Tr` from here on.
+    pub(crate) fn stands_behind(&self, at: &Target, ty: &Ty) {
+        let known = self.what_is_behind(at);
+        // One that is a `dyn Tr` already says nothing.
+        if ty_label(ty).starts_with("dyn ") {
+            return;
+        }
+        let mut all = self.behind.borrow_mut();
+        match all.iter_mut().find(|(other, _)| other == at) {
+            Some((_, of)) if known.as_ref() != Some(ty) => *of = None,
+            Some(_) => {}
+            None => all.push((at.clone(), Some(ty.clone()))),
+        }
+    }
+
+    /// The type of the value that a `&dyn Tr` leads to, where it was made of a reference to one.
+    pub(crate) fn what_is_behind(&self, at: &Target) -> Option<Ty> {
+        self.behind.borrow().iter().find(|(other, _)| other == at)?.1.clone()
     }
 
     /// An arbitrary value that `by` made, which may be part of an element.

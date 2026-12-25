@@ -36,6 +36,21 @@ pub(crate) fn type_head(name: &str) -> &str {
     head.strip_suffix("::").unwrap_or(head)
 }
 
+/// A path without the arguments that are anywhere in it: `E::<u8>::A` is `E::A`.
+pub(crate) fn without_arguments(path: &str) -> String {
+    let (mut depth, mut before, mut kept) = (0, ' ', String::new());
+    for c in path.trim().chars() {
+        match c {
+            '<' => depth += 1,
+            '>' if before != '-' => depth -= 1,
+            _ if depth == 0 => kept.push(c),
+            _ => {}
+        }
+        before = c;
+    }
+    kept.trim_end_matches(':').replace("::::", "::")
+}
+
 /// The path of a standard library item below its crate: `std::vec::Vec` is
 /// `vec::Vec`. `None` for a path that does not start in the standard library.
 pub(crate) fn std_path(head: &str) -> Option<&str> {

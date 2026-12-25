@@ -2,16 +2,16 @@
 
 use crate::mir::contract::{Clause, Measure, Words};
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
-use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::closed::Written;
-use crate::mir::exec::layout::Shape;
+use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
 use crate::mir::exec::root::{Names, Promises, Whose};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::plus;
 use crate::mir::exec::value::{Loc, Maker, Step, Target, Value};
-use crate::mir::parse::path::{split_last, type_head};
+use crate::mir::parse::path::{split_as, split_last, type_head};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::SourceFn;
@@ -95,6 +95,14 @@ impl<'a> Machine<'_, 'a> {
 
     /// Make a call by name.
     pub(crate) fn dispatch(&mut self, st: State, c: &Call) -> Result<Returns, Stuck> {
+        if let Some(c) = self.of_what_is_behind(c) {
+            return self.dispatch(st, &c);
+        }
+        if self.env.is_constructor(&c.name) {
+            if let Some(v) = self.construct(&c.name, c.args.clone(), Some(&c.ret)) {
+                return Ok(vec![(st, v)]);
+            }
+        }
         match self.env.resolve(&self.cx.layouts, &c.name) {
             Resolved::Body(i, bound) => {
                 let f = self.env.instance(i, bound);
@@ -124,6 +132,9 @@ impl<'a> Machine<'_, 'a> {
         if self.owed.is_some() {
             return Err(format!("it calls `{}`, whose body is not here", c.name));
         }
+        if let Some(done) = self.over_parts(&st, c) {
+            return done;
+        }
         match declared.and_then(|f| Some((f, f.contract.as_ref()?))) {
             Some((f, contract)) => self.call_by_contract(st, c, f, contract),
             None => match self.call_brought(&st, c, false) {
@@ -131,6 +142,25 @@ impl<'a> Machine<'_, 'a> {
                 None => Err(format!("call to unmodelled function `{}`", c.name)),
             },
         }
+    }
+
+    /// A method of a `dyn Tr` as the one of the type that the value has, where that is known.
+    fn of_what_is_behind(&self, c: &Call) -> Option<Call> {
+        if !c.name.starts_with("<dyn ")
+            || !self.cx.layouts.is_of_what_is_behind(&CalleeName::parse(&c.name))
+        {
+            return None;
+        }
+        let (of, method) = split_last(&c.name);
+        let (_, tr) = split_as(of.strip_prefix('<')?.strip_suffix('>')?);
+        let Value::Ref(at) = self.cx.force(c.args.first()?) else { return None };
+        let ty = self.cx.what_is_behind(&at)?;
+        let name = format!("<{} as {}>::{}", ty_label(&ty), tr?, method);
+        let mut c = Call { name, ..c.clone() };
+        if let Some(Ty::Ref { to, .. }) = c.tys.first_mut() {
+            **to = ty;
+        }
+        Some(c)
     }
 
     /// Run a function's body from a call `depth` calls deep.

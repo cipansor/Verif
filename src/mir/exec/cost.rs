@@ -153,9 +153,8 @@ impl<'a> Machine<'_, 'a> {
             }
             ("fmt" | "", "format") => {
                 // As long as what it is made of. A number has only so many digits.
-                let Value::Message(_, true, Some(parts)) = self.follow(st, &c.arg(0)) else {
-                    return None;
-                };
+                let Value::Message(m) = self.follow(st, &c.arg(0)) else { return None };
+                let parts = m.parts.as_ref().filter(|_| m.is_plain())?;
                 let lengths = parts.iter().filter_map(|p| self.len_of(st, p));
                 return Some(Work::Is(lengths.fold(number(0), plus)));
             }

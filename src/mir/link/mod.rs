@@ -16,7 +16,7 @@ mod tests;
 
 use crate::mir::link::instances::{Instances, fill};
 use crate::mir::link::pairing::{Places, invert, pair};
-use crate::mir::parse::path::{split_last, tail, type_head};
+use crate::mir::parse::path::{split_last, tail, type_head, without_arguments};
 use crate::mir::parse::{At, Const, ConstItem, MirFn, MirProgram, Operand, Ty};
 use crate::mir::spec::krate::{Generic, Item, LoopDef, Owner, Place, Pos, SourceFn, TraitId};
 use crate::mir::spec::names::{Res, Space};
@@ -352,6 +352,12 @@ impl<'a> Linked<'a> {
         self.by_name.get(name).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether a path is that of a tuple struct or a variant, which is a function as well.
+    pub(crate) fn is_constructor(&self, name: &str) -> bool {
+        let hits = self.printed(&without_arguments(name));
+        !hits.is_empty() && hits.iter().all(|&i| self.prog.fns[i].is_constructor())
+    }
+
     /// The number of a body of the dump.
     pub(crate) fn number(&self, f: &MirFn) -> Option<usize> {
         let mut named = self.printed(&f.name).iter().copied();
@@ -445,10 +451,18 @@ impl<'a> Linked<'a> {
         of.map_or(Vec::new(), |of| of.params.iter().collect())
     }
 
+    /// The parameter of its own that a method has which a `#[derive(…)]` made. There is one:
+    /// `fn hash<__H: Hasher>(&self, state: &mut __H)`.
+    pub(crate) fn hashed_by(&self, body: usize) -> Option<&'static str> {
+        let derived = self.block(body).is_some_and(|i| self.specs.krate.impls[i].derived);
+        (derived && split_last(&self.at(body).name).1 == "hash").then_some("__H")
+    }
+
     /// The names of the parameters in effect in a body. `Self` is one in what a trait provides.
     pub(crate) fn params(&self, body: usize) -> Vec<&'a str> {
         let Some(f) = self.source(body) else {
-            return self.made_for(body).into_iter().map(|g| g.name.as_str()).collect();
+            let own = self.made_for(body).into_iter().map(|g| g.name.as_str());
+            return own.chain(self.hashed_by(body)).collect();
         };
         let own = f.generics.iter().map(|g| g.name.as_str());
         let of_trait = matches!(f.owner, Owner::Trait(_)).then_some("Self");

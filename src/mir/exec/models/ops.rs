@@ -99,6 +99,7 @@ impl<'a> Machine<'_, 'a> {
                 self.iterator(st, c)
             }
             ("Drop", "drop") => None,
+            ("Write", _) => self.formatter(st, c),
             ("Neg", "neg") => {
                 let (x, int) = match self.follow(&st, &c.arg(0)) {
                     Value::Word(x, int) => (x, int),
@@ -246,9 +247,11 @@ impl<'a> Machine<'_, 'a> {
     /// Whether a clone of a value of this type has the same in it, but for the parts of the types
     /// that `other` is true of.
     pub(crate) fn clones(&self, ty: &Ty, other: &dyn Fn(&Ty) -> bool) -> bool {
+        // What `#[derive(Clone)]` made clones each part.
+        let derived = |name: &str| !self.cx.does_itself(name, ("Clone", "clone"));
         let library = |s: &Shape| match s {
-            Shape::Record(def) => def.name.is_empty() || def.is_std(),
-            Shape::Enum(def) => def.is_std(),
+            Shape::Record(def) => def.name.is_empty() || def.is_std() || derived(&def.name),
+            Shape::Enum(def) => def.is_std() || derived(&def.name),
             Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } => !mutable,
             Shape::Opaque(name) => other(&Ty::Other(name.clone())),
             _ => true,
@@ -284,7 +287,12 @@ impl<'a> Machine<'_, 'a> {
             _ => None,
         };
         let args = c.call.args.iter().map(one_less).collect::<Option<Vec<_>>>()?;
-        Some(self.dispatch(st, &Call { name, args, ..c.call.clone() }))
+        let less = |t: &Ty| match t {
+            Ty::Ref { to, .. } => (**to).clone(),
+            t => t.clone(),
+        };
+        let tys = c.call.tys.iter().map(less).collect();
+        Some(self.dispatch(st, &Call { name, args, tys, ..c.call.clone() }))
     }
 
     /// `a < b` and `a != b` on a type of the crate, which the traits define by its
