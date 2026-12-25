@@ -1105,9 +1105,12 @@ impl<'a> Layouts<'a> {
                 }
             }
             (Some(_), None) => return None,
-            // `core::num::<impl u8>::m` says in which module its `impl` stands.
+            // `core::num::<impl u8>::m` says in which module its `impl` stands, or how the path of
+            // that ends. No type has two methods of one name.
             (None, of) => {
-                if of.is_some() || path.impl_in.as_ref().is_some_and(|m| *m != block.within) {
+                let elsewhere =
+                    |m: &String| *m != block.within && !is_path_suffix(&block.within, m);
+                if of.is_some() || path.impl_in.as_ref().is_some_and(elsewhere) {
                     return None;
                 }
             }

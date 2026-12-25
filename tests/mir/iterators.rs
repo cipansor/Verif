@@ -844,3 +844,44 @@ impl<'a> Pieces<'a> {
 "#,
     );
 }
+
+/// `cloned` runs the `clone` of its items, and what one of the crate gives back is its own.
+#[test]
+fn an_item_that_is_cloned_is_the_same_where_nothing_else_is_written() {
+    told_apart(
+        r#"
+#[derive(Clone)]
+pub struct Point { pub x: u8, pub at: Option<u16> }
+spec! { ensures: ret == v.first().is_some_and(|p| p.x == 1) }
+pub fn first(v: &[Point]) -> bool { v.iter().cloned().next().is_some_and(|p| p.x == 1) }
+spec! { ensures: ret.len() == v.len() && (0..v.len()).all(|k| ret[k].x == v[k].x) }
+pub fn all(v: &[Point]) -> Vec<Point> { v.iter().cloned().collect() }
+spec! { ensures: ret.is_some() == (v.len() > 0) }
+pub fn of_any_type<T: Clone>(v: &[T]) -> Option<T> { v.iter().cloned().next() }
+
+spec! { ensures: ret }
+pub fn first_cannot_prove_this(v: &[Point]) -> bool {
+    v.iter().cloned().next().is_some_and(|p| p.x == 1)
+}
+spec! { ensures: (0..v.len()).all(|k| ret[k].x == 3) }
+pub fn all_cannot_prove_this(v: &[Point]) -> Vec<Point> { v.iter().cloned().collect() }
+spec! { ensures: ret.is_some() }
+pub fn of_any_type_cannot_prove_this<T: Clone>(v: &[T]) -> Option<T> { v.iter().cloned().next() }
+"#,
+    );
+    none_is_proved(
+        r#"
+pub struct Other { pub x: u8 }
+impl Clone for Other { fn clone(&self) -> Self { Other { x: 0 } } }
+spec! { ensures: ret == v.first().is_some_and(|p| p.x == 1) }
+pub fn first_cannot_prove_this(v: &[Other]) -> bool {
+    v.iter().cloned().next().is_some_and(|p| p.x == 1)
+}
+spec! { ensures: ret == v.first().is_some_and(|p| p.x == 1) }
+pub fn kept_cannot_prove_this(v: &[Other]) -> bool {
+    let all = v.iter().filter((|_| true) as fn(&&Other) -> bool);
+    all.cloned().next().is_some_and(|p| p.x == 1)
+}
+"#,
+    );
+}

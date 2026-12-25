@@ -17,8 +17,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::value::{
     Chars, Elements, EnumValue, Gone, Iter, Perhaps, Queue, Seq, Step, Target, Value, constant,
 };
-use crate::mir::parse::path::type_args;
-use crate::mir::parse::{BinOp, Int, Num, Real, Ty};
+use crate::mir::parse::{BinOp, Int, Real, Ty};
 use crate::smt::{self, Pred, Var};
 
 /// The most items one consumer pulls.
@@ -267,11 +266,10 @@ impl<'a> Machine<'_, 'a> {
         let it = at.clone().map_or_else(|| whole.clone(), Iter::At);
         let adapted = match c.method() {
             "copied" | "cloned" => {
-                // Cloning an item the crate declares runs its `clone`.
-                let ty = c.path.self_ty.as_ref().map(crate::mir::exec::layout::ty_label);
-                let args = ty.map(|t| type_args(&t)).unwrap_or_default();
-                let held = args.last().map(Ty::referent).cloned().unwrap_or(untyped());
-                if c.method() == "cloned" && Num::of(&held).is_none() && held != Ty::Bool {
+                // `cloned::<'_, T>` clones each when it is asked for.
+                let copies = c.method() == "copied";
+                if !copies && !c.path.generics.last().is_some_and(|t| self.clones_with(&mut st, t))
+                {
                     return Ok(None);
                 }
                 Some(boxed(Iter::Copied(Box::new(it.clone()))))

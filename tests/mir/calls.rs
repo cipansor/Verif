@@ -831,6 +831,41 @@ fn a_local_method_called_through_an_impl_projection_is_inlined() {
     );
 }
 
+/// Where a module is named without the ones that it is in, `rgb::<impl Rgb<T>>::with` is what
+/// stands in `inner::rgb`.
+#[test]
+fn a_method_is_found_by_the_end_of_the_path_of_its_module() {
+    told_apart(
+        r#"
+pub mod formats {
+    pub struct Rgb<T> { pub r: T }
+    pub struct Bgr<T> { pub r: T }
+}
+pub(crate) mod inner {
+    pub mod rgb {
+        use crate::formats::{Bgr as BGR, Rgb as RGB};
+        impl<T: Copy> RGB<T> {
+            pub fn with(&self, a: T) -> (T, T) { (self.r, a) }
+            pub fn made(&self, a: T) -> (T, T) { self.with(a) }
+        }
+        impl<T: Copy> BGR<T> {
+            pub fn with(&self, a: T) -> (T, T) { (a, self.r) }
+            pub fn made(&self, a: T) -> (T, T) { self.with(a) }
+        }
+    }
+}
+spec! { ensures: ret.0 == p.r && ret.1 == a }
+pub fn of_one(p: &formats::Rgb<u8>, a: u8) -> (u8, u8) { p.made(a) }
+spec! { ensures: ret.0 == a && ret.1 == p.r }
+pub fn of_the_other(p: &formats::Bgr<u8>, a: u8) -> (u8, u8) { p.made(a) }
+spec! { ensures: ret.0 == a && ret.1 == p.r }
+pub fn of_one_cannot_prove_this(p: &formats::Rgb<u8>, a: u8) -> (u8, u8) { p.made(a) }
+spec! { ensures: ret.0 == p.r && ret.1 == a }
+pub fn of_the_other_cannot_prove_this(p: &formats::Bgr<u8>, a: u8) -> (u8, u8) { p.made(a) }
+"#,
+    );
+}
+
 /// A variable can hold a function, a method, or what makes a value of a struct or an enum.
 #[test]
 fn a_function_can_be_kept_in_a_variable() {
