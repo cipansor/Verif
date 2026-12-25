@@ -143,6 +143,12 @@ have equal elements, a property of a range holds for the indices in it, and wher
 hold there is one that shows it. An input that is found may break a property somewhere that
 nobody asked about, so before it is reported it is looked for again with every element there.
 
+**A `str` is UTF-8**, and so is a `String`. The query is told of each byte it is about that it is
+in one whole character, which takes at most the three bytes before it and the three behind it
+(`text.rs`). That is all there is to know: two characters that share a byte are the same one, so
+whatever is found for a few bytes is part of some text. A `String` that a loop changes is still
+one as long as only the methods of `String` change it.
+
 **Sums and counts** are treated alike. What `n` terms add up to is a variable, and the facts are
 that no terms add up to nothing, that one term more adds that term, and that two sums of the same
 terms are equal. A count is the sum of a one for each item that counts.

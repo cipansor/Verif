@@ -44,6 +44,7 @@ mod sums;
 mod symbols;
 #[cfg(test)]
 mod tests;
+mod text;
 mod value;
 
 pub(crate) use attempts::{find_bound, find_slow, verify_fn};

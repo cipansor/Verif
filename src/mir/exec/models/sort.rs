@@ -9,7 +9,7 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::one;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Index, Seq, Target, Value, constant};
+use crate::mir::exec::value::{Index, Seq, Target, Text, Value, constant};
 use crate::mir::parse::Ty;
 use crate::smt::{self, Pred};
 
@@ -102,7 +102,7 @@ impl Machine<'_, '_> {
             }
         }
         let Value::Seq(new) = Value::array(s.elem.clone(), all) else { return None };
-        let sorted = Seq { contents: new.contents, text: None, ..s };
+        let sorted = Seq { contents: new.contents, text: Text::No, ..s };
         match st.mem.refill(self.cx, &at, sorted) {
             Ok(()) => Some(one(st, Value::unit())),
             Err(_) => refuse("of a place that could not be followed"),

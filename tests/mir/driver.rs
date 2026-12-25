@@ -454,6 +454,10 @@ pub fn std_enums(x: Option<u8>, r: Result<u8, i32>) -> u8 {
 }
 pub fn vector(v: Vec<u16>) -> u16 { if v.len() == 2 { v[0] + v[1] } else { 0 } }
 pub fn length(s: &str) -> usize { 10 - s.len() }
+pub fn text(s: &str, t: String) -> u8 {
+    let (s, t) = (s.as_bytes(), t.as_bytes());
+    if s.len() > 5 && s[1] == 0xED && t.len() == 2 && t[1] >= 0x80 { t[0] - 0xC5 } else { 0 }
+}
 pub fn nested(p: &[(u8, Option<bool>)]) -> u8 {
     if p.len() == 2 && p[1].1 == Some(true) { p[0].0 - p[1].0 } else { 0 }
 }
@@ -467,8 +471,8 @@ fn a_test_can_have_arguments_of_any_type() {
     let files = Files::new(&[("f.rs", ARGUMENTS)]);
     let dump = Dump::of_file(&files.path("f.rs"), &probe_opts()).unwrap();
     let specs = dump.specs().unwrap();
-    let names = "slice slice_mut array named tuple choice other std_enums vector length nested \
-                 boxed bump add";
+    let names = "slice slice_mut array named tuple choice other std_enums vector length text \
+                 nested boxed bump add";
     let names: Vec<String> = names.split(' ').map(String::from).collect();
     let report = dump.verify(&specs, &names, &MirOptions::default()).unwrap();
     let write = |name: &String| verify::emit_test_source(&specs, &report, name, "dev").unwrap();

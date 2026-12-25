@@ -8,7 +8,7 @@ use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{
-    Contents, Elements, Index, Iter, Rest, Seq, Step, Target, Value, constant,
+    Contents, Elements, Index, Iter, Rest, Seq, Step, Target, Text, Value, constant,
 };
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var};
@@ -23,11 +23,10 @@ impl<'a> Machine<'_, 'a> {
         let shape = self.cx.layouts.shape(ty);
         match (&shape, c.method()) {
             (Shape::Vec(_) | Shape::String, "new" | "with_capacity") => {
-                let elem = match &shape {
-                    Shape::Vec(elem) => elem.clone(),
-                    _ => Ty::U8,
+                let (elem, v) = match &shape {
+                    Shape::Vec(elem) => (elem.clone(), self.empty(elem.clone())),
+                    _ => (Ty::U8, self.empty_text()),
                 };
-                let v = self.empty(elem.clone());
                 if c.method() == "new" {
                     return Some(one(st, v));
                 }
@@ -173,7 +172,8 @@ impl<'a> Machine<'_, 'a> {
                 if !self.copies(&s.elem) {
                     return None;
                 }
-                let v = self.cx.vec(s);
+                let text = matches!(shape, Shape::Str | Shape::String);
+                let v = self.cx.vec(if text { s.into_text() } else { s });
                 done(st, v)
             }
             "bytes" if matches!(shape, Shape::Str | Shape::String) => {
@@ -184,7 +184,7 @@ impl<'a> Machine<'_, 'a> {
             {
                 let rest = Rest::Fill(Box::new(c.arg(1)));
                 let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
-                match st.mem.refill(self.cx, &at, Seq { contents, text: None, ..s }) {
+                match st.mem.refill(self.cx, &at, Seq { contents, text: Text::No, ..s }) {
                     Ok(()) => done(st, Value::unit()),
                     Err(_) => fail("of a place that could not be followed"),
                 }
@@ -197,7 +197,7 @@ impl<'a> Machine<'_, 'a> {
                 let message =
                     "copy_from_slice: source slice length does not match destination slice length";
                 self.panic_if(&mut st, other, message);
-                let same = Seq { contents: from.contents, text: from.text, ..s };
+                let same = Seq { contents: from.contents, text: Text::No, ..s };
                 match st.mem.refill(self.cx, &at, same) {
                     Ok(()) => done(st, Value::unit()),
                     Err(_) => fail("to a place that could not be followed"),
@@ -389,10 +389,14 @@ impl<'a> Machine<'_, 'a> {
         stays: bool,
     ) -> Model {
         let len = self.cx.settled(s.len);
+        // What a method of `String` leaves is text again.
+        let of = c.path.self_ty.as_ref().map(|t| self.cx.layouts.shape(t));
+        let text = of == Some(Shape::String);
         if matches!(c.method(), "clear" | "truncate" | "retain") {
             st.mem.free(self.cx, &Value::Seq(s.clone()), false);
         }
         let write = |m: &Self, st: &mut State, s: Seq| {
+            let s = if text { s.into_text() } else { s };
             let shorter = matches!(c.method(), "pop" | "clear" | "truncate");
             let written = match stays {
                 true if shorter => st.mem.shorten(m.cx, &at, s),
@@ -417,7 +421,7 @@ impl<'a> Machine<'_, 'a> {
                     Some(0) => Value::Unknown,
                     _ => self.cx.element(&s, Index::of(last)),
                 };
-                let s = Seq { len: smt::ite(some, last, len), text: None, ..s };
+                let s = Seq { len: smt::ite(some, last, len), text: Text::No, ..s };
                 if let Err(e) = write(self, &mut st, s) {
                     return Some(Err(e));
                 }
@@ -427,7 +431,7 @@ impl<'a> Machine<'_, 'a> {
                 if self.needs_drop(&s.elem).unwrap_or(true) {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
-                let s = Seq { len: usize_word(0), text: None, ..s };
+                let s = Seq { len: usize_word(0), text: Text::No, ..s };
                 if let Err(e) = write(self, &mut st, s) {
                     return Some(Err(e));
                 }
@@ -454,7 +458,7 @@ impl<'a> Machine<'_, 'a> {
                     return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
                 }
                 let n = self.cx.force(&c.arg(1)).word()?;
-                let s = Seq { len: smt::ite(smt::ult(n, len), n, len), text: None, ..s };
+                let s = Seq { len: smt::ite(smt::ult(n, len), n, len), text: Text::No, ..s };
                 if let Err(e) = write(self, &mut st, s) {
                     return Some(Err(e));
                 }
@@ -494,7 +498,7 @@ impl<'a> Machine<'_, 'a> {
                         (kept, last)
                     }
                 };
-                let s = Seq { len, contents: Rc::new(contents), text: None, ..s };
+                let s = Seq { len, contents: Rc::new(contents), text: Text::No, ..s };
                 if let Err(e) = write(self, &mut st, s) {
                     return Some(Err(e));
                 }
@@ -525,7 +529,7 @@ impl<'a> Machine<'_, 'a> {
                     }
                 }
                 s.len = smt::add(len, extra);
-                s.text = None;
+                s.text = Text::No;
                 if let Err(e) = write(self, &mut st, s) {
                     return Some(Err(e));
                 }
@@ -543,7 +547,7 @@ impl<'a> Machine<'_, 'a> {
         set_element(Rc::make_mut(&mut s.contents), end, v);
         let more = smt::add(len, usize_word(1));
         s.len = if always { more } else { smt::ite(when, more, len) };
-        s.text = None;
+        s.text = Text::No;
         s
     }
 

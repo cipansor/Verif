@@ -5,6 +5,7 @@
 //! set of facts without end, and [`Symbols::decide`] adds those that a query can use:
 //!
 //! * two elements at equal indices are equal;
+//! * a byte of a text is in one whole character, as `text` says;
 //! * a property of a whole range holds at an index that the query is about, and where it
 //!   does not hold of the range there is an index, a witness, where it fails;
 //! * a sum is what its terms add up to, as `sums` says.
@@ -262,11 +263,12 @@ impl<'a> Symbols<'a> {
         out
     }
 
-    /// The inputs these are elements of, and at which index.
+    /// The inputs these are elements of, and at which index. Those that are only there to say
+    /// that others are part of a text are left out.
     fn read(&self, elements: &[u32]) -> Vec<(u32, Var)> {
-        let placed = self.placed.borrow();
+        let (placed, texts) = (self.placed.borrow(), self.texts.borrow());
         let mut read = Vec::new();
-        for v in elements {
+        for v in elements.iter().filter(|v| texts.get(v).is_none_or(|b| b.asked)) {
             let place = &placed[v].place;
             let origin = place.shape.split('[').next().and_then(|o| o.parse().ok());
             let (Some(origin), Some(at)) = (origin, place.at.first()) else { continue };
@@ -473,13 +475,16 @@ impl<'a> Symbols<'a> {
         !self.can_meet.get()
             && self.quantifiers.borrow().all.is_empty()
             && self.sums.borrow().is_empty()
+            && self.texts.borrow().is_empty()
     }
 
-    /// What is known, and that equal elements are equal: an index can be an element itself.
+    /// What is known, that equal elements are equal, since an index can be an element itself, and
+    /// that a text is one.
     fn agree(&self, question: Pred, mut known: Pred) -> (Pred, Mentions) {
         let mut m = self.mentions(smt::and(question, known));
         loop {
-            known = smt::and(known, self.agreement(&m.elements));
+            let text = self.is_text(&m.elements);
+            known = smt::and(known, smt::and(self.agreement(&m.elements), text));
             let more = self.mentions(smt::and(question, known));
             if more.elements == m.elements {
                 return (known, more);

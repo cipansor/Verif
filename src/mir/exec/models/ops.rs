@@ -183,7 +183,7 @@ impl<'a> Machine<'_, 'a> {
                 Value::Seq(Seq::filled(elem, self.cx.array_len(&n)?, one))
             }
             Shape::Vec(elem) => self.empty(elem),
-            Shape::String => self.empty(Ty::U8),
+            Shape::String => self.empty_text(),
             Shape::Box(t) => Value::Boxed(Box::new(self.default_of(&t)?)),
             // `&[]` and `""`.
             Shape::Pointer { to, .. } if !matches!(ty, Ty::Ptr { .. }) => {
@@ -207,6 +207,14 @@ impl<'a> Machine<'_, 'a> {
         });
         match Value::array(elem, Vec::new()) {
             Value::Seq(s) => Value::Seq(Seq { growable: true, room, ..s }),
+            other => other,
+        }
+    }
+
+    /// `String::new()`
+    pub(crate) fn empty_text(&self) -> Value {
+        match self.empty(Ty::U8) {
+            Value::Seq(s) => Value::Seq(s.into_text()),
             other => other,
         }
     }

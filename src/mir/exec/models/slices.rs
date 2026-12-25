@@ -6,7 +6,7 @@ use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Contents, Iter, Seq, Step, Target, Value};
+use crate::mir::exec::value::{Contents, Iter, Seq, Step, Target, Text, Value};
 use crate::mir::parse::{Int, Len, Ty};
 use crate::smt::{self, Var};
 use std::rc::Rc;
@@ -90,7 +90,7 @@ impl Machine<'_, '_> {
                 self.panic_if(&mut st, differ, message);
                 let (mine, theirs) = (s.contents.clone(), t.contents.clone());
                 let lost = || Some(Err(c.refuse("of a place that could not be followed")));
-                let new = Seq { contents: mine, text: None, ..t };
+                let new = Seq { contents: mine, text: Text::No, ..t };
                 if st.mem.refill(self.cx, &other, new).is_err() {
                     return lost();
                 }
@@ -150,7 +150,7 @@ impl Machine<'_, '_> {
         make: impl FnOnce(Rc<Contents>) -> Contents,
     ) -> Model {
         let contents = Rc::new(make(s.contents.clone()));
-        Some(match st.mem.refill(self.cx, at, Seq { contents, text: None, ..s }) {
+        Some(match st.mem.refill(self.cx, at, Seq { contents, text: Text::No, ..s }) {
             Ok(()) => one(st, Value::unit()),
             Err(_) => Err(c.refuse("of a place that could not be followed")),
         })

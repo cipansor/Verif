@@ -80,6 +80,7 @@ mod sequences;
 mod shared;
 mod steps;
 mod support;
+mod texts;
 mod traits;
 mod unsafe_code;
 mod vecs;

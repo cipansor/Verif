@@ -23,7 +23,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::sums::Term;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Contents, Each, Elements, Index, Iter, Picks, Rest, Seq, Step, Value, constant,
+    Contents, Each, Elements, Index, Iter, Picks, Rest, Seq, Step, Text, Value, constant,
 };
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var, Verdict};
@@ -523,7 +523,8 @@ impl Machine<'_, '_> {
         let rest = Rest::Each(Rc::new(Each { items: without_dropped(o.items), mem: o.mem }));
         let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
         *st = after;
-        let s = Seq { elem: elem.clone(), len, growable: true, room: None, text: None, contents };
+        let s =
+            Seq { elem: elem.clone(), len, growable: true, room: None, text: Text::No, contents };
         Ok(Some(self.cx.vec(s)))
     }
 

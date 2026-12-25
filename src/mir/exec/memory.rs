@@ -2,7 +2,7 @@
 
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Contents, EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Value, constant,
+    Contents, EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Text, Value, constant,
 };
 use crate::mir::parse::{Num, Ty};
 use crate::smt::{self, Pred, Var};
@@ -824,14 +824,14 @@ fn update(cx: &Symbols<'_>, v: &mut Value, path: &[Step], new: Value) -> Result<
                 update(cx, &mut elem, rest, new)?;
                 elem
             };
-            s.text = None;
+            s.text = Text::No;
             set_element(Rc::make_mut(&mut s.contents), *at, value);
             Ok(())
         }
         (Value::Seq(s), Step::Window(from, len)) if rest.is_empty() => {
             let Value::Seq(new) = new else { return Err(Lost) };
             let (outer, inner) = (s.contents.clone(), new.contents);
-            s.text = None;
+            s.text = Text::No;
             s.contents = Rc::new(Contents::Splice { from: *from, len: *len, inner, outer });
             Ok(())
         }
@@ -847,7 +847,7 @@ fn update(cx: &Symbols<'_>, v: &mut Value, path: &[Step], new: Value) -> Result<
             for (at, elem) in cx.scattered(&s, c.at, view, new).ok_or(Lost)? {
                 set_element(Rc::make_mut(&mut s.contents), at, elem);
             }
-            s.text = None;
+            s.text = Text::No;
             *v = if one { cx.element(&s, Index::At(0)) } else { Value::Seq(s) };
             Ok(())
         }

@@ -4,7 +4,7 @@ use crate::mir::exec::layout::{Shape, type_name};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::StdCall;
 use crate::mir::exec::state::{Frame, State};
-use crate::mir::exec::value::{Index, Value, constant};
+use crate::mir::exec::value::{Index, Seq, Text, Value, constant};
 use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Operand, Ty, decode_format_template, join_format_pieces};
 use crate::smt;
@@ -100,7 +100,7 @@ impl<'a> Machine<'_, 'a> {
     /// The text of a string literal.
     fn text(&self, st: &State, v: &Value) -> Option<String> {
         match self.follow(st, v) {
-            Value::Seq(s) => s.text.map(|t| t.to_string()),
+            Value::Seq(Seq { text: Text::Is(literal), .. }) => Some(literal.to_string()),
             _ => None,
         }
     }

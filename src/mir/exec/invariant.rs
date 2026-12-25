@@ -19,7 +19,7 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::ObligationKind;
 use crate::mir::exec::root::{Promises, Root, Whose, each_of};
 use crate::mir::exec::state::State;
-use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::symbols::{Kind, Symbols};
 use crate::mir::exec::value::{
     Elements, Index, Iter, Loc, Maker, Seq, Slot, Target, Value, constant,
 };
@@ -189,8 +189,11 @@ impl<'a> Symbols<'a> {
         let label = "what is put there later";
         match (self.layouts.shape(ty), self.force(old)) {
             // A reference to a slice cannot be made to have another length.
-            (Shape::Slice(_) | Shape::Str, Value::Seq(s)) => {
-                self.sequence(s.elem.clone(), s.len, false, label, None, by)
+            (Shape::Slice(_), Value::Seq(s)) => {
+                self.sequence(s.elem.clone(), s.len, Kind::Fixed, label, None, by)
+            }
+            (Shape::Str, Value::Seq(s)) => {
+                self.sequence(s.elem.clone(), s.len, Kind::Str, label, None, by)
             }
             _ => self.any_at(ty, label, None, by),
         }

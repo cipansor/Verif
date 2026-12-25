@@ -13,7 +13,7 @@ use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::pointer::Moved;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Index, Loc, Owner, Seq, Slot, Step, Target, Value, constant};
+use crate::mir::exec::value::{Index, Loc, Owner, Seq, Slot, Step, Target, Text, Value, constant};
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var};
@@ -842,7 +842,7 @@ impl<'a> Machine<'_, 'a> {
                 // Those that it had are there still.
                 st.mem.note_spare(*slot, usize_word(0), len);
                 let Value::Seq(now) = st.mem.held(self.cx, &Loc::slot(*slot)) else { return None };
-                let now = Value::Seq(Seq { len: new, text: None, ..now });
+                let now = Value::Seq(Seq { len: new, text: Text::No, ..now });
                 match st.mem.put(self.cx, &Target::At(Loc::slot(*slot)), now) {
                     Ok(()) => Some(Ok(Value::unit())),
                     Err(_) => Some(Err(lost())),
@@ -875,7 +875,7 @@ impl<'a> Machine<'_, 'a> {
             return refuse("where the parts are not known to be those that the `Vec` had");
         }
         st.mem.note_spare(of.slot, usize_word(0), s.len);
-        let now = Value::Seq(Seq { len, text: None, ..s });
+        let now = Value::Seq(Seq { len, text: Text::No, ..s });
         if st.mem.put(self.cx, &Target::At(of.clone()), now).is_err() {
             return refuse("of a place that could not be followed");
         }

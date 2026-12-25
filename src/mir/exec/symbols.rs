@@ -7,9 +7,10 @@ use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sizes::LaidOut;
 use crate::mir::exec::sums::Sums;
+use crate::mir::exec::text::Byte;
 use crate::mir::exec::value::{
     Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Place, Rest, Seq, Slot,
-    Step, Target, Value, constant,
+    Step, Target, Text, Value, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
@@ -45,6 +46,8 @@ pub(crate) struct Symbols<'a> {
     next_named: Cell<u32>,
     /// The variables that are part of an element of an input, with the part.
     pub(super) placed: RefCell<BTreeMap<u32, Placed>>,
+    /// Those of them that are bytes of a text.
+    pub(super) texts: RefCell<BTreeMap<u32, Byte>>,
     /// The places of those whose indices are all numbers.
     numbered: RefCell<BTreeSet<(Rc<str>, Vec<u64>)>>,
     /// Whether two of them can be the same part of the same element.
@@ -124,11 +127,23 @@ pub(crate) struct Symbols<'a> {
 struct Origin {
     elem: Ty,
     len: Var,
+    /// Whether they are the bytes of a text, and so UTF-8.
+    text: bool,
     label: Rc<str>,
     /// Which part of an element of another input it is.
     place: Option<Place>,
     by: Maker,
     read: Vec<(Index, Value)>,
+}
+
+/// Which kind of sequence is to be made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Kind {
+    /// An array or a slice.
+    Fixed,
+    Vec,
+    Str,
+    String,
 }
 
 /// A variable that stands for part of an element.
@@ -170,6 +185,7 @@ impl<'a> Symbols<'a> {
             pins: RefCell::default(),
             next_named: Cell::new(first_free),
             placed: RefCell::default(),
+            texts: RefCell::default(),
             numbered: RefCell::default(),
             can_meet: Cell::new(false),
             quantifiers: RefCell::default(),
@@ -270,8 +286,9 @@ impl<'a> Symbols<'a> {
         let fails = fails == Some(false);
         let mut names = self.names.borrow().clone();
         let mut shown: Vec<String> = Vec::new();
+        let of_no_use = self.in_no_character(&input);
         for (var, (label, _)) in &mut names {
-            match self.found_label(*var, label, &input) {
+            match self.found_label(*var, label, &input).filter(|_| !of_no_use.contains(var)) {
                 Some(new) => *label = new,
                 None => label.clear(),
             }
@@ -512,13 +529,13 @@ impl<'a> Symbols<'a> {
                 Value::Enum(EnumValue { def, tag: Some(tag), payload })
             }
             Shape::Array(elem, len) => match self.array_len(&len) {
-                Some(n) => self.sequence(elem, n, false, label, place.cloned(), by),
+                Some(n) => self.sequence(elem, n, Kind::Fixed, label, place.cloned(), by),
                 None => Value::Unknown,
             },
-            Shape::Slice(elem) => self.sized(elem, false, label, place, by),
-            Shape::Str => self.sized(Ty::U8, false, label, place, by),
-            Shape::Vec(elem) => self.sized(elem, true, label, place, by),
-            Shape::String => self.sized(Ty::U8, true, label, place, by),
+            Shape::Slice(elem) => self.sized(elem, Kind::Fixed, label, place, by),
+            Shape::Str => self.sized(Ty::U8, Kind::Str, label, place, by),
+            Shape::Vec(elem) => self.sized(elem, Kind::Vec, label, place, by),
+            Shape::String => self.sized(Ty::U8, Kind::String, label, place, by),
             // It can be null or dangle, and any other pointer can be equal to it.
             Shape::Pointer { raw: true, .. } => Value::Unknown,
             Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. }
@@ -540,7 +557,7 @@ impl<'a> Symbols<'a> {
             Shape::Box(to) => Value::Boxed(Box::new(self.any_at(&to, label, at("*"), by))),
             // What is left of an iterator over a slice is a slice.
             Shape::Iter { elem, .. } => {
-                let rest = self.sized(elem, false, label, None, by);
+                let rest = self.sized(elem, Kind::Fixed, label, None, by);
                 let Value::Seq(Seq { len, .. }) = &rest else { return Value::Unknown };
                 let (len, zero) = (*len, smt::word(0, USIZE_WIDTH));
                 let of = Elements::Borrowed(Target::At(Loc::slot(self.outside(rest))));
@@ -566,14 +583,7 @@ impl<'a> Symbols<'a> {
     ///
     /// Of a type parameter it may be longer, since the type may take no space at all; but then
     /// nothing can multiply its length by its size either.
-    fn sized(
-        &self,
-        elem: Ty,
-        growable: bool,
-        label: &str,
-        place: Option<&Place>,
-        by: Maker,
-    ) -> Value {
+    fn sized(&self, elem: Ty, kind: Kind, label: &str, place: Option<&Place>, by: Maker) -> Value {
         let len = self.var(USIZE_WIDTH, &format!("{label}.len()"), Show::Int(Int::Usize));
         let len = self.place(len, place.map(|p| p.then("#len")));
         self.lengths.borrow_mut().push(len);
@@ -581,7 +591,7 @@ impl<'a> Symbols<'a> {
             self.unbounded.borrow_mut().extend(smt::variables(&[len.0]));
         }
         self.assume(self.fits(len, &elem));
-        self.sequence(elem, len, growable, label, place.cloned(), by)
+        self.sequence(elem, len, kind, label, place.cloned(), by)
     }
 
     /// The length of an array. `None` for one that nothing is known of.
@@ -672,38 +682,43 @@ impl<'a> Symbols<'a> {
             self.unbounded.borrow_mut().extend(smt::variables(&[len.0]));
         }
         let by = when.map_or(self.caller, |when| self.caller.when(when));
-        self.sequence(elem, len, false, label, None, by)
+        self.sequence(elem, len, Kind::Fixed, label, None, by)
     }
 
     pub(super) fn sequence(
         &self,
         elem: Ty,
         len: Var,
-        growable: bool,
+        kind: Kind,
         label: &str,
         place: Option<Place>,
         by: Maker,
     ) -> Value {
+        let is_text = matches!(kind, Kind::Str | Kind::String);
         let rest = match by.alone || !self.layouts.holds_exclusive(&elem) {
-            true => Rest::Origin(self.origin(elem.clone(), len, label, place, by)),
+            true => {
+                let (elem, label) = (elem.clone(), label.into());
+                let read = Vec::new();
+                let origin = Origin { elem, len, text: is_text, label, place, by, read };
+                let mut all = self.elements.borrow_mut();
+                all.push(origin);
+                Rest::Origin(all.len() as u32 - 1)
+            }
             false => Rest::Unknown,
         };
         let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
-        let s = Seq { elem, len, growable, room: None, text: None, contents };
-        if growable { self.vec(s) } else { Value::Seq(s) }
+        let text = if is_text { Text::Utf8 } else { Text::No };
+        let s = Seq { elem, len, growable: false, room: None, text, contents };
+        match kind {
+            Kind::Vec | Kind::String => self.vec(s),
+            Kind::Fixed | Kind::Str => Value::Seq(s),
+        }
     }
 
     /// The elements of a `Vec`, which is in a buffer that they fit into.
     pub(crate) fn vec(&self, s: Seq) -> Value {
         let room = self.minds_buffers.then(|| self.room_for(&s));
         Value::Seq(Seq { growable: true, room, ..s })
-    }
-
-    fn origin(&self, elem: Ty, len: Var, label: &str, place: Option<Place>, by: Maker) -> u32 {
-        let mut elements = self.elements.borrow_mut();
-        let label = label.into();
-        elements.push(Origin { elem, len, label, place, by, read: Vec::new() });
-        elements.len() as u32 - 1
     }
 
     /// The value itself, once an input nothing had read is made.
@@ -727,6 +742,34 @@ impl<'a> Symbols<'a> {
     /// is known of two that turn out to be the same is left to [`Symbols::decide`].
     fn origin_element(&self, origin: u32, at: Index) -> Value {
         self.quantifiers.borrow_mut().note_read(origin, at);
+        let value = self.element_of(origin, at);
+        if self.elements.borrow()[origin as usize].text {
+            self.byte(origin, at, &value, true);
+        }
+        value
+    }
+
+    /// The byte of a text that is there to say of others that they are in a character.
+    pub(super) fn beside(&self, origin: u32, at: Index) -> Var {
+        let value = self.element_of(origin, at);
+        self.byte(origin, at, &value, false).expect("a byte")
+    }
+
+    /// Note that an element is a byte of a text, and whether something else than that asked.
+    fn byte(&self, origin: u32, at: Index, value: &Value, asked: bool) -> Option<Var> {
+        let v = self.force(value).word()?;
+        let mut texts = self.texts.borrow_mut();
+        let byte = texts.entry(smt::index(v)).or_insert_with(|| Byte::new(origin, at, asked));
+        byte.asked |= asked;
+        Some(v)
+    }
+
+    /// How many elements an origin has.
+    pub(super) fn length_of(&self, origin: u32) -> Var {
+        self.elements.borrow()[origin as usize].len
+    }
+
+    fn element_of(&self, origin: u32, at: Index) -> Value {
         let mut elements = self.elements.borrow_mut();
         let o = &mut elements[origin as usize];
         if let Some((_, v)) = o.read.iter().find(|(i, _)| *i == at) {
@@ -869,7 +912,7 @@ impl<'a> Symbols<'a> {
             (Value::Seq(s), Step::Window(from, len)) => Value::Seq(Seq {
                 len,
                 growable: false,
-                text: None,
+                text: Text::No,
                 contents: match constant(from) {
                     Some(0) => s.contents.clone(),
                     _ => Rc::new(Contents::From(from, s.contents.clone())),
@@ -942,7 +985,7 @@ impl<'a> Symbols<'a> {
                 len: if x.len == y.len { x.len } else { smt::ite(c, x.len, y.len) },
                 room: x.room.zip(y.room).map(|(a, b)| smt::ite(c, a, b)),
                 growable: x.growable && y.growable,
-                text: None,
+                text: Text::No,
                 contents: if x.contents == y.contents {
                     x.contents.clone()
                 } else {
@@ -1044,8 +1087,12 @@ impl<'a> Symbols<'a> {
             (Value::Record(_, any), _) => any.iter().all(|a| self.stands_for(a, &Value::Unknown)),
             (Value::Boxed(any), Value::Boxed(now)) => self.stands_for(any, &now),
             (Value::Boxed(any), _) => self.stands_for(any, &Value::Unknown),
-            (Value::Seq(any), _) if any.growable => true,
-            (Value::Seq(any), Value::Seq(now)) => self.settled(any.len) == self.settled(now.len),
+            (Value::Seq(any), now) if any.growable => {
+                !any.is_text() || matches!(now, Value::Seq(now) if now.is_text())
+            }
+            (Value::Seq(any), Value::Seq(now)) => {
+                self.settled(any.len) == self.settled(now.len) && (!any.is_text() || now.is_text())
+            }
             (Value::Seq(_), _) => false,
             (Value::Iter(any), Value::Iter(now)) => self.moved_from(any, &now),
             (Value::Iter(_), _) => false,
@@ -1103,11 +1150,13 @@ impl<'a> Symbols<'a> {
                 Value::Enum(EnumValue { def: e.def.clone(), tag, payload })
             }
             Value::Seq(s) if s.growable => {
-                self.sized(s.elem.clone(), true, label, None, Maker::ANYWHERE)
+                let kind = if s.is_text() && !whole { Kind::String } else { Kind::Vec };
+                self.sized(s.elem.clone(), kind, label, None, Maker::ANYWHERE)
             }
             Value::Seq(_) if whole => Value::Unknown,
             Value::Seq(s) => {
-                self.sequence(s.elem.clone(), s.len, false, label, None, Maker::ANYWHERE)
+                let kind = if s.is_text() { Kind::Str } else { Kind::Fixed };
+                self.sequence(s.elem.clone(), s.len, kind, label, None, Maker::ANYWHERE)
             }
             Value::Boxed(v) => Value::Boxed(Box::new(again(v, label))),
             Value::Lazy(l) => self.given(&l.ty, label),
@@ -1149,7 +1198,7 @@ impl<'a> Symbols<'a> {
                     len,
                     growable: false,
                     room: None,
-                    text: None,
+                    text: Text::No,
                     contents: Rc::new(Contents::Base { rest: Rest::Unknown, writes: Vec::new() }),
                 }),
                 None => Value::Unknown,

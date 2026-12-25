@@ -114,17 +114,38 @@ pub(crate) struct Seq {
     pub(crate) growable: bool,
     /// How many elements fit where these are, for a `Vec` or a `String` of which that matters.
     pub(crate) room: Option<Var>,
-    /// The literal this is, for a message that quotes it.
-    pub(crate) text: Option<Rc<str>>,
+    pub(crate) text: Text,
     pub(crate) contents: Rc<Contents>,
 }
 
+/// Whether a sequence of bytes is certainly UTF-8, which it is as long as it is a `str` or a
+/// `String`. What nobody says it of may be as well.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Text {
+    No,
+    Utf8,
+    /// This literal, for a message that quotes it.
+    Is(Rc<str>),
+}
+
 impl Seq {
+    /// The same bytes, which are UTF-8 because they are a `str` or a `String` now.
+    pub(crate) fn into_text(self) -> Seq {
+        match self.text {
+            Text::No => Seq { text: Text::Utf8, ..self },
+            _ => self,
+        }
+    }
+
+    pub(crate) fn is_text(&self) -> bool {
+        self.text != Text::No
+    }
+
     /// As many of one value as there should be.
     pub(crate) fn filled(elem: Ty, len: Var, with: Value) -> Seq {
         let rest = Rest::Fill(Box::new(with));
         let contents = Rc::new(Contents::Base { rest, writes: Vec::new() });
-        Seq { elem, len, growable: false, room: None, text: None, contents }
+        Seq { elem, len, growable: false, room: None, text: Text::No, contents }
     }
 
     /// Whether an element that was written owns something in a place of its own.
@@ -884,21 +905,23 @@ impl Value {
         let len = smt::word(parts.len() as u128, 64);
         let writes = parts.into_iter().enumerate().map(|(i, v)| (Index::At(i as u64), v));
         let contents = Rc::new(Contents::Base { rest: Rest::Nothing, writes: writes.collect() });
-        Value::Seq(Seq { elem, len, growable: false, room: None, text: None, contents })
+        Value::Seq(Seq { elem, len, growable: false, room: None, text: Text::No, contents })
     }
 
     /// `[value; n]`
     pub(crate) fn filled(elem: Ty, n: u64, value: Value) -> Value {
         let contents = Contents::Base { rest: Rest::Fill(Box::new(value)), writes: Vec::new() };
         let (len, contents) = (smt::word(n.into(), 64), Rc::new(contents));
-        Value::Seq(Seq { elem, len, growable: false, room: None, text: None, contents })
+        Value::Seq(Seq { elem, len, growable: false, room: None, text: Text::No, contents })
     }
 
-    /// The bytes of a literal. `text` keeps the literal for a message that quotes it.
+    /// The bytes of a literal, which is `text` if it is one.
     pub(crate) fn bytes(bytes: &[u8], text: Option<&str>) -> Value {
         let parts = bytes.iter().map(|b| Value::int((*b).into(), Int::U8)).collect();
         match Value::array(Ty::U8, parts) {
-            Value::Seq(s) => Value::Seq(Seq { text: text.map(Rc::from), ..s }),
+            Value::Seq(s) => {
+                Value::Seq(Seq { text: text.map_or(Text::No, |t| Text::Is(t.into())), ..s })
+            }
             other => other,
         }
     }

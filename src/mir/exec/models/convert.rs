@@ -9,7 +9,8 @@ use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{
-    Contents, Elements, EnumValue, Index, Iter, Left, Rest, Seq, Step, Target, Value, constant,
+    Contents, Elements, EnumValue, Index, Iter, Left, Rest, Seq, Step, Target, Text, Value,
+    constant,
 };
 use crate::mir::parse::Ty;
 use crate::smt::{self, Var};
@@ -33,13 +34,14 @@ impl Machine<'_, '_> {
         let fixed = |s: Seq| Value::Seq(Seq { growable: false, room: None, ..s });
         match (c.method(), shape(&c.call.ret)) {
             ("from" | "into", _) if at.is_some() && !self.copies(&s.elem) => None,
-            ("from" | "into", Shape::Vec(_) | Shape::String) => {
-                let v = self.cx.vec(s);
+            ("from" | "into", to @ (Shape::Vec(_) | Shape::String)) => {
+                let v = self.cx.vec(if to == Shape::String { s.into_text() } else { s });
                 Some(one(st, v))
             }
             ("from" | "into", Shape::Box(to))
                 if matches!(shape(&to), Shape::Slice(_) | Shape::Str) =>
             {
+                let s = if shape(&to) == Shape::Str { s.into_text() } else { s };
                 Some(one(st, Value::Boxed(Box::new(fixed(s)))))
             }
             ("try_from" | "try_into", Shape::Enum(def)) if def.name == "std::result::Result" => {
@@ -49,7 +51,7 @@ impl Machine<'_, '_> {
                     // The library asks that the elements are `Copy` where it copies them.
                     (Shape::Array(_, n), _) => {
                         let n = self.cx.array_len(&n)?;
-                        (n, fixed(Seq { len: n, text: None, ..s }))
+                        (n, fixed(Seq { len: n, text: Text::No, ..s }))
                     }
                     (Shape::Pointer { to, raw: false, .. }, Some(at)) => {
                         let Shape::Array(_, n) = shape(&to) else { return None };
@@ -165,7 +167,7 @@ impl Machine<'_, '_> {
                 if matches!(st.mem.held_target(self.cx, &other), Value::Owned(..)) {
                     return Some(Err(c.refuse("of what a raw pointer points into")));
                 }
-                let none = Seq { len: usize_word(0), text: None, ..t.clone() };
+                let none = Seq { len: usize_word(0), text: Text::No, ..t.clone() };
                 if st.mem.write_target(self.cx, &other, Value::Seq(none)).is_err() {
                     return Some(Err(lost()));
                 }
@@ -175,8 +177,8 @@ impl Machine<'_, '_> {
                 let mid = self.word_of(&c.arg(1))?;
                 self.panic_if(&mut st, smt::ult(len, mid), "`at` split index should be <= len");
                 let rest = Seq { len: smt::sub(len, mid), contents: from(mid, &s), ..s.clone() };
-                let rest = self.cx.vec(Seq { text: None, ..rest });
-                let kept = Value::Seq(Seq { len: mid, text: None, ..s });
+                let rest = self.cx.vec(Seq { text: Text::No, ..rest });
+                let kept = Value::Seq(Seq { len: mid, text: Text::No, ..s });
                 Some(match st.mem.write_target(self.cx, &at, kept) {
                     Ok(()) => one(st, rest),
                     Err(_) => Err(lost()),
@@ -197,7 +199,7 @@ impl Machine<'_, '_> {
                     inner: Rc::new(Contents::Base { rest, writes: Vec::new() }),
                     outer: s.contents.clone(),
                 };
-                let all = Seq { len: n, contents: Rc::new(contents), text: None, ..s };
+                let all = Seq { len: n, contents: Rc::new(contents), text: Text::No, ..s };
                 let all = self.cx.vec(all);
                 Some(match st.mem.write_target(self.cx, &at, all) {
                     Ok(()) => one(st, Value::unit()),
@@ -212,7 +214,7 @@ impl Machine<'_, '_> {
                 let (a, b) = self.ends(&range, &ends, len)?;
                 self.cut(&mut st, range.name.ends_with("Inclusive"), (a, b), len);
                 let n = smt::sub(b, a);
-                let taken = Seq { len: n, contents: from(a, &s), text: None, ..s.clone() };
+                let taken = Seq { len: n, contents: from(a, &s), text: Text::No, ..s.clone() };
                 let left = smt::sub(len, n);
                 let contents = Contents::Splice {
                     from: a,
@@ -220,7 +222,7 @@ impl Machine<'_, '_> {
                     inner: from(b, &s),
                     outer: s.contents.clone(),
                 };
-                let kept = Seq { len: left, contents: Rc::new(contents), text: None, ..s };
+                let kept = Seq { len: left, contents: Rc::new(contents), text: Text::No, ..s };
                 if st.mem.write_target(self.cx, &at, Value::Unknown).is_err() {
                     return Some(Err(lost()));
                 }
@@ -238,9 +240,9 @@ impl Machine<'_, '_> {
         let few = |n: Var| constant(n).filter(|n| *n <= MAX_JOINED);
         let refuse = |why: &str| Some(Err(c.refuse(why)));
         let mut parts = Vec::new();
-        let elem = match self.cx.layouts.shape(&c.call.ret) {
-            Shape::Vec(elem) => elem,
-            Shape::String => Ty::U8,
+        let (elem, text) = match self.cx.layouts.shape(&c.call.ret) {
+            Shape::Vec(elem) => (elem, false),
+            Shape::String => (Ty::U8, true),
             _ => return None,
         };
         if c.method() == "repeat" {
@@ -291,7 +293,7 @@ impl Machine<'_, '_> {
             });
             all.len = smt::add(from, n);
         }
-        let v = self.cx.vec(all);
+        let v = self.cx.vec(if text { all.into_text() } else { all });
         Some(one(st, v))
     }
 
