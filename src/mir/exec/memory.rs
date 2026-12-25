@@ -85,7 +85,7 @@ impl Memory {
 
     /// The input at a place, as long as nothing has looked at it.
     pub(crate) fn unread(&self, cx: &Symbols<'_>, t: &Target) -> Option<Value> {
-        let Target::At(loc) = t else { return None };
+        let Target::At(loc) = t.there() else { return None };
         let mut v = self.root(cx, loc.slot);
         for (i, step) in loc.path.iter().enumerate() {
             if let Value::Owned(at, owner) = &v {
@@ -105,7 +105,7 @@ impl Memory {
     }
 
     pub(crate) fn held_target(&self, cx: &Symbols<'_>, t: &Target) -> Value {
-        match t {
+        match t.there() {
             Target::At(loc) => self.held(cx, loc),
             Target::Either(c, a, b) => {
                 cx.select(*c, &self.held_target(cx, a), &self.held_target(cx, b))
@@ -152,8 +152,12 @@ impl Memory {
         if cx.is_alone(loc.slot) {
             cx.alone.borrow_mut().insert(slot);
         }
+        if cx.frozen.borrow().contains(&loc.slot) {
+            cx.frozen.borrow_mut().insert(slot);
+        }
         let to = Target::At(Loc::slot(slot));
-        self.write(cx, loc, Value::Owned(to.clone(), owner), || Value::Unknown).ok()?;
+        // What the program sees there stays as it is.
+        self.replace(cx, loc, Value::Owned(to.clone(), owner), || Value::Unknown).ok()?;
         if let (Value::Seq(s), Owner::Vec(_)) = (&held, owner) {
             Rc::make_mut(&mut self.room).insert(slot, s.room.unwrap_or_else(|| cx.room_for(s)));
         }
@@ -184,7 +188,7 @@ impl Memory {
                 None if elements => Owner::Vec(0),
                 _ => continue,
             };
-            let place = Loc { slot: loc.slot, path: loc.path[..i].to_vec() };
+            let place = loc.before(i);
             let to = match (self.held(cx, &place), owner) {
                 (Value::Owned(to, have), _) if (have == Owner::Box) == (owner == Owner::Box) => {
                     owner = have;
@@ -304,6 +308,9 @@ impl Memory {
                     let certain = certain && matches!(at, Target::At(_));
                     at.each(&mut |loc| {
                         all.push((self.held(cx, loc), certain));
+                        if cx.frozen.borrow().contains(&loc.slot) {
+                            cx.thawed.set(true);
+                        }
                         if matches!(loc.slot, Slot::Heap(_)) && loc.path.is_empty() {
                             self.end(loc.slot, certain);
                         }
@@ -364,7 +371,7 @@ impl Memory {
     }
 
     pub(crate) fn read_target(&self, cx: &Symbols<'_>, t: &Target) -> Value {
-        match t {
+        match t.there() {
             Target::At(loc) => self.read(cx, loc),
             Target::Either(c, a, b) => {
                 cx.select(*c, &self.read_target(cx, a), &self.read_target(cx, b))
@@ -379,6 +386,19 @@ impl Memory {
     /// happened, but there is nowhere to record it, so the caller must not go on as
     /// if it had not.
     pub(crate) fn write(
+        &mut self,
+        cx: &Symbols<'_>,
+        loc: &Loc,
+        value: Value,
+        shape: impl FnOnce() -> Value,
+    ) -> Result<(), Lost> {
+        if cx.frozen.borrow().contains(&loc.slot) {
+            cx.thawed.set(true);
+        }
+        self.replace(cx, loc, value, shape)
+    }
+
+    fn replace(
         &mut self,
         cx: &Symbols<'_>,
         loc: &Loc,
@@ -418,7 +438,7 @@ impl Memory {
     /// Put a value in a place. When that can be one of two, each keeps its old value under
     /// the condition that it is not the one.
     pub(crate) fn put(&mut self, cx: &Symbols<'_>, t: &Target, value: Value) -> Result<(), Lost> {
-        match t {
+        match t.there() {
             Target::At(loc) => self.write(cx, loc, value, || Value::Unknown),
             Target::Either(c, a, b) => {
                 let (old_a, old_b) = (self.held_target(cx, a), self.held_target(cx, b));
@@ -841,7 +861,7 @@ fn led_elsewhere(v: &Value, from: Slot, to: Slot) -> Option<Value> {
     let mut found = false;
     let new = led(v, &mut |loc| {
         found |= loc.slot == from;
-        Loc { slot: if loc.slot == from { to } else { loc.slot }, path: loc.path.clone() }
+        Loc { slot: if loc.slot == from { to } else { loc.slot }, ..loc.clone() }
     });
     found.then_some(new)
 }

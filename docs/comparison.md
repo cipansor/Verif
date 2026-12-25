@@ -132,8 +132,9 @@ Measured on 2026-12-24 with `verif` 0.3.0, Kani 0.68.0, Verus 0.2026.12.21.46210
 **Kani** has most of the standard library, since it runs its code. `verif` has only what is
 [modelled](mir.md#the-standard-library), for floating point too. In `unsafe` code Kani follows
 any pointer through the bytes of memory. `verif` follows [those that a function makes of what it
-can see](mir.md#unsafe-code), and says `incomplete` for one that was a number, that came as an
-argument, or that goes through a `union`.
+can see](mir.md#unsafe-code), and those of which a clause says
+[where they lead](mir.md#a-pointer-that-a-function-is-given). It says `incomplete` for one that was
+a number, that is found behind another one, or that goes through a `union`.
 
 **Verus** proves what no search finds: with lemmas, induction over data, ghost state and
 permissions it reaches whole data structures and concurrent programs. A contract of `verif` is

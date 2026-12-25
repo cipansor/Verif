@@ -1,19 +1,52 @@
 //! Calls of the crate's own functions.
 
 use crate::mir::contract::ast::Expr;
-use crate::mir::contract::eval::{Eval, Known, Term, show};
-use crate::mir::exec::Value;
-use crate::mir::parse::{MirFn, Ty};
-use crate::smt;
+use crate::mir::contract::eval::{Eval, Known, Term, USIZE, show};
+use crate::mir::exec::{Target, Value};
+use crate::mir::parse::{Int, MirFn, Ty};
+use crate::smt::{self, Pred};
 
 impl<'a> Eval<'_, 'a> {
     /// `f(x)`
     pub(super) fn call(&self, path: &str, args: &[Expr]) -> Result<Known, String> {
         let f = match self.s.consts.get(&format!("{path}()")) {
             Some(Value::Fn(name)) => self.s.cx.function(name, None),
+            None if path == "valid" => return self.valid(args),
             _ => return Err(format!("a contract cannot call `{path}`")),
         }?;
         self.run(f, path, None, args)
+    }
+
+    /// `valid(p, n)`
+    fn valid(&self, args: &[Expr]) -> Result<Known, String> {
+        let [p, n] = args else {
+            return Err("`valid` takes a raw pointer and how many values there are".into());
+        };
+        let of = self.known(p, None)?;
+        let Value::Ptr(at) = self.settled(&of) else {
+            return Err(self.not_a(p, &self.settled(&of), "a raw pointer to one of many values"));
+        };
+        let many = self.known(n, USIZE)?;
+        let Value::Word(count, Int::Usize) = self.settled(&many) else {
+            return Err(format!("`{}` is not a `usize`", show(n)));
+        };
+        let there = self.s.cx.is_valid(self.memory(), &at, count).ok_or_else(|| {
+            let p = show(p);
+            format!("a `requires` has to say `valid({p}, ..)` of what the function is given")
+        })?;
+        Ok(Known { given: smt::and(of.given, many.given), ..Known::plain(Value::Bool(there)) })
+    }
+
+    /// `*p` of a raw pointer.
+    pub(super) fn pointed_at(&self, p: &Expr, at: &Target, given: Pred) -> Result<Known, String> {
+        let cx = self.s.cx;
+        let of_entry = !self.computed.get();
+        let there = cx.leads_to_one(self.memory(), at);
+        let unknown = || format!("what `{}` points at is not known", show(p));
+        let there = there.ok_or_else(unknown)?;
+        self.need(there, format!("`{}` to lead to a value", show(p)), of_entry);
+        let value = self.memory().read_target(cx, &at.landed());
+        Ok(Known { given, ..Known::plain(value) })
     }
 
     /// `x.m(y)` where the crate declares `m` for the type of `x`. `None` where it does not.

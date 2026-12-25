@@ -232,6 +232,8 @@ impl<'a> Machine<'_, 'a> {
             self.root.consts = self.contract_consts(&clauses, &known, place, mine)?;
         }
 
+        self.make_given(&promises.requires).map_err(|e| format!("unreadable `requires`: {e}"))?;
+
         // The precondition. A subscript or a division in it has to be meaningful
         // wherever the precondition itself holds.
         let mem = Memory::default();
@@ -318,6 +320,10 @@ impl<'a> Machine<'_, 'a> {
         self.run(&frame, &mut region);
         for st in region.returned {
             self.returned(st);
+        }
+        if self.cx.thawed.get() {
+            self.trace.clear();
+            self.unknown("something is written where a `&` or a given `*const` leads");
         }
         Ok(())
     }

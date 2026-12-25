@@ -51,6 +51,15 @@ promises is known: not null, a multiple of the alignment, and as far from anothe
 place as they are apart. Behind the elements of a `Vec` is the room that it has left, in which
 nothing was written.
 
+**A raw pointer that is given leads to a row of its own.** `src/mir/exec/given.rs` reads each
+`valid(p, n)` of the precondition before anything else does, and makes `p` a place in a sequence of
+some length, of which the clause then says that it is at least `n`. Where the clause may also be
+false, as in `p.is_null() || valid(p, 1)`, the pointer is either that place or a number that leads
+nowhere, by a bit that nobody knows. Whoever looks through it has to show that it is not the
+number, and goes on with the place. Two rows are apart if one of them is behind a `*mut`. Two that
+are behind a `*const` need not be, and nothing depends on it as long as nobody writes there or
+frees what is there: a function that does is undecided.
+
 **Each buffer has one owner.** A `Vec` or a `Box` that is copied by `ptr::read` or moved out under
 a raw pointer is another owner of the same buffer, and the first one is none any more. Reading it
 through that one gives nothing that is known, and freeing it again is an error, as it is in the

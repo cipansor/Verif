@@ -61,13 +61,16 @@ needs. A number that is too large for any memory is something else: `Vec::with_c
 `reserve(n)`, `vec![0; n]` and `(0..n).collect()` panic for one, and that is checked. No single
 value takes more than 4 GiB.
 
+**Raw pointers that are given.** `valid(p, n)` is believed, as every `requires` is, and with it that
+nothing else leads there, as `slice::from_raw_parts` asks for.
+
 **Contracts.** `requires` is assumed and `ensures` is checked for the final state. Both are Rust
 expressions with Rust's types, and what `rustc` would reject in one is refused.
 
 ## What is refused
 
-A raw pointer that is made of a number or that a function is given, when something is read
-there, atomics and threads, a call without a body, contract or model, and targets whose pointers
+A raw pointer that is made of a number, or that a function is given without a `valid(p, n)`, when
+something is read there, atomics and threads, a call without a body, contract or model, and targets whose pointers
 do not have 64 bits. A function that needs one of these on some path is reported as incomplete
 with the reason. That is no proof, and `cargo verif` fails on it.
 

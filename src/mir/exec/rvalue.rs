@@ -363,7 +363,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// A reference to a value that outlives every call.
     pub(crate) fn literal(&self, value: Value) -> Value {
-        let slot = self.cx.outside(value);
+        let slot = self.cx.fixed(value);
         Value::Ref(Target::At(Loc::slot(slot)))
     }
 

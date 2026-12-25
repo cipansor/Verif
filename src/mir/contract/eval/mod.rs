@@ -170,7 +170,7 @@ impl Known {
 }
 
 /// The source text of a simple expression, for a message.
-fn show(e: &Expr) -> String {
+pub(crate) fn show(e: &Expr) -> String {
     match e {
         Expr::Name(n) => n.clone(),
         Expr::Int(k, _) => k.to_string(),
@@ -545,14 +545,18 @@ impl<'s, 'a> Eval<'s, 'a> {
             Expr::Field(e, f) => self.field(e, f)?,
             Expr::Index(e, i) => self.index(e, i)?,
             Expr::Deref(inner) => {
+                let outer = self.computed.replace(false);
                 let k = self.place(inner)?;
-                match self.s.cx.force(&k.value) {
+                let k = match self.s.cx.force(&k.value) {
                     Value::Ref(_) | Value::Boxed(_) | Value::Owned(..) => {
                         Known { value: self.settled(&k), fields: false, ..k }
                     }
+                    Value::Ptr(at) => self.pointed_at(inner, &at, k.given)?,
                     _ if self.refers(inner) => k,
                     _ => return Err(format!("`{}` is not a reference", show(inner))),
-                }
+                };
+                self.computed.set(outer || self.computed.get());
+                k
             }
             Expr::Old(inner) => {
                 if self.s.entry.is_none() {

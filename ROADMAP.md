@@ -25,10 +25,11 @@ everything is decided. The gap is in what can be read and not in what can be pro
 
 ## Reach
 
-1. **What a raw pointer leads to that a function is given**, and which elements of a
-   `[MaybeUninit<T>; CAP]` were written. A clause that says so, such as `valid(p, n)`, which the
-   caller has to show, and a struct whose invariant says it of a field. *Done when* `httparse`'s
-   cursor, `fixedbitset`'s blocks and the `push`, `pop` and `insert` of `arrayvec` are decided.
+1. **What a struct promises of its fields**, written once and kept by each of its functions: where
+   a raw pointer leads, which `valid(p, n)` says of one function now, and which elements of a
+   `[MaybeUninit<T>; CAP]` were written. *Done when* `httparse`'s cursor, `fixedbitset`'s blocks
+   and the `push`, `pop` and `insert` of `arrayvec` are decided. Behind that: `valid` of a pointer
+   that is found behind another one, and of one that is passed to a function without a body.
 2. **Dropping a value of a type parameter**, which can run anything. What it cannot do is change
    what it has no reference to.
 3. **Methods of a type parameter without a contract.** `S::borrow()` of a private trait with one

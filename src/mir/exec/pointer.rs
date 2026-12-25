@@ -252,7 +252,7 @@ impl Symbols<'_> {
                 // What a box owns has a place of its own.
                 Step::Unbox => least = None,
                 Step::Field(_) => {
-                    let of = Loc { slot: loc.slot, path: loc.path[..i].to_vec() };
+                    let of = loc.before(i);
                     let here = match self.force(&mem.held(self, &of)) {
                         Value::Record(def, _) => self.layouts.packing(&def.name),
                         Value::Unknown => Some(1),
@@ -537,9 +537,9 @@ impl<'a> Machine<'_, 'a> {
         let (loc, n) = match loc.path.last() {
             // A pointer to a slice is one to each of its elements.
             Some(Step::Window(..)) => {
-                let Loc { path, .. } = first_element(loc);
+                let first = first_element(loc);
                 let Some(Step::Window(_, len)) = loc.path.last() else { return };
-                (Loc { slot: loc.slot, path }, *len)
+                (first, *len)
             }
             _ => (loc.clone(), n),
         };
@@ -555,10 +555,9 @@ impl<'a> Machine<'_, 'a> {
             );
         }
         if let Some(address) = self.cx.number_of(loc.slot) {
-            return match constant(address) {
-                Some(0) => self.memory_if(st, when, "a null pointer is looked through"),
-                _ => self.unless(st, when, NOWHERE),
-            };
+            let null = smt::eq_const(address, 0);
+            self.memory_if(st, smt::and(when, null), "a null pointer is looked through");
+            return self.unless(st, smt::and(when, smt::not(null)), NOWHERE);
         }
         match self.is_gone(st, loc.slot) {
             Some(true) => {
@@ -987,7 +986,7 @@ const BEHIND: &str = "a raw pointer is used behind the last element of a `Vec`";
 fn first_element(loc: &Loc) -> Loc {
     match loc.path.last() {
         Some(Step::Window(from, len)) => {
-            let of = Loc { slot: loc.slot, path: loc.path[..loc.path.len() - 1].to_vec() };
+            let of = loc.before(loc.path.len() - 1);
             let within = Some((*from, *len));
             of.step(Step::Cursor(Cursor { within, ..Cursor::to(*from) }))
         }

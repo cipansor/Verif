@@ -385,6 +385,11 @@ impl Loc {
         Loc { slot, path: Vec::new() }
     }
 
+    /// The place that the first steps of its path lead to.
+    pub(crate) fn before(&self, steps: usize) -> Loc {
+        Loc { path: self.path[..steps].to_vec(), ..*self }
+    }
+
     /// This place's part one step in. An element of a window is an element of the
     /// sequence the window looks at, so a window is never followed by an element.
     pub(crate) fn step(&self, step: Step) -> Loc {
@@ -400,19 +405,19 @@ impl Loc {
             }
             _ => path.push(step),
         }
-        Loc { slot: self.slot, path }
+        Loc { path, ..*self }
     }
 
-    /// The sequence that a raw pointer to this place is in, and where it is there. `None`
-    /// when the place is not one of many.
     /// Whether a pointer that leads here is certainly nothing but an address.
     pub(crate) fn is_thin(&self) -> bool {
         matches!(self.path.last(), Some(Step::Cursor(_) | Step::Elem(_)))
             || matches!(self.slot, Slot::Nowhere(_))
     }
 
+    /// The sequence that a raw pointer to this place is in, and where it is there. `None`
+    /// when the place is not one of many.
     pub(crate) fn cursor(&self) -> Option<(Loc, Cursor)> {
-        let (last, path) = self.path.split_last()?;
+        let last = self.path.last()?;
         let cursor = match last {
             Step::Cursor(c) => *c,
             Step::Elem(i) => {
@@ -420,16 +425,14 @@ impl Loc {
             }
             _ => return None,
         };
-        Some((Loc { slot: self.slot, path: path.to_vec() }, cursor))
+        Some((self.before(self.path.len() - 1), cursor))
     }
 
     /// The place that a raw pointer to here points at.
     pub(crate) fn landed(&self) -> Loc {
         match self.path.last() {
             Some(Step::Cursor(c)) if c.view.is_none() => {
-                let mut path = self.path.clone();
-                path.pop();
-                let of = Loc { slot: self.slot, path };
+                let of = self.before(self.path.len() - 1);
                 if c.one { of } else { of.step(Step::Elem(Index::of(c.at))) }
             }
             _ => self.clone(),
@@ -459,6 +462,25 @@ impl Target {
             }
         }
         Target::Either(c, Rc::new(a), Rc::new(b))
+    }
+
+    /// Without the addresses that nothing is at. Whoever looks through a pointer has shown, or
+    /// reported, that it is at none of them: see [`Machine::reach`].
+    ///
+    /// [`Machine::reach`]: crate::mir::exec::machine::Machine::reach
+    pub(crate) fn there(&self) -> &Target {
+        match self {
+            Target::Either(_, a, b) if b.is_nowhere() => a.there(),
+            Target::Either(_, a, b) if a.is_nowhere() => b.there(),
+            t => t,
+        }
+    }
+
+    fn is_nowhere(&self) -> bool {
+        match self {
+            Target::At(loc) => matches!(loc.slot, Slot::Nowhere(_)),
+            Target::Either(_, a, b) => a.is_nowhere() && b.is_nowhere(),
+        }
     }
 
     /// Each place that this can be, with the condition that it is the one.

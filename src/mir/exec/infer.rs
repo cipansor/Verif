@@ -102,7 +102,7 @@ impl<'a> Machine<'_, 'a> {
         let mut out = Vec::new();
         for loc in changed.iter().filter(|l| l.slot != Slot::Steps) {
             for n in 0..=loc.path.len() {
-                let at = Loc { slot: loc.slot, path: loc.path[..n].to_vec() };
+                let at = loc.before(n);
                 out.extend(self.number_at(st, &at).filter(|n| !out.contains(n)));
             }
         }

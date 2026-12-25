@@ -710,5 +710,5 @@ fn whole_elements(loc: Loc) -> Loc {
             )
         })
         .unwrap_or(loc.path.len());
-    Loc { slot: loc.slot, path: loc.path[..end].to_vec() }
+    loc.before(end)
 }

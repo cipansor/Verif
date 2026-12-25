@@ -581,9 +581,9 @@ impl<'a> Machine<'_, 'a> {
             }
             ("slice", "from_ref" | "from_mut") => {
                 let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-                let Target::At(Loc { slot, path }) = &at else { return None };
-                let Some((Step::Elem(i), of)) = path.split_last() else { return None };
-                let of = Loc { slot: *slot, path: of.to_vec() };
+                let Target::At(loc) = &at else { return None };
+                let Some((Step::Elem(i), before)) = loc.path.split_last() else { return None };
+                let of = loc.before(before.len());
                 let one_of = of.step(Step::Window(i.word(), usize_word(1)));
                 Some(one(st, Value::Ref(Target::At(one_of))))
             }
@@ -699,7 +699,8 @@ impl<'a> Machine<'_, 'a> {
             }
             "as_ptr" | "as_mut_ptr" => {
                 let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-                let v = self.raw(&mut st, &at.step(Step::Unbox));
+                let at = at.step(Step::Unbox);
+                let v = self.raw(&mut st, &at);
                 Some(one(st, v))
             }
             "from_raw" | "from_non_null" => {

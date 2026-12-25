@@ -476,6 +476,12 @@ impl<'m, 'a> Machine<'m, 'a> {
                 let holds = match self.operand(frame, &flow.state, cond) {
                     _ if aligned => smt::truth(!*negated),
                     Value::Bool(p) => p,
+                    // A debug build asks this of every raw pointer before it is used.
+                    _ if msg.contains("pointer dereference") => {
+                        return Err("where a raw pointer leads is not known: for one that the \
+                                    function is given, `requires: valid(p, n)` says it"
+                            .into());
+                    }
                     _ => {
                         return Err(format!("unmodelled assert condition: {msg}"));
                     }

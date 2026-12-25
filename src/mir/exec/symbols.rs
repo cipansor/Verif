@@ -87,6 +87,13 @@ pub(crate) struct Symbols<'a> {
     /// The places that are no other one: what a `&mut` that was given points at, and what a
     /// value owns that nothing else does.
     pub(super) alone: RefCell<BTreeSet<Slot>>,
+    /// The places of the raw pointers that the function was given and that a clause says
+    /// something of.
+    pub(super) given: RefCell<BTreeSet<Slot>>,
+    /// The places that others may read as well, so that nobody may write there.
+    pub(super) frozen: RefCell<BTreeSet<Slot>>,
+    /// Whether something was written to one of these.
+    pub(super) thawed: Cell<bool>,
     /// Which NaN an operation gave, for each that gave any, once something asks. The first two
     /// are `f32::NAN` and `f64::NAN`.
     pub(super) nans: RefCell<Vec<Option<Var>>>,
@@ -162,6 +169,9 @@ impl<'a> Symbols<'a> {
             bases: RefCell::default(),
             exposed: RefCell::default(),
             alone: RefCell::default(),
+            given: RefCell::default(),
+            frozen: RefCell::default(),
+            thawed: Cell::new(false),
             nans: RefCell::new(vec![None; 2]),
         }
     }
@@ -188,6 +198,17 @@ impl<'a> Symbols<'a> {
         let known = smt::all(&self.facts.borrow());
         let ask = |more| smt::prove_implies(smt::and(known, more), p);
         self.decide(smt::and(known, smt::not(p)), &ask, &|v| *v == Verdict::Valid) == Verdict::Valid
+    }
+
+    /// Say what an input is, which nothing has looked at yet.
+    ///
+    /// The facts belong to the value, so whoever reads it later needs them too; they are kept
+    /// beside it and offered again on every read.
+    pub(super) fn settle(&self, l: &Lazy, make: impl FnOnce() -> Value) {
+        let outer = self.take_facts();
+        let made = make();
+        let facts = std::mem::replace(&mut *self.facts.borrow_mut(), outer);
+        let _ = l.cell.set((made, facts));
     }
 
     pub(crate) fn take_facts(&self) -> Vec<Pred> {
@@ -345,6 +366,13 @@ impl<'a> Symbols<'a> {
         Slot::Outside(outside.len() as u32 - 1)
     }
 
+    /// The same, where nobody may write.
+    pub(crate) fn fixed(&self, value: Value) -> Slot {
+        let slot = self.outside(value);
+        self.frozen.borrow_mut().insert(slot);
+        slot
+    }
+
     pub(crate) fn at_entry(&self, slot: Slot) -> Option<Value> {
         match slot {
             Slot::Outside(n) => self.outside.borrow().get(n as usize).cloned(),
@@ -452,7 +480,8 @@ impl<'a> Symbols<'a> {
                 // What is behind a `&mut` can be written, and it is written in one place.
                 // An element that another index names is then no longer the same.
                 let place = at("*").filter(|_| !mutable);
-                let slot = self.outside(self.any_at(&to, label, place, alone));
+                let value = self.any_at(&to, label, place, alone);
+                let slot = if mutable { self.outside(value) } else { self.fixed(value) };
                 if mutable {
                     self.alone.borrow_mut().insert(slot);
                 }
@@ -585,6 +614,16 @@ impl<'a> Symbols<'a> {
         most
     }
 
+    /// A row of values that something leads to, as a reference to a slice does.
+    pub(super) fn row(&self, elem: Ty, len: Var, label: &str) -> Value {
+        self.assume(self.fits(len, &elem));
+        self.lengths.borrow_mut().push(len);
+        if self.layouts.least_size(&elem) == 0 {
+            self.unbounded.borrow_mut().extend(smt::variables(&[len.0]));
+        }
+        self.sequence(elem, len, false, label, None, true)
+    }
+
     fn sequence(
         &self,
         elem: Ty,
@@ -619,12 +658,8 @@ impl<'a> Symbols<'a> {
     pub(crate) fn force(&self, v: &Value) -> Value {
         let Value::Lazy(lazy) = v else { return v.clone() };
         if lazy.cell.get().is_none() {
-            // The facts belong to the value, so whoever reads it later needs them
-            // too; they are kept beside it and offered again on every read.
-            let outer = self.take_facts();
-            let made = self.make(&lazy.ty, &lazy.label, lazy.place.as_ref(), lazy.alone);
-            let facts = std::mem::replace(&mut *self.facts.borrow_mut(), outer);
-            let _ = lazy.cell.set((made, facts));
+            let make = || self.make(&lazy.ty, &lazy.label, lazy.place.as_ref(), lazy.alone);
+            self.settle(lazy, make);
         }
         let (made, facts) = lazy.cell.get().expect("just made");
         self.facts.borrow_mut().extend(facts.iter().copied());

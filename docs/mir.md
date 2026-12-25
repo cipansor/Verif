@@ -110,6 +110,8 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
 - **Variants** are taken apart with `match`, `matches!`, or a closure:
   `ret.is_some_and(|x| x < 10)`. `ret.Ok == 3` is short for a result that is `Ok(3)`.
 - **Literals** are Rust's: `0xFF_u8`, `1e-3_f64`, `'a'`, `b'a'`, `"text"`, `b"bytes"`.
+- **`valid(p, n)`** in a `requires` says that a raw pointer leads to `n` values:
+  [below](#a-pointer-that-a-function-is-given).
 - **Orders**: `ret == a.cmp(&b)`, `a.cmp(&b).is_lt()`, of numbers and what the library makes of
   them.
 - **`sum`, `count`, `min`, `max`, `position`** of an iterator are numbers as in Rust, with no
@@ -414,10 +416,57 @@ as others of another size out of the bytes that it has in memory, in the order o
 A clause can compare raw pointers, and use `is_null()`, `add(n)`, `sub(n)`, `offset_from(q)`,
 `xs.as_ptr()` and `v.capacity()`.
 
+### A pointer that a function is given
+
+Nothing is known of where it leads until a clause says so. `valid(p, n)` in a `requires` means what
+the documentation of `slice::from_raw_parts` asks for, and for a `*mut T` or a `NonNull<T>` what
+that of `from_raw_parts_mut` does: `n` values in a row, all written, aligned, and reached by nobody
+else in a way that would change them, or that would read what may be changed here. `*p` in a
+clause is the value that is there.
+
+```rust
+/// requires: valid(p, n) && n > 0
+/// ensures: ret == *p.add(n - 1)
+pub unsafe fn last(p: *const u32, n: usize) -> u32 {
+    unsafe { *p.add(n - 1) }
+}
+
+/// requires: out.is_null() || valid(out, 1)
+/// ensures: out.is_null() || *out == x
+pub unsafe fn answer(out: *mut u32, x: u32) {
+    if !out.is_null() {
+        unsafe { *out = x }
+    }
+}
+
+pub struct Cursor {
+    pub at: *const u8,
+    pub end: *const u8,
+}
+
+impl Cursor {
+    /// requires: valid(self.at, self.end.offset_from(self.at) as usize)
+    /// ensures: ret.is_none() == (old(self.at) == self.end)
+    pub unsafe fn next(&mut self) -> Option<u8> {
+        if self.at == self.end {
+            return None;
+        }
+        let byte = unsafe { *self.at };
+        self.at = unsafe { self.at.add(1) };
+        Some(byte)
+    }
+}
+```
+
+It is a condition for the caller to keep, as every `requires` is. A function of the crate that takes
+a raw pointer is run where it is called, so what counts there is the pointer that it gets, and not
+the clause. Two `*const` can lead to one place, so nothing may be written behind one, and a
+function that does is `incomplete`. What is behind a `*mut` is apart from everything else.
+
+### What is not looked at
+
 Not checked is that references are apart from each other, which a `&mut` made from a raw pointer
-can break, and what a value of a type may be, such as that a `bool` is 0 or 1. Where a
-pointer leads that a function is *given* is not known, and a clause cannot say it yet, so a
-function that reads through one is `incomplete`.
+can break, and what a value of a type may be, such as that a `bool` is 0 or 1.
 
 ## Floating point
 
@@ -554,8 +603,8 @@ A function in the crate with one of these names is run, and is not taken for the
 
 ## What is not modelled
 
-What a raw pointer leads to that a function is given, a
-pointer that is made of a number, `union`, atomics, threads,
+What a raw pointer leads to that a function is given, as long as no
+[`valid(p, n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, atomics, threads,
 `async`, `HashMap` and the other collections, `Rc`, `RefCell`, files and time, formatting into a
 text that is then looked at, the value of a `static`, and inline assembly.
 
