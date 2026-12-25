@@ -175,6 +175,7 @@ programs that were wrong for one reason.
 | 133 | `ensures: x[0] == 7` held of a function that fills a slice with sevens, whatever its length, and `ret[0] == ret[0]` of any slice at all. Of an empty one there is no `x[0]`: a subscript that is a constant was not asked to be in range | false proof | `a_clause_that_names_an_element_needs_there_to_be_one` (`tests/mir/found.rs`) | `ed3f288` | 2026-12-24 |
 | 134 | With an empty `any: &[char]`, `s.starts_with(any)` was true of every text, and in Rust it is false: a list of characters as a pattern is any one of them, and was compared as if it were a text | false proof | `a_list_of_characters_is_not_the_text_of_them` (`tests/mir/found.rs`) | `8acdb3a` | 2026-12-24 |
 | 135 | With three items, `xs.iter().map(f).skip(5).zip(ys).fold(..)` was proved to run `f` three times, and it runs never: `std` knows how many items there are and does not ask at the end, for `zip`, `take` and a `collect` in place, and what `skip` and `step_by` drop on the way there is not made | false proof | `what_is_dropped_at_the_end_is_not_known` (`tests/mir/iterators.rs`) | `a971089` | 2026-12-24 |
+| 136 | `xs.as_ptr().cast_mut().write(0)` for a `xs: &[u32]` was `verified`: a raw pointer led to a place, and nothing said that the way there went over a `&`, behind which nothing may be written. The same for a variable that is not `mut`, and for a `&` that `transmute` makes a `&mut` | false proof | `what_a_shared_reference_leads_to_is_not_written` (`tests/mir/pointers.rs`) | `f913c73` | 2026-12-25 |
 
 ## What this says about a proof
 
