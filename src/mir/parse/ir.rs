@@ -411,7 +411,7 @@ impl Rvalue {
 
 impl Stmt {
     /// Every place it names, the one it writes first.
-    fn places(&self) -> Vec<&Place> {
+    pub(crate) fn places(&self) -> Vec<&Place> {
         let (dest, value) = match self {
             Stmt::Assign(dest, value) => (dest, value),
             Stmt::Assume(cond) => return cond.place().into_iter().collect(),
@@ -426,7 +426,8 @@ impl Stmt {
 }
 
 impl Term {
-    fn places(&self) -> Vec<&Place> {
+    /// Every place it names, the one it writes first where it writes one.
+    pub(crate) fn places(&self) -> Vec<&Place> {
         match self {
             Term::SwitchInt { discr, .. } => discr.place().into_iter().collect(),
             Term::Call { args, callee, dest, .. } => {

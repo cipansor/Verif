@@ -653,7 +653,8 @@ as others of another size out of the bytes that it has in memory, in the order o
 `mem::transmute` makes a number, a `bool`, a `char` or an enum without fields of the bytes of
 another one, and what is no value of the type is reported: `transmute::<u8, bool>(x)` needs an
 `x < 2`. Between types that differ only in a lifetime or in what `MaybeUninit` and `ManuallyDrop`
-wrap, the value stays what it is. Any other `transmute` leaves the function `incomplete`.
+wrap, the value stays what it is. Any other `transmute`, and a read of a field of a `union`, leaves
+the function `incomplete`.
 
 A clause can compare raw pointers, and use `is_null()`, `add(n)`, `sub(n)`, `offset_from(q)`,
 `xs.as_ptr()` and `v.capacity()`.

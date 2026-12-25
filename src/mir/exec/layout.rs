@@ -237,6 +237,22 @@ impl<'a> Layouts<'a> {
         !matches!(self.declared(path), Ok(None))
     }
 
+    /// Whether the crate declares a `union` at all.
+    pub(crate) fn has_unions(&self) -> bool {
+        !self.krate.unions.is_empty()
+    }
+
+    /// Whether a type is a `union` of the crate, or could be one.
+    pub(crate) fn is_union(&self, ty: &Ty) -> bool {
+        let Ty::Other(name) = ty else { return false };
+        self.has_unions()
+            && self.krate.types_ending(type_head(name)).any(|(_, i)| matches!(i, Item::Union(_)))
+            && !matches!(
+                self.declared(type_head(name)),
+                Ok(Some((_, Item::Struct(_) | Item::Enum(_))))
+            )
+    }
+
     /// Whether a type parameter of this name could be taken for a type.
     ///
     /// The dump prints the parameter of `fn f<Item>()` and the `Item` that the crate declares in

@@ -185,3 +185,45 @@ pub fn any_cannot_prove_this<T: Copy>(v: &T) -> &[T; 1] { unsafe { transmute(v) 
 "#,
     );
 }
+
+/// What is written to one field of a `union` need not be a value of another one.
+#[test]
+fn what_is_read_out_of_a_union_is_not_known() {
+    none_is_proved(
+        r#"
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union Bytes { pub number: u8, pub truth: bool, pub letter: char }
+#[repr(C)]
+pub union Any<T: Copy> { pub value: T, pub byte: u8 }
+pub struct Beside { pub bytes: Bytes, pub n: u8 }
+spec! { ensures: true }
+pub fn a_truth_cannot_prove_this(x: u8) -> bool {
+    let b = Bytes { number: x };
+    unsafe { b.truth }
+}
+spec! { ensures: true }
+pub fn given_cannot_prove_this(b: Bytes) -> char { unsafe { b.letter } }
+spec! { ensures: true }
+pub fn inside_cannot_prove_this(b: &Beside) -> bool { unsafe { b.bytes.truth } }
+spec! { ensures: true }
+pub fn borrowed_cannot_prove_this(b: &Bytes) -> &bool { unsafe { &b.truth } }
+spec! { ensures: true }
+pub fn of_any_type_cannot_prove_this<T: Copy>(x: u8) -> T {
+    let any = Any::<T> { byte: x };
+    unsafe { any.value }
+}
+"#,
+    );
+    told_apart(
+        r#"
+#[derive(Clone, Copy)]
+pub union Bytes { pub number: u8, pub truth: bool }
+pub struct Beside { pub bytes: Bytes, pub n: u8 }
+spec! { ensures: ret == b.n }
+pub fn beside_it(b: &Beside) -> u8 { b.n }
+spec! { ensures: ret == 0 }
+pub fn beside_it_cannot_prove_this(b: &Beside) -> u8 { b.n }
+"#,
+    );
+}

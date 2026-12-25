@@ -506,6 +506,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             self.step(frame, &mut flow, block, i);
             // Nothing that another path has read, and failed at, says anything of this one.
             self.compiled.clear();
+            self.reads_no_union(frame, true, &s.places());
             match s {
                 Stmt::Nop => {}
                 Stmt::Dead(local) => flow.state.mem.bury(self.cx, frame.local(*local).slot),
@@ -532,6 +533,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         }
         self.step(frame, &mut flow, block, block.stmts.len());
         self.compiled.clear();
+        self.reads_no_union(frame, matches!(block.term, Term::Call { .. }), &block.term.places());
         let at = flow.at;
         match &block.term {
             Term::Goto(b) => self.enter(frame, block.id, *b, flow, region),

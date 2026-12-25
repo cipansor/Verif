@@ -4,10 +4,10 @@ use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, ty_label};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::rvalue::discriminant;
-use crate::mir::exec::state::State;
+use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::text::is_char;
 use crate::mir::exec::value::{EnumValue, Value};
-use crate::mir::parse::{Int, Ty};
+use crate::mir::parse::{Int, Place, Proj, Ty};
 use crate::mir::spec::krate::{Repr, Rules};
 use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
@@ -23,7 +23,30 @@ impl Layouts<'_> {
     }
 }
 
-impl Machine<'_, '_> {
+impl<'a> Machine<'_, 'a> {
+    /// Say that it is not known what is read where a statement reads a field of a `union`:
+    /// there may be bytes that are no value of its type, or none at all. Writing to one is
+    /// no more than that.
+    pub(crate) fn reads_no_union(&mut self, frame: &Frame<'a>, writes: bool, all: &[&Place]) {
+        let layouts = &self.cx.layouts;
+        if !layouts.has_unions() {
+            return;
+        }
+        let read = |(n, p): (usize, &&Place)| {
+            let only_written = writes && n == 0;
+            (0..p.proj.len()).any(|k| {
+                matches!(p.proj[k], Proj::Field(_))
+                    && (!only_written || p.proj[k..].contains(&Proj::Deref))
+                    && self
+                        .place_ty(frame, &Place { local: p.local, proj: p.proj[..k].to_vec() })
+                        .is_some_and(|ty| layouts.is_union(&ty))
+            })
+        };
+        if all.iter().enumerate().any(read) {
+            self.unknown("a field of a `union` is read, and what was written there is not known");
+        }
+    }
+
     /// `transmute`, to what is no raw pointer. Bytes that are no value of the type may not be
     /// made one, and of what is not known to be one it is said that it is not.
     pub(crate) fn transmuted(
