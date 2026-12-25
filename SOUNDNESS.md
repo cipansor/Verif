@@ -183,6 +183,7 @@ programs that were wrong for one reason.
 | 141 | In a contract `c.clone()` was the value of `c`, whatever `Clone` the type has: `ensures: ret == c.clone().0` was proved of a function that returns `c.0`, and refuted of one that returns `c.clone().0`. The same for `to_owned`, `to_vec` and `cloned`, in an `Option`, a tuple and a sequence, and for `as_deref` with a `Deref` of the crate | false proof | `a_clone_in_a_contract_is_the_one_of_the_type` (`tests/mir/traits.rs`) | `db40511` | 2026-12-25 |
 | 142 | A function that reads `const { assert!(N > 0) }`, or a constant that asserts it, was refuted with an `N` of 0, for which it does not compile | false refutation | `a_constant_that_panics_rules_a_size_out` (`tests/mir/consts.rs`) | `7d8f34b` | 2026-12-25 |
 | 143 | `size_of::<S>() == 4` was refuted for `struct S(u32)`, whose size rustc chooses and no input does | false refutation | `a_size_that_rustc_chooses_is_not_an_input` (`tests/mir/unsafe_code.rs`) | `b577944` | 2026-12-25 |
+| 144 | A function of a byte of a `&str` was refuted with a text that is not UTF-8, such as `s[0] = 128` with `s.len() = 1` | false refutation | `a_text_is_utf_8` (`tests/mir/texts.rs`) | `e2d4293` | 2026-12-25 |
 
 ## What this says about a proof
 
