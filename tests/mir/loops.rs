@@ -1,6 +1,8 @@
 //! Invariants, measures, unwinding bounds, and what a loop head must forget.
 
-use crate::support::{outcome, told_apart, verify_realistic, verify_src};
+use crate::support::{
+    SPEC, outcome, pick, told_apart, verify_all_src, verify_realistic, verify_src,
+};
 use verif::mir::verify::FnOutcome;
 
 /// A `variant:` measure turns partial correctness into total correctness.
@@ -584,4 +586,126 @@ pub fn table_cannot_prove_this(len: u64) -> [[u32; 256]; 4] {
 }
 "#,
     );
+}
+
+/// An index that goes by two is even, so what is behind it is there when the length is even as
+/// well. The same is so of any other step, of a slice that gets shorter, and of a raw pointer
+/// that goes from one word to the next: each is as aligned as the first.
+#[test]
+fn a_number_that_goes_by_a_step_stays_in_it() {
+    told_apart(
+        r#"
+spec! { requires: s.len() % 2 == 0, ensures: ret <= s.len() }
+pub fn pairs(s: &[u8]) -> usize {
+    let (mut i, mut n) = (0, 0);
+    while i < s.len() { if s[i] == s[i + 1] { n += 1; } i += 2; }
+    n
+}
+spec! { ensures: ret <= s.len() }
+pub fn pairs_cannot_prove_this(s: &[u8]) -> usize {
+    let (mut i, mut n) = (0, 0);
+    while i < s.len() { if s[i] == s[i + 1] { n += 1; } i += 2; }
+    n
+}
+spec! { requires: s.len() % 4 == 0, ensures: true }
+pub fn words(s: &[u8]) -> u32 {
+    let (mut i, mut n) = (0, 0);
+    while i != s.len() { n ^= u32::from_le_bytes([s[i], s[i + 1], s[i + 2], s[i + 3]]); i += 4; }
+    n
+}
+spec! { requires: s.len() % 2 == 0, ensures: true }
+pub fn words_cannot_prove_this(s: &[u8]) -> u32 {
+    let (mut i, mut n) = (0, 0);
+    while i != s.len() { n ^= u32::from_le_bytes([s[i], s[i + 1], s[i + 2], s[i + 3]]); i += 4; }
+    n
+}
+spec! { requires: s.len() % 3 == 0, ensures: true }
+pub fn threes(s: &[u8]) -> u8 {
+    let (mut i, mut n) = (0, 0);
+    while i < s.len() { n ^= s[i] ^ s[i + 2]; i += 3; }
+    n
+}
+spec! { requires: s.len() % 3 == 1, ensures: true }
+pub fn threes_cannot_prove_this(s: &[u8]) -> u8 {
+    let (mut i, mut n) = (0, 0);
+    while i < s.len() { n ^= s[i] ^ s[i + 2]; i += 3; }
+    n
+}
+spec! { requires: s.len() % 2 == 0, ensures: true }
+pub fn shorter(mut s: &[u8]) -> u8 {
+    let mut n = 0;
+    while !s.is_empty() { n ^= s[0] ^ s[1]; s = &s[2..]; }
+    n
+}
+spec! { ensures: true }
+pub fn shorter_cannot_prove_this(mut s: &[u8]) -> u8 {
+    let mut n = 0;
+    while !s.is_empty() { n ^= s[0] ^ s[1]; s = &s[2..]; }
+    n
+}
+spec! { ensures: true }
+pub fn aligned(s: &[u8]) -> u64 {
+    if s.len() < 16 { return 0; }
+    let mut n = 0;
+    unsafe {
+        let start = s.as_ptr();
+        let end = start.add(s.len());
+        let mut at = start.add(8 - (start as usize & 7));
+        while at <= end.sub(8) { n ^= (at as *const u64).read(); at = at.add(8); }
+    }
+    n
+}
+spec! { ensures: true }
+pub fn aligned_cannot_prove_this(s: &[u8]) -> u64 {
+    if s.len() < 16 { return 0; }
+    let mut n = 0;
+    unsafe {
+        let start = s.as_ptr();
+        let end = start.add(s.len());
+        let mut at = start.add(8 - (start as usize & 7));
+        while at <= end.sub(8) { n ^= (at as *const u64).read(); at = at.add(4); }
+    }
+    n
+}
+"#,
+    );
+}
+
+/// A search that begins again one place further ends: either the place moves on, or it stays and
+/// what is compared there does. How long that takes is not known by it.
+#[test]
+fn a_search_that_begins_again_ends() {
+    let search = |name: &str, otherwise: &str, says: &str| {
+        format!(
+            "
+spec! {{ ensures: {says} }}
+pub fn {name}(s: &[u8], of: &[u8]) -> usize {{
+    let (mut at, mut k) = (0, 0);
+    while k < of.len() && at + k < s.len() {{
+        if s[at + k] == of[k] {{ k += 1; }} else {{ {otherwise} }}
+    }}
+    at
+}}
+"
+        )
+    };
+    let ends = "at += 1; k = 0;";
+    let all = [
+        ("search", ends, "ret <= s.len()"),
+        ("stuck_cannot_prove_this", "k = 0;", "ret <= s.len()"),
+        ("bounded_cannot_prove_this", ends, "steps() <= 100 + 9 * s.len()"),
+    ];
+    let src: String = all.iter().map(|(name, or, says)| search(name, or, says)).collect();
+    let Some(outcomes) = verify_all_src(&format!("{SPEC}{src}")) else { return };
+    assert!(pick(&outcomes, "search").is_verified(), "{}", pick(&outcomes, "search"));
+    let says = [
+        ("stuck_cannot_prove_this", "ends is not known"),
+        ("bounded_cannot_prove_this", "ends, but nothing simple bounds how many rounds it takes"),
+    ];
+    for (name, says) in says {
+        let FnOutcome::Incomplete { reasons } = pick(&outcomes, name) else {
+            panic!("{name}: {}", pick(&outcomes, name))
+        };
+        assert!(reasons.iter().any(|r| r.why.contains(says)), "{name}: {reasons:?}");
+    }
 }

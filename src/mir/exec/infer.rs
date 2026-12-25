@@ -10,7 +10,7 @@ use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
-use crate::mir::parse::{At, Const, Int, Operand, Rvalue, Stmt};
+use crate::mir::parse::{At, BinOp, Const, Int, MirFn, Operand, Rvalue, Stmt};
 use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -21,6 +21,10 @@ const MAX_CHANGED: usize = 8;
 const MAX_NUMBERS: usize = 16;
 /// The most places where one of them may stop, of either kind.
 const MAX_LIMITS: usize = 6;
+/// The largest power of two that a number is guessed to go by, as in a loop over whole words, or
+/// over a few vectors at a time. And how many other steps are tried.
+const MAX_STRIDE: u128 = 256;
+const MAX_STEPS: usize = 3;
 /// The most guesses about one loop.
 const MAX_GUESSES: usize = 96;
 
@@ -87,6 +91,8 @@ enum Fact {
     Shrank(Number),
     /// Both grew, and the first by at most as much as the second.
     Paced(Number, Number),
+    /// It went by a multiple of this.
+    Strode(Number, u128),
     /// The first grew by at most as much as the second shrank, or shrank by as much as it grew.
     Traded(Number, Number),
     Returned(Number, Number),
@@ -122,6 +128,7 @@ impl Fact {
             Fact::Grew(x) => Fact::Grew(n(x)),
             Fact::Shrank(x) => Fact::Shrank(n(x)),
             Fact::Paced(x, y) => Fact::Paced(n(x), n(y)),
+            Fact::Strode(x, by) => Fact::Strode(n(x), *by),
             Fact::Traded(x, y) => Fact::Traded(n(x), n(y)),
             Fact::Returned(x, y) => Fact::Returned(n(x), n(y)),
             Fact::UpTo(x, l) => Fact::UpTo(n(x), limit(l)),
@@ -131,10 +138,12 @@ impl Fact {
         }
     }
 
-    /// What can still be so where this is not: what is not less than another one can be the same.
+    /// What can still be so where this is not: what is not less than another one can be the same,
+    /// and what does not go by eight can go by four.
     fn weaker(&self) -> Option<Fact> {
         match self {
             Fact::Below(x, y) => Some(Fact::AtMost(x.clone(), y.clone())),
+            Fact::Strode(x, by) if by % 4 == 0 => Some(Fact::Strode(x.clone(), by / 2)),
             Fact::When(at, variant, fact) => {
                 Some(Fact::When(at.clone(), *variant, Box::new(fact.weaker()?)))
             }
@@ -368,6 +377,10 @@ impl<'a> Machine<'_, 'a> {
         for x in &mine {
             all.extend(mine.iter().filter(|y| *y != x).map(|y| Fact::Paced(x.clone(), y.clone())));
         }
+        let steps = steps(frame.f);
+        for x in mine.iter().filter(|x| x.int() == Some(Int::Usize)) {
+            all.extend(steps.iter().map(|by| Fact::Strode(x.clone(), *by)));
+        }
         // What is left gets less by what was done.
         let only = |x: &Number, went: fn(Number) -> Fact, not: fn(Number) -> Fact| {
             guesses.wrong.contains(&not(x.clone())) && !guesses.wrong.contains(&went(x.clone()))
@@ -522,6 +535,14 @@ impl<'a> Machine<'_, 'a> {
                 // one before it says anything.
                 smt::and(grew, smt::ule(smt::add(x, y0), smt::add(y, x0)))
             }
+            Fact::Strode(x, by) => {
+                let (first, now) = two(x)?;
+                let beyond = |v| match by.is_power_of_two() {
+                    true => smt::truncate(v, by.ilog2() as u8),
+                    false => smt::urem(smt::truncate(v, 64), smt::word(*by, 64)),
+                };
+                smt::eq(beyond(first), beyond(now))
+            }
             // Neither sum can be too large for 128 bits.
             Fact::Traded(x, y) | Fact::Returned(y, x) => {
                 let ((x0, x), (y0, y)) = (two(x)?, two(y)?);
@@ -581,6 +602,28 @@ impl<'a> Machine<'_, 'a> {
         }
         guesses.wrong.len() == before
     }
+}
+
+/// What the numbers of a function may go by a multiple of: a power of two, and what there is
+/// besides one in the constants that it adds to an index or takes from one.
+fn steps(f: &MirFn) -> Vec<u128> {
+    let mut out = vec![MAX_STRIDE];
+    for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        let Stmt::Assign(_, Rvalue::Binary(op, _, by) | Rvalue::CheckedBinary(op, _, by)) = s
+        else {
+            continue;
+        };
+        let Operand::Const(Const::UInt(n, Some(ty))) = by else { continue };
+        if !matches!(op, BinOp::Add | BinOp::Sub) {
+            continue;
+        }
+        let odd = n >> n.trailing_zeros().min(127);
+        if odd > 1 && Int::of(ty) == Some(Int::Usize) && !out.contains(&odd) {
+            out.push(odd);
+        }
+    }
+    out.truncate(1 + MAX_STEPS);
+    out
 }
 
 /// A number of a type as one without a sign: the least one is zero.

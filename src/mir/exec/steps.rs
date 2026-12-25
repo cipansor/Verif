@@ -124,14 +124,22 @@ impl<'a> Machine<'_, 'a> {
         let line = self.trace.last().map_or(0, |at| at.line);
         let rounds = self.rounds(frame, contract, (before, head), changed, measure, back)?;
         if rounds.is_empty() {
-            self.unknown(format!(
-                "whether the loop at line {line} ends is not known, and so not how many steps it \
-                 takes: say in `variant:` what gets less with each round"
-            ));
+            let ends = self.ends_in_order(before, head, changed, back);
+            if !ends {
+                self.unknown(format!(
+                    "whether the loop at line {line} ends is not known, and so not how many steps \
+                     it takes: say in `variant:` what gets less with each round"
+                ));
+            }
+            let why = match ends {
+                true => format!(
+                    "the loop at line {line} ends, but nothing simple bounds how many rounds it \
+                     takes: say in `variant:` what gets less with each round"
+                ),
+                false => "a loop that may not end".into(),
+            };
             let steps = match counted {
-                Some(n) => {
-                    self.no_more_than(n, smt::word(MOST, 64), "a loop that may not end".into())
-                }
+                Some(n) => self.no_more_than(n, smt::word(MOST, 64), why),
                 None => number(0),
             };
             return Ok(Some(Taken { steps, known: smt::truth(true) }));
@@ -265,6 +273,28 @@ impl<'a> Machine<'_, 'a> {
             all.push(rounds);
         }
         Ok(all)
+    }
+
+    /// Whether each round moves one number on, or leaves it and moves another one on, as where a
+    /// search begins again one place further. Neither can do that for ever: there are only so
+    /// many numbers. How many rounds there are is another question.
+    fn ends_in_order(&self, before: &State, head: &State, changed: &[Loc], back: &[State]) -> bool {
+        let mine = self.numbers_of(before, changed);
+        let ways: Vec<_> =
+            mine.iter().flat_map(|n| [(n.clone(), false), (n.clone(), true)]).collect();
+        let left = |st: &State, one: &(Number, bool)| self.left(st, std::slice::from_ref(one));
+        let steady: Vec<_> = ways.iter().filter(|x| self.goes_on(before, head, back, x)).collect();
+        steady.iter().any(|x| {
+            let others = ways.iter().filter(|y| y.0 != x.0 && left(before, y).is_some());
+            others.into_iter().any(|y| {
+                let (Some(x0), Some(y0)) = (left(head, x), left(head, y)) else { return false };
+                back.iter().all(|st| {
+                    let (Some(x), Some(y)) = (left(st, x), left(st, y)) else { return false };
+                    let on = smt::or(smt::ult(x, x0), smt::and(smt::eq(x, x0), smt::ult(y, y0)));
+                    self.always(st.path, on)
+                })
+            })
+        })
     }
 
     /// How far a number is from a limit on its way up or down, or from so many beyond it. Zero

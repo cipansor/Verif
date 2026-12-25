@@ -122,9 +122,14 @@ impl Attempts<'_, '_> {
 
     fn run(&self) -> Result<MirReport, String> {
         let bare = self.has_bare_loop();
+        let mut guessed = None;
         if bare {
             // Before the loops are gone round one by one, which seldom says how long they take.
-            if let Some(done) = self.guessed().or_else(|| self.takes_longer()) {
+            guessed = self.guessed();
+            if let Some(done) = guessed.take_if(|r| self.is_proved(r)) {
+                return Ok(done);
+            }
+            if let Some(done) = self.takes_longer() {
                 return Ok(done);
             }
         }
@@ -134,7 +139,7 @@ impl Attempts<'_, '_> {
         }
         if stopped(&report, TOO_MANY_ROUNDS) && !bare {
             // One of a function that it calls.
-            if let Some(done) = self.guessed() {
+            if let Some(done) = self.guessed().filter(|r| self.is_proved(r)) {
                 return Ok(done);
             }
         }
@@ -146,8 +151,15 @@ impl Attempts<'_, '_> {
                 return Ok(done);
             }
         }
-        let longer = if bare { None } else { self.takes_longer() };
-        Ok(longer.unwrap_or(report))
+        if !bare {
+            return Ok(self.takes_longer().unwrap_or(report));
+        }
+        // Where all else is proved, what is not known about the time says more than that the loop
+        // goes round more often than it was followed.
+        let open = |o: &Obligation| {
+            o.is_discharged() || o.is_about_steps() && o.verdict == Verdict::Unknown
+        };
+        Ok(guessed.filter(|r| r.obligations.iter().all(open)).unwrap_or(report))
     }
 
     fn attempt(&self, mode: Mode, options: RunOptions) -> Result<MirReport, String> {
@@ -165,8 +177,8 @@ impl Attempts<'_, '_> {
         !bounded && Cfg::new(self.of.f).headers().len() > written
     }
 
-    /// The report with the invariants guessed that are not written, where that is a proof.
-    /// What is false then can be true with a better guess.
+    /// The report with the invariants guessed that are not written. What is false then can be true
+    /// with a better guess, so only what it proves counts.
     fn guessed(&self) -> Option<MirReport> {
         let clock = self.options.clock.map(|c| c.part(GUESS));
         let options = RunOptions { clock, ..self.options };
@@ -175,7 +187,7 @@ impl Attempts<'_, '_> {
         if !self.is_proved(&report) && stopped(&report, TOO_MANY_PATHS) {
             report = self.attempt(Mode { joins: true, ..cuts }, options).ok()?;
         }
-        Some(report).filter(|r| self.is_proved(r))
+        Some(report)
     }
 
     /// Look for an input that takes more steps than the contract says. Where the invariants do

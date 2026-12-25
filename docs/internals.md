@@ -135,7 +135,8 @@ listed, and a write through three references and a `push` is found as an assignm
 **An invariant that nobody wrote is guessed and then proved.** `src/mir/exec/infer.rs` takes the
 numbers that a loop changes and everything simple that could be true of them: that one only goes up,
 is less than another one or at most as much, is never the same as another one, goes as fast, gets
-what another one loses, or stops at a constant that the function compares something with. The number
+what another one loses, goes by a multiple of what it is moved by, or stops at a constant that the
+function compares something with. The number
 in a `Some` is one as well, for as long as it is there, and so is the one that `enumerate` gives
 next. How many elements are in front of a raw pointer is such a number,
 so that `while p < end` stays inside of the slice. A slice has two, how long it is and how much is
@@ -146,8 +147,10 @@ the ones that it breaks are dropped, and so on until it breaks none. What is lef
 round, by induction, and nothing has to be believed. A guess can only save work, so little is put
 into each: one that is hard to decide, as those about a checksum are, is dropped too. And what a
 loop inside of another one broke is not tried again in the next round of the outer one, which knows
-less than the last. Without that the rounds of loops inside of each other multiply. A function with such a loop counts as proved
-only when the loop is also shown to end, since nobody said that it need not.
+less than the last. Without that the rounds of loops inside of each other multiply. A function with
+such a loop counts as proved only when the loop is also shown to end, since nobody said that it need
+not. A search that begins again one place further ends as well: either the place moves on, or it
+stays and what is compared there does.
 
 **An invariant of a struct comes with the value, and not with the function.** Inputs are made when
 something looks at them, and `src/mir/exec/invariant.rs` gives each its invariant then. So one that
