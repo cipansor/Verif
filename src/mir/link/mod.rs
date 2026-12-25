@@ -103,7 +103,8 @@ impl<'a> Linked<'a> {
 
         let paths: Vec<&str> = krate.fns.iter().map(|f| f.path.as_str()).collect();
         let usable = |i: usize| krate.fns[i].has_body && krate.fns[i].sure();
-        let mut source_of = pair(&printed, &paths, &usable);
+        let inside = |i: usize| krate.fns[i].owner != Owner::Free;
+        let mut source_of = pair(&printed, &paths, &inside, &usable);
         for (i, s) in source_of.iter_mut().enumerate() {
             let f = &prog.fns[i];
             let args: Vec<&Ty> = f.arg_locals.iter().filter_map(|l| f.ty_of(*l)).collect();
@@ -114,7 +115,8 @@ impl<'a> Linked<'a> {
         let names: Vec<&str> = prog.statics.iter().map(|c| c.name.as_str()).collect();
         let statics = places.read_all(&names);
         let paths: Vec<&str> = krate.consts.iter().map(|c| c.path.as_str()).collect();
-        let pairs = pair(&consts, &paths, &|_| true);
+        let inside = |i: usize| krate.consts[i].owner != Owner::Free;
+        let pairs = pair(&consts, &paths, &inside, &|_| true);
 
         let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         let mut by_first: BTreeMap<&str, Vec<usize>> = BTreeMap::new();

@@ -180,10 +180,12 @@ impl<'a> Places<'a> {
 /// Pair each printed name with the one path it can be the end of.
 ///
 /// rustc prints the shortest end of a path that no other item shares, so a name that is a
-/// whole path is that item, and otherwise the item is the only one left that ends so.
+/// whole path is that item, and otherwise the item is the only one left that ends so. What is
+/// `inside` of an `impl` or a trait is always printed with that in front.
 pub(super) fn pair(
     names: &[Printed],
     paths: &[&str],
+    inside: &dyn Fn(usize) -> bool,
     usable: &dyn Fn(usize) -> bool,
 ) -> Vec<Option<usize>> {
     let mut by_tail: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -219,7 +221,8 @@ pub(super) fn pair(
         if by_tail.get(tail(name)).is_some_and(|v| v.iter().any(|&i| paths[i] == name)) {
             continue;
         }
-        if let Some(hit) = find(name, &|i| !taken[i] && is_path_suffix(paths[i], name)) {
+        let may = |i: usize| !taken[i] && (name.contains("::") || !inside(i));
+        if let Some(hit) = find(name, &|i| may(i) && is_path_suffix(paths[i], name)) {
             wanted.entry(hit).or_default().push(i);
         }
     }

@@ -24,7 +24,7 @@ fn pairs(specs: &Specs, signatures: &[&str]) -> Vec<String> {
 /// for a method. Each name is given with the function it is.
 #[test]
 fn a_printed_name_is_the_one_function_it_can_be() {
-    let cases: [(&str, &[(&str, &str)]); 14] = [
+    let cases: [(&str, &[(&str, &str)]); 16] = [
         ("fn f() {}", &[("f() -> ()", "f")]),
         ("mod m { fn f() {} }", &[("f() -> ()", "m::f")]),
         (
@@ -46,6 +46,9 @@ fn a_printed_name_is_the_one_function_it_can_be() {
             "struct S; impl S { fn f() {} } fn f() {}",
             &[("f() -> ()", "f"), ("<impl at s.rs:1:11: 1:17>::f() -> ()", "<impl#0>::f")],
         ),
+        // What is in an `impl` or a trait is never printed without that.
+        ("mod m { fn f() {} struct S; impl S { fn f() {} } }", &[("f() -> ()", "m::f")]),
+        ("struct S; impl S { fn f() {} } trait T { fn f() {} }", &[("f() -> ()", "-")]),
         // A place with no `impl` of the source: one a macro made.
         ("struct S; impl S { fn f() {} }", &[("<impl at s.rs:9:9: 9:15>::f() -> ()", "-")]),
         // The signature is another function's.
