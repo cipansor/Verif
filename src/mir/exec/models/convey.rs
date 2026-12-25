@@ -74,7 +74,8 @@ impl Machine<'_, '_> {
             Value::Seq(s) => (None, s),
             _ => return None,
         };
-        if s.elem != Ty::U8 {
+        // Each has to be known below, also where it is one that need not have been written.
+        if self.cx.layouts.bare(&s.elem) != Ty::U8 {
             return None;
         }
         let is = match s.is_text() {

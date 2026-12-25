@@ -351,3 +351,78 @@ pub fn long_cannot_prove_this(s: &str) -> Option<usize> { s.find("aaaaaaaaaaaaaa
 "#,
     );
 }
+
+/// Bytes that were put into a buffer one by one, as a number is written, are a text when they
+/// are UTF-8, and only where something was written.
+#[test]
+fn a_text_is_made_in_a_buffer_that_was_not_filled() {
+    let of = |rest: &str| {
+        format!(
+            "use std::mem::MaybeUninit;
+unsafe fn text(w: &[MaybeUninit<u8>]) -> &str {{
+    unsafe {{ std::str::from_utf8_unchecked(&*(w as *const [MaybeUninit<u8>] as *const [u8])) }}
+}}
+{rest}"
+        )
+    };
+    told_apart(&of("
+/// ensures: ret.len() == 2 && ret.as_bytes()[1] == 98
+pub fn at_the_end(buf: &mut [MaybeUninit<u8>; 4]) -> &str {
+    buf[2].write(b'a');
+    buf[3].write(b'b');
+    unsafe { text(&buf[2..]) }
+}
+
+/// ensures: ret.len() == 2
+pub fn no_text_cannot_prove_this(buf: &mut [MaybeUninit<u8>; 4]) -> &str {
+    buf[2].write(b'a');
+    buf[3].write(200);
+    unsafe { text(&buf[2..]) }
+}
+
+/// requires: at <= 2
+/// ensures: ret.len() == 2
+pub fn somewhere(buf: &mut [MaybeUninit<u8>; 4], at: usize) -> &str {
+    buf[at].write(b'a');
+    buf[at + 1].write(b'b');
+    unsafe { text(&buf[at..at + 2]) }
+}
+
+/// ensures: ret.len() >= 1 && ret.len() <= 3
+pub fn a_number(buf: &mut [MaybeUninit<u8>; 3], mut n: u8) -> &str {
+    let mut at = 3;
+    loop {
+        at -= 1;
+        buf[at].write(b'0' + n % 10);
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    unsafe { text(&buf[at..]) }
+}
+
+/// ensures: ret.len() <= 2
+pub fn a_number_cannot_prove_this(buf: &mut [MaybeUninit<u8>; 3], mut n: u8) -> &str {
+    let mut at = 3;
+    loop {
+        at -= 1;
+        buf[at].write(b'0' + n % 10);
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    unsafe { text(&buf[at..]) }
+}
+"));
+    none_is_proved(&of("
+/// ensures: true
+pub fn one_too_many(buf: &mut [MaybeUninit<u8>; 4]) -> &str {
+    buf[3].write(b'a');
+    unsafe { text(&buf[2..]) }
+}
+/// ensures: true
+pub fn all(buf: &[MaybeUninit<u8>]) -> &str { unsafe { text(buf) } }
+"));
+}
