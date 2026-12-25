@@ -79,20 +79,13 @@ impl Specs {
     /// Why nothing can be said of this crate: a type of its own that a dump prints like a
     /// primitive one.
     pub(crate) fn unreadable(&self) -> Option<String> {
-        let types = self.krate.scopes.iter().flat_map(|s| s.names.iter()).filter(|(_, items)| {
-            let ty = |n: &Named| {
-                matches!(n.item, Item::Struct(_) | Item::Enum(_) | Item::Union(_) | Item::Alias(_))
-            };
-            items.iter().any(ty)
-        });
-        let primitive = |n: &str| !matches!(Ty::parse(n), Ty::Other(_));
-        types.into_iter().find(|(n, _)| primitive(n)).map(|(n, _)| {
+        self.krate.like_a_primitive().map(|n| {
             format!("the crate declares a type named `{n}`, which prints like the primitive one")
         })
     }
 }
 
-/// The traits `#[derive]` knows by itself.
+// The traits `#[derive]` knows by itself.
 pub(super) const DERIVED: [(&str, &str); 9] = [
     ("Clone", "clone"),
     ("Copy", "marker"),
@@ -166,6 +159,7 @@ impl Crate {
         self.impls = impls;
         self.fns = fns;
         self.settled = true;
+        self.index();
     }
 
     /// The trait a path names in an `impl` header or a `#[derive]`.

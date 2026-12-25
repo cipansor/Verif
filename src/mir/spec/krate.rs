@@ -3,6 +3,7 @@
 use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
+use crate::mir::spec::index::Index;
 pub(crate) use crate::mir::spec::token::Pos;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -41,6 +42,8 @@ pub(crate) struct Crate {
     pub(crate) edition_2015: bool,
     /// True once the types in it are resolved.
     pub(crate) settled: bool,
+    /// Where its items are, once the types in it are resolved.
+    pub(super) index: Index,
     /// The text of every file.
     pub(crate) text: String,
 }
@@ -156,7 +159,7 @@ pub(crate) enum Glob {
 }
 
 /// What a function or constant belongs to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Owner {
     #[default]
     Free,

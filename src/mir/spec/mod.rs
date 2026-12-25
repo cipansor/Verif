@@ -29,6 +29,7 @@
 //! * `macros` says which items a `macro_rules!` macro of the crate makes.
 //! * `names` finds the declaration a path means, the way Rust does.
 //! * `bounds` says who can write an `impl` of a trait.
+//! * `index` finds an item by its name.
 //! * `clause` reads what a contract says.
 //!
 //! What cannot be read is never passed over in silence. A clause that is not one makes its
@@ -39,6 +40,7 @@ pub(crate) mod bounds;
 mod cfg;
 mod clause;
 mod contract;
+pub(crate) mod index;
 pub(crate) mod krate;
 mod macros;
 pub(crate) mod names;

@@ -86,17 +86,14 @@ impl Crate {
         if has_size(&self.traits[t].supers, self.traits[t].scope) {
             return false;
         }
-        if self.consts.iter().any(|c| c.owner == Owner::Trait(t)) {
+        if !self.consts_in(Owner::Trait(t)).is_empty() {
             return false;
         }
-        !self.fns.iter().any(|f| {
+        !self.fns_in(Owner::Trait(t)).iter().map(|&i| &self.fns[i]).any(|f| {
             let first = f.params.as_ref().and_then(|p| p.first());
             let on_a_value =
                 f.params.is_none() || first.is_some_and(|p| p.name.as_deref() == Some("self"));
-            f.owner == Owner::Trait(t)
-                && f.sure()
-                && (!f.generics.is_empty() || !on_a_value)
-                && !has_size(&f.of_self, f.scope)
+            f.sure() && (!f.generics.is_empty() || !on_a_value) && !has_size(&f.of_self, f.scope)
         })
     }
 
@@ -145,14 +142,6 @@ impl Crate {
             }
         }
         traits
-    }
-
-    /// Whether something is called by another name where it is imported.
-    pub(crate) fn renames(&self, name: &str) -> bool {
-        let mut uses = self.scopes.iter().flat_map(|s| &s.uses);
-        uses.any(|u| {
-            u.path.last().is_some_and(|n| n == name) && u.name.as_ref().is_some_and(|n| n != name)
-        })
     }
 
     /// The items of the crate that an import by name brings in, or `None` when that is not

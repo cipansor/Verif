@@ -4,7 +4,8 @@
 
 use crate::support::{Files, probe_opts, rustc};
 use std::fmt::Write;
-use verif::mir::verify::{FnOutcome, MirOptions};
+use std::time::{Duration, Instant};
+use verif::mir::verify::{Dump, FnOutcome, MirOptions};
 
 /// `text` once for each number, with `#` for the number.
 fn each(n: u32, text: &str) -> String {
@@ -21,7 +22,7 @@ fn told_apart(before: &str, [right, wrong]: [&str; 2], function: &str) {
         write!(source, "{contract}\n{}\n", function.replace("NAME", name)).unwrap();
     }
     let files = Files::new(&[("f.rs", &source)]);
-    let time_budget = Some(std::time::Duration::from_secs(10));
+    let time_budget = Some(Duration::from_secs(10));
     let options = MirOptions { jobs: 2, time_budget, ..probe_opts() };
     let report = files.verify("f.rs", &options);
     let of = |name: &str| &report.outcomes.iter().find(|(n, _)| n == name).expect(name).1;
@@ -91,4 +92,70 @@ fn a_match_with_many_arms() {
         ["/// ensures: a < 1200 || ret == 7", "/// ensures: a < 1199 || ret == 7"],
         &format!("pub fn NAME(a: u32) -> u8 {{\n match a {{\n{arms}  _ => 7,\n }}\n}}"),
     );
+}
+
+/// How long it takes to check every function of a source that has `text` once for each number,
+/// with `$` for the number, without what `rustc` takes. All of them have to hold.
+fn time_of(before: &str, text: &str, n: u32) -> Duration {
+    let all: String = (0..n).map(|i| text.replace('$', &i.to_string())).collect();
+    let files = Files::new(&[("f.rs", &(before.to_string() + &all))]);
+    let options = MirOptions { jobs: 1, ..probe_opts() };
+    let dump = Dump::of_file(&files.path("f.rs"), &options).unwrap();
+    let start = Instant::now();
+    let report = dump.verify(&dump.specs().unwrap(), &[], &options).unwrap();
+    let took = start.elapsed();
+    assert!(report.outcomes.len() >= n as usize && report.missing.is_empty());
+    for (name, o) in &report.outcomes {
+        assert!(o.is_verified(), "{name}: {o}");
+    }
+    took
+}
+
+/// A crate that is eight times as big takes about eight times as long, and not sixty-four: to
+/// find what a call or a name means must not go over everything that there is.
+#[test]
+fn a_crate_of_many_items() {
+    if rustc().is_none() {
+        return;
+    }
+    let generic = "fn same<T: Copy>(t: T) -> T { let k = |x: T| x; k(t) }\n";
+    let shapes = [
+        (
+            "",
+            "mod m$ {
+             trait Tr: Copy { const C: u8; fn a(self) -> u8; }
+             #[derive(Clone, Copy)] pub struct S(u8);
+             impl Tr for S { const C: u8 = 2; fn a(self) -> u8 { self.0 } }
+             impl Tr for u8 { const C: u8 = 1; fn a(self) -> u8 { self } }
+             /// ensures: ret == (t.a() ^ T::C)
+             fn f<T: Tr>(t: T) -> u8 { t.a() ^ T::C }
+             }\n",
+        ),
+        (
+            generic,
+            "#[derive(Clone, Copy)] pub struct S$(u8);
+             const B$: u8 = 1; impl S$ { pub const A: u8 = B$ + 1; }
+             /// ensures: ret.0 == S$::A
+             pub fn f$() -> S$ { same(S$(S$::A)) }\n",
+        ),
+        (
+            "",
+            "/// invariant: self.a <= 9
+             pub struct S$ { a: u32 }
+             impl S$ { pub fn up(&mut self) { if self.a < 9 { self.a += 1; } } }\n",
+        ),
+    ];
+    for (before, text) in shapes {
+        // Whatever else the machine does can only make it longer.
+        let mut best = (Duration::MAX, Duration::MAX);
+        for _ in 0..4 {
+            let (few, many) = (time_of(before, text, 100), time_of(before, text, 800));
+            best = (best.0.min(few), best.1.min(many));
+            if best.1 < best.0 * 16 {
+                break;
+            }
+        }
+        println!("{best:?}");
+        assert!(best.1 < best.0 * 24, "{best:?} for 100 and for 800 of\n{text}");
+    }
 }

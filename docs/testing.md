@@ -57,7 +57,9 @@ counterexample is written as a `#[test]` and has to fail when it is run.
 **Long functions say what a proof costs.** `tests/mir/long.rs` writes functions with a hundred
 branches, loops, calls or elements in a row, each with a contract that holds and one that just
 does not. They have the ten seconds of any other function, so a step of the verifier whose time
-runs away from the size of the program is seen as a lost proof.
+runs away from the size of the program is seen as a lost proof. One test there times a crate of
+100 modules and one of 800, for three shapes of module, and fails where the second takes more than
+24 times as long as the first.
 
 **The compiler says what a function is.** `verif` reads the MIR as text, and the text is not a
 stable format. `tools/mir-oracle` links a nightly compiler, takes the same functions out of it

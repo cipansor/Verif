@@ -9,12 +9,15 @@ use std::sync::OnceLock;
 
 /// Generic bodies made concrete, kept for as long as the dump is.
 ///
-/// A list that only grows: each cell is written once, so a body handed out stays where it
-/// is.
-#[derive(Debug, Default)]
+/// Lists that only grow: each cell is written once, so a body handed out stays where it is.
+#[derive(Debug)]
 pub(super) struct Instances {
-    first: OnceLock<Box<Instance>>,
+    /// Which one a copy is in is said by the body and by what its parameters are.
+    lists: Vec<OnceLock<Box<Instance>>>,
 }
+
+/// How many lists there are at most.
+const LISTS: usize = 1024;
 
 #[derive(Debug)]
 struct Instance {
@@ -24,22 +27,44 @@ struct Instance {
     next: OnceLock<Box<Instance>>,
 }
 
+/// A number for a body and what its parameters are, which is another one for most others.
+fn sum(body: usize, bindings: &Bindings) -> usize {
+    let mut out = body as u64;
+    for (name, ty) in bindings {
+        for b in name.bytes().chain([0]).chain(ty.label().bytes()).chain([0]) {
+            out = (out ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    (out ^ (out >> 32)) as usize
+}
+
 impl Instances {
+    pub(super) fn new(bodies: usize) -> Instances {
+        Instances { lists: (0..bodies.clamp(1, LISTS)).map(|_| OnceLock::new()).collect() }
+    }
+
+    fn list(&self, n: usize) -> impl Iterator<Item = &Instance> {
+        let first = self.lists[n % self.lists.len()].get();
+        std::iter::successors(first, |i| i.next.get()).map(|i| &**i)
+    }
+
     pub(super) fn get(
         &self,
         body: usize,
         mut bindings: Bindings,
         make: impl Fn(usize, &Bindings) -> MirFn,
     ) -> &MirFn {
-        let mut at = &self.first;
-        let mut n = 0;
+        let list = sum(body, &bindings) % self.lists.len();
+        let mut at = &self.lists[list];
+        // Each has a number of its own, and that says in which list it is.
+        let mut n = list;
         loop {
             if let Some(i) = at.get() {
                 if i.body == body && i.bindings == bindings {
                     return &i.f;
                 }
                 at = &i.next;
-                n += 1;
+                n += self.lists.len();
                 continue;
             }
             let f = make(n, &bindings);
@@ -55,22 +80,12 @@ impl Instances {
 
     /// The number of the body that one of these was made of.
     pub(super) fn body_of(&self, f: &MirFn) -> Option<usize> {
-        let mut at = self.first.get();
-        while let Some(i) = at {
-            if std::ptr::eq(&i.f, f) {
-                return Some(i.body);
-            }
-            at = i.next.get();
-        }
-        None
+        let mut all = (0..self.lists.len()).flat_map(|n| self.list(n));
+        all.find(|i| std::ptr::eq(&i.f, f)).map(|i| i.body)
     }
 
     pub(super) fn bindings(&self, n: usize) -> Option<Bindings> {
-        let mut at = self.first.get()?;
-        for _ in 0..n {
-            at = at.next.get()?;
-        }
-        Some(at.bindings.clone())
+        self.list(n).nth(n / self.lists.len()).map(|i| i.bindings.clone())
     }
 }
 
@@ -180,6 +195,7 @@ pub(super) fn fill(
 mod tests {
     use super::*;
     use crate::mir::parse::parse_program;
+    use std::cell::Cell;
 
     /// A thread that adds its body while another one is making its own must not make the
     /// other one get it.
@@ -189,7 +205,8 @@ mod tests {
             let text = format!("fn f{n}() -> u8 {{\n    bb0: {{\n        return;\n    }}\n}}\n");
             parse_program(&text).fns.remove(0)
         };
-        let list = Instances::default();
+        // Both are in the one list there is.
+        let list = Instances::new(1);
         let bound = |n: &str| Bindings::from([("T".to_string(), Ty::Other(n.into()))]);
         let ours = list.get(1, bound("A"), |_, _| {
             list.get(2, bound("B"), |_, _| of(2));
@@ -201,5 +218,24 @@ mod tests {
         assert_eq!(list.bindings(0), Some(bound("B")));
         assert_eq!(list.bindings(1), Some(bound("A")));
         assert_eq!(list.bindings(2), None);
+        assert_eq!(list.body_of(ours), Some(1));
+    }
+
+    /// The number that a closure of a copy is told by leads back to the copy.
+    #[test]
+    fn a_copy_is_found_by_its_number_in_any_list() {
+        let body = || parse_program("fn f() -> u8 {\n    bb0: {\n        return;\n    }\n}\n");
+        let list = Instances::new(3);
+        let bound = |n: usize| Bindings::from([("T".to_string(), Ty::Other(format!("A{n}")))]);
+        for n in 0..20 {
+            let number = Cell::new(None);
+            for _ in 0..2 {
+                list.get(n % 7, bound(n), |tag, _| {
+                    assert_eq!(number.replace(Some(tag)), None);
+                    body().fns.remove(0)
+                });
+            }
+            assert_eq!(number.get().and_then(|n| list.bindings(n)), Some(bound(n)));
+        }
     }
 }

@@ -653,9 +653,7 @@ impl<'a> Machine<'_, 'a> {
     /// Whether the function, or a closure in it, has something with an invariant in its hands.
     fn handles_one(&self) -> bool {
         let Some(f) = self.root.f else { return false };
-        let within = format!("{}::{{closure#", f.name);
-        let closures = self.env.prog.fns.iter().filter(|g| g.name.starts_with(&within));
-        let mut all = closures.chain([f]).flat_map(|f| f.locals.values());
+        let mut all = self.env.closures_in(f).chain([f]).flat_map(|f| f.locals.values());
         all.any(|ty| self.cx.layouts.has_invariant(ty))
     }
 

@@ -13,7 +13,7 @@ use crate::mir::contract::{ByBound, Words};
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::layout::Layouts;
 use crate::mir::link::{Bindings, Linked};
-use crate::mir::parse::path::{split_last, tail};
+use crate::mir::parse::path::tail;
 use crate::mir::parse::{Int, MirFn, Ty};
 use crate::mir::spec::bounds::Bound;
 use crate::mir::spec::krate::{
@@ -277,7 +277,7 @@ impl Linked<'_> {
                     && !args.iter().any(|a| a.label().contains('?'));
                 let certain = args.is_empty() || own.is_some();
                 let args = (whole && certain).then_some(args);
-                let has = krate.fns.iter().filter(|f| f.owner == Owner::Trait(t));
+                let has = krate.fns_in(Owner::Trait(t)).iter().map(|&i| &krate.fns[i]);
                 for f in has.filter(|f| called.contains(f.name.as_str())) {
                     let (param, method) = (p.name.clone(), f.name.clone());
                     let one = ByBound { param, method, of: t, args: args.clone() };
@@ -352,11 +352,7 @@ impl Linked<'_> {
             match b.id {
                 TraitId::Local(t) => {
                     let own = Owner::Trait(t);
-                    let mut consts = krate.consts.iter();
-                    let mut fns = krate.fns.iter();
-                    if consts.any(|c| c.owner == own && tail(&c.path) == name)
-                        || fns.any(|f| f.owner == own && f.name == name)
-                    {
+                    if krate.const_in(own, name).or(krate.fn_in(own, name)).is_some() {
                         let this = (krate.traits[t].path.clone(), b.args);
                         found.replace(this).is_none().then_some(())?;
                     }
@@ -438,40 +434,25 @@ impl Linked<'_> {
         // An `impl` whose trait is not known can be one of it.
         let name = tail(&krate.traits[t].path);
         let unknown = |b: &ImplDef| {
-            let of = b.of.as_ref().filter(|of| of.id == TraitId::Unknown && !b.derived);
+            let of = b.of.as_ref().filter(|_| !b.derived);
             of.is_some_and(|of| tail(&of.path) == name || krate.renames(name))
         };
-        if krate.impls.iter().any(unknown) {
+        if krate.impls_of_unknown().iter().any(|&i| unknown(&krate.impls[i])) {
             return false;
         }
-        let fns =
-            krate.fns.iter().filter(|f| f.owner == Owner::Trait(t) && !f.has_body && f.sure());
-        let consts = krate.consts.iter().filter(|c| c.owner == Owner::Trait(t) && c.init.is_none());
-        let needed = fns.map(|f| f.name.as_str()).chain(consts.map(|c| tail(&c.path))).next();
-        let Some(needed) = needed else {
+        let own = Owner::Trait(t);
+        let fns = krate.fns_in(own).iter().map(|&i| &krate.fns[i]);
+        let fns = fns.filter(|f| !f.has_body && f.sure()).map(|f| f.name.as_str());
+        let consts = krate.consts_in(own).iter().map(|&i| &krate.consts[i]);
+        let consts = consts.filter(|c| c.init.is_none()).map(|c| tail(&c.path));
+        let Some(needed) = fns.chain(consts).next() else {
             // The dump has nothing of an `impl` that is made by a macro nobody expanded.
             let left = &krate.not_seen;
             let may_name = left.words.contains(name) || krate.renames(name);
             return !(left.others || left.attributes || left.files || may_name);
         };
-        let functions = self.prog.fns.iter().map(|f| &f.name);
-        let constants = self.prog.consts.iter().map(|c| &c.name);
-        let mut printed = functions.chain(constants).enumerate();
         let ending = format!("::{needed}");
-        // What `#[derive(Tr)]` makes can be of any trait, unless it is one of the library's.
-        let seen = |i: usize| {
-            self.block(i).map(|b| &krate.impls[b]).is_some_and(|b| match b.of.as_ref() {
-                Some(of) if b.derived => {
-                    matches!(&of.id, TraitId::External(p) if p.starts_with("std::"))
-                }
-                Some(of) => of.id != TraitId::Unknown,
-                None => true,
-            })
-        };
-        printed.all(|(i, n)| {
-            let (of, last) = split_last(n);
-            last != needed || !of.ends_with('>') || seen(i)
-        }) && !self.prog.unread.iter().any(|l| l.contains(&ending))
+        !self.is_unclear(needed) && !self.prog.unread.iter().any(|l| l.contains(&ending))
     }
 
     /// The types that have a trait of the crate, with the parameters of each `impl` renamed to
@@ -485,8 +466,8 @@ impl Linked<'_> {
         names: &mut Vec<String>,
     ) -> Option<Vec<Candidate>> {
         let mut out = Vec::new();
-        for b in &self.specs.krate.impls {
-            let Some(of) = b.of.as_ref().filter(|of| of.id == TraitId::Local(t)) else { continue };
+        for b in self.specs.krate.impls_of(t) {
+            let of = b.of.as_ref()?;
             if !b.sure() || is_blanket(b) || of.args.len() != args.len() {
                 return None;
             }
@@ -568,10 +549,7 @@ impl Linked<'_> {
         let def = &self.specs.krate.traits[t];
         let args = def.params.iter().map(|p| Ty::Other(p.name.clone())).collect();
         let blocks = layouts.blocks(&through(&c.ty, def.path.clone(), args));
-        let own = |i: usize| {
-            let mut all = self.specs.krate.fns.iter();
-            all.any(|g| g.owner == Owner::Impl(i) && g.name == f.name)
-        };
+        let own = |i: usize| self.specs.krate.fn_in(Owner::Impl(i), &f.name).is_some();
         match blocks.as_slice() {
             [(i, _)] if own(*i) => return false,
             [(_, _)] => {}

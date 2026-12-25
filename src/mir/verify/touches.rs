@@ -51,6 +51,8 @@ impl<'e, 'a> Touches<'e, 'a> {
     /// which are part of another one.
     pub(super) fn bodies(&self) -> Vec<usize> {
         let mut out = BTreeMap::new();
+        let mut named: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        self.env.bodies().for_each(|(n, f)| named.entry(&f.name).or_default().push(n));
         // The function that a tuple struct is, is no more visible than its fields are. Whoever
         // calls it, or hands it on, is looked at instead.
         for (n, f) in self.env.bodies().filter(|(_, f)| self.touches(f) && !self.makes(&f.name)) {
@@ -60,7 +62,7 @@ impl<'e, 'a> Touches<'e, 'a> {
                 out.insert(n, ());
                 continue;
             }
-            out.extend(self.env.bodies().filter(|(_, g)| g.name == whole).map(|(n, _)| (n, ())));
+            out.extend(named.get(whole).into_iter().flatten().map(|n| (*n, ())));
         }
         out.into_keys().collect()
     }

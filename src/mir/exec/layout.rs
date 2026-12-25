@@ -14,6 +14,7 @@ use crate::mir::exec::value::Grant;
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
 use crate::mir::parse::{Int, Len, Proj, Real, Ty, split_top_level};
+use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{
     self, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId,
 };
@@ -193,8 +194,6 @@ pub(crate) enum Shape {
 /// The types a crate declares, and the shapes they give.
 pub(crate) struct Layouts<'a> {
     krate: &'a Crate,
-    /// Every type the crate declares, by the last segment of its path.
-    declared: BTreeMap<&'a str, Vec<(&'a str, Item)>>,
     memo: RefCell<BTreeMap<String, Shape>>,
     /// Whether a struct with an invariant can be in a type, for those that were asked for.
     with: RefCell<BTreeMap<String, bool>>,
@@ -210,39 +209,12 @@ const MAX_PROJECTIONS: usize = 8;
 
 impl<'a> Layouts<'a> {
     pub(crate) fn new(krate: &'a Crate) -> Layouts<'a> {
-        let mut declared: BTreeMap<&str, Vec<(&str, Item)>> = BTreeMap::new();
-        let mut add =
-            |path: &'a str, item| declared.entry(tail(path)).or_default().push((path, item));
-        krate.structs.iter().enumerate().for_each(|(i, d)| add(&d.path, Item::Struct(i)));
-        krate.enums.iter().enumerate().for_each(|(i, d)| add(&d.path, Item::Enum(i)));
-        krate.unions.iter().enumerate().for_each(|(i, p)| add(p, Item::Union(i)));
-        Layouts { krate, declared, memo: RefCell::default(), with: RefCell::default() }
+        Layouts { krate, memo: RefCell::default(), with: RefCell::default() }
     }
 
-    /// The declaration `path` names: `Ok(None)` when it fits none, `Err` when it fits
-    /// more than one.
-    ///
-    /// rustc prints a type by the shortest end of its path that is unique in the crate,
-    /// so a path is the declaration whose whole path it is, or else the one it ends.
+    /// The declaration that a path names.
     fn declared(&self, path: &str) -> Result<Option<(&'a str, Item)>, ()> {
-        // The source reader writes `crate::T` for a `T` that is not the parameter `T`.
-        let (path, whole) = match path.strip_prefix("crate::") {
-            Some(p) => (p, true),
-            None => (path, false),
-        };
-        let alike = self.declared.get(tail(path)).map_or(&[][..], Vec::as_slice);
-        let only = |ok: &dyn Fn(&str) -> bool| {
-            let mut hits = alike.iter().filter(|(p, _)| ok(p));
-            match (hits.next(), hits.next()) {
-                (first, None) => Ok(first.copied()),
-                _ => Err(()),
-            }
-        };
-        match only(&|p| p == path)? {
-            Some(hit) => Ok(Some(hit)),
-            None if whole || std_path(path).is_some() => Ok(None),
-            None => only(&|p| is_path_suffix(p, path)),
-        }
+        self.krate.type_named(path)
     }
 
     /// True when the crate declares a type `path` could name.
@@ -361,7 +333,8 @@ impl<'a> Layouts<'a> {
     /// Whether a printed path is of one trait only.
     pub(crate) fn is_one_trait(&self, path: &str) -> bool {
         let own = |t: &TraitDef| t.path == path || is_path_suffix(&t.path, path);
-        match self.krate.traits.iter().filter(|t| own(t)).count() {
+        let alike = self.krate.traits_ending(path).iter().map(|&t| &self.krate.traits[t]);
+        match alike.filter(|t| own(t)).count() {
             0 => std_path(path).is_some(),
             n => n == 1,
         }
@@ -379,10 +352,10 @@ impl<'a> Layouts<'a> {
     /// Whether `==` on a type of this crate is code somebody wrote, and not a comparison
     /// of its parts.
     pub(crate) fn compares_itself(&self, def: &str) -> bool {
-        self.krate.impls.iter().filter(|i| !i.derived).any(|i| {
-            let of = i.of.as_ref().is_some_and(|t| tail(&t.path) == "PartialEq");
-            of && matches!(&i.ty, Ty::Other(name) if self.names(type_head(name), def))
-        })
+        self.krate
+            .impls_of_another("PartialEq")
+            .filter(|i| !i.derived)
+            .any(|i| matches!(&i.ty, Ty::Other(name) if self.names(type_head(name), def)))
     }
 
     /// The shape of a type as the dump prints it.
@@ -707,7 +680,7 @@ impl<'a> Layouts<'a> {
 
     /// Whether some struct of the crate has an invariant.
     pub(crate) fn have_invariants(&self) -> bool {
-        self.krate.structs.iter().any(|s| s.invariant.is_some())
+        self.krate.has_invariants()
     }
 
     /// The struct with an invariant that a printed path names.
@@ -758,9 +731,9 @@ impl<'a> Layouts<'a> {
             // Whatever type is named in it.
             Shape::Opaque(name) => {
                 let words = name.split(|c: char| !(c.is_alphanumeric() || c == '_'));
-                let mut all = words.flat_map(|w| self.declared.get(w).into_iter().flatten());
+                let mut all = words.flat_map(|w| self.krate.types_ending(w));
                 all.any(|(path, item)| match item {
-                    Item::Struct(i) if self.krate.structs[*i].invariant.is_some() => true,
+                    Item::Struct(i) if self.krate.structs[i].invariant.is_some() => true,
                     Item::Struct(_) | Item::Enum(_) => {
                         self.find_invariant(&Ty::Other(path.to_string()), seen)
                     }
@@ -947,9 +920,18 @@ impl<'a> Layouts<'a> {
     /// here. Where another `impl` is written for the type itself, the two cannot both
     /// apply, so that one is it.
     pub(crate) fn blocks(&self, path: &CalleeName) -> Vec<(usize, Bindings)> {
-        let all = self.krate.impls.iter().enumerate();
-        let mut hits: Vec<(usize, Bindings)> =
-            all.filter_map(|(i, b)| Some((i, self.applies(b, path)?))).collect();
+        let Some(ty) = path.self_ty.as_ref().map(|ty| self.normal(ty)) else { return Vec::new() };
+        let of = path.trait_path.as_ref().map(|want| self.trait_named(want));
+        let some = match &of {
+            None => ImplOf::Nothing,
+            Some(Named::Local(t)) => ImplOf::Trait(*t),
+            Some(Named::External(path)) => ImplOf::Another(tail(path)),
+            Some(Named::Unclear) => return Vec::new(),
+        };
+        let all = self.krate.impls_for(some, &ty).into_iter();
+        let all = all
+            .filter_map(|i| Some((i, self.applies(&self.krate.impls[i], path, of.as_ref(), &ty)?)));
+        let mut hits: Vec<(usize, Bindings)> = all.collect();
         let blanket = |i: usize| {
             let b = &self.krate.impls[i];
             matches!(&b.ty, Ty::Other(n) if b.params.iter().any(|p| p.name == *n))
@@ -963,7 +945,9 @@ impl<'a> Layouts<'a> {
     /// The arguments of a trait of the crate in the only `impl` of it that a type can have.
     pub(crate) fn only_impl(&self, t: usize, ty: &Ty) -> Option<Vec<Ty>> {
         let ty = self.normal(ty);
-        let mut hits = self.krate.impls.iter().filter_map(|b| {
+        let all =
+            self.krate.impls_for(ImplOf::Trait(t), &ty).into_iter().map(|i| &self.krate.impls[i]);
+        let mut hits = all.filter_map(|b| {
             let of = b.of.as_ref().filter(|of| of.id == TraitId::Local(t))?;
             let mut bound = Bindings::new();
             self.unify(&b.ty, &b.params, &ty, &mut bound).then_some((of, b, bound))
@@ -976,12 +960,19 @@ impl<'a> Layouts<'a> {
     }
 
     /// What an `impl`'s parameters are when it is the one a path goes through, or `None`
-    /// when it is another type's or another trait's.
-    fn applies(&self, block: &ImplDef, path: &CalleeName) -> Option<Bindings> {
+    /// when it is another type's or another trait's. `of` and `ty` are the trait and the type
+    /// in the path.
+    fn applies(
+        &self,
+        block: &ImplDef,
+        path: &CalleeName,
+        of: Option<&Named<'_>>,
+        ty: &Ty,
+    ) -> Option<Bindings> {
         let mut bound = Bindings::new();
-        match (&path.trait_path, &block.of) {
+        match (of, &block.of) {
             (Some(want), Some(have)) => {
-                if !self.same_trait(want, &have.id) || path.trait_args.len() != have.args.len() {
+                if !want.is(&have.id) || path.trait_args.len() != have.args.len() {
                     return None;
                 }
                 let mut args = have.args.iter().zip(&path.trait_args);
@@ -997,30 +988,30 @@ impl<'a> Layouts<'a> {
                 }
             }
         }
-        let ty = self.normal(path.self_ty.as_ref()?);
-        self.unify(&block.ty, &block.params, &ty, &mut bound).then_some(bound)
+        self.unify(&block.ty, &block.params, ty, &mut bound).then_some(bound)
     }
 
-    /// Whether a printed trait path is a trait of this crate, or one of another's.
+    /// The trait of this crate that a printed path is of.
+    pub(crate) fn local_trait(&self, want: &str) -> Option<usize> {
+        match self.trait_named(want) {
+            Named::Local(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The trait that a printed path is of.
     ///
     /// A path that ends the path of a trait here is that trait: rustc would have printed
     /// more of any other's.
-    pub(crate) fn same_trait(&self, want: &str, have: &TraitId) -> bool {
-        let whole = self.krate.traits.iter().position(|t| t.path == want);
-        let mut ends = self.krate.traits.iter().enumerate();
-        let mut ends = ends.by_ref().filter(|(_, t)| is_path_suffix(&t.path, want)).map(|(i, _)| i);
-        let local = match (whole, ends.next(), ends.next()) {
-            (Some(i), ..) | (None, Some(i), None) => Some(i),
-            (None, None, _) => None,
-            _ => return false,
-        };
-        match (local, have) {
-            (Some(i), TraitId::Local(j)) => i == *j,
-            (None, TraitId::External(p)) => {
-                let std = |p: &str| std_path(p).is_some();
-                tail(want) == tail(p) && (!want.contains("::") || std(want) == std(p))
-            }
-            _ => false,
+    fn trait_named<'p>(&self, want: &'p str) -> Named<'p> {
+        let alike = self.krate.traits_ending(want).iter().copied();
+        let path = |t: &usize| self.krate.traits[*t].path.as_str();
+        let whole = alike.clone().find(|t| path(t) == want);
+        let mut ends = alike.filter(|t| is_path_suffix(path(t), want));
+        match (whole, ends.next(), ends.next()) {
+            (Some(t), ..) | (None, Some(t), None) => Named::Local(t),
+            (None, None, _) => Named::External(want),
+            _ => Named::Unclear,
         }
     }
 
@@ -1129,6 +1120,28 @@ impl<'a> Layouts<'a> {
             (Ok(None), Ok(None)) => {
                 let (x, y) = (std_path(a).unwrap_or(a), std_path(b).unwrap_or(b));
                 x == y || is_path_suffix(x, y) || is_path_suffix(y, x)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What a printed path of a trait is of.
+enum Named<'p> {
+    Local(usize),
+    /// Another crate's, by the path.
+    External(&'p str),
+    /// More than one of this crate.
+    Unclear,
+}
+
+impl Named<'_> {
+    fn is(&self, have: &TraitId) -> bool {
+        match (self, have) {
+            (Named::Local(i), TraitId::Local(j)) => i == j,
+            (Named::External(want), TraitId::External(p)) => {
+                let std = |p: &str| std_path(p).is_some();
+                tail(want) == tail(p) && (!want.contains("::") || std(want) == std(p))
             }
             _ => false,
         }

@@ -1,7 +1,7 @@
 //! Turning a counterexample into a `#[test]`.
 
 use crate::mir::exec::layout::{EnumDef, Field, Layouts, Shape};
-use crate::mir::parse::path::{type_args, type_head};
+use crate::mir::parse::path::{split_last, type_args, type_head};
 use crate::mir::parse::{Len, Real, Ty};
 use crate::mir::spec::Specs;
 use crate::mir::spec::krate::{Owner, SourceFn, TraitId, TraitRef};
@@ -66,7 +66,8 @@ fn called<'a>(
     name: &str,
 ) -> Result<(&'a SourceFn, String), String> {
     let krate = &specs.krate;
-    let mut hits = krate.fns.iter().filter_map(|f| match f.owner {
+    let named = krate.fns_named(split_last(name).1).iter().map(|&i| &krate.fns[i]);
+    let mut hits = named.filter_map(|f| match f.owner {
         Owner::Free => (f.path == name).then(|| (f, format!("crate::{}", f.path))),
         Owner::Impl(i) => {
             let of = krate.impls.get(i)?;

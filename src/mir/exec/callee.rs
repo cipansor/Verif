@@ -6,15 +6,17 @@
 //! that fits two bodies is refused. Picking one would check the caller against code
 //! it may not run.
 
-use crate::mir::exec::closed::{is_blanket, through};
-use crate::mir::exec::layout::{Layouts, type_name};
+use crate::mir::exec::closed::through;
+use crate::mir::exec::layout::Layouts;
 use crate::mir::link::{Bindings, Definition, Linked};
 use crate::mir::parse::path::{
     impl_types, is_path_suffix, split_as, split_last, tail, type_args, type_head,
 };
 use crate::mir::parse::{MirFn, Ty};
+use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{ImplDef, Item, Owner, SourceFn, TraitId};
 use crate::mir::spec::names::{Res, Space};
+use std::collections::BTreeSet;
 
 /// How far what an `impl` asks of its parameters is followed.
 const MAX_ASKED: usize = 4;
@@ -78,14 +80,16 @@ impl CalleeName {
         if tail(path) != name {
             return false;
         }
-        let mut own = env.specs.krate.traits.iter();
+        let krate = &env.specs.krate;
         match path.split_once("::") {
             // A crate may have a module called `core`.
-            Some((krate, _)) => {
-                matches!(krate, "std" | "core" | "alloc") && own.all(|t| t.path != *path)
+            Some((first, _)) => {
+                let mut own = krate.traits_ending(path).iter();
+                matches!(first, "std" | "core" | "alloc")
+                    && own.all(|&t| krate.traits[t].path != *path)
             }
             // A bare name is the crate's own trait when it declares one.
-            None => own.all(|t| tail(&t.path) != name),
+            None => krate.traits_ending(name).is_empty(),
         }
     }
 }
@@ -122,12 +126,8 @@ impl<'a> Linked<'a> {
     /// The body of a closure, whose parameters are those of the function it is written in.
     pub(crate) fn closure_body(&self, ty: &str) -> Result<&MirFn, String> {
         let (written, bound) = self.closure(ty);
-        let mut bodies = self.prog.fns.iter().enumerate().filter(|(_, g)| {
-            let own = g.arg_locals.first().and_then(|l| g.ty_of(*l));
-            own.is_some_and(|t| type_name(t.referent()) == Some(written))
-        });
-        match (bodies.next(), bodies.next()) {
-            (Some((body, _)), None) => Ok(self.instance(body, bound)),
+        match self.by_first(written) {
+            [body] => Ok(self.instance(*body, bound)),
             _ => Err(format!("the body of `{written}` is not in the dump")),
         }
     }
@@ -196,13 +196,9 @@ impl<'a> Linked<'a> {
     fn methods(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Vec<Hit> {
         let mut out = Vec::new();
         for (block, bound) in layouts.blocks(call) {
-            for i in 0..self.prog.fns.len() {
-                let name = &self.prog.fns[i].name;
-                // A closure or a function inside the method has a longer name.
-                if self.block(i) == Some(block) && split_last(name).1 == call.method {
-                    let own = self.generics(layouts, i, &call.generics);
-                    out.push((i, own.map(|own| bound.clone().into_iter().chain(own).collect())));
-                }
+            for i in self.in_block(block, &call.method) {
+                let own = self.generics(layouts, i, &call.generics);
+                out.push((i, own.map(|own| bound.clone().into_iter().chain(own).collect())));
             }
         }
         out
@@ -218,10 +214,8 @@ impl<'a> Linked<'a> {
         let t = self.implemented(layouts, call)?;
         let krate = &self.specs.krate;
         let mut hits = Vec::new();
-        for (s, f) in krate.fns.iter().enumerate() {
-            if f.owner != Owner::Trait(t) || f.name != call.method {
-                continue;
-            }
+        let provided = krate.fns_in(Owner::Trait(t)).iter();
+        for &s in provided.filter(|s| krate.fns[**s].name == call.method) {
             if let Some(i) = self.body(s) {
                 let own = self.generics(layouts, i, &call.generics);
                 hits.push((
@@ -238,12 +232,8 @@ impl<'a> Linked<'a> {
         let call = CalleeName::parse(name);
         let want = call.trait_path.as_ref()?;
         let fns = &self.specs.krate.fns;
-        let mut hits = (0..fns.len()).filter(|&s| match fns[s].owner {
-            Owner::Trait(t) => {
-                fns[s].name == call.method && layouts.same_trait(want, &TraitId::Local(t))
-            }
-            _ => false,
-        });
+        let of = self.specs.krate.fns_in(Owner::Trait(layouts.local_trait(want)?));
+        let mut hits = of.iter().copied().filter(|&s| fns[s].name == call.method);
         let first = hits.next()?;
         hits.next().is_none().then(|| self.body(first))?
     }
@@ -278,22 +268,19 @@ impl<'a> Linked<'a> {
             Some(_) => format!("{}::{}", call.qualifier, call.method),
             None => call.method.clone(),
         };
-        let only = |ok: &dyn Fn(&SourceFn) -> bool| {
-            let mut hits = krate.fns.iter().filter(|f| !f.has_body && f.sure() && ok(f));
+        let only = |of: &[usize], ok: &dyn Fn(&SourceFn) -> bool| {
+            let of = of.iter().map(|&i| &krate.fns[i]);
+            let mut hits = of.filter(|f| !f.has_body && f.sure() && ok(f));
             let first = hits.next()?;
             hits.next().is_none().then_some(first)
         };
         if let Some(want) = &call.trait_path {
-            return only(&|f| match f.owner {
-                Owner::Trait(t) => {
-                    let id = TraitId::Local(t);
-                    f.name == call.method && layouts.same_trait(want, &id)
-                }
-                _ => false,
-            });
+            let of = krate.fns_in(Owner::Trait(layouts.local_trait(want)?));
+            return only(of, &|f| f.name == call.method);
         }
-        only(&|f| f.owner == Owner::Free && f.path == path)
-            .or_else(|| only(&|f| f.owner == Owner::Free && is_path_suffix(&f.path, &path)))
+        let named = krate.fns_named(tail(&call.method));
+        only(named, &|f| f.owner == Owner::Free && f.path == path)
+            .or_else(|| only(named, &|f| f.owner == Owner::Free && is_path_suffix(&f.path, &path)))
     }
 
     /// The destructor the crate writes for a type: `Ok(None)` when it writes none.
@@ -332,9 +319,10 @@ impl<'a> Linked<'a> {
         let krate = &self.specs.krate;
         let path = name.replace("r#", "");
         let only = |ok: &dyn Fn(&str) -> bool| {
-            let mut hits = krate.consts.iter().enumerate().filter(|(_, c)| ok(&c.path));
+            let named = krate.consts_ending(&path).iter().copied();
+            let mut hits = named.filter(|&i| ok(&krate.consts[i].path));
             match (hits.next(), hits.next()) {
-                (first, None) => Ok(first.map(|(i, _)| i)),
+                (first, None) => Ok(first),
                 _ => Err(()),
             }
         };
@@ -378,11 +366,7 @@ impl<'a> Linked<'a> {
         call: &CalleeName,
     ) -> Result<Option<Definition<'a>>, ()> {
         let krate = &self.specs.krate;
-        let named = |owner: Owner| {
-            let mut hits = krate.consts.iter().enumerate();
-            let name = &call.method;
-            hits.find(|(_, c)| c.owner == owner && tail(&c.path) == name).map(|(i, _)| i)
-        };
+        let named = |owner: Owner| krate.const_in(owner, &call.method);
         let mut hits = Vec::new();
         for (block, bound) in layouts.blocks(call) {
             if let Some(i) = named(Owner::Impl(block)) {
@@ -435,9 +419,12 @@ impl<'a> Linked<'a> {
             return found;
         }
         let krate = &self.specs.krate;
-        let has =
-            |t: usize| krate.fns.iter().any(|f| f.owner == Owner::Trait(t) && f.name == method);
-        let all = (0..krate.traits.len()).filter(|t| has(*t));
+        let blocks = krate.impls_for(ImplOf::Whatever, &layouts.normal(ty)).into_iter();
+        let traits = blocks.filter_map(|i| match krate.impls[i].of.as_ref()?.id {
+            TraitId::Local(t) => krate.fn_in(Owner::Trait(t), method).map(|_| t),
+            _ => None,
+        });
+        let all = traits.collect::<BTreeSet<_>>().into_iter();
         let all = all.map(|t| self.trait_method(layouts, ty, t, None, method));
         let mut found = all.filter(|r| !matches!(r, Resolved::Elsewhere));
         match (found.next(), found.next()) {
@@ -447,59 +434,51 @@ impl<'a> Linked<'a> {
         }
     }
 
-    /// The `impl`s that give their type a method of this name by a trait.
-    fn with_method(&self, method: &str) -> impl Iterator<Item = &'a ImplDef> {
+    /// Whether an `impl` gives its type a method of this name by a trait.
+    fn gives(&self, i: usize, method: &str) -> bool {
         let krate = &self.specs.krate;
-        let owners: Vec<Owner> =
-            krate.fns.iter().filter(|f| f.name == method).map(|f| f.owner).collect();
-        krate.impls.iter().enumerate().filter_map(move |(i, b)| {
-            let provided = match b.of.as_ref()?.id {
-                TraitId::Local(t) => owners.contains(&Owner::Trait(t)),
-                _ => false,
-            };
-            (provided || owners.contains(&Owner::Impl(i))).then_some(b)
+        let has = |owner| krate.fn_in(owner, method).is_some();
+        krate.impls[i].of.as_ref().is_some_and(|of| match of.id {
+            TraitId::Local(t) => has(Owner::Trait(t)),
+            _ => has(Owner::Impl(i)),
         })
     }
 
     /// Whether a type can have a method of this name by an `impl` of a trait.
     pub(crate) fn may_have(&self, layouts: &Layouts<'_>, ty: &Ty, method: &str) -> bool {
-        self.with_method(method).any(|b| self.may_be_for(layouts, b, ty, MAX_ASKED))
-            || self.has_one_unread(method)
-    }
-
-    /// Whether there is a method of this name in an `impl` that the source was not read to have.
-    fn has_one_unread(&self, method: &str) -> bool {
-        self.prog.fns.iter().enumerate().any(|(i, f)| {
-            let (of, name) = split_last(&f.name);
-            name == method && of.ends_with('>') && self.block(i).is_none()
-        })
+        let krate = &self.specs.krate;
+        let mut all = krate.impls_for(ImplOf::Whatever, &layouts.normal(ty)).into_iter();
+        all.any(|i| {
+            self.gives(i, method) && self.may_be_for(layouts, &krate.impls[i], ty, MAX_ASKED)
+        }) || self.is_unread(method)
     }
 
     /// Such an `impl` for a pointer, or for anything.
     pub(crate) fn any_pointer_with(&self, method: &str) -> Option<String> {
-        let pointer = |ty: &Ty| match ty {
-            Ty::Ref { .. } => true,
-            Ty::Other(n) => matches!(tail(type_head(n)), "Box" | "Rc" | "Arc"),
-            _ => false,
-        };
-        let mut all = self.with_method(method);
-        let known = all.find(|b| is_blanket(b) || pointer(&b.ty)).map(|b| b.ty.label());
-        known.or_else(|| self.has_one_unread(method).then(|| "&_".to_string()))
+        let krate = &self.specs.krate;
+        let word = || Box::new(Ty::Usize);
+        let pointers = ["Box", "Rc", "Arc"].map(|p| Ty::Other(format!("{p}<usize>")));
+        let lent = [Ty::Ref { to: word(), mutable: false }];
+        let mut all =
+            lent.iter().chain(&pointers).flat_map(|p| krate.impls_for(ImplOf::Whatever, p));
+        let known = all.find(|&i| self.gives(i, method)).map(|i| krate.impls[i].ty.label());
+        known.or_else(|| self.is_unread(method).then(|| "&_".to_string()))
     }
 
     /// Whether an `impl` can be for a type, by what it asks of its parameters.
     fn may_be_for(&self, layouts: &Layouts<'_>, b: &ImplDef, ty: &Ty, more: usize) -> bool {
         let Some(bound) = layouts.bound_by(b, ty) else { return false };
         let krate = &self.specs.krate;
+        // One of a trait that is not known can be of any.
+        let has = |t: usize, ty: &Ty| {
+            let known = krate.impls_for(ImplOf::Trait(t), &layouts.normal(ty)).into_iter();
+            let mut all = known.chain(krate.impls_of_unknown().iter().copied());
+            all.any(|i| self.may_be_for(layouts, &krate.impls[i], ty, more - 1))
+        };
         more == 0
             || self.asked_in(b.scope, &b.params).iter().all(|p| match bound.get(&p.name) {
                 Some(ty) if !layouts.is_open(ty) => p.bounds.iter().all(|asked| match asked.id {
-                    TraitId::Local(t) => krate.impls.iter().any(|b| {
-                        // One of a trait that is not known can be of this one.
-                        let id = b.of.as_ref().map(|of| &of.id);
-                        id.is_some_and(|id| [TraitId::Local(t), TraitId::Unknown].contains(id))
-                            && self.may_be_for(layouts, b, ty, more - 1)
-                    }),
+                    TraitId::Local(t) => has(t, ty),
                     _ => true,
                 }),
                 _ => true,

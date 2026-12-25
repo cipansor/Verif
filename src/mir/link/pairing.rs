@@ -118,8 +118,12 @@ impl<'a> Places<'a> {
         let name = item.trim_start_matches("::").split("::").next().unwrap_or("");
         let name = name.strip_prefix("r#").unwrap_or(name);
         krate.impls[block].derived
-            || krate.fns.iter().any(|f| f.owner == owner && f.has_body && f.name == name)
-            || krate.consts.iter().any(|c| c.owner == owner && tail(&c.path) == name)
+            || krate
+                .fns_in(owner)
+                .iter()
+                .map(|&i| &krate.fns[i])
+                .any(|f| f.has_body && f.name == name)
+            || krate.const_in(owner, name).is_some()
     }
 
     fn read(&mut self, name: &str) -> Printed {

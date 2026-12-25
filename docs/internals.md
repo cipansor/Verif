@@ -61,6 +61,13 @@ pointer to it from then on. So a pointer goes on leading there when the box is m
 returned, and to nowhere when it is freed. The buffer of a `Vec` is treated alike: another one
 takes its place when the `Vec` may have grown.
 
+**A name is looked up and not searched for.** Every call, every type and every constant is found
+in the source by a name, so going over all items for each of them takes four times as long for a
+crate of twice the size. `src/mir/spec/index.rs` has the items by every end of their paths, which
+is what `rustc` prints, and the `impl`s by their trait and by the kind of their type. What is under
+a name is a first choice, and is compared in full. `src/mir/link/` does the same for the bodies of
+the dump.
+
 **A raw pointer is a place and how far it was moved from there.** It counts in elements, or in the
 bytes of them after a cast. What it was made to reach goes with it, so that one from
 `split_at_mut` does not lead into the other half. Its address is a number of which only what Rust

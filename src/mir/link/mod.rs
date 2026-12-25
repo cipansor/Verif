@@ -22,6 +22,7 @@ use crate::mir::spec::krate::{Generic, Item, LoopDef, Owner, Place, Pos, SourceF
 use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::{FnContract, Specs};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::OnceLock;
 
 /// What each type and const parameter of a function stands for in one call.
@@ -60,10 +61,23 @@ pub(crate) struct Linked<'a> {
     impl_of: Vec<Option<usize>>,
     /// For each constant of the source, the dump's definition of it.
     const_of: Vec<Option<usize>>,
-    /// The definitions no constant of the source was found for.
-    loose_consts: Vec<usize>,
+    /// The definitions no constant of the source was found for, by the name that is printed.
+    loose_consts: BTreeMap<&'a str, Vec<usize>>,
     /// Functions of the dump by the name it prints.
     by_name: BTreeMap<&'a str, Vec<usize>>,
+    /// The methods in each `impl` of the source.
+    in_block: BTreeMap<usize, Vec<usize>>,
+    /// Functions by the type of their first argument, where that has a name of its own.
+    by_first: BTreeMap<&'a str, Vec<usize>>,
+    /// The bodies of the constants and the statics, by where they are and by their names.
+    fixed: BTreeMap<usize, usize>,
+    fixed_named: BTreeMap<&'a str, Vec<usize>>,
+    /// The names of what is in an `impl` that the source was not read to have.
+    unread: BTreeSet<&'a str>,
+    /// Those of functions and constants of an `impl` whose trait is not known.
+    unclear: BTreeSet<&'a str>,
+    /// The functions that are used as a value somewhere, by their last names.
+    values: OnceLock<BTreeSet<String>>,
     /// For each file the dump names, the files of the source it can be.
     files: Vec<Vec<usize>>,
     /// Copies of generic bodies with their parameters filled in.
@@ -73,6 +87,11 @@ pub(crate) struct Linked<'a> {
     pub(crate) minds_buffers: bool,
     /// The traits whose every `impl` is known.
     closed: OnceLock<BTreeSet<usize>>,
+}
+
+/// Where a body is, by which it is known.
+fn address(f: &MirFn) -> usize {
+    std::ptr::from_ref(f).addr()
 }
 
 impl<'a> Linked<'a> {
@@ -98,8 +117,48 @@ impl<'a> Linked<'a> {
         let pairs = pair(&consts, &paths, &|_| true);
 
         let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut by_first: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut in_block: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut unread = BTreeSet::new();
         for (i, f) in prog.fns.iter().enumerate() {
             by_name.entry(&f.name).or_default().push(i);
+            let first = f.arg_locals.first().and_then(|l| f.ty_of(*l));
+            if let Some(Ty::Other(name)) = first.map(Ty::referent) {
+                by_first.entry(name).or_default().push(i);
+            }
+            let (of, name) = split_last(&f.name);
+            match printed[i].block {
+                Some(b) => in_block.entry(b).or_default().push(i),
+                None if of.ends_with('>') => drop(unread.insert(name)),
+                None => {}
+            }
+        }
+        // What `#[derive(Tr)]` makes can be of any trait, unless it is one of the library's.
+        let sure = |b: usize| match &krate.impls[b].of {
+            Some(of) if krate.impls[b].derived => {
+                matches!(&of.id, TraitId::External(p) if p.starts_with("std::"))
+            }
+            Some(of) => of.id != TraitId::Unknown,
+            None => true,
+        };
+        let names = prog.fns.iter().map(|f| &f.name).zip(&printed);
+        let names = names.chain(prog.consts.iter().map(|c| &c.name).zip(&consts));
+        let names = names.filter(|(_, p)| !p.block.is_some_and(sure)).filter_map(|(n, _)| {
+            let (of, name) = split_last(n);
+            of.ends_with('>').then_some(name)
+        });
+        let unclear = names.collect();
+        let mut loose_consts: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for i in (0..pairs.len()).filter(|i| pairs[*i].is_none()) {
+            loose_consts.entry(&prog.consts[i].name).or_default().push(i);
+        }
+        let mut fixed = BTreeMap::new();
+        let mut fixed_named: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (n, c) in (prog.fns.len()..).zip(prog.consts.iter().chain(&prog.statics)) {
+            if let ConstItem::Body(f) = &c.item {
+                fixed.insert(address(f), n);
+                fixed_named.entry(&f.name).or_default().push(n);
+            }
         }
         Linked {
             prog,
@@ -108,10 +167,17 @@ impl<'a> Linked<'a> {
             source_of,
             impl_of: printed.iter().chain(&consts).chain(&statics).map(|p| p.block).collect(),
             const_of: invert(&pairs, krate.consts.len()),
-            loose_consts: (0..pairs.len()).filter(|i| pairs[*i].is_none()).collect(),
+            loose_consts,
             files: prog.files.iter().map(|f| places.files(f)).collect(),
             by_name,
-            instances: Instances::default(),
+            by_first,
+            in_block,
+            fixed,
+            fixed_named,
+            unread,
+            unclear,
+            values: OnceLock::new(),
+            instances: Instances::new(prog.fns.len()),
             closed: OnceLock::new(),
             minds_buffers: prog.fns.iter().any(MirFn::minds_buffers)
                 || krate.fns.iter().any(|f| {
@@ -164,11 +230,11 @@ impl<'a> Linked<'a> {
     /// The function of the dump that a body is, or is a copy of with its parameters filled
     /// in.
     pub(crate) fn origin(&self, f: &MirFn) -> Option<usize> {
-        let known = self.number(f).or(match self.printed(&f.name) {
-            [only] => Some(*only),
-            _ => None,
-        });
-        known.or_else(|| self.instances.body_of(f))
+        let fixed = || self.fixed_named.get(f.name.as_str()).map_or(&[][..], Vec::as_slice);
+        self.number(f).or_else(|| match (self.printed(&f.name), fixed()) {
+            ([only], []) | ([], [only]) => Some(*only),
+            _ => self.instances.body_of(f),
+        })
     }
 
     /// The traits whose every `impl` is known, which `find` says once.
@@ -270,8 +336,15 @@ impl<'a> Linked<'a> {
 
     /// Whether the dump has a function of this name where a value can be.
     fn is_a_value(&self, name: &str) -> bool {
-        let is = |c: &Const| matches!(c, Const::Other(text) if tail(type_head(text)) == name);
-        self.bodies().any(|(_, f)| f.operands().any(|o| matches!(o, Operand::Const(c) if is(c))))
+        let find = || {
+            let operands = self.bodies().flat_map(|(_, f)| f.operands());
+            let named = operands.filter_map(|o| match o {
+                Operand::Const(Const::Other(text)) => Some(tail(type_head(text)).to_string()),
+                _ => None,
+            });
+            named.collect()
+        };
+        self.values.get_or_init(find).contains(name)
     }
 
     /// The functions the dump prints under exactly this name.
@@ -283,7 +356,39 @@ impl<'a> Linked<'a> {
     pub(crate) fn number(&self, f: &MirFn) -> Option<usize> {
         let mut named = self.printed(&f.name).iter().copied();
         let function = named.find(|&i| std::ptr::eq(&self.prog.fns[i], f));
-        function.or_else(|| self.fixed().find(|(_, g)| std::ptr::eq(*g, f)).map(|(n, _)| n))
+        function.or_else(|| self.fixed.get(&address(f)).copied())
+    }
+
+    /// The methods of a name in an `impl` of the source.
+    pub(crate) fn in_block(&self, block: usize, name: &str) -> impl Iterator<Item = usize> {
+        let all = self.in_block.get(&block).into_iter().flatten().copied();
+        // A closure or a function inside the method has a longer name.
+        all.filter(move |&i| split_last(&self.prog.fns[i].name).1 == name)
+    }
+
+    /// The functions whose first argument is of a type of this name, or leads to one.
+    pub(crate) fn by_first(&self, ty: &str) -> &[usize] {
+        self.by_first.get(ty).map_or(&[], Vec::as_slice)
+    }
+
+    /// The closures in a function.
+    pub(crate) fn closures_in(&self, f: &MirFn) -> impl Iterator<Item = &'a MirFn> {
+        let within = format!("{}::{{closure#", f.name);
+        let all =
+            self.by_name.range::<str, _>((Bound::Included(within.as_str()), Bound::Unbounded));
+        let all: Vec<_> = all.take_while(|(n, _)| n.starts_with(&within)).collect();
+        all.into_iter().flat_map(|(_, all)| all).map(|&i| &self.prog.fns[i])
+    }
+
+    /// Whether there is a function of this name in an `impl` that the source was not read to
+    /// have.
+    pub(crate) fn is_unread(&self, name: &str) -> bool {
+        self.unread.contains(name)
+    }
+
+    /// Whether there is something of this name in an `impl` that can be of any trait.
+    pub(crate) fn is_unclear(&self, name: &str) -> bool {
+        self.unclear.contains(name)
     }
 
     /// The dump's definition of a constant of the source.
@@ -294,10 +399,10 @@ impl<'a> Linked<'a> {
     /// The definition printed as `name`, among those that are no constant the source
     /// reader knows: promoted ones, and what a macro declares.
     pub(crate) fn loose_const(&self, name: &str) -> Option<&'a ConstItem> {
-        let mut hits = self.loose_consts.iter().map(|&i| &self.prog.consts[i]);
-        let mut hits = hits.by_ref().filter(|c| c.name == name);
-        let first = hits.next()?;
-        hits.next().is_none().then_some(&first.item)
+        match self.loose_consts.get(name)?.as_slice() {
+            [only] => Some(&self.prog.consts[*only].item),
+            _ => None,
+        }
     }
 
     /// The definition of a constant that `rustc` lifted out of a function. Functions that a
@@ -305,9 +410,8 @@ impl<'a> Linked<'a> {
     pub(crate) fn promoted(&self, body: usize, number: &str) -> Option<&'a ConstItem> {
         let name = format!("{}::{number}", self.prog.fns[body].name);
         let first = self.prog.fns.len();
-        let mut hits = self.loose_consts.iter().filter(|&&i| {
-            self.prog.consts[i].name == name && self.impl_of[first + i] == self.impl_of[body]
-        });
+        let named = self.loose_consts.get(name.as_str())?.iter();
+        let mut hits = named.filter(|&&i| self.impl_of[first + i] == self.impl_of[body]);
         let hit = hits.next()?;
         hits.next().is_none().then_some(&self.prog.consts[*hit].item)
     }
@@ -344,8 +448,9 @@ impl<'a> Linked<'a> {
     /// Whether a const parameter prints like a constant of the crate: `const K` is either
     /// one where both are called `K`.
     pub(crate) fn is_constant_too(&self, param: &str) -> bool {
-        self.specs.krate.consts.iter().any(|c| c.path == param)
-            || self.loose_consts.iter().any(|&i| self.prog.consts[i].name == param)
+        let krate = &self.specs.krate;
+        krate.consts_ending(param).iter().any(|&i| krate.consts[i].path == param)
+            || self.loose_consts.contains_key(param)
     }
 
     fn fill(&self, f: &MirFn, tag: usize, bindings: &Bindings, consts: &[(&str, &Ty)]) -> MirFn {
@@ -372,9 +477,9 @@ impl<'a> Linked<'a> {
         if c.bindings.is_empty() && c.consts.is_empty() {
             return Some(f);
         }
-        let n = self.prog.consts.iter().position(|d| std::ptr::eq(&d.item, c.item))?;
+        let n = *self.fixed.get(&address(f))?;
         let fill = |tag, bindings: &_| self.fill(f, tag, bindings, &c.consts);
-        Some(self.instances.get(self.prog.fns.len() + n, c.bindings, fill))
+        Some(self.instances.get(n, c.bindings, fill))
     }
 
     /// The bindings of the instance a closure's type is tagged with.
@@ -391,7 +496,9 @@ impl<'a> Linked<'a> {
     /// Why a function of the source has no body here.
     pub(crate) fn unpaired(&self, source: usize) -> String {
         let f = &self.specs.krate.fns[source];
-        let alike = self.specs.krate.fns.iter().filter(|g| g.path == f.path && g.has_body);
+        let krate = &self.specs.krate;
+        let named = krate.fns_named(&f.name).iter().map(|&i| &krate.fns[i]);
+        let alike = named.filter(|g| g.path == f.path && g.has_body);
         if !f.sure() {
             return "whether it is in the build depends on a `cfg` nothing here decides".into();
         }
@@ -431,11 +538,12 @@ impl<'a> Linked<'a> {
     /// be.
     fn lookalike(&self, body: usize) -> Option<&'a str> {
         let name = split_last(&self.prog.fns.get(body)?.name).1;
-        let fns = self.specs.krate.fns.iter().enumerate();
-        let mut alike = fns.filter(|(s, f)| {
+        let krate = &self.specs.krate;
+        let named = krate.fns_named(name).iter().map(|&i| (i, &krate.fns[i]));
+        let mut alike = named.filter(|(s, f)| {
             let owes =
                 f.contract.is_some() || self.declaration(f).is_some_and(|d| d.contract.is_some());
-            f.has_body && owes && f.name == name && self.body(*s).is_none()
+            f.has_body && owes && self.body(*s).is_none()
         });
         alike.next().map(|(_, f)| f.path.as_str())
     }
@@ -447,6 +555,6 @@ impl<'a> Linked<'a> {
         let TraitId::Local(t) = krate.impls[i].of.as_ref()?.id else {
             return None;
         };
-        krate.fns.iter().find(|d| d.owner == Owner::Trait(t) && d.name == f.name)
+        krate.fn_in(Owner::Trait(t), &f.name).map(|i| &krate.fns[i])
     }
 }

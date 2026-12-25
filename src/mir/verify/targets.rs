@@ -5,7 +5,7 @@ use crate::mir::link::Linked;
 use crate::mir::parse;
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{is_path_suffix, readable, split_last, tail};
-use crate::mir::spec::krate::{Owner, TraitId};
+use crate::mir::spec::krate::{Item, Owner, TraitId};
 use crate::mir::verify::report::{Site, Unchecked};
 use crate::mir::verify::touches::Touches;
 use crate::smt;
@@ -70,15 +70,12 @@ impl Targets {
                 out.missing.push(unchecked(&f.path, why.into(), f.at));
             }
         }
-        for i in &krate.impls {
+        for i in krate.impls_of_unknown().iter().map(|&i| &krate.impls[i]) {
             // Its methods may owe a contract that is not known to be theirs.
-            let Some(of) = i.of.as_ref().filter(|of| of.id == TraitId::Unknown) else { continue };
-            let owes = krate.fns.iter().any(|f| match f.owner {
-                Owner::Trait(t) => {
-                    f.contract.is_some() && tail(&krate.traits[t].path) == tail(&of.path)
-                }
-                _ => false,
-            });
+            let Some(of) = &i.of else { continue };
+            let named = krate.traits_ending(tail(&of.path)).iter();
+            let mut all = named.flat_map(|&t| krate.fns_in(Owner::Trait(t)));
+            let owes = all.any(|&f| krate.fns[f].contract.is_some());
             if owes {
                 let name = format!("<{} as {}>", i.label, of.path);
                 let why = "which trait this implements could not be told, so neither could \
@@ -95,17 +92,21 @@ impl Targets {
             out.left_out.push(unchecked(&s.what, why.into(), s.at));
         }
         out.name(env);
+        let labels: BTreeMap<usize, &str> =
+            out.found.iter().rev().map(|t| (t.body, t.label.as_str())).collect();
         for k in &mut out.keepers {
-            k.label = out.found.iter().find(|t| t.body == k.body).map_or("", |t| &t.label).into();
+            k.label = labels.get(&k.body).copied().unwrap_or("").into();
         }
         out
     }
 
     /// Add what can break the `invariant:` of a struct, and say which of those cannot be used.
     fn keep_invariants(&mut self, env: &Linked<'_>) {
-        for s in &env.specs.krate.structs {
+        let krate = &env.specs.krate;
+        for s in &krate.structs {
             let Some((_, at)) = &s.invariant else { continue };
-            let alike = env.specs.krate.structs.iter().filter(|o| o.path == s.path);
+            let alike = krate.types_ending(&s.path);
+            let alike = alike.filter(|(p, i)| *p == s.path && matches!(i, Item::Struct(_)));
             let why = match smt::with_fresh(|| unreadable(env, s)) {
                 Some(why) => why,
                 None if alike.count() > 1 => "the crate has two structs of that path".into(),
@@ -116,9 +117,10 @@ impl Targets {
             self.missing.push(Unchecked { name, why, at: env.specs.locate(*at) });
         }
         let Some(touches) = Touches::new(env) else { return };
+        let known: BTreeSet<usize> = self.found.iter().map(|t| t.body).collect();
         for body in touches.bodies() {
             let one = Target { label: String::new(), body };
-            if !self.found.iter().any(|t| t.body == body) {
+            if !known.contains(&body) {
                 self.found.push(one.clone());
             }
             self.keepers.push(one);
