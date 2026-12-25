@@ -168,6 +168,252 @@ fn random_vectors_are_what_the_machine_makes_of_them() {
     });
 }
 
+/// What takes two vectors and is newer than SSE2, by what the machine has to have.
+const NEWER: [(&str, &[&str]); 6] = [
+    ("ssse3", &["hadd_epi16", "hadd_epi32", "maddubs_epi16", "mulhrs_epi16", "shuffle_epi8"]),
+    (
+        "sse4.1",
+        &[
+            "cmpeq_epi64",
+            "max_epi32",
+            "max_epi8",
+            "max_epu16",
+            "max_epu32",
+            "min_epi32",
+            "min_epi8",
+            "min_epu16",
+            "min_epu32",
+            "mul_epi32",
+            "mullo_epi32",
+            "packus_epi32",
+        ],
+    ),
+    ("sse4.2", &["cmpgt_epi64"]),
+    ("pclmulqdq", &[]),
+    ("avx", &[]),
+    ("avx2", &[]),
+];
+
+/// What else there is of these, with `v` for a vector and `w` for another one. A `#` is for a
+/// number below the one that stands behind it.
+const NEWER_ALONE: [(&str, &str); 45] = [
+    ("sse3", "_mm_lddqu_si128(&v as *const __m128i)"),
+    ("ssse3", "_mm_abs_epi8(v)"),
+    ("ssse3", "_mm_abs_epi16(v)"),
+    ("ssse3", "_mm_abs_epi32(v)"),
+    ("ssse3", "_mm_alignr_epi8::<#34>(v, w)"),
+    ("sse4.1", "_mm_blend_epi16::<#256>(v, w)"),
+    ("sse4.1", "_mm_blendv_epi8(v, w, _mm_add_epi8(v, w))"),
+    ("sse4.1", "_mm_cvtepi16_epi32(v)"),
+    ("sse4.1", "_mm_cvtepi16_epi64(v)"),
+    ("sse4.1", "_mm_cvtepi32_epi64(v)"),
+    ("sse4.1", "_mm_cvtepi8_epi16(v)"),
+    ("sse4.1", "_mm_cvtepi8_epi32(v)"),
+    ("sse4.1", "_mm_cvtepi8_epi64(v)"),
+    ("sse4.1", "_mm_cvtepu16_epi32(v)"),
+    ("sse4.1", "_mm_cvtepu16_epi64(v)"),
+    ("sse4.1", "_mm_cvtepu32_epi64(v)"),
+    ("sse4.1", "_mm_cvtepu8_epi16(v)"),
+    ("sse4.1", "_mm_cvtepu8_epi32(v)"),
+    ("sse4.1", "_mm_cvtepu8_epi64(v)"),
+    ("sse4.1", "_mm_set1_epi32(_mm_extract_epi8::<#16>(v))"),
+    ("sse4.1", "_mm_set1_epi32(_mm_extract_epi32::<#4>(v))"),
+    ("sse4.1", "_mm_set1_epi64x(_mm_extract_epi64::<#2>(v))"),
+    ("sse4.1", "_mm_insert_epi8::<#16>(v, _mm_cvtsi128_si32(w))"),
+    ("sse4.1", "_mm_insert_epi32::<#4>(v, _mm_cvtsi128_si32(w))"),
+    ("sse4.1", "_mm_insert_epi64::<#2>(v, _mm_cvtsi128_si64(w))"),
+    ("sse4.1", "_mm_set1_epi32(_mm_test_all_ones(_mm_or_si128(v, w)))"),
+    ("sse4.1", "_mm_set1_epi32(_mm_test_all_ones(_mm_cmpeq_epi8(v, v)))"),
+    ("sse4.1", "_mm_set1_epi32(_mm_test_all_zeros(v, w))"),
+    ("sse4.1", "_mm_set1_epi32(_mm_test_all_zeros(v, _mm_andnot_si128(v, w)))"),
+    ("sse4.1", "_mm_set1_epi32(_mm_testc_si128(v, w))"),
+    ("sse4.1", "_mm_set1_epi32(_mm_testc_si128(v, _mm_and_si128(v, w)))"),
+    ("sse4.1", "_mm_set1_epi32(_mm_testz_si128(v, w))"),
+    ("pclmulqdq", "_mm_clmulepi64_si128::<0x00>(v, w)"),
+    ("pclmulqdq", "_mm_clmulepi64_si128::<0x01>(v, w)"),
+    ("pclmulqdq", "_mm_clmulepi64_si128::<0x10>(v, w)"),
+    ("pclmulqdq", "_mm_clmulepi64_si128::<0x11>(v, w)"),
+    ("avx2", "_mm_blend_epi32::<#16>(v, w)"),
+    ("avx2", "_mm_broadcastb_epi8(v)"),
+    ("avx2", "_mm_broadcastw_epi16(v)"),
+    ("avx2", "_mm_broadcastd_epi32(v)"),
+    ("avx2", "_mm_broadcastq_epi64(v)"),
+    ("sse2", "_mm_castpd_si128(_mm_xor_pd(_mm_castsi128_pd(v), _mm_castsi128_pd(w)))"),
+    ("sse2", "_mm_castpd_si128(_mm_andnot_pd(_mm_castsi128_pd(v), _mm_castsi128_pd(w)))"),
+    ("sse2", "_mm_castps_si128(_mm_or_ps(_mm_castsi128_ps(v), _mm_castsi128_ps(w)))"),
+    ("sse2", "_mm_castps_si128(_mm_and_ps(_mm_castsi128_ps(v), _mm_castsi128_ps(w)))"),
+];
+
+/// The same with vectors of 256 bits, for what is not the same as twice the half.
+const WIDE_ALONE: [(&str, &str); 58] = [
+    ("avx2", "_mm256_abs_epi8(v)"),
+    ("avx2", "_mm256_abs_epi16(v)"),
+    ("avx2", "_mm256_abs_epi32(v)"),
+    ("avx2", "_mm256_alignr_epi8::<#34>(v, w)"),
+    ("avx2", "_mm256_blend_epi16::<#256>(v, w)"),
+    ("avx2", "_mm256_blend_epi32::<#256>(v, w)"),
+    ("avx2", "_mm256_blendv_epi8(v, w, _mm256_add_epi8(v, w))"),
+    ("avx2", "_mm256_broadcastsi128_si256(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_broadcastb_epi8(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_broadcastd_epi32(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_cvtepi16_epi32(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_cvtepi8_epi64(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_cvtepi8_epi16(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_cvtepu8_epi16(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_cvtepu8_epi32(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_cvtepu32_epi64(_mm256_castsi256_si128(v))"),
+    ("avx2", "_mm256_set1_epi32(_mm256_extract_epi8::<#32>(v))"),
+    ("avx2", "_mm256_set1_epi32(_mm256_extract_epi16::<#16>(v))"),
+    ("avx", "_mm256_set1_epi32(_mm256_extract_epi32::<#8>(v))"),
+    ("avx", "_mm256_set1_epi64x(_mm256_extract_epi64::<#4>(v))"),
+    ("avx", "_mm256_insert_epi8::<#32>(v, 0x7a)"),
+    ("avx", "_mm256_insert_epi16::<#16>(v, 0x7a7b)"),
+    ("avx", "_mm256_insert_epi32::<#8>(v, _mm_cvtsi128_si32(_mm256_castsi256_si128(w)))"),
+    ("avx", "_mm256_insert_epi64::<#4>(v, _mm_cvtsi128_si64(_mm256_castsi256_si128(w)))"),
+    ("avx2", "_mm256_zextsi128_si256(_mm256_extracti128_si256::<#2>(v))"),
+    ("avx", "_mm256_zextsi128_si256(_mm256_extractf128_si256::<#2>(v))"),
+    ("avx2", "_mm256_inserti128_si256::<#2>(v, _mm256_castsi256_si128(w))"),
+    ("avx", "_mm256_insertf128_si256::<#2>(v, _mm256_castsi256_si128(w))"),
+    (
+        "avx2",
+        "_mm256_inserti128_si256::<1>(_mm256_castsi128_si256(_mm256_castsi256_si128(w)), \
+         _mm256_castsi256_si128(v))",
+    ),
+    ("avx2", "_mm256_set1_epi32(_mm256_movemask_epi8(v))"),
+    ("avx2", "_mm256_permute2x128_si256::<#256>(v, w)"),
+    ("avx2", "_mm256_permute4x64_epi64::<#256>(v)"),
+    ("avx2", "_mm256_permutevar8x32_epi32(v, w)"),
+    ("avx2", "_mm256_shuffle_epi32::<#256>(v)"),
+    ("avx2", "_mm256_shufflelo_epi16::<#256>(v)"),
+    ("avx2", "_mm256_shufflehi_epi16::<#256>(v)"),
+    ("avx2", "_mm256_slli_epi16::<#20>(v)"),
+    ("avx2", "_mm256_srli_epi32::<#36>(v)"),
+    ("avx2", "_mm256_srai_epi16::<#20>(v)"),
+    ("avx2", "_mm256_slli_epi64::<#70>(v)"),
+    ("avx2", "_mm256_slli_si256::<#18>(v)"),
+    ("avx2", "_mm256_srli_si256::<#18>(v)"),
+    ("avx", "_mm256_set1_epi32(_mm256_testz_si256(v, w))"),
+    ("avx2", "_mm256_set1_epi32(_mm256_testz_si256(v, _mm256_andnot_si256(v, w)))"),
+    ("avx", "_mm256_set1_epi32(_mm256_testc_si256(v, w))"),
+    ("avx2", "_mm256_set1_epi32(_mm256_testc_si256(v, _mm256_and_si256(v, w)))"),
+    ("avx", "_mm256_set1_epi8(_mm_cvtsi128_si32(_mm256_castsi256_si128(v)) as i8)"),
+    ("avx", "_mm256_set1_epi16(_mm_cvtsi128_si32(_mm256_castsi256_si128(v)) as i16)"),
+    ("avx2", "_mm256_or_si256(v, _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 1 << 31))"),
+    ("avx2", "_mm256_xor_si256(v, _mm256_set_epi64x(1, 2, 3 << 40, -4))"),
+    ("avx2", "_mm256_xor_si256(v, _mm256_setr_epi64x(1, 2, 3 << 40, -4))"),
+    (
+        "avx2",
+        "_mm256_shuffle_epi8(v, _mm256_setr_epi8(3, 1, 2, -1, 4, 9, 9, 9, 15, 14, 13, 0, 0, 7, 16, \
+         127, 5, 6, 7, 8, -128, 1, 1, 1, 2, 2, 12, 11, 10, 0, 0, 0))",
+    ),
+    ("avx", "_mm256_lddqu_si256(&v as *const __m256i)"),
+    ("avx", "_mm256_loadu_si256(&w as *const __m256i)"),
+    ("avx", "_mm256_load_si256(&v as *const __m256i)"),
+    ("avx", "_mm256_castpd_si256(_mm256_xor_pd(_mm256_castsi256_pd(v), _mm256_castsi256_pd(w)))"),
+    (
+        "avx",
+        "_mm256_castps_si256(_mm256_andnot_ps(_mm256_castsi256_ps(v), _mm256_castsi256_ps(w)))",
+    ),
+    ("avx", "_mm256_castpd_si256(_mm256_and_pd(_mm256_setzero_pd(), _mm256_castsi256_pd(w)))"),
+];
+
+/// The `97` of `rustc 1.97.0`.
+fn minor_of(rustc: &str) -> u32 {
+    let out = std::process::Command::new(rustc).arg("--version").output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    said.split('.').nth(1).unwrap().parse().unwrap()
+}
+
+/// Put a number in the place of `#` and the number behind it.
+fn filled(text: &str, dice: &mut Dice) -> String {
+    let Some((before, rest)) = text.split_once('#') else { return text.to_string() };
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    format!("{before}{}{}", dice.roll(rest[..end].parse().unwrap()), &rest[end..])
+}
+
+/// The same for what not every machine has. Each stands in a function that says what it needs, so
+/// that `rustc` finds out whether that is enough, and this one has nothing to say about it then.
+#[test]
+fn random_newer_vectors_are_what_the_machine_makes_of_them() {
+    let Some(rustc) = rustc() else {
+        return;
+    };
+    let mut all: Vec<(&str, String, bool)> = Vec::new();
+    for (feature, names) in NEWER {
+        for name in names {
+            all.push((feature, format!("_mm_{name}(v, w)"), false));
+            all.push(("avx2", format!("_mm256_{name}(v, w)"), true));
+        }
+    }
+    // There is no `_mm256_cmplt`.
+    for name in TWO.iter().filter(|name| !name.starts_with("cmplt")) {
+        all.push(("avx2", format!("_mm256_{}(v, w)", name.replace("si128", "si256")), true));
+    }
+    all.extend(NEWER_ALONE.iter().map(|(feature, text)| (*feature, text.to_string(), false)));
+    all.extend(WIDE_ALONE.iter().map(|(feature, text)| (*feature, text.to_string(), true)));
+    // What this machine has not can only be compared with one that has it.
+    let has = |feature: &str| match feature {
+        "sse2" => true,
+        "sse3" => std::is_x86_feature_detected!("sse3"),
+        "ssse3" => std::is_x86_feature_detected!("ssse3"),
+        "sse4.1" => std::is_x86_feature_detected!("sse4.1"),
+        "sse4.2" => std::is_x86_feature_detected!("sse4.2"),
+        "pclmulqdq" => std::is_x86_feature_detected!("pclmulqdq"),
+        "avx" => std::is_x86_feature_detected!("avx"),
+        "avx2" => std::is_x86_feature_detected!("avx2"),
+        _ => panic!("{feature}"),
+    };
+    all.retain(|(feature, ..)| has(feature));
+    let (seed, cases, mut dice) = sweep(all.len() as u64);
+    // From this one on a call is only `unsafe` where the machine may not have what it needs.
+    let says_when_it_is_safe = minor_of(&rustc) >= 88;
+    let bodies: Vec<String> = (0..cases)
+        .map(|i| {
+            let (feature, text, is_wide) = &all[i as usize % all.len()];
+            let text = filled(text, &mut dice);
+            let (a, b) = (dice.roll(1 << 32) as u64, dice.roll(1 << 32) as u64);
+            let (ty, make, store) = match is_wide {
+                true => ("__m256i", "_mm256_set_epi32", "_mm256_storeu_si256"),
+                false => ("__m128i", "_mm_set_epi32", "_mm_storeu_si128"),
+            };
+            let half = |n: &str, c: u64| {
+                format!("({n} ^ {c}) as i32, 0x7f80ff01, !({n} as i32), -(k as i32)")
+            };
+            let vector = |n: &str, c: u64| match is_wide {
+                true => {
+                    format!(
+                        "{make}({}, {})",
+                        half(n, c),
+                        half(&format!("({n} >> 5)"), c.rotate_left(16) as u32 as u64)
+                    )
+                }
+                false => format!("{make}({})", half(n, c)),
+            };
+            let text = match says_when_it_is_safe && !text.contains("&v") && !text.contains("&w") {
+                true => text,
+                false => format!("unsafe {{ {text} }}"),
+            };
+            format!(
+                "#[target_feature(enable = \"{feature}\")]\n    \
+                 unsafe fn made(v: {ty}, w: {ty}) -> {ty} {{ {text} }}\n    \
+                 let v = {};\n    let w = {};\n    \
+                 {store}(out.as_mut_ptr() as *mut {ty}, made(v, w));",
+                vector("x", a),
+                vector("x.wrapping_mul(0x9e3779b1)", b)
+            )
+        })
+        .collect();
+    let function = |name: &str, body: &str| {
+        format!(
+            "pub fn {name}(x: u32, k: bool) -> [u32; 8] {{ unsafe {{\n    \
+             let mut out = [0; 8];\n    {body}\n    out\n}} }}\n"
+        )
+    };
+    let sweep = ("newer", seed);
+    let ran = hold_what_they_gave(&rustc, sweep, HEAD, &bodies, 8, &mut dice, &function, &|_| None);
+    assert_eq!(ran, bodies.len(), "`rustc` does not take them all");
+}
+
 /// The search for a byte that `memchr` does.
 #[test]
 fn a_vector_is_the_bytes_that_were_loaded() {
@@ -220,16 +466,20 @@ pub fn not_aligned_cannot_prove_this(of: &[u8; 32]) -> u64 {
     );
 }
 
-/// What needs more than every x86-64 machine has is not taken for granted.
+/// What needs more than every x86-64 machine has is not taken for granted, and a function of
+/// the crate with such a name is its own.
 #[test]
 fn what_a_machine_has_to_have_is_said() {
     let src = r#"
+use core::arch::x86_64::*;
 macro_rules! spec { ($($t:tt)*) => {}; }
 #[target_feature(enable = "avx2")]
 unsafe fn wide(x: u8) -> u8 { x }
 #[target_feature(enable = "avx2,bmi1", enable = "fma")]
 unsafe fn most(x: u8) -> u8 { x }
 
+spec! { ensures: ret == 0 }
+pub fn newer() -> i32 { unsafe { _mm_cvtsi128_si32(_mm_abs_epi8(_mm_setzero_si128())) } }
 spec! { ensures: ret == x }
 pub fn blind(x: u8) -> u8 { unsafe { wide(x) } }
 spec! { ensures: ret == x }
@@ -288,7 +538,7 @@ pub fn of_the_same_name(x: &Wide) -> u8 { unsafe { x.clone() } }
     for name in less.iter().chain(&["blind", "within", "by_pointer", "of_the_same_name"]) {
         assert_eq!(needs(name), "avx2", "{name}");
     }
-    assert_eq!(needs("several"), "avx2 bmi1 fma");
+    assert_eq!((needs("newer"), needs("several")), ("ssse3".into(), "avx2 bmi1 fma".into()));
     let said = pick(&outcomes, "several").to_string();
     assert!(said.ends_with(", on a processor with `avx2` and `bmi1` and `fma`"), "{said}");
 }
@@ -306,25 +556,86 @@ pub fn said_cannot_prove_this(x: u8) -> u8 { unsafe { wide(x) } }
     );
 }
 
-/// What needs more than every x86-64 machine has is not taken for granted, and a function of
-/// the crate with such a name is its own.
+/// One of the crate with the name of one of a vector is its own.
 #[test]
 fn other_vectors_are_not_known() {
     none_is_proved(
         r#"
-use core::arch::x86_64::{__m128i, _mm_abs_epi8, _mm_setzero_si128, _mm_cvtsi128_si32};
-spec! { ensures: ret == 0 }
-pub fn newer_cannot_prove_this() -> i32 {
-    unsafe { _mm_cvtsi128_si32(_mm_abs_epi8(_mm_setzero_si128())) }
-}
-mod own {
+pub mod own {
     #[allow(non_camel_case_types)]
     pub struct __m128i(pub u8);
-    #[allow(clippy::missing_safety_doc)]
     pub unsafe fn _mm_setzero_si128() -> u8 { 1 }
+    pub unsafe fn _mm256_setzero_si256() -> u8 { 1 }
 }
 spec! { ensures: ret == 0 }
 pub fn own_cannot_prove_this() -> u8 { unsafe { own::_mm_setzero_si128() } }
+spec! { ensures: ret == 0 }
+pub fn own_wide_cannot_prove_this() -> u8 { unsafe { own::_mm256_setzero_si256() } }
+"#,
+    );
+}
+
+/// The functions of AVX2 that `memchr` does the same with, and what it makes of an `__m256i` as
+/// a value: one that is moved, kept in a struct, and as large and as aligned as it is.
+#[test]
+fn a_wide_vector_is_a_value() {
+    told_apart(
+        r#"
+use core::arch::x86_64::*;
+#[derive(Clone, Copy)]
+pub struct Pair { byte: __m256i, len: u8 }
+spec! { requires: k < 32, ensures: (ret >> k) & 1 == (if of[k] == byte { 1 } else { 0 }) }
+#[target_feature(enable = "avx2")]
+pub unsafe fn found(of: &[u8; 32], byte: u8, k: usize) -> u32 {
+    let p = Pair { byte: _mm256_set1_epi8(byte as i8), len: 3 };
+    let q = p;
+    let there = unsafe { _mm256_loadu_si256(of.as_ptr() as *const __m256i) };
+    _mm256_movemask_epi8(_mm256_cmpeq_epi8(there, q.byte)) as u32
+}
+spec! { requires: k < 32, ensures: (ret >> k) & 1 == (if of[k] > byte { 1 } else { 0 }) }
+#[target_feature(enable = "avx2")]
+pub unsafe fn found_cannot_prove_this(of: &[u8; 32], byte: u8, k: usize) -> u32 {
+    let p = Pair { byte: _mm256_set1_epi8(byte as i8), len: 3 };
+    let there = unsafe { _mm256_loadu_si256(of.as_ptr() as *const __m256i) };
+    _mm256_movemask_epi8(_mm256_cmpeq_epi8(there, p.byte)) as u32
+}
+spec! { ensures: ret == 64 }
+pub fn size() -> usize { size_of::<__m256i>() + align_of::<__m256i>() }
+spec! { ensures: ret == 48 }
+pub fn size_cannot_prove_this() -> usize { size_of::<__m256i>() + align_of::<__m256i>() }
+spec! { ensures: ret == of[0] }
+pub fn put(of: &[u64; 4]) -> u64 {
+    let mut to = [0u64; 4];
+    unsafe {
+        let v = _mm256_lddqu_si256(of.as_ptr() as *const __m256i);
+        _mm256_storeu_si256(to.as_mut_ptr() as *mut __m256i, v);
+    }
+    to[0]
+}
+spec! { ensures: ret == of[0] }
+pub fn put_cannot_prove_this(of: &[u64; 4]) -> u64 {
+    let mut to = [0u64; 4];
+    unsafe {
+        let v = _mm256_lddqu_si256(of.as_ptr() as *const __m256i);
+        _mm256_storeu_si256(to.as_mut_ptr() as *mut __m256i, v);
+    }
+    to[1]
+}
+spec! { ensures: true }
+pub fn too_short_cannot_prove_this(of: &[u8; 31]) -> __m256i {
+    unsafe { _mm256_loadu_si256(of.as_ptr() as *const __m256i) }
+}
+spec! { ensures: true }
+pub fn not_aligned_cannot_prove_this(of: &[u128; 2]) -> __m256i {
+    unsafe { _mm256_load_si256(of.as_ptr() as *const __m256i) }
+}
+spec! { ensures: ret == 0 }
+pub fn upper_cannot_prove_this() -> i32 {
+    unsafe {
+        let v = _mm256_castsi128_si256(_mm_setzero_si128());
+        _mm_cvtsi128_si32(_mm256_extracti128_si256::<1>(v))
+    }
+}
 "#,
     );
 }

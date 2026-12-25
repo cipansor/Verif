@@ -480,6 +480,8 @@ impl<'a> Layouts<'a> {
                 _ => Some((8, 8)),
             },
             Shape::Record(def) if def.is_non_zero() => self.size(&def.fields[0].ty),
+            // It is aligned as a whole, and not as its halves are.
+            Shape::Record(def) if def.is_wide_vector() => Some((32, 32)),
             Shape::Record(def) => self.size_in_order(&def, self.repr(&def.name)?),
             Shape::Enum(def) if def.is_fieldless() => match self.repr(&def.name)? {
                 Repr { rules: Rules::Tag(int), align: None, .. } => {
@@ -582,11 +584,22 @@ impl<'a> Layouts<'a> {
     pub(crate) fn wrapped(&self, ty: &Ty) -> Option<Ty> {
         const SAME: [&str; 3] = ["MaybeUninit", "ManuallyDrop", "MaybeDangling"];
         let Ty::Other(name) = ty else { return None };
-        if let Some(module) = name.strip_suffix("__m128i") {
-            let is = is_module_of_vectors(module.trim_end_matches("::")) && !self.declares(name);
-            return is.then(|| Int::U128.ty());
+        if self.vector_bits(name) == Some(128) {
+            return Some(Int::U128.ty());
         }
         self.is_library(name, "mem", &SAME).then(|| type_args(name).into_iter().next())?
+    }
+
+    /// How many bits there are in a type that is a vector of x86. What an `__m128` or an
+    /// `__m128d` stands for is only looked at as bits.
+    fn vector_bits(&self, name: &str) -> Option<u32> {
+        let of = name.strip_suffix(['i', 'd']).unwrap_or(name);
+        let (module, bits) = match of.strip_suffix("__m128") {
+            Some(module) => (module, 128),
+            None => (of.strip_suffix("__m256")?, 256),
+        };
+        let is = is_module_of_vectors(module.trim_end_matches("::")) && !self.declares(name);
+        is.then_some(bits)
     }
 
     /// Whether a type says that nothing may have been written.
@@ -987,6 +1000,9 @@ impl<'a> Layouts<'a> {
                 Shape::Enum(Rc::new(EnumDef { name, args: args.clone(), variants }))
             }
             Ok(Some(_)) => opaque(),
+            Ok(None) if self.vector_bits(head) == Some(256) => {
+                Shape::Record(RecordDef::wide_vector(head))
+            }
             Ok(None) => Self::standard(head, &args).unwrap_or_else(opaque),
         }
     }

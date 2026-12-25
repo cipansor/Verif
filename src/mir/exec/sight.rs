@@ -153,7 +153,8 @@ impl Layouts<'_> {
                 && r.packed.is_none()
                 && r.align.is_none()
         };
-        !def.name.is_empty() && !def.is_std() && self.repr(&def.name).is_some_and(is)
+        let own = !def.name.is_empty() && !def.is_std();
+        def.is_wide_vector() || own && self.repr(&def.name).is_some_and(is)
     }
 
     /// The elements of a sequence as those of another type, where every value of the one is one

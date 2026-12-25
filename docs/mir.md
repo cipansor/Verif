@@ -946,10 +946,12 @@ included. A call to one that is not on this list is `incomplete`.
   tuple, a sequence and the like. Where nothing but the library is in it, it does not panic, and with
   a type parameter in it it does what [such code](#code-that-the-caller-brings) does. With a type
   of the crate that has a `PartialEq` or a `Debug` that somebody wrote, it is refused in there.
-- **The vectors of SSE2**, which every x86-64 machine has: what `core::arch::x86_64` has for an
-  `__m128i`, from `_mm_loadu_si128` and `_mm_set1_epi8` over arithmetic, comparisons and shifts to
-  `_mm_movemask_epi8`. A vector is its 128 bits. Floating point in vectors is not there, and
-  neither are the instructions that only some machines have, as AVX2.
+- **The vectors of x86-64**: what `core::arch::x86_64` has for an `__m128i` in SSE2, SSE3, SSSE3,
+  SSE4.1, SSE4.2 and PCLMULQDQ, and for an `__m256i` in AVX and AVX2. That is loads and stores,
+  arithmetic, comparisons, shifts, shuffles, blends and conversions, up to `_mm256_movemask_epi8`.
+  A vector is its bits. Of floating point in vectors there are the casts and the bitwise functions,
+  and AVX-512, `gather`, the string comparisons of SSE4.2 and NEON are not there. What a processor
+  need not have is [in the verdict](#reading-a-report).
 - **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::forget`,
   `mem::size_of` and `mem::align_of` of any type, `cmp::min`, `cmp::max`, `Default`, `Clone`,
   `PhantomData`, and the arguments of a `panic!`. Where rustc lays a type out as it likes, only

@@ -69,9 +69,10 @@ everything is decided. The gap is in what can be read and not in what can be pro
     `$s:stmt`, and a macro that is called by a path. A contract on one of those is reported as not
     checked. Closures that a repetition in a macro writes into one function print alike in the MIR,
     and a function that calls one is `incomplete`.
-15. **Vectors of 256 bits**, and what SSE4.1 and AVX2 have besides. A machine may not have them, and
-    running one there is undefined, so a proof has to say what the machine needs. *Done when* the
-    searches of `memchr` for AVX2 are decided like those for SSE2.
+15. **Vectors of floating point, of 512 bits and of other processors.** AVX2 and what is below it
+    are there for whole numbers. `_mm_add_ps` and the like are the operations of a `f32` four times,
+    and the ones for NEON are those for x86 with other names. *Done when* the searches of `memchr`
+    are decided on ARM as they are on x86.
 
 ## Trust
 

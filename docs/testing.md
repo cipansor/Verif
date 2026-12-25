@@ -47,11 +47,11 @@ that it can have, `kinds.rs` generic ones, with every type that has the trait th
 `orders.rs` those that compare, with types within types that derive their order or write it,
 `words.rs` those that look for things in a text and cut it up, `spans.rs` those with a loop that
 makes a slice shorter, on every short input, `limits.rs` those that compute with a `Duration`, and
-`vectors.rs` those with each instruction of SSE2
-that is modelled. The true contract must not be refuted, and that it returns something else must not
-be proved. Neither may a program of `cursors.rs` that ends with something undefined, nor one of
-`owners.rs` that reads a box which the allocator got back. Most of what
-was wrong lately was found this way.
+`vectors.rs` those with each function that is modelled for the vectors of SSE2 up to AVX2, as far
+as the processor it runs on has them. The true contract must not be refuted, and that it returns
+something else must not be proved. Neither may a program of `cursors.rs` that ends with something
+undefined, nor one of `owners.rs` that reads a box which the allocator got back. Most of what was
+wrong lately was found this way.
 
 **The compiler says what a macro expands to.** `tests/mir/macros.rs` makes macros at random and
 compares, token for token, what is read of them with what `rustc` prints.

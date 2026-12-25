@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 const NON_ZERO: &str = "std::num::NonZero";
 const DURATION: &str = "std::time::Duration";
+const WIDE_VECTOR: &str = "std::arch::x86_64::__m256";
 /// How many of its smaller parts a second has.
 pub(crate) const NANOS: u128 = 1_000_000_000;
 
@@ -26,6 +27,19 @@ impl RecordDef {
         let field = |name: &str, ty| Field { name: Some(name.into()), ty };
         let fields = vec![field("secs", Ty::U64), field("nanos", Ty::U32)];
         Rc::new(RecordDef { name: DURATION.into(), args: Vec::new(), fields })
+    }
+
+    /// A vector of 256 bits, which is two of 128 with the lower one first. Whether it is an
+    /// `__m256i` or an `__m256d` is a letter at the end of its name.
+    pub(super) fn wide_vector(name: &str) -> Rc<RecordDef> {
+        let letter = name.rsplit_once("__m256").map_or("", |(_, letter)| letter);
+        let fields = vec![Field { name: None, ty: Ty::Array(Box::new(Int::U128.ty()), 2) }];
+        let name = format!("{WIDE_VECTOR}{letter}");
+        Rc::new(RecordDef { name, args: Vec::new(), fields })
+    }
+
+    pub(crate) fn is_wide_vector(&self) -> bool {
+        self.name.starts_with(WIDE_VECTOR)
     }
 
     pub(crate) fn is_non_zero(&self) -> bool {

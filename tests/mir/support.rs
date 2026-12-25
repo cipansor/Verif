@@ -525,7 +525,7 @@ pub(super) fn hold_what_they_gave(
     dice: &mut Dice,
     function: &dyn Fn(&str, &str) -> String,
     twin: &dyn Fn(usize) -> Option<String>,
-) {
+) -> usize {
     let dir = std::env::temp_dir().join(format!("verif-{what}-{}-{seed}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let programs = bodies.iter().enumerate().map(|(i, b)| function(&format!("f{i}"), b));
@@ -569,4 +569,5 @@ pub(super) fn hold_what_they_gave(
         let twin = twin(i).unwrap_or_default();
         format!("{}\nrust: {}\ntwin: {twin}", bodies[i], rows[&i])
     });
+    rows.len()
 }
