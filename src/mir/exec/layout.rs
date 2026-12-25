@@ -295,6 +295,34 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// Whether a type has no value, as `Infallible` and what has one in it.
+    pub(crate) fn has_no_value(&self, ty: &Ty) -> bool {
+        self.has_no_value_at(ty, 0)
+    }
+
+    fn has_no_value_at(&self, ty: &Ty, depth: usize) -> bool {
+        let none = |ty: &Ty| depth < MAX_PROJECTIONS && self.has_no_value_at(ty, depth + 1);
+        match self.shape(ty) {
+            // What is in a `MaybeUninit` need not be there.
+            _ if self.wrapped(ty).is_some() => false,
+            Shape::Record(def) => def.fields.iter().any(|f| none(&f.ty)),
+            // It leads to a value, or it is none itself.
+            Shape::Pointer { to, raw: false, .. } | Shape::Box(to) => none(&to),
+            Shape::Enum(def) => {
+                def.variants.iter().all(|v| v.payload.fields.iter().any(|f| none(&f.ty)))
+            }
+            Shape::Opaque(_) => match ty {
+                Ty::Never => true,
+                Ty::Other(name) => {
+                    let known = matches!(std_path(name), Some("convert::Infallible"));
+                    (known || name == "Infallible") && !self.declares(name)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// What a raw pointer to a value of this type allows when it was made of a `&`.
     pub(crate) fn behind_shared(&self, ty: &Ty) -> Grant {
         self.behind_shared_at(ty, 0)

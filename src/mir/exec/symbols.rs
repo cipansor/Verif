@@ -3,7 +3,7 @@
 use crate::mir::exec::agree::Learnt;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
-use crate::mir::exec::layout::{EnumDef, Layouts, Shape, ty_label};
+use crate::mir::exec::layout::{EnumDef, Layouts, Shape, VariantDef, ty_label};
 use crate::mir::exec::pure::Asked;
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sizes::LaidOut;
@@ -577,13 +577,23 @@ impl<'a> Symbols<'a> {
         }
     }
 
-    /// An arbitrary tag of an enum, assumed to be one of its variants.
+    /// An arbitrary tag of an enum, assumed to be one of the variants that there can be.
     fn tag(&self, def: &Rc<EnumDef>, label: &str) -> Var {
         let w = def.tag_width();
         let tag = self.var(w, label, Show::Variant(def.clone()));
         let n = def.variants.len() as u128;
         if n > 0 {
             self.assume(smt::ult_const(tag, n));
+        }
+        let none =
+            |v: &VariantDef| v.payload.fields.iter().any(|f| self.layouts.has_no_value(&f.ty));
+        let never: Vec<bool> = def.variants.iter().map(none).collect();
+        // Of a type that has no value nothing is said. Such a value can be asked for where it is
+        // not certain that there is one, and what is known then has to be true of something.
+        if !never.iter().all(|never| *never) {
+            for (i, _) in never.iter().enumerate().filter(|(_, never)| **never) {
+                self.assume(smt::not(smt::eq_const(tag, i as u128)));
+            }
         }
         tag
     }

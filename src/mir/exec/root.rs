@@ -357,6 +357,11 @@ impl<'a> Machine<'_, 'a> {
             self.oblige(ObligationKind::VacuousPrecondition, Verdict::Unsat);
             return Ok(());
         }
+        if f.arg_locals.iter().any(|l| f.ty_of(*l).is_some_and(|t| self.cx.layouts.has_no_value(t)))
+        {
+            // Nobody can call it.
+            return Ok(());
+        }
         let Some(entry) = f.blocks.first().map(|b| b.id) else {
             self.unknown("function has no basic blocks");
             return Ok(());

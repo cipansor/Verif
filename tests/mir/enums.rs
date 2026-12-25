@@ -1356,3 +1356,41 @@ pub fn has_no_size<T>() -> usize { std::mem::size_of::<PhantomData<T>>() }
 "#,
     );
 }
+
+/// A variant that would hold a value of a type that has none is never there.
+#[test]
+fn a_variant_that_cannot_be_is_none() {
+    told_apart(
+        r#"
+use std::convert::Infallible;
+use std::mem::MaybeUninit;
+pub enum No {}
+pub struct Never { no: No }
+/// ensures: x == Ok(ret)
+pub fn unwrapped(x: Result<u8, Infallible>) -> u8 { x.unwrap() }
+/// ensures: ret == 0
+pub fn unwrapped_cannot_prove_this(x: Result<u8, Infallible>) -> u8 { x.unwrap() }
+/// ensures: ret == 1
+pub fn deep(x: Option<(u8, Never)>, y: Option<&No>, z: Option<Box<No>>) -> u8 {
+    if x.is_some() || y.is_some() || z.is_some() { panic!() }
+    1
+}
+/// ensures: ret == 1
+pub fn deep_cannot_prove_this(x: Option<(u8, bool)>) -> u8 { if x.is_some() { panic!() } 1 }
+/// requires: xs.len() > 3
+/// ensures: ret
+pub fn in_a_slice(xs: &[Result<u8, Infallible>]) -> bool { xs[2].is_ok() }
+/// requires: xs.len() > 3
+/// ensures: ret
+pub fn in_a_slice_cannot_prove_this(xs: &[Result<Infallible, u8>]) -> bool { xs[2].is_ok() }
+/// ensures: ret
+pub fn not_written_cannot_prove_this(x: Option<MaybeUninit<No>>) -> bool { x.is_none() }
+/// ensures: false
+pub fn nobody_calls_this(x: No, y: u8) -> u8 { y + 1 }
+/// ensures: ret == 2
+pub fn beside(x: Result<Never, Never>, y: u8) -> u8 { y }
+/// ensures: ret == 2
+pub fn beside_cannot_prove_this(x: Result<Never, u8>, y: u8) -> u8 { y }
+"#,
+    );
+}
