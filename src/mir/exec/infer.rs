@@ -20,8 +20,8 @@ const MAX_LIMITS: usize = 6;
 /// The most guesses about one loop.
 const MAX_GUESSES: usize = 96;
 
-/// A number that a state has, by the place where it is: a word, how many elements there are, or
-/// what an iterator went over already.
+/// A number that a state has, by the place where it is: a word, how many elements there are, what
+/// an iterator went over already, or how many there are in front of a raw pointer.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Number {
     at: Loc,
@@ -56,6 +56,9 @@ enum Fact {
     Shrank(Number),
     /// Both grew, and the first by at most as much as the second.
     Paced(Number, Number),
+    /// The first grew by at most as much as the second shrank, or shrank by as much as it grew.
+    Traded(Number, Number),
+    Returned(Number, Number),
     /// It went no further than there, up or down, unless it was beyond that at first.
     UpTo(Number, Limit),
     DownTo(Number, Limit),
@@ -78,6 +81,9 @@ impl<'a> Machine<'_, 'a> {
         match (v, n.int) {
             (Value::Word(v, int), Some(as_)) if int == as_ => Some(unsigned(v, int)),
             (Value::Seq(s), Some(Int::Usize)) => Some(smt::truncate(s.len, 128)),
+            (Value::Ptr(Target::At(to)), Some(Int::Usize)) => {
+                Some(smt::truncate(to.cursor()?.1.at, 128))
+            }
             (v, None) => {
                 let it = self.as_iter(v).filter(|it| !matches!(it, Iter::At(_)))?;
                 let left = self.positions_left(st, &it)?;
@@ -91,7 +97,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn number_at(&self, st: &State, at: &Loc) -> Option<Number> {
         let int = match self.cx.force(&st.mem.read(self.cx, at)) {
             Value::Word(_, int) if int != Int::Char && int.width() <= 64 => Some(int),
-            Value::Seq(_) => Some(Int::Usize),
+            Value::Seq(_) | Value::Ptr(_) => Some(Int::Usize),
             Value::Iter(_) | Value::Record(..) => None,
             _ => return None,
         };
@@ -198,6 +204,16 @@ impl<'a> Machine<'_, 'a> {
         for x in &mine {
             all.extend(mine.iter().filter(|y| *y != x).map(|y| Fact::Paced(x.clone(), y.clone())));
         }
+        // What is left gets less by what was done.
+        let only = |x: &Number, went: fn(Number) -> Fact, not: fn(Number) -> Fact| {
+            guesses.wrong.contains(&not(x.clone())) && !guesses.wrong.contains(&went(x.clone()))
+        };
+        for x in mine.iter().filter(|x| only(x, Fact::Grew, Fact::Shrank)) {
+            for y in mine.iter().filter(|y| only(y, Fact::Shrank, Fact::Grew)) {
+                all.push(Fact::Traded(x.clone(), y.clone()));
+                all.push(Fact::Returned(y.clone(), x.clone()));
+            }
+        }
         for x in mine.iter().filter(|x| x.int.is_some()) {
             for y in near.iter().filter(|y| *y != x && y.int == x.int) {
                 all.push(Fact::AtMost(x.clone(), y.clone()));
@@ -209,9 +225,8 @@ impl<'a> Machine<'_, 'a> {
         // One that went up and not down can only be stopped above, and the other way round.
         let limits = self.limits(frame, before, &mine);
         for x in &mine {
-            let (grew, shrank) = (Fact::Grew(x.clone()), Fact::Shrank(x.clone()));
-            let up = guesses.wrong.contains(&shrank);
-            if up == guesses.wrong.contains(&grew) {
+            let up = only(x, Fact::Grew, Fact::Shrank);
+            if !up && !only(x, Fact::Shrank, Fact::Grew) {
                 continue;
             }
             for limit in limits.iter().filter(|l| l.int() == x.int) {
@@ -268,6 +283,19 @@ impl<'a> Machine<'_, 'a> {
                 // Two of these add up to something that fits. A difference has to be known to be
                 // one before it says anything.
                 smt::and(grew, smt::ule(smt::add(x, y0), smt::add(y, x0)))
+            }
+            // Neither sum can be too large for 128 bits.
+            Fact::Traded(x, y) | Fact::Returned(y, x) => {
+                let ((x0, x), (y0, y)) = (two(x)?, two(y)?);
+                let went = smt::and(smt::ule(x0, x), smt::ule(y, y0));
+                let (first, now) = (smt::add(x0, y0), smt::add(x, y));
+                smt::and(
+                    went,
+                    match fact {
+                        Fact::Traded(..) => smt::ule(now, first),
+                        _ => smt::ule(first, now),
+                    },
+                )
             }
             Fact::UpTo(x, limit) => {
                 let ((first, x), limit) = (two(x)?, self.limit_in(now, limit)?);

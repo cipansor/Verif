@@ -1,6 +1,6 @@
 //! Invariants, measures, unwinding bounds, and what a loop head must forget.
 
-use crate::support::{outcome, verify_realistic, verify_src};
+use crate::support::{outcome, told_apart, verify_realistic, verify_src};
 use verif::mir::verify::FnOutcome;
 
 /// A `variant:` measure turns partial correctness into total correctness.
@@ -311,5 +311,126 @@ fn a_counter_arithmetic_in_an_invariant_is_not_a_written_constant() {
     assert!(
         matches!(o, FnOutcome::Skipped { .. } | FnOutcome::Incomplete { .. }),
         "the written `0 - 1` must still be refused, not decided; got: {o}"
+    );
+}
+
+/// Nobody has to write that a raw pointer stays between the first and the last element.
+#[test]
+fn a_pointer_that_a_loop_moves_stays_where_it_may_be() {
+    told_apart(
+        r#"
+spec! { ensures: true }
+pub fn up(v: &[u8]) -> u64 { unsafe {
+    let mut p = v.as_ptr();
+    let end = p.add(v.len());
+    let mut s = 0u64;
+    while p < end { s = s.wrapping_add(*p as u64); p = p.add(1); }
+    s
+} }
+spec! { ensures: true }
+pub fn until(v: &[u8]) -> u64 { unsafe {
+    let mut p = v.as_ptr();
+    let end = p.add(v.len());
+    let mut s = 0u64;
+    while p != end { s = s.wrapping_add(*p as u64); p = p.add(1); }
+    s
+} }
+spec! { ensures: true }
+pub fn down(v: &[u16]) -> u64 { unsafe {
+    let start = v.as_ptr();
+    let mut p = start.add(v.len());
+    let mut s = 0u64;
+    while p > start { p = p.sub(1); s = s.wrapping_add(*p as u64); }
+    s
+} }
+spec! { ensures: true }
+pub fn in_words(v: &[u8]) -> u32 { unsafe {
+    let mut p = v.as_ptr();
+    let end = p.add(v.len());
+    let mut s = 0u32;
+    while end.offset_from(p) >= 4 { s ^= p.cast::<u32>().read_unaligned(); p = p.add(4); }
+    s
+} }
+spec! { requires: valid(x, n) && valid(y, n), ensures: true }
+pub unsafe fn equal(mut x: *const u8, mut y: *const u8, mut n: usize) -> bool { unsafe {
+    while n >= 4 {
+        if x.cast::<u32>().read_unaligned() != y.cast::<u32>().read_unaligned() { return false; }
+        x = x.add(4);
+        y = y.add(4);
+        n -= 4;
+    }
+    n == 0 || *x.add(n - 1) == *y.add(n - 1)
+} }
+
+spec! { ensures: true }
+pub fn up_cannot_prove_this(v: &[u8]) -> u64 { unsafe {
+    let mut p = v.as_ptr();
+    let end = p.add(v.len());
+    let mut s = 0u64;
+    while p <= end { s = s.wrapping_add(*p as u64); p = p.add(1); }
+    s
+} }
+spec! { ensures: true }
+pub fn by_two_cannot_prove_this(v: &[u8]) -> u64 { unsafe {
+    let mut p = v.as_ptr();
+    let end = p.add(v.len());
+    let mut s = 0u64;
+    while p < end { s = s.wrapping_add(*p as u64); p = p.add(2); }
+    s
+} }
+spec! { ensures: true }
+pub fn in_words_cannot_prove_this(v: &[u8]) -> u32 { unsafe {
+    let mut p = v.as_ptr();
+    let end = p.add(v.len());
+    let mut s = 0u32;
+    while end.offset_from(p) >= 3 { s ^= p.cast::<u32>().read_unaligned(); p = p.add(3); }
+    s
+} }
+spec! { requires: valid(x, n) && valid(y, m), ensures: true }
+pub unsafe fn equal_cannot_prove_this(mut x: *const u8, mut y: *const u8, n: usize, mut m: usize) -> bool {
+    unsafe {
+        while m > 0 {
+            if *x != *y { return false; }
+            x = x.add(1);
+            y = y.add(1);
+            m -= 1;
+        }
+    }
+    true
+}
+"#,
+    );
+}
+
+#[test]
+fn what_one_number_gets_another_one_can_lose() {
+    told_apart(
+        r#"
+spec! { ensures: ret == n }
+pub fn moved(n: u32) -> u32 {
+    let (mut done, mut left) = (0u32, n);
+    while left > 0 { left -= 1; done += 1; }
+    done
+}
+spec! { ensures: ret <= n }
+pub fn moved_in_part(n: u32) -> u32 {
+    let (mut done, mut left) = (0u32, n);
+    while left > 0 { left -= 1; if left % 2 == 0 { done += 1; } }
+    done
+}
+
+spec! { ensures: ret != 5 }
+pub fn moved_cannot_prove_this(n: u32) -> u32 {
+    let (mut done, mut left) = (0u32, n);
+    while left > 0 { left -= 1; done += 1; }
+    done
+}
+spec! { ensures: ret == n }
+pub fn moved_in_part_cannot_prove_this(n: u32) -> u32 {
+    let (mut done, mut left) = (0u32, n);
+    while left > 0 { left -= 1; if left % 2 == 0 { done += 1; } }
+    done
+}
+"#,
     );
 }

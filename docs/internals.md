@@ -125,8 +125,9 @@ listed, and a write through three references and a `push` is found as an assignm
 
 **An invariant that nobody wrote is guessed and then proved.** `src/mir/exec/infer.rs` takes the
 numbers that a loop changes and everything simple that could be true of them: that one only goes
-up, is at most another one, goes as fast, or stops at a constant that the function compares
-something with. All that are true at the start are assumed for one round, the ones that it breaks
+up, is at most another one, goes as fast, gets what another one loses, or stops at a constant that
+the function compares something with. How many elements are in front of a raw pointer is such a
+number, so that `while p < end` stays inside of the slice. All that are true at the start are assumed for one round, the ones that it breaks
 are dropped, and so on until it breaks none. What is left holds in every round, by induction, and
 nothing has to be believed. A function with such a loop counts as proved only when the loop is
 also shown to end, since nobody said that it need not.
