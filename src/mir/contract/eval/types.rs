@@ -7,6 +7,7 @@
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::Eval;
 use crate::mir::exec::{Meant, Shape, Value};
+use crate::mir::parse::path::type_head;
 use crate::mir::parse::{MirFn, Ty};
 use std::collections::BTreeMap;
 
@@ -134,6 +135,18 @@ impl<'a> Eval<'_, 'a> {
         })
     }
 
+    /// Whether an expression is certainly of a type or a reference to it. The clone of a
+    /// reference to a reference is a reference.
+    pub(super) fn is_or_lends(&self, x: &Expr, ty: &Ty) -> bool {
+        let written = self.written(x);
+        match (written.as_ref().map(Ty::referent), ty) {
+            (Some(Ty::Other(a)), Ty::Other(b)) => {
+                self.s.cx.layouts.same_head(type_head(a), type_head(b))
+            }
+            _ => false,
+        }
+    }
+
     /// The type of an expression where the contract is written, if that is certain.
     fn written(&self, e: &Expr) -> Option<Ty> {
         let layouts = &self.s.cx.layouts;
@@ -177,7 +190,7 @@ fn behind(ty: &Ty) -> Option<&Ty> {
 }
 
 /// The type of a value that the crate declares.
-fn declared(v: &Value) -> Option<Ty> {
+pub(super) fn declared(v: &Value) -> Option<Ty> {
     match v {
         Value::Record(def, _) if !def.name.is_empty() && !def.is_std() => Some(def.ty()),
         Value::Enum(x) if !x.def.is_std() => Some(x.def.ty()),

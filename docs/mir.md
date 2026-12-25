@@ -146,6 +146,8 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
   bound on how many items there are: `ret == xs.iter().filter(|x| **x > t).count()`.
 - **Functions** of the crate that only compute something can be called, and so can the
   integer methods [below](#the-standard-library).
+- **`x.clone()`** is the value of `x`, or what the type's own `Clone` makes of it where somebody
+  wrote one. Within an `Option`, a tuple or a sequence such a type has to be named part by part.
 - **Arithmetic** is that of the types. Where the code would panic, the clause does not hold:
   `ret == (a + b) / 2` fails for two large `u32`, and `ret as u64 == (a as u64 + b as u64) / 2`
   says what was meant. An element that may not be there has no value either, so say that it is:

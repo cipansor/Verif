@@ -1,6 +1,7 @@
 //! Calls of the crate's own functions.
 
 use crate::mir::contract::ast::Expr;
+use crate::mir::contract::eval::types::declared;
 use crate::mir::contract::eval::{Eval, Known, Term, USIZE, show};
 use crate::mir::exec::{Meant, Target, Value};
 use crate::mir::parse::{Int, MirFn, Ty};
@@ -69,15 +70,48 @@ impl<'a> Eval<'_, 'a> {
                 let name = format!("{}.{m}", show(of));
                 self.run(f, &name, Some(k), args).map(Some)
             }
-            // What every type has: a copy of a value is the value.
+            // What every type has.
             Err(_)
                 if args.is_empty()
                     && matches!(m, "clone" | "borrow" | "to_owned")
                     && !self.s.words.asked.iter().any(|a| a.method == m) =>
             {
-                Ok(Some(Known { value: self.settled(&k), fields: false, ..k }))
+                let same = self.is_its_clone(&value, m);
+                let ty = declared(&value).filter(|ty| m == "clone" && self.is_or_lends(of, ty));
+                let (Err(why), Some(ty)) = (&same, ty) else {
+                    return same.map(|()| Some(Known { value, fields: false, ..k }));
+                };
+                let path = format!("<{} as std::clone::Clone>::clone", ty.label());
+                let f = self.s.cx.function(&path, Meant::Path).map_err(|_| why.clone())?;
+                self.run(f, &format!("{}.{m}", show(of)), Some(k), args).map(Some)
             }
             Err(why) => Err(why),
+        }
+    }
+
+    /// Refuses a value of which a clone can be another one.
+    pub(super) fn is_its_clone(&self, v: &Value, m: &str) -> Result<(), String> {
+        let ty = match self.through(v.clone()) {
+            // What `Option<&T>::cloned` clones is behind the reference.
+            Value::Enum(x) if m == "cloned" => {
+                let held = x.def.variants.iter().flat_map(|v| &v.payload.fields);
+                Ty::Tuple(held.map(|f| f.ty.referent().clone()).collect())
+            }
+            Value::Record(def, _) => def.ty(),
+            Value::Enum(x) => x.def.ty(),
+            Value::Tag(def, _) => def.ty(),
+            Value::Seq(s) => s.elem,
+            Value::Boxed(v) => return self.is_its_clone(&v, m),
+            Value::Closure(..) | Value::Owned(..) | Value::Lazy(_) => {
+                return Err(format!("`{m}` of this value is not known here"));
+            }
+            _ => return Ok(()),
+        };
+        match self.s.cx.clones_itself(&ty, m) {
+            Some(name) if m != "borrow" => Err(format!(
+                "`{name}` can have a `Clone` of its own, so say what the parts of the clone are"
+            )),
+            _ => Ok(()),
         }
     }
 

@@ -5,7 +5,9 @@ use crate::mir::contract::eval::number::{same_int, same_type};
 use crate::mir::contract::eval::range::iterates;
 use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show, single};
 use crate::mir::exec::float::Float;
-use crate::mir::exec::{EnumDef, EnumValue, Index, Seq, Step, Target, Value, compare, constant};
+use crate::mir::exec::{
+    EnumDef, EnumValue, Index, Seq, Shape, Step, Target, Value, compare, constant,
+};
 use crate::mir::intrinsics::{self, BoolKind, Intrinsic, Outcome};
 use crate::mir::parse::{BinOp, Int, Num, Ty};
 use crate::smt;
@@ -110,6 +112,11 @@ impl Eval<'_, '_> {
                     "clone" | "to_owned" | "borrow" | "as_ref" | "as_deref" | "copied" | "cloned"
                 ) =>
             {
+                match m {
+                    "clone" | "to_owned" | "cloned" => self.is_its_clone(&v, m)?,
+                    "as_deref" if !self.leads_to_its_own(&v) => return Err(refuse()),
+                    _ => {}
+                }
                 Ok(k.part(v))
             }
             // `f32` has a `partial_cmp` of its own, and no `cmp`.
@@ -134,6 +141,18 @@ impl Eval<'_, '_> {
         };
         self.computed.set(outer || self.computed.get());
         out
+    }
+
+    /// Whether what an `Option` or a `Result` has leads to what it holds, as a `Box` does. For a
+    /// type of the crate its `Deref` says to what.
+    fn leads_to_its_own(&self, v: &Value) -> bool {
+        let Value::Enum(x) = v else { return false };
+        let good = x.def.position("Some").or(x.def.position("Ok"));
+        let held = good.and_then(|k| x.def.variants[k as usize].payload.fields.first());
+        held.is_some_and(|f| {
+            let shape = self.s.cx.layouts.shape(&f.ty);
+            matches!(shape, Shape::Box(_) | Shape::Vec(_) | Shape::String | Shape::Pointer { .. })
+        })
     }
 
     /// `x.cmp(&y)` of what orders as the library does.
@@ -328,9 +347,11 @@ impl Eval<'_, '_> {
                 Some(room) => Ok(k.part(Value::usize(room))),
                 None => Err("the capacity is not known here".into()),
             },
-            ("as_slice" | "as_bytes" | "as_str" | "to_vec" | "as_mut_slice", []) => {
-                Ok(k.part(Value::Seq(s)))
+            ("to_vec", []) => {
+                let v = Value::Seq(s);
+                self.is_its_clone(&v, m).map(|()| k.part(v))
             }
+            ("as_slice" | "as_bytes" | "as_str" | "as_mut_slice", []) => Ok(k.part(Value::Seq(s))),
             ("first", []) => option(smt::not(empty), cx.element(&s, Index::At(0))),
             ("last", []) => {
                 let last = Index::of(smt::sub(len, smt::word(1, 64)));

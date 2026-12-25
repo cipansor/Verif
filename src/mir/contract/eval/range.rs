@@ -358,7 +358,13 @@ impl Eval<'_, '_> {
             }
         };
         match (m, args) {
-            ("iter" | "into_iter" | "bytes" | "copied" | "cloned", []) => {}
+            ("iter" | "into_iter" | "bytes" | "copied", []) => {}
+            ("cloned", []) => {
+                walk.item = Rc::new(move |eval, i| {
+                    let k = inner(eval, i)?;
+                    eval.is_its_clone(&k.value, "cloned").map(|()| k)
+                });
+            }
             ("rev", []) => {
                 let Range { from, to, closed, .. } = walk.range;
                 let ends = smt::add(from, to);

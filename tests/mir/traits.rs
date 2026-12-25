@@ -1431,3 +1431,67 @@ fn an_equality_that_somebody_wrote_is_noticed() {
     let all = ["a", "b", "c", "d", "e"].map(of);
     assert_eq!(all, [false, false, false, true, false]);
 }
+
+/// A copy of a value was the value for a contract, also where the type has a `Clone` that
+/// somebody wrote. The code runs that one.
+#[test]
+fn a_clone_in_a_contract_is_the_one_of_the_type() {
+    let types = "
+         #[derive(PartialEq, Debug)]
+         pub struct C(u8, u8);
+         impl Clone for C { fn clone(&self) -> C { C(self.1, 0) } }
+         #[derive(Clone)]
+         pub struct Around(C);
+         #[derive(Clone, PartialEq)]
+         pub struct Plain { a: Vec<u8>, b: Option<Box<u8>>, c: (u8, String) }
+         pub struct Leads(u8);
+         impl std::ops::Deref for Leads {
+             type Target = Leads;
+             fn deref(&self) -> &Leads { static ZERO: Leads = Leads(0); &ZERO }
+         }
+    ";
+    let decided = "
+         spec! { ensures: ret == c.clone().0 }
+         pub fn a(c: &C) -> u8 { c.clone().0 }
+         spec! { ensures: ret == c.clone().0 }
+         pub fn a_cannot_prove_this(c: &C) -> u8 { c.0 }
+         spec! { ensures: ret == c.clone() }
+         pub fn b(c: C) -> C { C(c.1, 0) }
+         spec! { ensures: ret == c.clone() }
+         pub fn b_cannot_prove_this(c: C) -> C { c }
+         spec! { ensures: ret == c.clone().0.0 }
+         pub fn d(c: &Around) -> u8 { c.0.1 }
+         spec! { ensures: ret == c.clone().0.0 }
+         pub fn d_cannot_prove_this(c: &Around) -> u8 { c.0.0 }
+         spec! { ensures: ret == p.clone() }
+         pub fn e(p: &Plain) -> Plain { p.clone() }
+         spec! { ensures: ret == p.clone().a.len() }
+         pub fn e_cannot_prove_this(p: &Plain) -> usize { p.c.1.len() }
+    ";
+    told_apart(&format!("{types}{decided}"));
+    let not_certain = "
+         spec! { ensures: ret == c.clone().0 }
+         pub fn f_cannot_prove_this(c: &&C) -> u8 { c.1 }
+         spec! { ensures: ret == c.to_owned().0 }
+         pub fn g_cannot_prove_this(c: &C) -> u8 { c.0 }
+         spec! { requires: c.is_some(), ensures: ret == c.clone().unwrap().0 }
+         pub fn h_cannot_prove_this(c: &Option<C>) -> u8 { c.as_ref().unwrap().0 }
+         spec! { requires: c.is_some(), ensures: ret == c.cloned().unwrap().0 }
+         pub fn i_cannot_prove_this(c: Option<&C>) -> u8 { c.unwrap().0 }
+         spec! { requires: c.is_some(), ensures: ret == c.as_deref().unwrap().0 }
+         pub fn j_cannot_prove_this(c: &Option<Leads>) -> u8 { c.as_ref().unwrap().0 }
+         spec! { ensures: ret == c.clone()[0].0 }
+         pub fn k_cannot_prove_this(c: &[C; 1]) -> u8 { c[0].0 }
+         spec! { ensures: ret == c.clone().0.0 }
+         pub fn l_cannot_prove_this(c: &(C, u8)) -> u8 { c.0.0 }
+         spec! { requires: c.len() == 1, ensures: ret == c.to_vec()[0].0 }
+         pub fn m_cannot_prove_this(c: &[C]) -> u8 { c[0].0 }
+         spec! { ensures: ret == c.iter().cloned().all(|c| c.0 == 1) }
+         pub fn n_cannot_prove_this(c: &[C; 1]) -> bool { c[0].0 == 1 }
+         spec! { ensures: ret == c.iter().all(|c| c.clone().0 == 1) }
+         pub fn o_cannot_prove_this(c: &[C; 1]) -> bool { c[0].0 == 1 }
+         spec! { ensures: ret == c.clone().0 }
+         pub fn p_cannot_prove_this(c: Box<C>) -> u8 { c.0 }
+    ";
+    none_is_proved(&format!("{types}{not_certain}"));
+}

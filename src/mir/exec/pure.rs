@@ -19,6 +19,8 @@ use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{Index, Loc, Target, Value};
 use crate::mir::parse::{MirFn, Ty};
 use crate::smt::{self, Pred};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// What a function gives for some arguments.
@@ -118,6 +120,28 @@ impl<'a> Symbols<'a> {
         }
         let ty = Ty::Other(name.to_string());
         self.code.is_none_or(|(env, _)| env.does_itself(&self.layouts, &ty, of))
+    }
+
+    /// The first type in values of this one whose clone may be another value.
+    pub(crate) fn clones_itself(&self, ty: &Ty, method: &str) -> Option<String> {
+        let found = RefCell::new(None);
+        let same = |s: &Shape| {
+            let name = match s {
+                Shape::Record(def) if !def.name.is_empty() && !def.is_std() => &def.name,
+                Shape::Enum(def) if !def.is_std() => &def.name,
+                Shape::Opaque(name) => name,
+                _ => return true,
+            };
+            let itself = matches!(s, Shape::Opaque(_))
+                || self.does_itself(name, ("Clone", "clone"))
+                || (method == "to_owned" && self.does_itself(name, ("ToOwned", method)));
+            if itself {
+                found.replace(Some(name.clone()));
+            }
+            !itself
+        };
+        self.layouts.holds_only(ty, &mut BTreeSet::new(), &same);
+        found.into_inner()
     }
 
     /// A pointer to a type, or to any where it is not known, that can have such a method.
