@@ -193,6 +193,7 @@ programs that were wrong for one reason.
 | 151 | after `p.as_ptr() as usize` of a `&[u8; 4]`, or one look through the pointer, `*(p.as_ptr() as *const u16)` was taken to be aligned | false proof | `an_address_is_aligned_as_the_type_that_it_is_the_address_of` (`tests/mir/casts.rs`) | `0e5a2e6` | 2026-12-25 |
 | 152 | a `*const [MaybeUninit<u8>]` that was cast to a `*const [u8]` was read as if something had been written there, and `Vec::from_raw_parts` made a `Vec<u8>` of the parts of a `Vec<MaybeUninit<u8>>` | false proof | `what_was_never_written_is_not_read_as_a_row` (`tests/mir/casts.rs`) | `21068ab` | 2026-12-25 |
 | 153 | `transmute::<&[u8], &[i8]>` gave numbers that are never negative, and a `u8` became a `bool`, a `u32` a `char` and an address a `&T` whatever the bits were | false proof | `bytes_are_only_made_a_value_that_there_is` (`tests/mir/casts.rs`) | `3ad1e93` | 2026-12-25 |
+| 154 | a field of a `union` that was written as another one was a value of its own type, so `ensures: true` of a `bool` made of any byte was proved | false proof | `what_is_read_out_of_a_union_is_not_known` (`tests/mir/casts.rs`) | `c89d8fc` | 2026-12-25 |
 
 ## What this says about a proof
 
