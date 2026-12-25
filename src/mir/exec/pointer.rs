@@ -196,14 +196,21 @@ impl Symbols<'_> {
         let packing = self.packing(mem, &loc);
         // rustc looks at an address through a `*const ()`, which is one cast more.
         let is_aligned = |v: Var, align: Option<u64>| {
+            if casts > 1 {
+                return self.recast(v);
+            }
             let there = packing.is_none_or(|n| align.is_some_and(|align| align <= n));
-            if casts <= 1 && there && smt::is_var(v) {
+            if there && smt::is_var(v) {
                 self.aligned.borrow_mut().insert(smt::index(v));
             }
             v
         };
         let Some((of, c)) = loc.cursor() else {
+            let of = |ty: &Ty| self.layouts.size(ty).map(|s| s.1);
             let align = match self.force(&mem.held(self, &loc)) {
+                Value::Record(def, _) => of(&def.ty()),
+                Value::Enum(e) => of(&e.def.ty()),
+                Value::Seq(s) if !s.growable => of(&s.elem),
                 Value::Word(_, int) => Some(u64::from(int.width() / 8)),
                 Value::Float(f) => Some(u64::from(f.real.width() / 8)),
                 Value::Bool(_) => Some(1),
@@ -216,7 +223,7 @@ impl Symbols<'_> {
         let align = elem.and_then(|t| self.layouts.size(&t)).map(|s| s.1);
         if constant(c.at) == Some(0) {
             let base = self.base(mem, of, least(align, packing));
-            return if c.view.is_none() { is_aligned(base, align) } else { base };
+            return if c.view.is_none() { is_aligned(base, align) } else { self.recast(base) };
         }
         let Some(stride) = self.stride(mem, &of, &c) else {
             // The size of an element is not known, and so it is not known where one is.
@@ -241,6 +248,26 @@ impl Symbols<'_> {
             self.assume(smt::implies(inside, smt::ule(base, address)));
         }
         address
+    }
+
+    /// An address as that of a pointer to another type than the one that is there. Nothing says
+    /// that it is aligned as that one, also where it is known that it is for the type there.
+    fn recast(&self, address: Var) -> Var {
+        if !smt::is_var(address) {
+            return address;
+        }
+        let known = self.recast.borrow().get(&smt::index(address)).copied();
+        let same = known.unwrap_or_else(|| {
+            let same = self.hidden(USIZE_WIDTH);
+            self.recast.borrow_mut().insert(smt::index(address), same);
+            same
+        });
+        self.assume(smt::eq(same, address));
+        let mut unaligned = self.unaligned.borrow_mut();
+        if unaligned.contains(&smt::index(address)) {
+            unaligned.insert(smt::index(same));
+        }
+        same
     }
 
     /// What the address of a place is a multiple of at most because it is in a struct that is

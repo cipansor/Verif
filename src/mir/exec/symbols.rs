@@ -78,6 +78,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) aligned: RefCell<BTreeSet<u32>>,
     /// The addresses of values of a type whose alignment is not known here.
     pub(super) unaligned: RefCell<BTreeSet<u32>>,
+    /// The same addresses as those of pointers that were cast, each a variable of its own.
+    pub(super) recast: RefCell<BTreeMap<u32, Var>>,
     /// How many values of each type fit into one allocation, where its size is not known.
     fitting: RefCell<BTreeMap<String, Var>>,
     /// The size and the alignment of each type that Rust does not fix them of.
@@ -230,6 +232,7 @@ impl<'a> Symbols<'a> {
             minds_buffers: false,
             aligned: RefCell::default(),
             unaligned: RefCell::default(),
+            recast: RefCell::default(),
             heaps: Cell::new(0),
             drains: Cell::new(false),
             nowheres: RefCell::default(),
