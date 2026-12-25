@@ -235,10 +235,11 @@ impl SourceFn {
 fn compatible(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Other(_), _) | (_, Ty::Other(_)) => true,
-        (Ty::Ref { to: x, mutable: m }, Ty::Ref { to: y, mutable: n }) => {
+        (Ty::Ref { to: x, mutable: m }, Ty::Ref { to: y, mutable: n })
+        | (Ty::Ptr { to: x, mutable: m }, Ty::Ptr { to: y, mutable: n }) => {
             m == n && compatible(x, y)
         }
-        (Ty::Ptr(x), Ty::Ptr(y)) | (Ty::Slice(x), Ty::Slice(y)) => compatible(x, y),
+        (Ty::Slice(x), Ty::Slice(y)) => compatible(x, y),
         (Ty::Array(x, n), Ty::Array(y, m)) => n == m && compatible(x, y),
         (Ty::Tuple(xs), Ty::Tuple(ys)) => {
             xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| compatible(x, y))

@@ -184,7 +184,7 @@ impl<'a> Machine<'_, 'a> {
             Shape::String => self.empty(Ty::U8),
             Shape::Box(t) => Value::Boxed(Box::new(self.default_of(&t)?)),
             // `&[]` and `""`.
-            Shape::Pointer { to, .. } if !matches!(ty, Ty::Ptr(_)) => {
+            Shape::Pointer { to, .. } if !matches!(ty, Ty::Ptr { .. }) => {
                 let empty = match self.cx.layouts.shape(&to) {
                     Shape::Slice(elem) => Value::array(elem, Vec::new()),
                     Shape::Str => Value::array(Ty::U8, Vec::new()),

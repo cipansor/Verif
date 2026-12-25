@@ -264,7 +264,7 @@ impl<'a> Machine<'_, 'a> {
         for n in (0..p.proj.len()).filter(|n| p.proj[*n] == Proj::Deref) {
             let head = Place { local: p.local, proj: p.proj[..n].to_vec() };
             let to = match self.place_ty(frame, &head) {
-                Some(Ty::Ptr(to)) => to,
+                Some(Ty::Ptr { to, .. }) => to,
                 Some(Ty::Ref { .. }) => {
                     // One that was made of a raw pointer lives as long as `unsafe` code says.
                     if let Value::Ref(at) = self.read_place(frame, st, &head) {
@@ -298,7 +298,7 @@ impl<'a> Machine<'_, 'a> {
     fn is_behind_raw(&self, frame: &Frame<'a>, st: &State, p: &Place) -> bool {
         (0..p.proj.len()).filter(|n| p.proj[*n] == Proj::Deref).any(|n| {
             let head = Place { local: p.local, proj: p.proj[..n].to_vec() };
-            matches!(self.place_ty(frame, &head), Some(Ty::Ptr(_)))
+            matches!(self.place_ty(frame, &head), Some(Ty::Ptr { .. }))
                 && matches!(self.read_place(frame, st, &head), Value::Ptr(at) if !at.is_owned())
         })
     }
@@ -483,10 +483,10 @@ impl<'a> Machine<'_, 'a> {
                     .ok_or_else(|| format!("unmodelled operation `{name}`"))?
             }
             Rvalue::Ref(p) => {
-                let raw = matches!(self.place_ty(frame, dest), Some(Ty::Ptr(_)));
+                let raw = matches!(self.place_ty(frame, dest), Some(Ty::Ptr { .. }));
                 if let (true, Some((Proj::Deref, before))) = (raw, p.proj.split_last()) {
                     let head = Place { local: p.local, proj: before.to_vec() };
-                    if matches!(self.place_ty(frame, &head), Some(Ty::Ptr(_))) {
+                    if matches!(self.place_ty(frame, &head), Some(Ty::Ptr { .. })) {
                         let v = self.read_place(frame, st, &head);
                         if matches!(&v, Value::Ptr(at) if !at.is_owned()) {
                             // The same pointer again. Nothing is looked at.
@@ -593,13 +593,13 @@ impl<'a> Machine<'_, 'a> {
     /// Whether an operand is a raw pointer.
     fn is_raw(&self, frame: &Frame<'a>, o: &Operand) -> bool {
         let ty = o.place().and_then(|p| self.place_ty(frame, p));
-        matches!(ty, Some(Ty::Ptr(_)))
+        matches!(ty, Some(Ty::Ptr { .. }))
     }
 
     /// Whether a raw pointer is certainly nothing but an address.
     fn is_thin(&self, frame: &Frame<'a>, o: &Operand) -> bool {
         let ty = o.place().and_then(|p| self.place_ty(frame, p));
-        matches!(ty, Some(Ty::Ptr(to)) if self.cx.layouts.is_sized(&to))
+        matches!(ty, Some(Ty::Ptr { to, .. }) if self.cx.layouts.is_sized(&to))
     }
 
     /// `value as ty`, of a value of the type `was`.

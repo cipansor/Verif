@@ -443,7 +443,7 @@ const MAX_FLEETING: usize = 64;
 impl MirFn {
     /// Whether the body has a raw pointer or asks a `Vec` for its capacity.
     pub(crate) fn minds_buffers(&self) -> bool {
-        let raw = |ty: &Ty| matches!(ty, Ty::Ptr(_)) || ty.label().contains("NonNull<");
+        let raw = |ty: &Ty| matches!(ty, Ty::Ptr { .. }) || ty.label().contains("NonNull<");
         self.locals.values().any(raw)
             || self.blocks.iter().any(|b| match &b.term {
                 Term::Call { callee: Callee::Name(name), .. } => name.ends_with("::capacity"),
@@ -495,7 +495,7 @@ impl MirFn {
     /// it. The last one can write, and those before write no more than a number or a pointer
     /// to a local.
     fn is_fleeting<'f>(&'f self, l: LocalIdx, uses: usize, mut b: &'f Block, mut i: usize) -> bool {
-        let looked = matches!(self.ty_of(l), Some(Ty::Ptr(_)))
+        let looked = matches!(self.ty_of(l), Some(Ty::Ptr { .. }))
             || self.ty_of(l).is_some_and(|t| t.label().contains("Box<"));
         let mut left = uses;
         for _ in 0..MAX_FLEETING {
@@ -517,8 +517,7 @@ impl MirFn {
             if matches!(s, Stmt::Nop | Stmt::Dead(_)) {
                 continue;
             }
-            let checks =
-                matches!(s, Stmt::Assign(_, Rvalue::Cast(_, Ty::Ptr(to), _)) if **to == Ty::Unit);
+            let checks = matches!(s, Stmt::Assign(_, Rvalue::Cast(_, Ty::Ptr { to, .. }, _)) if **to == Ty::Unit);
             for p in s.places().iter().filter(|p| p.local == l) {
                 if p.proj.is_empty() && !checks {
                     return false;
@@ -527,7 +526,7 @@ impl MirFn {
             }
             let Stmt::Assign(dest, _) = s else { return left == 0 && looked };
             let plain = |t: &Ty| {
-                matches!(t, Ty::Bool | Ty::Ref { .. } | Ty::Ptr(_)) || Num::of(t).is_some()
+                matches!(t, Ty::Bool | Ty::Ref { .. } | Ty::Ptr { .. }) || Num::of(t).is_some()
             };
             if !(dest.proj.is_empty() && self.ty_of(dest.local).is_some_and(plain)) {
                 return left == 0 && looked;

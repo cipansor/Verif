@@ -82,7 +82,10 @@ pub enum Ty {
         mutable: bool,
     },
     /// `*const T` or `*mut T`.
-    Ptr(Box<Ty>),
+    Ptr {
+        to: Box<Ty>,
+        mutable: bool,
+    },
     /// `!`
     Never,
     /// Anything else, by its printed path: a struct, an enum, a closure, a type
@@ -404,8 +407,10 @@ impl Ty {
             };
             return Ty::Ref { to: Box::new(Ty::parse(to)), mutable };
         }
-        if let Some(to) = s.strip_prefix("*const ").or_else(|| s.strip_prefix("*mut ")) {
-            return Ty::Ptr(Box::new(Ty::parse(to)));
+        for (start, mutable) in [("*const ", false), ("*mut ", true)] {
+            if let Some(to) = s.strip_prefix(start) {
+                return Ty::Ptr { to: Box::new(Ty::parse(to)), mutable };
+            }
         }
         if s.starts_with('(') && s.ends_with(')') {
             let inner = &s[1..s.len() - 1];
@@ -448,7 +453,8 @@ impl Ty {
             Ty::Never => "!".into(),
             Ty::Ref { to, mutable: true } => format!("&mut {}", to.label()),
             Ty::Ref { to, mutable: false } => format!("&{}", to.label()),
-            Ty::Ptr(to) => format!("*mut {}", to.label()),
+            Ty::Ptr { to, mutable: true } => format!("*mut {}", to.label()),
+            Ty::Ptr { to, mutable: false } => format!("*const {}", to.label()),
             Ty::Tuple(ts) => {
                 let parts: Vec<String> = ts.iter().map(Ty::label).collect();
                 match parts.as_slice() {
@@ -472,7 +478,9 @@ impl Ty {
             Ty::Ref { to, mutable } => {
                 Ty::Ref { to: Box::new(to.substitute(known)), mutable: *mutable }
             }
-            Ty::Ptr(t) => Ty::Ptr(Box::new(t.substitute(known))),
+            Ty::Ptr { to, mutable } => {
+                Ty::Ptr { to: Box::new(to.substitute(known)), mutable: *mutable }
+            }
             Ty::Other(name) => match known(name) {
                 Some(ty) => ty,
                 None => Ty::parse(&substitute_text(name, known)),

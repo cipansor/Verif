@@ -1204,3 +1204,47 @@ fn a_local_trait_impl_in_a_core_module_does_not_answer_the_intrinsic() {
         "the local trait body returns 0, so `ret == 0` must be refuted, got {bad}"
     );
 }
+
+/// `impl Tr for *const u8` is another one than `impl Tr for *mut u8`, and one for `[T; N]` is
+/// for every length, whether that is a number or a parameter where it is used.
+#[test]
+fn an_impl_is_for_its_own_pointers_and_for_arrays_of_any_length() {
+    crate::support::told_apart(
+        r#"
+pub trait Far { fn far(self) -> usize; }
+impl Far for *const u8 { fn far(self) -> usize { 1 } }
+impl Far for *mut u8 { fn far(self) -> usize { 2 } }
+/// ensures: ret == 1
+pub fn of_const(p: *const u8) -> usize { p.far() }
+/// ensures: ret == 1
+pub fn of_const_cannot_prove_this(p: *mut u8) -> usize { p.far() }
+/// ensures: ret == 2
+pub fn of_mut(p: *mut u8) -> usize { p.far() }
+/// ensures: ret == 2
+pub fn of_mut_cannot_prove_this(p: *const u8) -> usize { p.far() }
+
+pub trait Buf<T> { fn all(&self) -> &[T]; fn kind(&self) -> u8; }
+pub struct Inner<T: ?Sized> { n: u8, b: T }
+impl<T, const N: usize> Buf<T> for Inner<[T; N]> {
+    fn all(&self) -> &[T] { &self.b }
+    fn kind(&self) -> u8 { 1 }
+}
+impl<T> Buf<T> for Inner<[T]> {
+    fn all(&self) -> &[T] { &self.b }
+    fn kind(&self) -> u8 { 2 }
+}
+/// ensures: ret == N
+pub fn room<const N: usize>(b: &Inner<[u8; N]>) -> usize { b.all().len() }
+/// ensures: ret == 4
+pub fn room_cannot_prove_this<const N: usize>(b: &Inner<[u8; N]>) -> usize { b.all().len() }
+/// ensures: ret == 4
+pub fn four(b: &Inner<[u8; 4]>) -> usize { b.all().len() }
+/// ensures: ret == 5
+pub fn four_cannot_prove_this(b: &Inner<[u8; 4]>) -> usize { b.all().len() }
+/// ensures: ret == 1
+pub fn of_an_array(b: &Inner<[u8; 4]>) -> u8 { b.kind() }
+/// ensures: ret == 1
+pub fn of_an_array_cannot_prove_this(b: &Inner<[u8]>) -> u8 { b.kind() }
+"#,
+    );
+}

@@ -175,7 +175,7 @@ impl Input<'_> {
                 let method = if mutable { "iter_mut" } else { "iter" };
                 format!("[{}].{method}()", self.elements(&elem, self.len(label)?, label)?)
             }
-            Shape::Pointer { .. } if matches!(ty, Ty::Ptr(_)) => return cannot(),
+            Shape::Pointer { .. } if matches!(ty, Ty::Ptr { .. }) => return cannot(),
             Shape::Pointer { to, mutable, .. } => {
                 let mark = if mutable { "&mut " } else { "&" };
                 match self.layouts.shape(&to) {

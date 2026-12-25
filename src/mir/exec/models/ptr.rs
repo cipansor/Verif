@@ -213,7 +213,7 @@ impl<'a> Machine<'_, 'a> {
     /// A method of a raw pointer or of a `NonNull`.
     pub(crate) fn pointer_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let own = c.path.self_ty.as_ref()?;
-        let non_null = !matches!(own, Ty::Ptr(_));
+        let non_null = !matches!(own, Ty::Ptr { .. });
         let Shape::Pointer { to: ty, .. } = self.cx.layouts.shape(own) else { return None };
         let size = self.cx.layouts.size(&self.cx.layouts.bare(&ty)).map(|s| s.0);
         // What is made of something else.
@@ -670,7 +670,7 @@ impl<'a> Machine<'_, 'a> {
             Shape::Int(int) => Value::int(0, int),
             Shape::Float(real) => Value::Float(Float::constant(0, real)),
             Shape::Bool => Value::Bool(smt::truth(false)),
-            Shape::Pointer { raw: true, .. } if matches!(ty, Ty::Ptr(_)) => {
+            Shape::Pointer { raw: true, .. } if matches!(ty, Ty::Ptr { .. }) => {
                 Value::Ptr(self.cx.nowhere(usize_word(0)))
             }
             Shape::Record(def) => {

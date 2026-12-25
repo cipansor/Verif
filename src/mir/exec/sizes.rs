@@ -137,7 +137,7 @@ impl Symbols<'_> {
         def.name == "std::option::Option"
             && of.is_some_and(|f| match self.layouts.shape(&f.ty) {
                 Shape::Box(_) => true,
-                Shape::Pointer { .. } => !matches!(f.ty, Ty::Ptr(_)),
+                Shape::Pointer { .. } => !matches!(f.ty, Ty::Ptr { .. }),
                 _ => false,
             })
     }
@@ -155,7 +155,7 @@ impl Symbols<'_> {
     fn is_one_type(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Ref { to, .. } => self.is_one_type(to),
-            Ty::Ptr(to) | Ty::Slice(to) | Ty::Array(to, _) => self.is_one_type(to),
+            Ty::Ptr { to, .. } | Ty::Slice(to) | Ty::Array(to, _) => self.is_one_type(to),
             Ty::Tuple(all) => all.iter().all(|t| self.is_one_type(t)),
             Ty::Other(name) if self.type_params.contains(name) => true,
             Ty::Other(name) => {

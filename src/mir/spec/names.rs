@@ -384,7 +384,7 @@ impl Crate {
             Ty::Array(t, n) => Ty::Array(boxed(t), *n),
             Ty::Slice(t) => Ty::Slice(boxed(t)),
             Ty::Ref { to, mutable } => Ty::Ref { to: boxed(to), mutable: *mutable },
-            Ty::Ptr(t) => Ty::Ptr(boxed(t)),
+            Ty::Ptr { to, mutable } => Ty::Ptr { to: boxed(to), mutable: *mutable },
             Ty::Other(name) => self.named_ty(name, scope, params, depth),
             other => other.clone(),
         }

@@ -82,7 +82,7 @@ fn type_text(ty: &Ty) -> String {
         Ty::Unit => "()".into(),
         Ty::Ref { to, mutable: false } => format!("&{}", type_text(to)),
         Ty::Ref { to, mutable: true } => format!("&mut {}", type_text(to)),
-        Ty::Ptr(to) => format!("*{}", type_text(to)),
+        Ty::Ptr { to, .. } => format!("*{}", type_text(to)),
         Ty::Never => "!".into(),
         Ty::Other(name) => {
             let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':');

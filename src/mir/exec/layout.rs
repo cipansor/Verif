@@ -309,7 +309,7 @@ impl<'a> Layouts<'a> {
             Ty::Ref { to, mutable } => {
                 Shape::Pointer { to: (**to).clone(), mutable: *mutable, raw: false }
             }
-            Ty::Ptr(to) => Shape::Pointer { to: (**to).clone(), mutable: true, raw: true },
+            Ty::Ptr { to, .. } => Shape::Pointer { to: (**to).clone(), mutable: true, raw: true },
             Ty::Other(name) => {
                 if let Some(s) = self.memo.borrow().get(name) {
                     return s.clone();
@@ -417,7 +417,7 @@ impl<'a> Layouts<'a> {
     pub(crate) fn alike(&self, a: &Ty, b: &Ty) -> bool {
         match (&self.bare(a), &self.bare(b)) {
             (Ty::Ref { to: x, .. }, Ty::Ref { to: y, .. }) => self.alike(x, y),
-            (Ty::Ptr(x), Ty::Ptr(y)) => self.alike(x, y),
+            (Ty::Ptr { to: x, .. }, Ty::Ptr { to: y, .. }) => self.alike(x, y),
             (Ty::Slice(x), Ty::Slice(y)) => self.alike(x, y),
             (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.alike(x, y),
             (x, y) => x == y,
@@ -787,28 +787,31 @@ impl<'a> Layouts<'a> {
                     }
                 }
             }
+            // `[T; N]` of a const parameter, for an array of a known length or not.
+            (Ty::Other(h), Ty::Array(elem, n)) => match array_of(h) {
+                Some(have) => {
+                    let known = [(**elem).clone(), Ty::Other(n.to_string())];
+                    self.unify_all(&have, params, &known, bound)
+                }
+                None => false,
+            },
+            (Ty::Other(h), Ty::Other(t)) if h.starts_with('[') => {
+                match (array_of(h), array_of(t)) {
+                    (Some(have), Some(ty)) => self.unify_all(&have, params, &ty, bound),
+                    _ => false,
+                }
+            }
             (Ty::Other(h), Ty::Other(t)) => {
                 self.same_head(type_head(h), type_head(t))
                     && self.unify_all(&type_args(h), params, &type_args(t), bound)
             }
-            // `[T; N]` of a const parameter.
-            (Ty::Other(h), Ty::Array(elem, n)) => {
-                let inner = h.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
-                match split_top_level(inner.unwrap_or(""), ';').as_slice() {
-                    [e, len] => {
-                        let n = Ty::Other(n.to_string());
-                        let have = [Ty::parse(e), Ty::Other(len.to_string())];
-                        self.unify_all(&have, params, &[(**elem).clone(), n], bound)
-                    }
-                    _ => false,
-                }
-            }
             (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, params, ys, bound),
             (Ty::Array(x, n), Ty::Array(y, m)) if n == m => self.unify(x, params, y, bound),
-            (Ty::Slice(x), Ty::Slice(y)) | (Ty::Ptr(x), Ty::Ptr(y)) => {
-                self.unify(x, params, y, bound)
-            }
-            (Ty::Ref { to: x, mutable: m }, Ty::Ref { to: y, mutable: n }) if m == n => {
+            (Ty::Slice(x), Ty::Slice(y)) => self.unify(x, params, y, bound),
+            (Ty::Ref { to: x, mutable: m }, Ty::Ref { to: y, mutable: n })
+            | (Ty::Ptr { to: x, mutable: m }, Ty::Ptr { to: y, mutable: n })
+                if m == n =>
+            {
                 self.unify(x, params, y, bound)
             }
             (x, y) => x == y,
@@ -838,7 +841,8 @@ impl<'a> Layouts<'a> {
             }
             (Ty::Tuple(a), Ty::Tuple(b)) => all(a, b),
             (Ty::Array(a, n), Ty::Array(b, m)) => n == m && self.may_be(a, b),
-            (Ty::Slice(a), Ty::Slice(b)) | (Ty::Ptr(a), Ty::Ptr(b)) => self.may_be(a, b),
+            (Ty::Slice(a), Ty::Slice(b)) => self.may_be(a, b),
+            (Ty::Ptr { to: a, .. }, Ty::Ptr { to: b, .. }) => self.may_be(a, b),
             (Ty::Ref { to: a, .. }, Ty::Ref { to: b, .. }) => self.may_be(a, b),
             (a, b) => a == b,
         }
@@ -860,6 +864,15 @@ impl<'a> Layouts<'a> {
             }
             _ => false,
         }
+    }
+}
+
+/// The element of `[T; N]` and its length, where that has a name.
+fn array_of(ty: &str) -> Option<[Ty; 2]> {
+    let inner = ty.strip_prefix('[')?.strip_suffix(']')?;
+    match split_top_level(inner, ';').as_slice() {
+        [elem, len] => Some([Ty::parse(elem), Ty::Other(len.to_string())]),
+        _ => None,
     }
 }
 

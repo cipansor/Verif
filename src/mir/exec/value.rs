@@ -129,7 +129,7 @@ impl Seq {
 
     /// Whether an element that was written owns something in a place of its own.
     pub(crate) fn owns(&self) -> bool {
-        let plain = matches!(self.elem, Ty::Bool | Ty::Ref { .. } | Ty::Ptr(_));
+        let plain = matches!(self.elem, Ty::Bool | Ty::Ref { .. } | Ty::Ptr { .. });
         !plain && Num::of(&self.elem).is_none() && self.contents.owns()
     }
 }
