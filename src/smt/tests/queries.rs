@@ -83,6 +83,28 @@ fn a_query_ends_when_its_time_does() {
     });
 }
 
+/// Less effort than the first turn takes is less, whether there are products in the query or not.
+#[test]
+#[cfg(feature = "std")]
+fn a_little_effort_is_little() {
+    with_fresh(|| {
+        let factor = || truncate(var(32), 64);
+        let product = mul(factor(), factor());
+        // Numbers that are mixed until nothing is left of what they were.
+        let (mut a, mut b) = (var(64), var(64));
+        for n in 1..=24 {
+            a = add(a, bxor(b, lshr(a, n % 13 + 1)));
+            b = bxor(b, add(a, shl(b, n % 7 + 1)));
+        }
+        let start = std::time::Instant::now();
+        for hard in [eq(product, word(3518319173 * 2654435789, 64)), eq_const(bxor(a, b), 77)] {
+            assert_eq!(crate::smt::until::is_soon_possible(hard, None), None);
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+        assert_eq!(crate::smt::until::is_soon_possible(eq_const(a, 0), None), Some(true));
+    });
+}
+
 /// The next multiple of a number is one, and is within the divisor of it. That is proved of
 /// 64-bit numbers without a circuit for the remainder.
 #[cfg(feature = "std")]

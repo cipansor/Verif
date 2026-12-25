@@ -14,7 +14,6 @@
 use crate::mir::contract::{Clause, Measure, Truth, Words};
 use crate::mir::exec::budget::path_budget;
 use crate::mir::exec::closed::Written;
-use crate::mir::exec::infer::Guesses;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::ObligationKind;
@@ -260,9 +259,13 @@ impl<'a> Machine<'_, 'a> {
         flow: Flow,
         region: &mut Region,
     ) {
+        let inside = self.given_up.inside();
+        let outside = std::mem::replace(&mut self.given_up, inside);
         if let Err(why) = self.try_cut(frame, header, contract, flow, region) {
             self.unknown(why);
         }
+        let inside = std::mem::replace(&mut self.given_up, outside);
+        self.given_up.outside(inside);
     }
 
     fn try_cut(
@@ -293,7 +296,7 @@ impl<'a> Machine<'_, 'a> {
         let mut replaced: Vec<Loc> = Vec::new();
         let mut freed: Vec<Slot> = Vec::new();
         let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
-        let mut guesses = Guesses::default();
+        let mut guesses = self.guesses_at(&here, header);
         let guessed = contract.inferred || self.cx.layouts.have_invariants();
         let tries = if guessed { MAX_TRIES } else { MAX_ROUNDS };
         for _ in 0..tries {
@@ -395,8 +398,10 @@ impl<'a> Machine<'_, 'a> {
                 if self.out_of_budget() {
                     return Ok(());
                 }
+                self.given_up.again();
                 continue;
             }
+            self.give_up(&here, header, guesses);
             self.trace.clone_from(&here);
             let taken = self.rounds_take(
                 frame,

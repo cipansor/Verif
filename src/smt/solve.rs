@@ -197,10 +197,7 @@ impl Engine {
                     return found;
                 }
             }
-            let is_last = match apart {
-                true => left / ways < 2 * turn,
-                false => round + 1 >= DIAGRAMS.len(),
-            };
+            let is_last = left / ways < 2 * turn || !apart && round + 1 >= DIAGRAMS.len();
             if is_last {
                 turn = left / ways;
             }

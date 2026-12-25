@@ -38,6 +38,10 @@ pub(crate) mod until {
     use super::*;
     use std::time::Instant;
 
+    /// What a question that is easy takes less than. It is a number of steps and not a time, so
+    /// that the answer does not depend on what else the machine does.
+    const LITTLE_EFFORT: u64 = 2_000_000;
+
     fn budget(deadline: Option<Instant>) -> Budget {
         Budget { deadline, ..Budget::default() }
     }
@@ -54,6 +58,12 @@ pub(crate) mod until {
     /// Whether there is an input for `p`. `None` when that was not decided.
     pub(crate) fn is_possible(p: Pred, deadline: Option<Instant>) -> Option<bool> {
         with_engine(|e| e.is_possible(p.0, &budget(deadline)))
+    }
+
+    /// The same for one who can do without an answer, and for whom a hard question is as good
+    /// as a no.
+    pub(crate) fn is_soon_possible(p: Pred, deadline: Option<Instant>) -> Option<bool> {
+        with_engine(|e| e.is_possible(p.0, &budget(deadline).with(LITTLE_EFFORT)))
     }
 }
 

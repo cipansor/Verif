@@ -521,3 +521,67 @@ pub fn word_cannot_prove_this(s: &[u8]) -> &[u8] {
 "#,
     );
 }
+
+/// The numbers of a checksum are guessed about as those of any other loop, and nothing is true of
+/// them. To find that out takes little, also in a loop inside of two others that each go round
+/// until they are settled.
+#[test]
+fn a_guess_that_is_hard_is_given_up() {
+    told_apart(
+        r#"
+const POLY: u32 = 0xedb8_8320;
+const fn multiply(a: u32, mut b: u32) -> u32 {
+    let mut p = 0u32;
+    let mut i = 0;
+    while i < 32 {
+        p ^= b & ((a >> (31 - i)) & 1).wrapping_neg();
+        b = (b >> 1) ^ ((b & 1).wrapping_neg() & POLY);
+        i += 1;
+    }
+    p
+}
+const fn x8n(len: u64) -> u32 {
+    let mut p = 0x8000_0000;
+    let mut square = 0x0080_0000;
+    let mut n = len;
+    while n != 0 {
+        if n & 1 != 0 { p = multiply(square, p); }
+        square = multiply(square, square);
+        n >>= 1;
+    }
+    p
+}
+spec! { ensures: true }
+pub fn table(len: u64) -> [[u32; 256]; 4] {
+    let x = x8n(len);
+    let mut table = [[0u32; 256]; 4];
+    let mut k = 0;
+    while k < 4 {
+        let mut v = 0;
+        while v < 256 {
+            table[k][v ^ 255] = multiply(x, (v as u32) << (8 * k));
+            v += 1;
+        }
+        k += 1;
+    }
+    table
+}
+spec! { ensures: true }
+pub fn table_cannot_prove_this(len: u64) -> [[u32; 256]; 4] {
+    let x = len as u32;
+    let mut table = [[0u32; 256]; 4];
+    let mut k = 0;
+    while k < 4 {
+        let mut v = 0;
+        while v < 256 {
+            let entry = &mut table[k][v ^ 256];
+            *entry = multiply(x, (v as u32) << (8 * k));
+            v += 1;
+        }
+        k += 1;
+    }
+    table
+}
+"#,
+    );
+}

@@ -22,6 +22,10 @@ const TURN_ABOUT: u64 = 300;
 /// Of the values tried on 140 queries of the frontend, this one needs the fewest conflicts.
 const WORSE: f32 = 1.1;
 
+/// What taking the next variable counts for, in clauses that are looked at in the same time.
+/// Where most variables are in few clauses the search does little else after each new beginning.
+const PER_CHOICE: u64 = 8;
+
 impl Solver {
     /// Look for values that satisfy every clause.
     pub(crate) fn solve(&mut self, budget: &Budget) -> Answer {
@@ -93,6 +97,7 @@ impl Solver {
                 self.lay_out();
             }
             let next = loop {
+                self.visits += PER_CHOICE;
                 match self.heap.pop() {
                     Some(v) if self.value[2 * v as usize] == OPEN => break v,
                     Some(_) => {}

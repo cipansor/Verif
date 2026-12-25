@@ -10,8 +10,11 @@ use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
-use crate::mir::parse::{Const, Int, Operand, Rvalue, Stmt};
+use crate::mir::parse::{At, Const, Int, Operand, Rvalue, Stmt};
 use crate::smt::{self, Pred, Var};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::rc::Rc;
 
 /// The most numbers that are looked at, of those that the loop changes and of all.
 const MAX_CHANGED: usize = 8;
@@ -97,6 +100,37 @@ enum Fact {
 }
 
 impl Fact {
+    /// The same with other numbers for the calls whose variables it is about.
+    fn in_calls(&self, calls: &dyn Fn(u32) -> Option<u32>) -> Fact {
+        let loc = |at: &Loc| {
+            let mut at = at.clone();
+            if let Slot::Local { call, .. } = &mut at.slot {
+                *call = calls(*call).unwrap_or(*call);
+            }
+            at
+        };
+        let n = |n: &Number| Number { at: loc(&n.at), of: n.of };
+        let limit = |l: &Limit| match l {
+            Limit::Number(x) => Limit::Number(n(x)),
+            constant => constant.clone(),
+        };
+        match self {
+            Fact::Below(x, y) => Fact::Below(n(x), n(y)),
+            Fact::AtMost(x, y) => Fact::AtMost(n(x), n(y)),
+            Fact::Differ(x, y) => Fact::Differ(n(x), n(y)),
+            Fact::NotZero(x) => Fact::NotZero(n(x)),
+            Fact::Grew(x) => Fact::Grew(n(x)),
+            Fact::Shrank(x) => Fact::Shrank(n(x)),
+            Fact::Paced(x, y) => Fact::Paced(n(x), n(y)),
+            Fact::Traded(x, y) => Fact::Traded(n(x), n(y)),
+            Fact::Returned(x, y) => Fact::Returned(n(x), n(y)),
+            Fact::UpTo(x, l) => Fact::UpTo(n(x), limit(l)),
+            Fact::DownTo(x, l) => Fact::DownTo(n(x), limit(l)),
+            Fact::Holds(at) => Fact::Holds(loc(at)),
+            Fact::When(at, v, fact) => Fact::When(loc(at), *v, Box::new(fact.in_calls(calls))),
+        }
+    }
+
     /// What can still be so where this is not: what is not less than another one can be the same.
     fn weaker(&self) -> Option<Fact> {
         match self {
@@ -117,7 +151,71 @@ pub(crate) struct Guesses {
     wrong: Vec<Fact>,
 }
 
+/// Where a loop was reached: the statement in each of the bodies that the run is in, and the
+/// first block of the loop.
+type Place = (Vec<At>, usize);
+
+/// What was given up about the loops inside of the one that the run is in.
+///
+/// Each round of the outer loop goes over the inner ones again, and with less known each time.
+/// What was wrong of an inner one in the last round is wrong in this one too, and to find that
+/// out again would take as many rounds of the inner loop: with three loops inside of each other
+/// the product of them all. A guess that is not made is never a mistake.
+#[derive(Debug, Default)]
+pub(crate) struct GivenUp {
+    /// By the last round, and by this one.
+    before: Rc<BTreeMap<Place, Vec<Fact>>>,
+    now: BTreeMap<Place, Vec<Fact>>,
+}
+
+impl GivenUp {
+    /// For the loops inside of one that is about to be gone round.
+    pub(crate) fn inside(&self) -> GivenUp {
+        GivenUp { before: self.before.clone(), now: BTreeMap::new() }
+    }
+
+    /// The next round begins.
+    pub(crate) fn again(&mut self) {
+        self.before = Rc::new(std::mem::take(&mut self.now));
+    }
+
+    /// Go on outside of a loop with what was found out in it.
+    pub(crate) fn outside(&mut self, inner: GivenUp) {
+        for (place, wrong) in inner.now {
+            self.add(place, wrong);
+        }
+    }
+
+    /// Several paths can lead to a loop. What only one of them gave up can be true of another.
+    fn add(&mut self, place: Place, wrong: Vec<Fact>) {
+        match self.now.entry(place) {
+            Entry::Vacant(e) => drop(e.insert(wrong)),
+            Entry::Occupied(mut e) => e.get_mut().retain(|f| wrong.contains(f)),
+        }
+    }
+}
+
 impl<'a> Machine<'_, 'a> {
+    /// The guesses about a loop to begin with: none, and what need not be tried.
+    pub(crate) fn guesses_at(&self, at: &[At], header: usize) -> Guesses {
+        let wrong = self.given_up.before.get(&(at.to_vec(), header));
+        let calls = |n: u32| self.active.iter().rev().nth((u32::MAX - n) as usize).copied();
+        let wrong = wrong.into_iter().flatten().map(|f| f.in_calls(&calls)).collect();
+        Guesses { facts: Vec::new(), wrong }
+    }
+
+    /// Keep what was wrong for the next round of the loop around this one. The calls have
+    /// other numbers then, so they are counted from the innermost one, and down from the last
+    /// number there is.
+    pub(crate) fn give_up(&mut self, at: &[At], header: usize, guesses: Guesses) {
+        let calls = |c: u32| {
+            let nth = self.active.iter().rev().position(|a| *a == c)?;
+            Some(u32::MAX - nth as u32)
+        };
+        let wrong = guesses.wrong.iter().map(|f| f.in_calls(&calls)).collect();
+        self.given_up.add((at.to_vec(), header), wrong);
+    }
+
     /// The value of a number in a state, in 128 bits, so that the least of its type is zero.
     pub(crate) fn number_in(&self, st: &State, n: &Number) -> Option<Var> {
         let v = self.cx.force(&st.mem.read(self.cx, &n.at));
@@ -451,7 +549,7 @@ impl<'a> Machine<'_, 'a> {
     fn keeps(&self, fact: &Fact, first: &State, now: &State) -> bool {
         self.says(fact, first, now).is_some_and(|p| match smt::truth_of(p) {
             Some(b) => b,
-            None => self.never(smt::and(smt::and(now.path, self.cx.known()), smt::not(p))),
+            None => self.clearly_never(smt::and(smt::and(now.path, self.cx.known()), smt::not(p))),
         })
     }
 
@@ -463,13 +561,25 @@ impl<'a> Machine<'_, 'a> {
 
     /// Give up those that a round does not keep. False when there were any.
     pub(crate) fn kept(&self, guesses: &mut Guesses, first: &State, back: &[State]) -> bool {
-        let facts = std::mem::take(&mut guesses.facts);
-        let (kept, wrong): (Vec<Fact>, Vec<Fact>) =
-            facts.into_iter().partition(|f| back.iter().all(|st| self.keeps(f, first, st)));
-        guesses.facts = kept;
-        let all = wrong.is_empty();
-        guesses.wrong.extend(wrong);
-        all
+        let keeps = |f: &Fact| back.iter().all(|st| self.keeps(f, first, st));
+        let before = guesses.wrong.len();
+        for fact in std::mem::take(&mut guesses.facts) {
+            // What is left of one that is wrong was true at the head as well. Finding out now
+            // that a round does not keep that either saves going round once more.
+            let mut next = Some(fact);
+            while let Some(fact) = next.take() {
+                if guesses.facts.contains(&fact) || guesses.wrong.contains(&fact) {
+                    break;
+                }
+                if keeps(&fact) {
+                    guesses.facts.push(fact);
+                } else {
+                    next = fact.weaker();
+                    guesses.wrong.push(fact);
+                }
+            }
+        }
+        guesses.wrong.len() == before
     }
 }
 

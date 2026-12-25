@@ -143,7 +143,10 @@ in front of it, for a loop that makes it shorter: `rest = &rest[1..]`. Where suc
 is kept as any part of the sequence that it was in, when every round leaves it in there, and
 forgotten when one does not (`span.rs`). All that are true at the start are assumed for one round,
 the ones that it breaks are dropped, and so on until it breaks none. What is left holds in every
-round, by induction, and nothing has to be believed. A function with such a loop counts as proved
+round, by induction, and nothing has to be believed. A guess can only save work, so little is put
+into each: one that is hard to decide, as those about a checksum are, is dropped too. And what a
+loop inside of another one broke is not tried again in the next round of the outer one, which knows
+less than the last. Without that the rounds of loops inside of each other multiply. A function with such a loop counts as proved
 only when the loop is also shown to end, since nobody said that it need not.
 
 **An invariant of a struct comes with the value, and not with the function.** Inputs are made when

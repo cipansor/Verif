@@ -4,6 +4,7 @@ use crate::mir::contract::Truth;
 use crate::mir::exec::attempts::Mode;
 use crate::mir::exec::budget::{DEFAULT_UNWIND, ROUNDS_PER_BLOCK, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
+use crate::mir::exec::infer::GivenUp;
 use crate::mir::exec::loops::{LoopContract, LoopContracts, Loops};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
@@ -82,6 +83,7 @@ pub(crate) struct Machine<'m, 'a> {
     /// The closures whose bodies got all that they hold, by type, and where they were called.
     pub(crate) spent: Vec<(String, Pred)>,
     pub(crate) mode: Mode,
+    pub(crate) given_up: GivenUp,
 }
 
 /// A path that cannot go on, with what stopped it. The report names it, and a report
@@ -137,6 +139,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             quiet: 0,
             spent: Vec::new(),
             mode: Mode::default(),
+            given_up: GivenUp::default(),
         }
     }
 
@@ -303,6 +306,13 @@ impl<'m, 'a> Machine<'m, 'a> {
     pub(crate) fn never(&self, path: Pred) -> bool {
         let deadline = self.clock.map(|c| c.deadline());
         let ask = |known| smt::until::is_possible(smt::and(path, known), deadline);
+        self.cx.is_never(path, &ask)
+    }
+
+    /// Whether [`Self::never`] says yes without much of a search.
+    pub(crate) fn clearly_never(&self, path: Pred) -> bool {
+        let deadline = self.clock.map(|c| c.deadline());
+        let ask = |known| smt::until::is_soon_possible(smt::and(path, known), deadline);
         self.cx.is_never(path, &ask)
     }
 

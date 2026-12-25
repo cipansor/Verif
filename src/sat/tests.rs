@@ -156,6 +156,18 @@ fn it_stops_when_it_is_told_to() {
     assert_eq!(s.solve(&few), Answer::GaveUp);
 }
 
+/// Where nothing follows from a choice, making it takes time all the same.
+#[test]
+fn a_choice_is_an_effort_as_well() {
+    let mut s = Solver::new();
+    load(&mut s, 1000, &[]);
+    let few = Budget { visits: 100, ..Budget::default() };
+    assert_eq!(s.solve(&few), Answer::GaveUp);
+    let mut s = Solver::new();
+    load(&mut s, 1000, &[]);
+    assert_eq!(s.solve(&Budget::default()), Answer::Satisfiable);
+}
+
 /// Every gate, with every choice of constants, equal and opposite inputs, against what it
 /// is for.
 #[test]
