@@ -212,6 +212,13 @@ fn what_code_needs_is_found() {
         finds(and(ult(i, j), ule(j, n)), ult(middle, n));
         // What is left gets less.
         finds(and(ult(i, n), ult_const(n, 1 << 60)), ult(sub(n, add(i, one)), sub(n, i)));
+        // And by one, in as many bits as a number of steps has.
+        let wide = |x| truncate(x, 128);
+        let left = |i| ite(ult(i, n), sub(wide(n), wide(i)), word(0, 128));
+        let by = |k| eq_const(sub(left(i), left(add(i, one))), k);
+        finds(ult(i, n), by(1));
+        assert!(!is_found(implies(ult(i, n), by(2))));
+        assert!(!is_found(not(eq_const(sub(left(i), left(j)), u128::MAX))));
         // Something is taken away, and something smaller added.
         finds(and(ule(j, i), and(ule(i, n), ult(m, j))), ule(add(sub(i, j), m), n));
         finds(ule_const(i, 1000), ule_const(mul(i, word(4000, 64)), 4_000_000));

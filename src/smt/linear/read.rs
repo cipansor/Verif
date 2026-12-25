@@ -112,7 +112,11 @@ impl<'t> Reader<'t> {
             self.system.wrong |= (v == 1) != yes;
             return;
         }
-        let two = (n.op.arity() == 2).then(|| Some((self.of(n.a)?, self.of(n.b)?))).flatten();
+        let two = match n.op {
+            Op::Eq => self.of_equal(n.a, n.b),
+            op if op.arity() == 2 => self.of(n.a).zip(self.of(n.b)),
+            _ => None,
+        };
         let one = n.width == 1 && self.terms.width(n.a) == 1;
         match (n.op, two) {
             (Op::Eq, Some((a, b))) => match yes {
@@ -219,6 +223,12 @@ impl<'t> Reader<'t> {
             self.around.insert(id, sum);
         }
         whole
+    }
+
+    /// Two words, as numbers that are the same exactly where the words are. Two that may have
+    /// wrapped are not as far from each other as 2^128.
+    fn of_equal(&self, a: Id, b: Id) -> Option<(Part, Part)> {
+        self.around(a).zip(self.around(b))
     }
 
     /// 1 where a word is below another one, of which one may have wrapped below zero. That
@@ -523,6 +533,13 @@ impl<'t> Reader<'t> {
                     None => self.is_below_around(id, n.a, n.b),
                 };
             }
+            Op::Eq => {
+                let (a, b) = self.of_equal(n.a, n.b)?;
+                let (below, above) = (self.is_below(&a, &b)?, self.is_below(&b, &a)?);
+                let differ = below.and(&above, 1)?;
+                self.system.say(differ.clone().plus(-1));
+                return Some(Part::condition(one.sum.and(&differ, -1)?));
+            }
             // None of these depends on 2^128 more or less.
             Op::Add | Op::Sub if w == 128 => {
                 let (a, b) = (self.around(n.a)?, self.around(n.b)?);
@@ -562,13 +579,6 @@ impl<'t> Reader<'t> {
                 let b = second(self)?;
                 let product = self.product(&a, &b)?;
                 self.low(product, w)
-            }
-            Op::Eq => {
-                let b = second(self)?;
-                let (below, above) = (self.is_below(&a, &b)?, self.is_below(&b, &a)?);
-                let differ = below.and(&above, 1)?;
-                self.system.say(differ.clone().plus(-1));
-                Some(Part::condition(one.sum.and(&differ, -1)?))
             }
             Op::Shl => {
                 let by = 1i128.checked_shl(by?.try_into().ok()?).filter(|by| *by > 0)?;
