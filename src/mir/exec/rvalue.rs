@@ -467,6 +467,11 @@ impl<'a> Machine<'_, 'a> {
             Rvalue::Adt(name, ops) => {
                 let parts = self.operands(frame, st, ops);
                 let ty = self.place_ty(frame, dest);
+                // `let f = double;`. That a function is meant is only said by the type, which
+                // is `fn(u8) -> u8 {double}`: a unit struct stands there in the same way.
+                if ops.is_empty() && ty.as_ref().is_some_and(Ty::is_function_item) {
+                    return Ok(Value::Fn(name.as_str().into()));
+                }
                 self.construct(name, parts, ty.as_ref())
                     .ok_or_else(|| format!("unmodelled operation `{name}`"))?
             }

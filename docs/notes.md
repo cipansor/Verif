@@ -95,6 +95,10 @@ The MIR is text for people, and it changes. What differed between 1.85 and the n
 - paths: `RangeInclusive<u32>` with its module or without. A type is printed by the shortest path
   that is unique in the crate, so a name gets longer when another file declares a second one.
 
+`-Zunpretty=mir` alone prints a function that was optimized a little. A verifier wants
+`-Zmir-opt-level=0`: `unsafe { *p.add(4); }` behind the end of an array was proved, for there was
+nothing left of it, and so a `const { assert!(N > 0) }` is only seen there.
+
 An `assert` prints the case that goes on, with a `!` where that is the false one. A checked
 operation returns a pair without a type of its own. `const {}` blocks and tuple structs that are
 used as functions are printed a second time, marked `MIR FOR CTFE`. Generic code is printed once,

@@ -382,7 +382,7 @@ fn check(file: &Path) -> Result<(usize, usize, Vec<String>), String> {
         &out_dir.to_string_lossy(),
         "-Awarnings",
         // As the dump is made.
-        "-Zmir-enable-passes=-RemoveStorageMarkers",
+        "-Zmir-opt-level=0",
     ]
     .map(String::from)
     .to_vec();

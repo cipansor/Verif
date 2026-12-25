@@ -561,12 +561,9 @@ impl MirFn {
 
     /// Source name → the *argument* local it is a direct alias of.
     ///
-    /// A contract may subscript with a name that is not an argument —
-    /// `let k = i; a[k]` prints `debug k => _2;` inside a scope block, with no
-    /// local of its own. The body's `a[k]` is `_1[_2]`, so the index really is
-    /// the argument; only the *contract text* has `k`. Resolving `k` to `_2`
-    /// therefore makes the contract name the same index the body reads, which is
-    /// the whole point.
+    /// A contract may subscript with a name that is not an argument: `let k = i; a[k]`
+    /// gives `k` a local with a copy of `_2`, and prints `debug k => _3;` inside a scope
+    /// block. Resolving `k` to `_2` makes the contract name the index that the body reads.
     ///
     /// Five conditions keep that sound, and all are checked here rather than left
     /// to the caller:
@@ -578,8 +575,8 @@ impl MirFn {
     ///   against the argument, which is a wrong proof rather than a missing one.
     ///   Only the earliest binding is ever a parameter alias, and it is only the
     ///   live one when nothing shadows it, so a repeated name is refused outright.
-    /// * the aliased local is an argument (never a temporary),
-    /// * it is not in [`Self::written`], so nothing reassigns it between the alias
+    /// * the local is an argument, or [has](Self::copied) what an argument has,
+    /// * that argument is not in [`Self::written`], so nothing reassigns it between the alias
     ///   and its use,
     /// * the name is not already an argument's own name, so a shadowing `let k =
     ///   i;` cannot silently change what a parameter name means, and
@@ -608,7 +605,8 @@ impl MirFn {
             if bindings.get(name.as_str()).copied().unwrap_or(0) != 1 {
                 continue;
             }
-            if !args.contains(&local) || self.written.contains(&local) {
+            let Some(local) = self.copied(local).filter(|l| args.contains(l)) else { continue };
+            if self.written.contains(&local) {
                 continue;
             }
             // An argument's own name is already in `arg_vars`; letting an alias
@@ -629,6 +627,36 @@ impl MirFn {
             out.insert(name.clone(), local);
         }
         out
+    }
+
+    /// Where what a local has was copied from, when it is declared without `mut` and one
+    /// statement gives it all that it ever has. The first one of such a chain is not written
+    /// to through a reference either, as nothing takes the address of it.
+    fn copied(&self, mut local: LocalIdx) -> Option<LocalIdx> {
+        let stmts = || self.blocks.iter().flat_map(|b| &b.stmts);
+        let calls = || {
+            self.blocks.iter().filter_map(|b| match &b.term {
+                Term::Call { dest, .. } => Some(dest.local),
+                _ => None,
+            })
+        };
+        let mut chain = vec![local];
+        while self.fixed.contains(&local) && !self.arg_locals.contains(&local) {
+            let mut given = stmts().filter_map(|s| match s {
+                Stmt::Assign(to, v) if to.local == local => Some((to, v)),
+                _ => None,
+            });
+            let (Some((to, Rvalue::Use(from))), None) = (given.next(), given.next()) else {
+                return None;
+            };
+            local = from.as_local().filter(|l| to.proj.is_empty() && !chain.contains(l))?;
+            chain.push(local);
+        }
+        let lent = stmts().any(|s| {
+            let Stmt::Assign(_, Rvalue::Ref(p)) = s else { return false };
+            p.local == local && chain.len() > 1 && !p.proj.contains(&Proj::Deref)
+        });
+        (!lent && !calls().any(|l| chain.contains(&l))).then_some(local)
     }
 
     /// A scope and those around it, innermost first.

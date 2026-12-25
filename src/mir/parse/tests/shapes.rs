@@ -271,6 +271,36 @@ fn a_scoped_debug_name_aliases_an_unwritten_argument() {
     assert!(!f.written.contains(&2), "`_2` is never assigned in this body");
 }
 
+/// A function that is not optimized gives `k` a local of its own. It names what it is a copy
+/// of, as long as neither is anything else before or after.
+#[test]
+fn a_scoped_debug_name_aliases_what_its_local_is_a_copy_of() {
+    let alias = |lets: &str, body: &str| {
+        let dump = format!(
+            "fn f(_1: usize) -> usize {{\n    debug i => _1;\n    let mut _0: usize;\n{lets}    \
+             scope 1 {{\n        debug k => _2;\n    }}\n\n    bb0: {{\n{body}        \
+             return;\n    }}\n}}\n"
+        );
+        parse_program(&dump).fns[0].alias_locals().get("k").copied()
+    };
+    let (once, chain) = ("    let _2: usize;\n", "    let _2: usize;\n    let _3: usize;\n");
+    assert_eq!(alias(once, "        _2 = copy _1;\n"), Some(1));
+    assert_eq!(alias(chain, "        _3 = copy _1;\n        _2 = copy _3;\n"), Some(1));
+    let lent = "    let _2: usize;\n    let mut _3: &mut usize;\n";
+    for (lets, body) in [
+        ("    let mut _2: usize;\n", "        _2 = copy _1;\n"),
+        (once, "        _2 = copy _1;\n        _2 = const 3_usize;\n"),
+        (once, "        _2 = copy _1;\n        _1 = const 3_usize;\n"),
+        (once, "        _2 = const 3_usize;\n"),
+        (once, "        _2 = Add(copy _1, const 1_usize);\n"),
+        (once, ""),
+        (chain, "        _3 = copy _2;\n        _2 = copy _3;\n"),
+        (lent, "        _3 = &mut _1;\n        (*_3) = const 3_usize;\n        _2 = copy _1;\n"),
+    ] {
+        assert_eq!(alias(lets, body), None, "{body}");
+    }
+}
+
 /// The alias is withheld when the argument it names is written.
 ///
 /// `debug k => _2;` with a later `_2 = …` means `k` and `_2` diverge, so the

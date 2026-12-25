@@ -18,6 +18,10 @@ nothing of the compiler to link. The price is that the text changes between vers
 not understood becomes an unknown statement and leaves the function `incomplete`, and
 `tools/mir-oracle` compares what was understood with the compiler's own data.
 
+It is read as it is before anything is optimized. By default `rustc` prints it some passes later,
+also for a debug build, and by then a function has lost what nothing comes of: where a variable
+ends, or a read through a raw pointer whose value is not used. That read can be what is wrong.
+
 **The source has the rest**: contracts, the names and order of fields, the numbers of variants,
 which trait an `impl` is of. `src/mir/spec/` reads it with Rust's own tokens, follows the
 modules of the crate, leaves out what a `#[cfg]` leaves out, and expands the `macro_rules!`
@@ -41,8 +45,8 @@ contract or an earlier round of a loop, could point at something in sight, and t
 known of it.
 
 **A `Box` owns a place.** As long as nothing but the box leads to what it owns, that is a part
-of its value. Once a raw pointer is made to it, or rustc copies the box, which is how an
-optimized function moves one, what it owns gets a place of its own on the heap, and the box is a
+of its value. Once a raw pointer is made to it, or rustc copies the box, which is how it
+reads through one, what it owns gets a place of its own on the heap, and the box is a
 pointer to it from then on. So a pointer goes on leading there when the box is moved, swapped or
 returned, and to nowhere when it is freed. The buffer of a `Vec` is treated alike: another one
 takes its place when the `Vec` may have grown.

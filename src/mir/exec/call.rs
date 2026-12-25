@@ -10,6 +10,7 @@ use crate::mir::exec::root::{Names, Promises};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::plus;
 use crate::mir::exec::value::{Loc, Maker, Target, Value};
+use crate::mir::parse::path::{split_last, type_head};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::SourceFn;
@@ -74,6 +75,12 @@ impl<'a> Machine<'_, 'a> {
                 return Err(format!("`{}` {why}, so what runs is not known", c.name));
             }
             Resolved::Elsewhere => {}
+        }
+        // `Some` as a function. The dump has the ones of the crate itself with a body.
+        if type_head(split_last(&c.name).1).starts_with(|c: char| c.is_ascii_uppercase()) {
+            if let Some(v) = self.construct(&c.name, c.args.clone(), Some(&c.ret)) {
+                return Ok(vec![(st, v)]);
+            }
         }
         if let Some(done) = self.counted_model(st.clone(), c) {
             return done;

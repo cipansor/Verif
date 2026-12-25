@@ -549,6 +549,40 @@ pub fn variable_cannot_prove_this() -> i32 { let p = { let x = 5; &raw const x }
     ));
 }
 
+/// A read whose value nothing uses is a read. An optimized function has lost it.
+#[test]
+fn what_is_read_for_nothing_is_read() {
+    told_apart(
+        r#"
+spec! { ensures: ret == 3 }
+pub fn last(a: &[u8; 4]) -> u8 { let p = a.as_ptr(); unsafe { *p.add(3); } 3 }
+spec! { ensures: ret == 3 }
+pub fn end_cannot_prove_this(a: &[u8; 4]) -> u8 { let p = a.as_ptr(); unsafe { *p.add(4); } 3 }
+spec! { ensures: ret == 3 }
+pub fn compared_cannot_prove_this(a: &[u8; 4]) -> u8 { let p = a.as_ptr(); unsafe { *p.add(4) == 1; } 3 }
+spec! { requires: valid(p, 1), ensures: ret == 3 }
+pub fn given(p: *const u8) -> u8 { unsafe { *p; } 3 }
+"#,
+    );
+    none_is_proved(
+        r#"
+pub struct Two { a: u8 }
+spec! { ensures: ret == 3 }
+pub fn any_cannot_prove_this(p: *const u8) -> u8 { unsafe { *p; } 3 }
+spec! { ensures: ret == 3 }
+pub fn cast_cannot_prove_this(p: *const u8) -> u8 { unsafe { *p as u32; } 3 }
+spec! { ensures: ret == 3 }
+pub fn block_cannot_prove_this(p: *const u8) -> u8 { unsafe { { *p }; } 3 }
+spec! { ensures: ret == 3 }
+pub fn lent_cannot_prove_this(p: *const u32) -> u8 { unsafe { &*p; } 3 }
+spec! { ensures: ret == 3 }
+pub fn array_cannot_prove_this(p: *const u8) -> u8 { unsafe { [*p; 3]; } 3 }
+spec! { ensures: ret == 3 }
+pub fn part_cannot_prove_this(p: *const u8) -> u8 { unsafe { Two { a: *p }; } 3 }
+"#,
+    );
+}
+
 /// Whether these go wrong is not certain, and that is no reason to say that they do not.
 #[test]
 fn what_may_go_wrong_is_not_proved() {

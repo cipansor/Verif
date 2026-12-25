@@ -364,6 +364,12 @@ impl Ty {
         matches!(self, Ty::Ref { .. })
     }
 
+    /// True for the type that one function has for itself, `fn(u8) -> u8 {double}`.
+    pub fn is_function_item(&self) -> bool {
+        let Ty::Other(text) = self else { return false };
+        text.ends_with('}') && text.contains("fn(") && !text.starts_with('{')
+    }
+
     /// Parse a printed type. `usize`/`isize` are modelled at 64 bits, which is
     /// what this tool's own host target uses.
     pub fn parse(s: &str) -> Ty {

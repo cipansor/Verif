@@ -830,3 +830,39 @@ fn a_local_method_called_through_an_impl_projection_is_inlined() {
         "the inlined body returns 1, so `ret == 9` must be refuted, got {bad}"
     );
 }
+
+/// A variable can hold a function, a method, or what makes a value of a struct or an enum.
+#[test]
+fn a_function_can_be_kept_in_a_variable() {
+    told_apart(
+        r#"
+use std::cmp::Reverse;
+fn id<T>(x: T) -> T { x }
+fn half(x: u8) -> u8 { x / 2 }
+#[derive(PartialEq)]
+pub enum E { A, B(u8) }
+pub struct Few(u8);
+impl Few { fn get(self) -> u8 { self.0 } }
+spec! { ensures: ret == x / 2 }
+pub fn plain(x: u8) -> u8 { let f = half; f(x) }
+spec! { ensures: ret == x + 1 }
+pub fn generic_cannot_prove_this(x: u8) -> u8 { let f = id; f(x) }
+spec! { ensures: ret == x }
+pub fn of_a_struct(x: u8) -> u8 { let f = Few; let g = Few::get; g(f(x)) }
+spec! { ensures: ret == E::B(x) }
+pub fn variant(x: u8) -> E { let f = E::B; f(x) }
+spec! { ensures: ret == E::A }
+pub fn variant_cannot_prove_this(x: u8) -> E { let f = E::B; f(x) }
+spec! { ensures: ret == Ok(x) }
+pub fn ok(x: u8) -> Result<u8, u8> { let f = Ok; f(x) }
+spec! { ensures: ret == Err(x) }
+pub fn ok_cannot_prove_this(x: u8) -> Result<u8, u8> { let f = Ok; f(x) }
+spec! { ensures: ret == Some(Some(x)) }
+pub fn mapped(x: u8) -> Option<Option<u8>> { Some(x).map(Some) }
+spec! { ensures: ret == x }
+pub fn of_the_library(x: u8) -> u8 { let f = Reverse; f(x).0 }
+spec! { ensures: ret == x.count_ones() }
+pub fn of_a_number(x: u8) -> u32 { let f = u8::count_ones; f(x) }
+"#,
+    );
+}
