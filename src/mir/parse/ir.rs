@@ -444,6 +444,22 @@ impl Term {
 const MAX_FLEETING: usize = 64;
 
 impl MirFn {
+    /// Every value that the body reads, but for those that only end up in a message.
+    pub(crate) fn operands(&self) -> impl Iterator<Item = &Operand> {
+        self.blocks.iter().flat_map(|b| {
+            let of = b.stmts.iter().flat_map(|s| match s {
+                Stmt::Assign(_, value) => value.operands(),
+                _ => Vec::new(),
+            });
+            let last = match &b.term {
+                Term::Call { args, .. } => args.iter().collect(),
+                Term::SwitchInt { discr, .. } => vec![discr],
+                _ => Vec::new(),
+            };
+            of.chain(last)
+        })
+    }
+
     /// Whether the body has a raw pointer or asks a `Vec` for its capacity.
     pub(crate) fn minds_buffers(&self) -> bool {
         let raw = |ty: &Ty| matches!(ty, Ty::Ptr { .. }) || ty.label().contains("NonNull<");

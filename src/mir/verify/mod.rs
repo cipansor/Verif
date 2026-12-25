@@ -22,6 +22,7 @@ mod targets;
 #[cfg(test)]
 mod tests;
 mod toml;
+mod touches;
 
 pub use call::{Call, wrap};
 pub use driver::{verify_file, verify_mir};

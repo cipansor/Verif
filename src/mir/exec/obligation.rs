@@ -21,6 +21,11 @@ pub enum ObligationKind {
     },
     /// The declared postcondition, at a `return`.
     Postcondition,
+    /// The `invariant:` of a struct, of a value that the function leaves behind.
+    TypeInvariant {
+        /// The struct.
+        of: String,
+    },
     /// An `unreachable` the compiler put where it knows nothing arrives.
     Unreachable,
     /// The precondition describes no input, so the contract proves nothing.
@@ -82,6 +87,7 @@ impl ObligationKind {
     fn wanted(&self) -> Wanted {
         match self {
             ObligationKind::Postcondition
+            | ObligationKind::TypeInvariant { .. }
             | ObligationKind::LoopInvariantInit
             | ObligationKind::LoopInvariantPreserve
             | ObligationKind::LoopVariant
@@ -146,6 +152,7 @@ impl std::fmt::Display for ObligationKind {
             ObligationKind::Panic { message } => write!(f, "panic: {message}"),
             ObligationKind::Memory { message } => write!(f, "undefined behaviour: {message}"),
             ObligationKind::Postcondition => write!(f, "postcondition"),
+            ObligationKind::TypeInvariant { of } => write!(f, "the invariant of `{of}`"),
             ObligationKind::Unreachable => write!(f, "reachable `unreachable`"),
             ObligationKind::VacuousPrecondition => write!(f, "vacuous precondition"),
             ObligationKind::LoopInvariantInit => write!(f, "loop invariant holds on entry"),

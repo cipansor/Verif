@@ -122,6 +122,7 @@ Measured on 2026-12-24 with `verif` 0.3.0, Kani 0.68.0, Verus 0.2026.12.21.46210
 | what is checked | the MIR that `rustc` makes of the function | the MIR, translated for CBMC | the program, translated for Z3 |
 | how | symbolic execution, decision diagrams and a SAT solver | bounded model checking with a SAT solver | an SMT solver with quantifiers, helped by your proofs |
 | a loop | for any count, with an `invariant` or one that is guessed; else up to a bound | runs up to a bound, or with a loop contract | needs an `invariant` |
+| what is always true of a type | `invariant` over a struct, there wherever a value is | an `Invariant`, for the values that a harness makes up | a `type_invariant`, there where the proof asks for it |
 | running time | `steps`, or `--linear` | no | no |
 | compiler | your own, from 1.85 on | its own nightly, installed with it | one fixed version |
 | other programs | none | CBMC | Z3 |
@@ -173,7 +174,7 @@ over is the way of working.
 
 | | SPARK and `gnatprove` | `verif` |
 | --- | --- | --- |
-| contracts | `Pre`, `Post`, `Type_Invariant`, `Loop_Invariant` | `requires`, `ensures`, `invariant`, `variant`, `decreases` |
+| contracts | `Pre`, `Post`, `Type_Invariant`, `Loop_Invariant` | `requires`, `ensures`, `invariant` of a loop or a struct, `variant`, `decreases` |
 | absence of run-time errors | for a whole program | for each function, with `--all-functions` |
 | logic | first order, with integers, reals, arrays and pointers | words, sequences of them, ranges of indices |
 | provers | Alt-Ergo, cvc5, Z3, and Coq by hand | its own |

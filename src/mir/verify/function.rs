@@ -46,7 +46,7 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
     // the engine questions too.
     let options = of.options();
     let skip = |reason: String| FnOutcome::Skipped { reason };
-    let f = &env.prog.fns[of.body];
+    let f = env.at(of.body);
     if let Some(reason) = env.specs.unreadable() {
         return skip(reason);
     }

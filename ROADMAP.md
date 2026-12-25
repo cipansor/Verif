@@ -25,9 +25,8 @@ everything is decided. The gap is in what can be read and not in what can be pro
 
 ## Reach
 
-1. **What a struct promises of its fields**, written once and kept by each of its functions: where
-   a raw pointer leads, which `valid(p, n)` says of one function now, and which elements of a
-   `[MaybeUninit<T>; CAP]` were written. *Done when* `httparse`'s cursor, `fixedbitset`'s blocks
+1. **What an `invariant` over a struct can say**: where a raw pointer in it leads, which `valid(p, n)`
+   says of one function now, and which elements of a `[MaybeUninit<T>; CAP]` were written. *Done when* `httparse`'s cursor, `fixedbitset`'s blocks
    and the `push`, `pop` and `insert` of `arrayvec` are decided. Behind that: `valid` of a pointer
    that is found behind another one, and of one that is passed to a function without a body.
 2. **Dropping a value of a type parameter**, which can run anything. What it cannot do is change

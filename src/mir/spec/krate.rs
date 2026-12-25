@@ -143,6 +143,9 @@ pub(crate) struct SourceFn {
     pub(crate) scope: ScopeId,
     pub(crate) at: Place,
     pub(crate) presence: Presence,
+    /// True for a `pub fn` and for one that a linker finds by its name. Those with a
+    /// `pub(…)` are for this crate alone.
+    pub(crate) exported: bool,
     pub(crate) contract: Option<FnContract>,
     pub(crate) has_body: bool,
     /// The brace that closes its body.
@@ -194,7 +197,11 @@ pub(crate) struct StructDef {
     pub(crate) params: Vec<Generic>,
     /// `None` when which fields it has is not known.
     pub(crate) fields: Option<Fields>,
+    /// Those of its fields that are `pub`, with nothing in brackets.
+    pub(crate) open: Vec<String>,
     pub(crate) repr: Repr,
+    /// The `invariant:` clauses over it, and where the first one is.
+    pub(crate) invariant: Option<(FnContract, Place)>,
 }
 
 /// What `#[repr(…)]` says of where the parts of a type are.

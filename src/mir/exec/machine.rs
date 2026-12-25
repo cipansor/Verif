@@ -172,6 +172,11 @@ impl<'m, 'a> Machine<'m, 'a> {
                 open.push(why.clone());
             }
         }
+        if verdict == Verdict::Unknown && self.cx.left_some_out() {
+            open.push(
+                "an invariant was not taken up of a value that is deep inside another".into(),
+            );
+        }
         let input = match &verdict {
             // Only the last query's input is there to be read, and this is it.
             Verdict::Counterexample(c) => {
@@ -207,7 +212,13 @@ impl<'m, 'a> Machine<'m, 'a> {
         good: &dyn Fn(&Verdict) -> bool,
     ) -> Verdict {
         let answer = ask(path);
-        if self.unsaid.is_empty() || good(&answer) || answer == Verdict::Unknown {
+        if good(&answer) || answer == Verdict::Unknown {
+            return answer;
+        }
+        if self.cx.left_some_out() {
+            return Verdict::Unknown;
+        }
+        if self.unsaid.is_empty() {
             return answer;
         }
         let open: Vec<Pred> = self.unsaid.iter().map(|(when, _)| *when).collect();

@@ -11,7 +11,7 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, ObligationKind};
 use crate::mir::exec::state::{Frame, Region, State};
 use crate::mir::exec::symbols::{Show, Symbols};
-use crate::mir::exec::value::{Loc, Slot, Value};
+use crate::mir::exec::value::{Loc, Maker, Slot, Value};
 use crate::mir::link::{Claim, Linked};
 use crate::mir::parse::{Int, MirFn, Ty};
 use crate::mir::spec::FnContract;
@@ -148,10 +148,34 @@ pub(crate) fn run_fn(
         }
         cx.type_params = params.into_iter().map(str::to_string).collect();
     }
+    if let Some(claim) = claim {
+        cx.breaks = env.broken(claim)?;
+    }
+    if f.name.contains("{closure#") {
+        // It is run where it is called. What it has in its hands can be broken there.
+        cx.caller = Maker::NOBODY;
+    }
     let mut m = Machine::new(env, &cx, root, options.clock, options.overflow_checks);
     m.mode = mode;
     m.verify(f, claim)?;
+    m.sound_invariants()?;
     Ok(m.report)
+}
+
+/// Each clause with its text, when it is true, and what it needs where the ones before it are
+/// true.
+pub(crate) fn each_of(
+    scope: Scope<'_, '_>,
+    clauses: &[Clause],
+) -> Result<Vec<(String, Truth, Vec<Need>)>, String> {
+    let mut before = smt::truth(true);
+    let one = |c: &Clause| {
+        let (t, mut needs) = scope.truth(&c.expr).map_err(|e| c.blame(e))?;
+        needs.iter_mut().for_each(|n| n.cond = smt::implies(before, n.cond));
+        before = smt::and(before, t.yes);
+        Ok((c.text.clone(), t, needs))
+    };
+    clauses.iter().map(one).collect()
 }
 
 impl<'a> Machine<'_, 'a> {
@@ -184,7 +208,7 @@ impl<'a> Machine<'_, 'a> {
                     Value::Float(Float::of(v, real))
                 }
                 Shape::Bool => Value::Bool(self.cx.argument(l, 1, &name, Show::Bool).eq_val(1)),
-                _ => self.cx.any(&ty, &name),
+                _ => self.cx.handed(&ty, &name),
             };
             locals.push((l, value.clone()));
             self.root.param_names.push(name.clone());
@@ -203,7 +227,7 @@ impl<'a> Machine<'_, 'a> {
         }
         for (name, ty) in self.env.number(f).map_or(Vec::new(), |i| self.env.const_params(i)) {
             let value = match self.env.is_constant_too(name) {
-                false => self.cx.any(ty, name),
+                false => self.cx.handed(ty, name),
                 true => Value::Unknown,
             };
             if let Value::Word(n, Int::Usize) = self.cx.force(&value) {
@@ -332,6 +356,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn returned(&mut self, mut st: State) {
         self.report.returned_paths += 1;
         self.nothing_dangles(&st);
+        self.keeps_invariants(&st);
         if self.root.promises.ensures.is_empty() || self.out_of_budget() {
             return;
         }
@@ -436,15 +461,7 @@ impl<'a> Machine<'_, 'a> {
         now: &Memory,
         ret: Option<&Value>,
     ) -> Result<Vec<(String, Truth, Vec<Need>)>, String> {
-        let scope = self.scope(names, now, ret);
-        let mut before = smt::truth(true);
-        let one = |c: &Clause| {
-            let (t, mut needs) = scope.truth(&c.expr).map_err(|e| c.blame(e))?;
-            needs.iter_mut().for_each(|n| n.cond = smt::implies(before, n.cond));
-            before = smt::and(before, t.yes);
-            Ok((c.text.clone(), t, needs))
-        };
-        clauses.iter().map(one).collect()
+        each_of(self.scope(names, now, ret), clauses)
     }
 
     /// Whether what a clause needs holds on a path.

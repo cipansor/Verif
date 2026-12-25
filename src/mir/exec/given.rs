@@ -109,7 +109,7 @@ impl Symbols<'_> {
         });
         let name = format!("number of values at {}", l.label);
         let len = self.var(USIZE_WIDTH, &name, Show::Int(Int::Usize));
-        let values = self.row(elem, len, &l.label);
+        let values = self.row(elem, len, &l.label, when);
         let slot = if mutable { self.outside(values) } else { self.fixed(values) };
         self.given.borrow_mut().insert(slot);
         if mutable {

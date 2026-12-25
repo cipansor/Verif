@@ -210,6 +210,7 @@ impl<'s> Items<'_, '_, 's> {
             (contract.requires.len(), "requires"),
             (contract.ensures.len(), "ensures"),
             (contract.decreases.len(), "decreases"),
+            (contract.breaks.len(), "breaks"),
         ] {
             if clauses > 0 {
                 let mut why = format!("`{keyword}:` is about a function, and this is over a loop");
@@ -335,8 +336,38 @@ impl<'s> Items<'_, '_, 's> {
     /// Finish a contract: its blocks and its documentation are one.
     fn contract(&mut self, front: &mut Front) -> Option<FnContract> {
         let mut c = std::mem::take(&mut front.contract);
-        read_docs(&mut c, &front.docs);
+        read_docs(&mut c, &std::mem::take(&mut front.docs));
         (!c.is_empty()).then_some(c)
+    }
+
+    /// What is true of every value of the struct at `k`, by the contract over it. Whatever else
+    /// a contract can say is about a function.
+    fn invariant(
+        &mut self,
+        front: &mut Front,
+        name: &str,
+        k: usize,
+    ) -> Option<(FnContract, Place)> {
+        let contract = self.contract(front)?;
+        let line = if contract.line == 0 { self.t.at(k).line } else { contract.line };
+        let place = Place { file: self.src.file, pos: Pos { line, col: 1 } };
+        let own = FnContract {
+            invariants: contract.invariants.clone(),
+            line: contract.line,
+            ..FnContract::default()
+        };
+        if let Some((line, text)) = contract.unknown.first() {
+            let what = format!("a contract over `struct {name}`: {text}");
+            self.r.stray(self.src.file, Pos { line: *line, col: 1 }, what);
+        } else if contract != own {
+            let what = format!(
+                "a contract over `struct {name}`, of which only an `invariant:` can be said"
+            );
+            self.r.stray(self.src.file, place.pos, what);
+        } else {
+            return Some((own, place));
+        }
+        None
     }
 
     fn abandon(&mut self, mut front: Front, whose: &str, i: usize) {
@@ -442,7 +473,17 @@ impl<'s> Items<'_, '_, 's> {
                 }
                 return after;
             }
-            return self.function(scope, start, k, end, owner, presence, contract);
+            let linked = |a: &Attr| {
+                let text = t.source(a.from, a.to);
+                text.contains("no_mangle") || text.contains("export_name")
+            };
+            let exported = (t.text(i) == "pub" && start == i + 1)
+                || (start..k).any(|j| t.text(j) == "extern")
+                || front.attrs.iter().any(linked);
+            let id = self.r.krate.fns.len();
+            let after = self.function(scope, start, k, end, owner, presence, contract);
+            self.r.krate.fns[id].exported = exported;
+            return after;
         }
         if presence == Presence::No {
             if self.contract_in(k, after).is_some() {
@@ -451,6 +492,7 @@ impl<'s> Items<'_, '_, 's> {
             return after;
         }
         let attrs = std::mem::take(&mut front.attrs);
+        let invariant = (word == "struct").then(|| self.invariant(&mut front, name, k)).flatten();
         let what = match word {
             "macro_rules" | "macro" => "a macro's definition".to_string(),
             _ if macro_bang(t, k, end).is_some() => format!("`{}!`", t.source(k, k + 1)),
@@ -460,7 +502,17 @@ impl<'s> Items<'_, '_, 's> {
         let (body, brace) = (after.saturating_sub(1), "{");
         match word {
             "mod" => self.module(scope, k, name, presence, private, &attrs),
-            "struct" | "union" => self.structure(scope, k, after, name, presence, private, &attrs),
+            "struct" => {
+                let id = self.r.krate.structs.len();
+                self.structure(scope, k, after, name, presence, private, &attrs);
+                self.r.krate.structs[id].invariant = invariant;
+            }
+            "union" => {
+                let path = join(&self.r.krate.scopes[scope].path, plain(name));
+                let id = self.r.krate.unions.len();
+                self.declare(scope, name, Item::Union(id), presence, private);
+                self.r.krate.unions.push(path);
+            }
             "enum" => self.enumeration(scope, k, body, name, presence, private, &attrs),
             "trait" if t.text(body) == "}" => {
                 let id = self.r.krate.traits.len();
@@ -622,6 +674,7 @@ impl<'s> Items<'_, '_, 's> {
             scope,
             at: Place { file: self.src.file, pos: t.at(start) },
             presence,
+            exported: false,
             contract,
             has_body,
             end: t.at(t.close(stop)),
@@ -689,12 +742,6 @@ impl<'s> Items<'_, '_, 's> {
         attrs: &[Attr],
     ) {
         let t = self.t;
-        if t.text(k) == "union" {
-            let path = join(&self.r.krate.scopes[scope].path, plain(name));
-            self.declare(scope, name, Item::Union(self.r.krate.unions.len()), presence, private);
-            self.r.krate.unions.push(path);
-            return;
-        }
         let (params, open) = self.generics(k + 2, after);
         // Past the bounds of a braced struct; a tuple struct has them after its fields.
         let open = match t.text(open) {
@@ -705,7 +752,10 @@ impl<'s> Items<'_, '_, 's> {
         let fields = self.fields(open);
         self.declare(scope, name, Item::Struct(self.r.krate.structs.len()), presence, private);
         let repr = self.repr(attrs);
-        let def = StructDef { path: path.clone(), scope, params: params.clone(), fields, repr };
+        let public = self.public_fields(open);
+        let invariant = None;
+        let own = params.clone();
+        let def = StructDef { path, scope, params: own, fields, open: public, repr, invariant };
         self.r.krate.structs.push(def);
         self.derives(scope, name, &params, attrs);
     }
@@ -779,6 +829,24 @@ impl<'s> Items<'_, '_, 's> {
             out.list.push((name, self.ty(ty, to)));
         }
         Some(out)
+    }
+
+    /// The names of the fields in the brackets at `open` that are `pub` for everybody.
+    fn public_fields(&self, open: usize) -> Vec<String> {
+        let t = self.t;
+        let tuple = t.text(open) == "(";
+        if !tuple && t.text(open) != "{" {
+            return Vec::new();
+        }
+        let fields = t.split(open + 1, t.close(open), ",", true).into_iter();
+        let there = fields.filter(|(from, _)| self.member_presence(*from) != Presence::No);
+        let public = there.enumerate().filter_map(|(n, (from, _))| {
+            let at = self.past_attributes(from);
+            let name = self.visibility(at).1;
+            let own = if tuple { Some(n.to_string()) } else { t.ident(name).map(str::to_string) };
+            own.filter(|_| t.text(at) == "pub" && name == at + 1)
+        });
+        public.collect()
     }
 
     /// Whether a field or variant is in the build, from the attributes at its front.

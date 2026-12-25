@@ -89,6 +89,19 @@ are dropped, and so on until it breaks none. What is left holds in every round, 
 nothing has to be believed. A function with such a loop counts as proved only when the loop is
 also shown to end, since nobody said that it need not.
 
+**An invariant of a struct comes with the value, and not with the function.** Inputs are made when
+something looks at them, and `src/mir/exec/invariant.rs` gives each its invariant then. So one that
+is three references deep has it, and one in an `Option` has it only where the `Option` is not
+empty: with `len < CAP` and a `CAP` of 0 there is no value, and an empty slice of them must not say
+that `CAP` is not 0. Who made a value decides whether it has one. The caller did, or a call that is
+answered by a contract; a loop that made everything arbitrary did not, and there it is a guess like
+the others.
+
+At the end every value that others can get at is looked at twice: as it is, and then again after
+everything that can be written through what is given out was made arbitrary. A `&mut` to a field is
+found by that and not by what its type looks like. Only the fields that are `pub` can be set by
+somebody else, so for a way that goes through a private one the answer is not a counterexample.
+
 **The number of steps is a variable of the program** that the program does not have. It is in the
 memory of each path, and a call, a round and a function of the library add to it. For a loop
 there is no number of rounds to add up, so `src/mir/exec/steps.rs` looks for something that gets

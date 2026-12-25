@@ -289,7 +289,8 @@ impl<'a> Machine<'_, 'a> {
         let mut freed: Vec<Slot> = Vec::new();
         let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
         let mut guesses = Guesses::default();
-        let tries = if contract.inferred { MAX_TRIES } else { MAX_ROUNDS };
+        let guessed = contract.inferred || self.cx.layouts.have_invariants();
+        let tries = if guessed { MAX_TRIES } else { MAX_ROUNDS };
         for _ in 0..tries {
             self.report.obligations.truncate(marks.0);
             self.report.unknown_paths.truncate(marks.1);
@@ -325,8 +326,11 @@ impl<'a> Machine<'_, 'a> {
             }
             if contract.inferred {
                 self.guess(&mut guesses, frame, &before, &changed);
-                head.assume(self.guessed(&guesses, &before, &head));
             }
+            self.guess_invariants(&mut guesses, &before, &changed);
+            let guessed = self.guessed(&guesses, &before, &head);
+            head.absorb(self.cx);
+            head.assume(guessed);
             // The first round is one of those that it stands for.
             if self.is_dead(head.path) && !self.is_dead(before.path) {
                 return Err("what is known at the head of a loop is not true of its first round, \

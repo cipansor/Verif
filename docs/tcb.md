@@ -64,6 +64,13 @@ value takes more than 4 GiB.
 **Raw pointers that are given.** `valid(p, n)` is believed, as every `requires` is, and with it that
 nothing else leads there, as `slice::from_raw_parts` asks for.
 
+**What is always true of a struct.** An `invariant` over a struct is assumed of every value that a
+function is given, and shown of every one that it leaves behind. That is an induction over the calls
+of the program, and it rests on three things: every body of the crate that can break it is checked,
+which `src/mir/verify/touches.rs` decides by what the body does with the fields; code outside the
+crate changes a private field only by `unsafe` means that Rust calls undefined; and no call was left in
+the middle by a panic that somebody caught.
+
 **Contracts.** `requires` is assumed and `ensures` is checked for the final state. Both are Rust
 expressions with Rust's types, and what `rustc` would reject in one is refused.
 

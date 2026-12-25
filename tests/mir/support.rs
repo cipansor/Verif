@@ -310,12 +310,25 @@ pub(crate) fn told_apart(source: &str) {
     let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
     let report = files.verify("f.rs", &probe_opts());
     assert!(report.outcomes.len() > 1 && report.missing.is_empty(), "{report}");
+    // One that the report does not mention could be anything.
+    for false_ in declared(source).filter(|n| n.ends_with("_cannot_prove_this")) {
+        assert!(report.outcomes.iter().any(|(n, _)| n.ends_with(false_)), "`{false_}`:\n{report}");
+    }
     for (name, o) in &report.outcomes {
         match name.ends_with("_cannot_prove_this") {
             true => assert!(matches!(o, FnOutcome::Failed { .. }), "{name}: {o}"),
             false => assert!(o.is_verified(), "{name}: {o}"),
         }
     }
+}
+
+/// The names of the functions, constants and statics that a source declares.
+fn declared(source: &str) -> impl Iterator<Item = &str> {
+    let word = |s: &'static str| source.match_indices(s).map(move |(at, _)| at + s.len());
+    ["fn ", "const ", "static "].into_iter().flat_map(word).map(|at| {
+        let name = &source[at..];
+        &name[..name.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(name.len())]
+    })
 }
 
 /// Check every function of a source whose contracts are all false of what they are over. One

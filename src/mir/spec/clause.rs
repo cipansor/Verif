@@ -3,8 +3,8 @@
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::token::Tokens;
 
-const KEYWORDS: [&str; 7] =
-    ["requires", "ensures", "invariant", "decreases", "variant", "unwind", "steps"];
+const KEYWORDS: [&str; 8] =
+    ["requires", "ensures", "invariant", "decreases", "variant", "unwind", "steps", "breaks"];
 
 /// Add the clause `keyword: body` to a contract.
 fn add(c: &mut FnContract, keyword: &str, body: &str, line: usize) {
@@ -24,6 +24,7 @@ fn add(c: &mut FnContract, keyword: &str, body: &str, line: usize) {
         "steps" => c.ensures.push(format!("steps() <= {body}")),
         "invariant" => c.invariants.push(body),
         "decreases" => c.decreases.push(body),
+        "breaks" => c.breaks.extend(body.split(',').map(|name| name.trim().to_string())),
         "variant" if c.variant.is_none() => c.variant = Some(body),
         "variant" => {
             c.refuse(line, format!("variant: {body} — a second `variant:`; a loop has one measure"))
@@ -169,7 +170,10 @@ fn missing_colon(line: &str) -> Option<&'static str> {
 
 /// The keyword a word is a typo of: at most two single-character edits away.
 fn nearest(word: &str) -> Option<&'static str> {
-    KEYWORDS.into_iter().map(|k| (edits(word, k), k)).filter(|(d, _)| *d <= 2).min().map(|(_, k)| k)
+    // `reads:` and `tracks:` are other words.
+    let most = |k: &str| if k == "breaks" { 1 } else { 2 };
+    let near = KEYWORDS.into_iter().map(|k| (edits(word, k), k)).filter(|(d, k)| *d <= most(k));
+    near.min().map(|(_, k)| k)
 }
 
 /// The Levenshtein distance between two words.

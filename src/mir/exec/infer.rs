@@ -59,6 +59,8 @@ enum Fact {
     /// It went no further than there, up or down, unless it was beyond that at first.
     UpTo(Number, Limit),
     DownTo(Number, Limit),
+    /// The value there has the invariant of its type.
+    Holds(Loc),
 }
 
 /// The guesses about one loop that nothing spoke against by now.
@@ -219,6 +221,10 @@ impl<'a> Machine<'_, 'a> {
                 });
             }
         }
+        self.take_up(guesses, before, all);
+    }
+
+    fn take_up(&self, guesses: &mut Guesses, before: &State, all: Vec<Fact>) {
         for fact in all {
             let known = guesses.facts.contains(&fact) || guesses.wrong.contains(&fact);
             if !known && guesses.facts.len() < MAX_GUESSES {
@@ -230,9 +236,23 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// The same for the invariant of each struct that the loop changes something in.
+    pub(crate) fn guess_invariants(&self, guesses: &mut Guesses, before: &State, changed: &[Loc]) {
+        if !self.cx.layouts.have_invariants() {
+            return;
+        }
+        let mut all = Vec::new();
+        for loc in changed.iter().filter(|l| l.slot != Slot::Steps) {
+            let up = (0..=loc.path.len()).map(|n| loc.before(n));
+            all.extend(up.filter(|at| self.cx.keeps_its_own(&before.mem, at).is_some()));
+        }
+        self.take_up(guesses, before, all.into_iter().map(Fact::Holds).collect());
+    }
+
     fn says(&self, fact: &Fact, first: &State, now: &State) -> Option<Pred> {
         let two = |n: &Number| Some((self.number_in(first, n)?, self.number_in(now, n)?));
         Some(match fact {
+            Fact::Holds(at) => self.cx.keeps_its_own(&now.mem, at)?,
             Fact::AtMost(x, y) => smt::ule(self.number_in(now, x)?, self.number_in(now, y)?),
             Fact::Grew(x) => {
                 let (first, now) = two(x)?;
@@ -261,7 +281,7 @@ impl<'a> Machine<'_, 'a> {
     fn keeps(&self, fact: &Fact, first: &State, now: &State) -> bool {
         self.says(fact, first, now).is_some_and(|p| match smt::truth_of(p) {
             Some(b) => b,
-            None => self.never(smt::and(now.path, smt::not(p))),
+            None => self.never(smt::and(smt::and(now.path, self.cx.known()), smt::not(p))),
         })
     }
 

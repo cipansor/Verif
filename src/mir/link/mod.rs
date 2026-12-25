@@ -16,11 +16,12 @@ mod tests;
 
 use crate::mir::link::instances::{Instances, fill};
 use crate::mir::link::pairing::{Places, Printed, invert, pair};
-use crate::mir::parse::path::split_last;
-use crate::mir::parse::{At, ConstItem, MirFn, MirProgram, Ty};
-use crate::mir::spec::krate::{LoopDef, Owner, Place, Pos, SourceFn, TraitId};
+use crate::mir::parse::path::{split_last, tail, type_head};
+use crate::mir::parse::{At, Const, ConstItem, MirFn, MirProgram, Operand, Ty};
+use crate::mir::spec::krate::{Generic, Item, LoopDef, Owner, Place, Pos, SourceFn, TraitId};
+use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::{FnContract, Specs};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What each type and const parameter of a function stands for in one call.
 pub(crate) type Bindings = BTreeMap<String, Ty>;
@@ -53,7 +54,8 @@ pub(crate) struct Linked<'a> {
     source_of: Vec<Option<usize>>,
     /// For each function of the source, the dump's body of it.
     body_of: Vec<Option<usize>>,
-    /// For each function of the dump, the `impl` its name says it is in.
+    /// For each function of the dump, and then each constant and each static, the `impl` its
+    /// name says it is in.
     impl_of: Vec<Option<usize>>,
     /// For each constant of the source, the dump's definition of it.
     const_of: Vec<Option<usize>>,
@@ -85,6 +87,7 @@ impl<'a> Linked<'a> {
             *s = s.filter(|s| krate.fns[*s].agrees(&args, &f.ret_ty));
         }
         let consts: Vec<Printed> = prog.consts.iter().map(|c| places.read(&c.name)).collect();
+        let statics: Vec<Printed> = prog.statics.iter().map(|c| places.read(&c.name)).collect();
         let paths: Vec<&str> = krate.consts.iter().map(|c| c.path.as_str()).collect();
         let pairs = pair(&consts, &paths, &|_| true);
 
@@ -97,7 +100,7 @@ impl<'a> Linked<'a> {
             specs,
             body_of: invert(&source_of, krate.fns.len()),
             source_of,
-            impl_of: printed.iter().map(|p| p.block).collect(),
+            impl_of: printed.iter().chain(&consts).chain(&statics).map(|p| p.block).collect(),
             const_of: invert(&pairs, krate.consts.len()),
             loose_consts: (0..pairs.len()).filter(|i| pairs[*i].is_none()).collect(),
             files: prog.files.iter().map(|f| places.files(f)).collect(),
@@ -162,7 +165,44 @@ impl<'a> Linked<'a> {
 
     /// The source of a function of the dump.
     pub(crate) fn source(&self, body: usize) -> Option<&'a SourceFn> {
-        self.source_of[body].map(|s| &self.specs.krate.fns[s])
+        self.source_of.get(body)?.map(|s| &self.specs.krate.fns[s])
+    }
+
+    /// A body by its number. Behind the functions come those of the constants, and then those
+    /// of the statics. A constant that `rustc` has worked out has none.
+    pub(crate) fn at(&self, body: usize) -> &'a MirFn {
+        match self.prog.fns.get(body) {
+            Some(f) => f,
+            None => self.fixed_at(body).expect("it is the number of a body"),
+        }
+    }
+
+    fn fixed_at(&self, body: usize) -> Option<&'a MirFn> {
+        let n = body.checked_sub(self.prog.fns.len())?;
+        match &self.prog.consts.iter().chain(&self.prog.statics).nth(n)?.item {
+            ConstItem::Body(f) => Some(f),
+            ConstItem::Value(_) => None,
+        }
+    }
+
+    /// Whether a body is that of a constant or a static.
+    pub(crate) fn is_fixed(&self, body: usize) -> bool {
+        body >= self.prog.fns.len()
+    }
+
+    /// Every body there is, with its number.
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = (usize, &'a MirFn)> + '_ {
+        self.prog.fns.iter().enumerate().chain(self.fixed())
+    }
+
+    /// Those of the constants and the statics.
+    fn fixed(&self) -> impl Iterator<Item = (usize, &'a MirFn)> + '_ {
+        let first = self.prog.fns.len();
+        let fixed = self.prog.consts.iter().chain(&self.prog.statics).enumerate();
+        fixed.filter_map(move |(n, c)| match &c.item {
+            ConstItem::Body(f) => Some((first + n, &**f)),
+            ConstItem::Value(_) => None,
+        })
     }
 
     /// The dump's body of a function of the source.
@@ -175,14 +215,62 @@ impl<'a> Linked<'a> {
         self.impl_of[body]
     }
 
+    /// Whether a body is what is run when a value of its type is dropped.
+    pub(crate) fn is_drop(&self, f: &MirFn) -> bool {
+        let of = self.number(f).and_then(|i| self.block(i));
+        let of = of.and_then(|i| self.specs.krate.impls[i].of.as_ref());
+        of.is_some_and(|of| tail(&of.path) == "Drop") && split_last(&f.name).1 == "drop"
+    }
+
+    /// The structs whose invariant a function says that it breaks, by their paths. `Err` when
+    /// it may not say so: somebody could call it who does not know that.
+    pub(crate) fn broken(&self, claim: &Claim<'_>) -> Result<BTreeSet<String>, String> {
+        let krate = &self.specs.krate;
+        let f = claim.source;
+        let mut out = BTreeSet::new();
+        for name in &claim.contract.breaks {
+            let found = krate.resolve(f.scope, name, Space::Types);
+            let Res::Item(Item::Struct(i)) = found else {
+                return Err(format!("`breaks: {name}`, and that is no struct of the crate"));
+            };
+            if krate.structs[i].invariant.is_none() {
+                return Err(format!("`breaks: {name}`, and that struct has no `invariant:`"));
+            }
+            out.insert(krate.structs[i].path.clone());
+        }
+        let of_trait = match f.owner {
+            Owner::Impl(i) => krate.impls[i].of.is_some(),
+            Owner::Trait(_) => true,
+            Owner::Free => false,
+        };
+        let who = match () {
+            () if out.is_empty() => return Ok(out),
+            () if of_trait => "it is a trait's, and whoever knows the trait can call it",
+            () if f.exported => "it is `pub`, and code outside the crate can call it",
+            () if self.is_a_value(&f.name) => {
+                "a function of that name is used as a value, and can be called through it"
+            }
+            () => return Ok(out),
+        };
+        Err(format!("a function that `breaks:` an invariant is for the crate to call: {who}"))
+    }
+
+    /// Whether the dump has a function of this name where a value can be.
+    fn is_a_value(&self, name: &str) -> bool {
+        let is = |c: &Const| matches!(c, Const::Other(text) if tail(type_head(text)) == name);
+        self.bodies().any(|(_, f)| f.operands().any(|o| matches!(o, Operand::Const(c) if is(c))))
+    }
+
     /// The functions the dump prints under exactly this name.
     pub(crate) fn printed(&self, name: &str) -> &[usize] {
         self.by_name.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// The number of a function of the dump.
+    /// The number of a body of the dump.
     pub(crate) fn number(&self, f: &MirFn) -> Option<usize> {
-        self.printed(&f.name).iter().copied().find(|&i| std::ptr::eq(&self.prog.fns[i], f))
+        let mut named = self.printed(&f.name).iter().copied();
+        let function = named.find(|&i| std::ptr::eq(&self.prog.fns[i], f));
+        function.or_else(|| self.fixed().find(|(_, g)| std::ptr::eq(*g, f)).map(|(n, _)| n))
     }
 
     /// The dump's definition of a constant of the source.
@@ -201,14 +289,28 @@ impl<'a> Linked<'a> {
 
     /// The const parameters in effect in a body.
     pub(crate) fn const_params(&self, body: usize) -> Vec<(&'a str, &'a Ty)> {
-        let Some(f) = self.source(body) else { return Vec::new() };
+        let Some(f) = self.source(body) else {
+            let of = self.made_for(body).into_iter();
+            return of.filter_map(|g| Some((g.name.as_str(), g.constant.as_ref()?))).collect();
+        };
         let own = f.generics.iter().filter_map(|g| Some((g.name.as_str(), g.constant.as_ref()?)));
         own.chain(self.specs.krate.const_params(f.scope)).collect()
     }
 
+    /// The parameters that a body without a source of its own is under: a method that a
+    /// `#[derive(…)]` made has those of the struct, and a constant those of the `impl`.
+    fn made_for(&self, body: usize) -> Vec<&'a Generic> {
+        let of = self.block(body).map(|i| &self.specs.krate.impls[i]);
+        let method = !self.at(body).name.contains("{closure#");
+        let of = of.filter(|of| method && (of.derived || self.is_fixed(body)));
+        of.map_or(Vec::new(), |of| of.params.iter().collect())
+    }
+
     /// The names of the parameters in effect in a body. `Self` is one in what a trait provides.
     pub(crate) fn params(&self, body: usize) -> Vec<&'a str> {
-        let Some(f) = self.source(body) else { return Vec::new() };
+        let Some(f) = self.source(body) else {
+            return self.made_for(body).into_iter().map(|g| g.name.as_str()).collect();
+        };
         let own = f.generics.iter().map(|g| g.name.as_str());
         let of_trait = matches!(f.owner, Owner::Trait(_)).then_some("Self");
         own.chain(self.specs.krate.params(f.scope)).chain(of_trait).collect()
@@ -303,7 +405,7 @@ impl<'a> Linked<'a> {
     /// A function with a contract that found no body, and that a body with no source could
     /// be.
     fn lookalike(&self, body: usize) -> Option<&'a str> {
-        let name = split_last(&self.prog.fns[body].name).1;
+        let name = split_last(&self.prog.fns.get(body)?.name).1;
         let fns = self.specs.krate.fns.iter().enumerate();
         let mut alike = fns.filter(|(s, f)| {
             let owes =

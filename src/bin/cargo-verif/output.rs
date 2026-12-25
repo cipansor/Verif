@@ -132,6 +132,10 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
             ("outcomes", outcomes.collect::<Vec<_>>().into()),
             ("not_checked", unchecked(&report.missing)),
             ("not_in_this_build", unchecked(&report.left_out)),
+            (
+                "not_run",
+                report.not_run.iter().map(|n| n.as_str().into()).collect::<Vec<_>>().into(),
+            ),
         ])
     };
     object([("crates", results.iter().map(one).collect::<Vec<_>>().into()), ("summary", summary)])

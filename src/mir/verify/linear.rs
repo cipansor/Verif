@@ -105,13 +105,15 @@ impl Sizes {
 /// A bound on the steps of a function that is right already, or why none was found. `None` for
 /// one whose contract says a bound itself.
 pub(super) fn bound(env: &Linked<'_>, check: Check) -> Result<Option<String>, Vec<Reason>> {
-    let f = &env.prog.fns[check.body];
+    let f = env.at(check.body);
     let why = |why: String| vec![Reason { why, at: Vec::new() }];
     let own = env.claim(check.body).map_err(why)?;
     let empty = FnContract::default();
     let claim = match (&own, env.source(check.body)) {
         (Some(c), _) => c.clone(),
         (None, Some(source)) => Claim { contract: &empty, source, inherited: false },
+        // It is worked out once, by the compiler.
+        (None, None) if env.is_fixed(check.body) => return Ok(None),
         (None, None) => return Err(why("its source was not found, and so not its size".into())),
     };
     if claim.contract.ensures.iter().any(|e| e.contains("steps()")) {

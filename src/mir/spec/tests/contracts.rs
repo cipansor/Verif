@@ -185,3 +185,96 @@ fn a_signature_is_read_whole() {
         assert_eq!(params(src), (want.to_string(), ret), "{src}");
     }
 }
+
+/// `struct: what is always true of it [the fields that anybody can set]`, and what is reported.
+#[test]
+fn an_invariant_is_of_the_struct_after_it() {
+    let cases = [
+        ("/// invariant: self.a > 0\npub struct S { a: u8 }", "S: self.a > 0 []"),
+        (
+            "/// Text.\n/// invariant: self.a > 0\n/// invariant: self.a < 9\n#[derive(Clone)]\nstruct S { a: u8 }",
+            "S: self.a > 0 && self.a < 9 []",
+        ),
+        (
+            "spec! { invariant: self.0 > 0 }\n#[repr(C)] pub(crate) struct S(u8);",
+            "S: self.0 > 0 []",
+        ),
+        (
+            "mod m { /// invariant: self.a > 0\n struct S<const N: usize> where [u8; N]: Copy { a: u8 } }",
+            "m::S: self.a > 0 []",
+        ),
+        // Which fields can be set from outside, as far as they are in this build.
+        (
+            "struct S { pub a: u8, pub(crate) b: u8, #[doc = \"pub\"] pub c: u8, pub(in crate::m) d: u8, e: u8 }",
+            "S:  [a c]",
+        ),
+        ("struct S(pub u8, u8, #[allow(x)] pub u8, pub(super) u8);", "S:  [0 2]"),
+        ("struct S(#[cfg(feature = \"x\")] pub u8, u8, pub u8);", "S:  [1]"),
+        ("struct S;", "S:  []"),
+        // What else is written over one says nothing.
+        (
+            "/// ensures: self.a > 0\nstruct S { a: u8 }",
+            "S:  [] !a contract over `struct S`, of which only an `invariant:` can be said",
+        ),
+        (
+            "/// invariant: self.a > 0\n/// requires: true\nstruct S { a: u8 }",
+            "S:  [] !a contract over `struct S`, of which only an `invariant:` can be said",
+        ),
+        (
+            "/// invariant: self.a > 0\n/// breaks: S\nstruct S { a: u8 }",
+            "S:  [] !a contract over `struct S`, of which only an `invariant:` can be said",
+        ),
+        (
+            "/// invarant: self.a > 0\nstruct S { a: u8 }",
+            "S:  [] !a contract over `struct S`: invarant: self.a > 0 — did you mean `invariant:`?",
+        ),
+        (
+            "/// invariant: self.a > 0\nunion S { a: u8 }",
+            "!a contract over `union S`, which is not a function",
+        ),
+        // It is not that of what comes after.
+        (
+            "/// invariant: self.a > 0\nstruct S { a: u8 }\nstruct T { a: u8 }",
+            "S: self.a > 0 [], T:  []",
+        ),
+        (
+            "/// invariant: self.a > 0\n#[cfg(feature = \"x\")]\nstruct S { a: u8 }\nstruct T { a: u8 }",
+            "T:  []",
+        ),
+    ];
+    for (src, want) in cases {
+        let specs = read(src, &[]);
+        let one = |s: &crate::mir::spec::krate::StructDef| {
+            let says =
+                s.invariant.as_ref().map_or(String::new(), |(c, _)| c.invariants.join(" && "));
+            format!("{}: {says} [{}]", s.path, s.open.join(" "))
+        };
+        let mut all = specs.krate.structs.iter().map(one).collect::<Vec<_>>().join(", ");
+        for s in &specs.krate.strays {
+            all += &format!("{}!{}", if all.is_empty() { "" } else { " " }, s.what);
+        }
+        assert_eq!(all, want, "{src}");
+    }
+}
+
+/// Who can call a function that `breaks:` an invariant, and what it says that it breaks.
+#[test]
+fn a_function_that_breaks_an_invariant_says_which_and_is_known_to_be_private() {
+    let cases = [
+        ("/// breaks: S\nfn f() {}", "S"),
+        ("/// breaks: S, a::T\npub(crate) fn f() {}", "S a::T"),
+        ("spec! { breaks: S }\nunsafe fn f() {}", "S"),
+        ("/// breaks: S\npub fn f() {}", "S exported"),
+        ("/// breaks: S\n#[inline] pub const unsafe fn f() {}", "S exported"),
+        ("/// breaks: S\nextern \"C\" fn f() {}", "S exported"),
+        ("/// breaks: S\n#[unsafe(no_mangle)] fn f() {}", "S exported"),
+        ("/// breaks: S\n#[export_name = \"g\"] fn f() {}", "S exported"),
+    ];
+    for (src, want) in cases {
+        let specs = read(src, &[]);
+        let f = &specs.krate.fns[0];
+        let breaks = f.contract.as_ref().map_or(String::new(), |c| c.breaks.join(" "));
+        let exported = if f.exported { " exported" } else { "" };
+        assert_eq!(format!("{breaks}{exported}"), want, "{src}");
+    }
+}

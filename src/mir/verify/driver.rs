@@ -9,7 +9,7 @@ use crate::mir::verify::function::{Check, check};
 use crate::mir::verify::linear;
 use crate::mir::verify::options::MirOptions;
 use crate::mir::verify::report::{FileReport, FnOutcome};
-use crate::mir::verify::targets::{Target, Targets};
+use crate::mir::verify::targets::{Target, Targets, site};
 use crate::smt;
 use std::path::Path;
 use std::sync::Mutex;
@@ -101,7 +101,7 @@ fn run(
     let mut targets = Targets::find(env, opts.all_functions).within(env, &opts.files);
     let (selected, unknown) = targets.select(env, only);
     // By the name in the dump, which no two functions share.
-    let name = |t: &Target| env.prog.fns[t.body].name.as_str();
+    let name = |t: &Target| env.at(t.body).name.as_str();
     // No function is called that.
     let of_steps = |t: &Target| format!("steps of {}", name(t));
     let one = |t: &Target| {
@@ -120,7 +120,8 @@ fn run(
         (outcome, Some(bound))
     };
     let outcomes = in_parallel(&selected, opts.jobs, &one);
-    let mut report = FileReport { unknown, ..FileReport::default() };
+    let not_run = targets.not_run(&selected);
+    let mut report = FileReport { unknown, not_run, ..FileReport::default() };
     for (t, (mut outcome, bound)) in selected.into_iter().zip(outcomes) {
         if let Some(c) = Cached::of(&outcome) {
             known.insert(name(&t).to_string(), Known::Outcome(c));
@@ -133,8 +134,8 @@ fn run(
             }
             None => {}
         }
-        if let Some(f) = env.source(t.body) {
-            report.places.insert(t.label.clone(), env.specs.locate(f.at));
+        if let Some(at) = site(env, t.body) {
+            report.places.insert(t.label.clone(), at);
         }
         report.outcomes.push((t.label, outcome));
     }

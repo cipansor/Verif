@@ -9,7 +9,7 @@ use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{
     EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Value,
 };
-use crate::mir::parse::path::{std_path, type_args, type_head};
+use crate::mir::parse::path::type_head;
 use crate::mir::parse::{
     BinOp, Const, Int, Operand, Place, Proj, Real, Rvalue, Ty, USIZE_WIDTH, UnOp,
 };
@@ -23,55 +23,9 @@ impl<'a> Machine<'_, 'a> {
     /// The type of a place, or `None` when a step goes into a type whose parts the
     /// source reader could not read.
     pub(crate) fn place_ty(&self, frame: &Frame<'a>, p: &Place) -> Option<Ty> {
-        let mut ty = frame.f.ty_of(p.local)?.clone();
         let mut variant = None;
-        for step in &p.proj {
-            if let (Proj::Field(_), Some(held)) = (step, self.unwrapped(&ty)) {
-                ty = held;
-                continue;
-            }
-            let shape = self.cx.layouts.shape(&ty);
-            ty = match (step, shape) {
-                (Proj::Downcast(name), Shape::Enum(def)) => {
-                    variant = Some(def.variants.get(def.position(name)? as usize)?.payload.clone());
-                    continue;
-                }
-                (Proj::Field(i), shape) => {
-                    let fields: Rc<RecordDef> = match (variant.take(), shape) {
-                        (Some(payload), _) => payload,
-                        (None, Shape::Record(def)) => def,
-                        _ => return None,
-                    };
-                    fields.fields.get(*i as usize)?.ty.clone()
-                }
-                (Proj::Deref, Shape::Pointer { to, .. } | Shape::Box(to)) => to,
-                (
-                    Proj::Index(_) | Proj::ConstIndex { .. },
-                    Shape::Array(elem, _) | Shape::Slice(elem),
-                ) => elem,
-                (Proj::Subslice { .. }, Shape::Array(elem, _) | Shape::Slice(elem)) => {
-                    Ty::Slice(Box::new(elem))
-                }
-                _ => return None,
-            };
-        }
-        Some(ty)
-    }
-
-    /// The array in the `MaybeUninit` that `vec![..]` writes its elements to.
-    ///
-    /// How many private types there are around the array depends on the compiler. An array
-    /// has no fields, so each of them is a wrapper and stands for the array itself.
-    fn unwrapped(&self, ty: &Ty) -> Option<Ty> {
-        let held = match ty {
-            Ty::Array(..) => return Some(ty.clone()),
-            Ty::Other(name) if !self.cx.layouts.declares(type_head(name)) => {
-                let std = std_path(type_head(name)) == Some("mem::MaybeUninit");
-                type_args(name).into_iter().next().filter(|_| std)?
-            }
-            _ => return None,
-        };
-        matches!(held, Ty::Array(..)).then_some(held)
+        let from = frame.f.ty_of(p.local)?.clone();
+        p.proj.iter().try_fold(from, |ty, step| self.cx.layouts.part_ty(&ty, step, &mut variant))
     }
 
     /// Where a place is, or `None` when it goes through a pointer nothing is known
@@ -82,7 +36,7 @@ impl<'a> Machine<'_, 'a> {
         for (n, step) in p.proj.iter().enumerate() {
             let boxed =
                 ty.as_ref().is_some_and(|t| matches!(self.cx.layouts.shape(t), Shape::Box(_)));
-            let wrapper = ty.as_ref().is_some_and(|t| self.unwrapped(t).is_some());
+            let wrapper = ty.as_ref().is_some_and(|t| self.cx.layouts.unwrapped(t).is_some());
             at = match step {
                 Proj::Field(_) if boxed => return None,
                 Proj::Field(_) if wrapper => at,

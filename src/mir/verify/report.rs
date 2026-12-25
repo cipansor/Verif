@@ -118,6 +118,9 @@ pub struct FileReport {
     pub left_out: Vec<Unchecked>,
     /// Names that were asked for and that no function here has.
     pub unknown: Vec<String>,
+    /// Functions that can break the `invariant:` of a struct, where only some functions were
+    /// asked for and these are not among them. What is verified holds if they keep it.
+    pub not_run: Vec<String>,
 }
 
 /// A contract no body was checked against.
@@ -218,6 +221,20 @@ impl fmt::Display for FileReport {
         for m in &self.left_out {
             writeln!(f, "  {:<28} not in this build", m.name)?;
         }
-        self.unknown.iter().try_for_each(|n| writeln!(f, "  {n:<28} no such function"))
+        self.unknown.iter().try_for_each(|n| writeln!(f, "  {n:<28} no such function"))?;
+        if !self.not_run.is_empty() && !self.outcomes.is_empty() {
+            let some: Vec<String> = self.not_run.iter().take(3).map(|n| format!("`{n}`")).collect();
+            let more = match self.not_run.len() - some.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            let some = some.join(", ");
+            writeln!(
+                f,
+                "  what holds here relies on an `invariant:` that others can break, and they were \
+                 not checked in this run: {some}{more}"
+            )?;
+        }
+        Ok(())
     }
 }

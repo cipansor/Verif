@@ -13,9 +13,9 @@ use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::value::Grant;
 use crate::mir::link::Bindings;
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
-use crate::mir::parse::{Int, Len, Real, Ty, split_top_level};
+use crate::mir::parse::{Int, Len, Proj, Real, Ty, split_top_level};
 use crate::mir::spec::krate::{
-    self, Crate, Generic, ImplDef, Item, Repr, Rules, TraitDef, TraitId,
+    self, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -196,6 +196,8 @@ pub(crate) struct Layouts<'a> {
     /// Every type the crate declares, by the last segment of its path.
     declared: BTreeMap<&'a str, Vec<(&'a str, Item)>>,
     memo: RefCell<BTreeMap<String, Shape>>,
+    /// Whether a struct with an invariant can be in a type, for those that were asked for.
+    with: RefCell<BTreeMap<String, bool>>,
 }
 
 /// The library's struct whose order is the other way round.
@@ -214,7 +216,7 @@ impl<'a> Layouts<'a> {
         krate.structs.iter().enumerate().for_each(|(i, d)| add(&d.path, Item::Struct(i)));
         krate.enums.iter().enumerate().for_each(|(i, d)| add(&d.path, Item::Enum(i)));
         krate.unions.iter().enumerate().for_each(|(i, p)| add(p, Item::Union(i)));
-        Layouts { krate, declared, memo: RefCell::default() }
+        Layouts { krate, declared, memo: RefCell::default(), with: RefCell::default() }
     }
 
     /// The declaration `path` names: `Ok(None)` when it fits none, `Err` when it fits
@@ -470,6 +472,58 @@ impl<'a> Layouts<'a> {
         Some((end.checked_next_multiple_of(most)?, most))
     }
 
+    /// The type of a part of a value, or `None` when its parts are not known. `variant` is the
+    /// one that the step before went into.
+    pub(crate) fn part_ty(
+        &self,
+        ty: &Ty,
+        step: &Proj,
+        variant: &mut Option<Rc<RecordDef>>,
+    ) -> Option<Ty> {
+        if let (Proj::Field(_), Some(held)) = (step, self.unwrapped(ty)) {
+            return Some(held);
+        }
+        Some(match (step, self.shape(ty)) {
+            (Proj::Downcast(name), Shape::Enum(def)) => {
+                *variant = Some(def.variants.get(def.position(name)? as usize)?.payload.clone());
+                ty.clone()
+            }
+            (Proj::Field(i), shape) => {
+                let fields: Rc<RecordDef> = match (variant.take(), shape) {
+                    (Some(payload), _) => payload,
+                    (None, Shape::Record(def)) => def,
+                    _ => return None,
+                };
+                fields.fields.get(*i as usize)?.ty.clone()
+            }
+            (Proj::Deref, Shape::Pointer { to, .. } | Shape::Box(to)) => to,
+            (
+                Proj::Index(_) | Proj::ConstIndex { .. },
+                Shape::Array(elem, _) | Shape::Slice(elem),
+            ) => elem,
+            (Proj::Subslice { .. }, Shape::Array(elem, _) | Shape::Slice(elem)) => {
+                Ty::Slice(Box::new(elem))
+            }
+            _ => return None,
+        })
+    }
+
+    /// The array in the `MaybeUninit` that `vec![..]` writes its elements to.
+    ///
+    /// How many private types there are around the array depends on the compiler. An array
+    /// has no fields, so each of them is a wrapper and stands for the array itself.
+    pub(crate) fn unwrapped(&self, ty: &Ty) -> Option<Ty> {
+        let held = match ty {
+            Ty::Array(..) => return Some(ty.clone()),
+            Ty::Other(name) if !self.declares(type_head(name)) => {
+                let std = std_path(type_head(name)) == Some("mem::MaybeUninit");
+                type_args(name).into_iter().next().filter(|_| std)?
+            }
+            _ => return None,
+        };
+        matches!(held, Ty::Array(..)).then_some(held)
+    }
+
     /// What is in one of the library's wrappers that have the same bytes as what is in them.
     pub(crate) fn wrapped(&self, ty: &Ty) -> Option<Ty> {
         const SAME: [&str; 3] = ["MaybeUninit", "ManuallyDrop", "MaybeDangling"];
@@ -640,6 +694,84 @@ impl<'a> Layouts<'a> {
     pub(crate) fn owns_heap(&self, ty: &Ty) -> bool {
         let owns = |s: &Shape| matches!(s, Shape::Box(_) | Shape::Vec(_) | Shape::String);
         !self.holds_only(ty, &mut BTreeSet::new(), &|s| !owns(s))
+    }
+
+    /// Whether some struct of the crate has an invariant.
+    pub(crate) fn have_invariants(&self) -> bool {
+        self.krate.structs.iter().any(|s| s.invariant.is_some())
+    }
+
+    /// The struct with an invariant that a printed path names.
+    pub(crate) fn with_invariant(&self, path: &str) -> Option<&'a StructDef> {
+        match self.declared(path) {
+            Ok(Some((_, Item::Struct(i)))) => {
+                Some(&self.krate.structs[i]).filter(|s| s.invariant.is_some())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a value of this type can lead to one of a struct that has an invariant, as far
+    /// as the type says it: what is behind a `dyn` is not seen.
+    pub(crate) fn has_invariant(&self, ty: &Ty) -> bool {
+        if !self.have_invariants() {
+            return false;
+        }
+        let key = ty_label(ty);
+        if let Some(known) = self.with.borrow().get(&key) {
+            return *known;
+        }
+        let has = self.find_invariant(ty, &mut BTreeSet::new());
+        self.with.borrow_mut().insert(key, has);
+        has
+    }
+
+    fn find_invariant(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> bool {
+        if !seen.insert(ty_label(ty)) {
+            return false;
+        }
+        let field = |f: &Field, seen: &mut _| self.find_invariant(&f.ty, seen);
+        match self.shape(ty) {
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str | Shape::String => false,
+            Shape::Record(def) => {
+                self.with_invariant(&def.name).is_some()
+                    || def.fields.iter().any(|f| field(f, seen))
+            }
+            Shape::Enum(def) => {
+                def.variants.iter().flat_map(|v| &v.payload.fields).any(|f| field(f, seen))
+            }
+            Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => {
+                self.find_invariant(&t, seen)
+            }
+            Shape::Pointer { to: t, .. } | Shape::Iter { elem: t, .. } => {
+                self.find_invariant(&t, seen)
+            }
+            // Whatever type is named in it.
+            Shape::Opaque(name) => {
+                let words = name.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+                let mut all = words.flat_map(|w| self.declared.get(w).into_iter().flatten());
+                all.any(|(path, item)| match item {
+                    Item::Struct(i) if self.krate.structs[*i].invariant.is_some() => true,
+                    Item::Struct(_) | Item::Enum(_) => {
+                        self.find_invariant(&Ty::Other(path.to_string()), seen)
+                    }
+                    // Its fields are not known.
+                    _ => true,
+                })
+            }
+        }
+    }
+
+    /// Whether code outside the crate cannot name this field of a record.
+    pub(crate) fn is_private(&self, def: &str, field: Option<&str>, n: usize) -> bool {
+        match self.declared(def) {
+            _ if def.is_empty() => false,
+            Ok(Some((_, Item::Struct(i)))) => {
+                let open = &self.krate.structs[i].open;
+                !open.iter().any(|f| field.map_or(f.parse() == Ok(n), |name| f == name))
+            }
+            _ => true,
+        }
     }
 
     /// Whether something can be written through a value of this type that is not part of it.

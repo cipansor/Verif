@@ -25,6 +25,8 @@ pub struct FnContract {
     pub variant: Option<String>,
     /// `unwind:` how many times to go round a loop that has no invariant.
     pub unwind: Option<u32>,
+    /// `breaks:` the structs whose `invariant:` the function neither relies on nor keeps.
+    pub breaks: Vec<String>,
     /// What looks like a clause and is not one, with its line and what is wrong with it.
     ///
     /// A typo such as `ensuers:` must not read as documentation: the function would pass
@@ -49,6 +51,7 @@ impl FnContract {
             && self.decreases.is_empty()
             && self.variant.is_none()
             && self.unwind.is_none()
+            && self.breaks.is_empty()
             && self.unknown.is_empty()
     }
 

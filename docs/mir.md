@@ -46,6 +46,7 @@ dependency and shows up in the documentation.
 | `requires` | what the callers have to make sure of. It is assumed inside, and checked where a call is answered by the contract. |
 | `ensures` | what is true when the function returns. `ret` is what it returns. |
 | `invariant`, `variant`, `unwind` | something of a [loop](#loops) |
+| `invariant` over a `struct`, `breaks` | what is [always true of a struct](#what-is-always-true-of-a-struct), and who may leave it for a while |
 | `decreases` | what gets smaller with each [recursive call](#recursion) |
 | `steps` | how many [steps](#running-time) the function takes at most |
 
@@ -302,6 +303,100 @@ pub fn gcd(a: u32, b: u32) -> u32 {
 
 Without the clause the calls are run, as deep as eight. Two functions that call each other are
 not proved by induction.
+
+## What is always true of a struct
+
+An `invariant` over a `struct` is true of every value of it that a function is given, so that no
+method has to require it:
+
+```rust
+/// invariant: self.len <= CAP
+pub struct Stack<const CAP: usize> {
+    items: [u32; CAP],
+    len: usize,
+}
+
+impl<const CAP: usize> Stack<CAP> {
+    pub fn new() -> Self {
+        Stack { items: [0; CAP], len: 0 }
+    }
+
+    /// ensures: ret == (old(self.len) < CAP)
+    pub fn push(&mut self, x: u32) -> bool {
+        if self.len == CAP {
+            return false;
+        }
+        self.items[self.len] = x;
+        self.len += 1;
+        true
+    }
+
+    /// ensures: ret.len() == self.len
+    pub fn as_slice(&self) -> &[u32] {
+        &self.items[..self.len]
+    }
+}
+
+/// requires: CAP <= 1000
+/// ensures: ret <= CAP * 2
+pub fn both<const CAP: usize>(a: &Stack<CAP>, b: Option<&Stack<CAP>>) -> usize {
+    a.len + b.map_or(0, |b| b.len)
+}
+```
+
+In return, every function has to keep it. Whatever makes such a value or can change one of the
+fields that it is about is checked, with a contract or without: `new` and `push` above, and also a
+function that a macro or a `#[derive(…)]` makes, a constant, and one that is given a
+`Vec<Stack<4>>`. The invariant has to hold
+
+- of what the function returns, and of what is behind each `&mut` and raw pointer that it was
+  given, however deep it is in there;
+- whatever is written later through a `&mut` that the function gives out. A method that returns
+  `&mut self.len` is refuted, and one that returns `&mut self.items` is not.
+
+In the middle of a function it need not hold. A private function that is only called there says
+so, with the name of the struct. It is run where it is called, so it owes nothing, and on its own it
+gets nothing either:
+
+```rust
+/// invariant: self.used <= self.room
+pub struct Budget {
+    used: u32,
+    room: u32,
+}
+
+impl Budget {
+    /// breaks: Budget
+    /// requires: self.used <= u32::MAX - n
+    fn take(&mut self, n: u32) {
+        self.used += n;
+    }
+
+    /// ensures: ret == (old(self.used) as u64 + n as u64 <= self.room as u64)
+    pub fn try_take(&mut self, n: u32) -> bool {
+        if n > self.room - self.used {
+            return false;
+        }
+        self.take(n);
+        true
+    }
+}
+```
+
+What else there is to know:
+
+- No field that it is about may be `pub`, since code outside the crate could set it to anything.
+  `pub(crate)` is fine.
+- It is about the value alone, with its methods and constants: `self.ok()`, `Self::MAX`. What a
+  `Cell`, an atomic or a raw pointer leads to can change behind its back and is refused.
+- A loop that changes the struct needs nothing written over it, if each round leaves the invariant
+  as it was.
+- A value that goes where it cannot be followed, such as into a `RefCell` or a closure that is
+  returned, makes the function `incomplete`.
+- It holds between calls as long as none of them panics. After a panic that was caught, a struct
+  can be left as it was in the middle of a function.
+- With `--function` or the name of a file, the report says which functions were not checked that
+  could break it.
 
 ## Running time
 

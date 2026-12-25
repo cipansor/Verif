@@ -1,11 +1,14 @@
 //! Which functions are to be checked, and what each is called in the report.
 
+use crate::mir::exec::invariant::unreadable;
 use crate::mir::link::Linked;
 use crate::mir::parse;
 use crate::mir::parse::Ty;
-use crate::mir::parse::path::{is_path_suffix, readable, tail};
+use crate::mir::parse::path::{is_path_suffix, readable, split_last, tail};
 use crate::mir::spec::krate::{Owner, TraitId};
-use crate::mir::verify::report::Unchecked;
+use crate::mir::verify::report::{Site, Unchecked};
+use crate::mir::verify::touches::Touches;
+use crate::smt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -24,6 +27,8 @@ pub(super) struct Targets {
     pub(super) found: Vec<Target>,
     pub(super) missing: Vec<Unchecked>,
     pub(super) left_out: Vec<Unchecked>,
+    /// Those of all that can break the `invariant:` of a struct, wherever they are.
+    keepers: Vec<Target>,
 }
 
 impl Targets {
@@ -81,6 +86,7 @@ impl Targets {
                 out.missing.push(unchecked(&name, why.into(), i.at));
             }
         }
+        out.keep_invariants(env);
         for s in &krate.strays {
             out.missing.push(unchecked(&s.what, String::new(), s.at));
         }
@@ -89,7 +95,40 @@ impl Targets {
             out.left_out.push(unchecked(&s.what, why.into(), s.at));
         }
         out.name(env);
+        for k in &mut out.keepers {
+            k.label = out.found.iter().find(|t| t.body == k.body).map_or("", |t| &t.label).into();
+        }
         out
+    }
+
+    /// Add what can break the `invariant:` of a struct, and say which of those cannot be used.
+    fn keep_invariants(&mut self, env: &Linked<'_>) {
+        for s in &env.specs.krate.structs {
+            let Some((_, at)) = &s.invariant else { continue };
+            let alike = env.specs.krate.structs.iter().filter(|o| o.path == s.path);
+            let why = match smt::with_fresh(|| unreadable(env, s)) {
+                Some(why) => why,
+                None if alike.count() > 1 => "the crate has two structs of that path".into(),
+                None => continue,
+            };
+            let name = format!("the invariant of `{}`", tail(&s.path));
+            let why = why.trim_start_matches(&format!("{name}: ")).to_string();
+            self.missing.push(Unchecked { name, why, at: env.specs.locate(*at) });
+        }
+        let Some(touches) = Touches::new(env) else { return };
+        for body in touches.bodies() {
+            let one = Target { label: String::new(), body };
+            if !self.found.iter().any(|t| t.body == body) {
+                self.found.push(one.clone());
+            }
+            self.keepers.push(one);
+        }
+    }
+
+    /// What can break an `invariant:` that the others rely on, and is not among these.
+    pub(super) fn not_run(&self, selected: &[Target]) -> Vec<String> {
+        let out = self.keepers.iter().filter(|k| !selected.iter().any(|t| t.body == k.body));
+        out.map(|k| k.label.clone()).collect()
     }
 
     /// Leave out what is not in one of these files, unless there are none.
@@ -102,7 +141,7 @@ impl Targets {
             files.is_empty() || file.is_some_and(|f| files.contains(&real(f)))
         };
         self.found.retain(|t| {
-            let at = env.source(t.body).and_then(|f| env.specs.locate(f.at).file);
+            let at = site(env, t.body).and_then(|at| at.file);
             inside(at.as_deref())
         });
         self.missing.retain(|m| inside(m.at.file.as_deref()));
@@ -184,9 +223,25 @@ impl Targets {
     }
 }
 
+/// Where a body is: where the source has it, or else where the first line of it comes from.
+pub(super) fn site(env: &Linked<'_>, body: usize) -> Option<Site> {
+    let mut lines = env.at(body).blocks.iter().flat_map(|b| &b.at);
+    let first = || lines.find_map(|at| env.place(*at));
+    env.source(body).map(|f| f.at).or_else(first).map(|at| env.specs.locate(at))
+}
+
 /// What a function can be called, from the shortest name to the one in the dump.
 fn names(env: &Linked<'_>, body: usize) -> Vec<String> {
-    let Some(f) = env.source(body) else { return vec![env.prog.fns[body].name.clone()] };
+    let Some(f) = env.source(body) else {
+        // What a macro made has no name in the source.
+        let printed = env.at(body).name.clone();
+        let own = split_last(&printed).1.to_string();
+        let of = env.block(body).map(|i| &env.specs.krate.impls[i].label);
+        return match of {
+            Some(of) => vec![own.clone(), format!("{of}::{own}"), printed],
+            None => vec![printed],
+        };
+    };
     let Owner::Impl(i) = f.owner else { return vec![f.path.clone()] };
     let b = &env.specs.krate.impls[i];
     let mut out = vec![f.name.clone(), format!("{}::{}", b.label, f.name)];
@@ -200,7 +255,7 @@ fn names(env: &Linked<'_>, body: usize) -> Vec<String> {
         }
     });
     out.push(format!("<{}{}>::{}", b.ty.label(), trait_.unwrap_or_default(), f.name));
-    out.push(env.prog.fns[body].name.clone());
+    out.push(env.at(body).name.clone());
     out
 }
 

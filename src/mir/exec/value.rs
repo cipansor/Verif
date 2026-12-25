@@ -780,10 +780,42 @@ pub(crate) struct Lazy {
     pub(crate) label: Rc<str>,
     /// Which element of an input it is in.
     pub(crate) place: Option<Place>,
+    pub(crate) by: Maker,
+    pub(crate) cell: Rc<OnceCell<(Value, Vec<Pred>)>>,
+}
+
+/// Who made an arbitrary value, and so what is known of it besides its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Maker {
     /// Whether each `&mut` in it is the only way to what it points at, as in an argument.
     /// One that a loop or a callee left behind can point at a variable that is in sight.
     pub(crate) alone: bool,
-    pub(crate) cell: Rc<OnceCell<(Value, Vec<Pred>)>>,
+    /// Whether the `invariant:` of each struct in it holds: it comes from where only a function
+    /// that keeps it can have made it. In the middle of a function it need not.
+    pub(crate) kept: bool,
+    /// When there is such a value at all: not in the `Some` of a `None`, and not behind the end
+    /// of a slice. Only then does an invariant say something of what else is in it, as of a
+    /// const parameter. `None` for always.
+    pub(crate) there: Option<Pred>,
+}
+
+impl Maker {
+    /// Whoever calls the function.
+    pub(crate) const CALLER: Maker = Maker { alone: true, kept: true, there: None };
+    /// A callee that is known to keep the invariants, or whoever has what it returned.
+    pub(crate) const KEEPER: Maker = Maker { alone: false, kept: true, there: None };
+    /// A callee, or an earlier round of a loop.
+    pub(crate) const ANYWHERE: Maker = Maker { alone: false, kept: false, there: None };
+    /// Nobody: it is there to ask what is true of any value of the type.
+    pub(crate) const NOBODY: Maker = Maker { alone: true, kept: false, there: None };
+
+    /// The same, of a part that is only there when `when` is true.
+    pub(crate) fn when(self, when: Pred) -> Maker {
+        match self.kept {
+            true => Maker { there: Some(self.there.map_or(when, |t| smt::and(t, when))), ..self },
+            false => self,
+        }
+    }
 }
 
 /// A part of an element of an input: the same shape at the same indices is the same part.

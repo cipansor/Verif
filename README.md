@@ -114,6 +114,9 @@ Integers up to 128 bits, `f32` and `f64` with every rounding, `bool`, `char`, st
 iterators, `?`, loops and recursion; raw pointers, with `MaybeUninit` and `NonNull`; a `static`,
 and atomics; and the functions of the standard library that are used most with them. [The guide](docs/mir.md) has the contract language and the whole list.
 
+An `invariant` over a struct is [true of each value of it](docs/mir.md#what-is-always-true-of-a-struct),
+and every function that could break it is checked to keep it.
+
 It does not read cells, locks or maps. A function that needs one of them is reported as
 `incomplete`, with the line and the reason, and that is never counted as proved.
 

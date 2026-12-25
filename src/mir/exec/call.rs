@@ -9,7 +9,7 @@ use crate::mir::exec::obligation::{Divergence, ObligationKind};
 use crate::mir::exec::root::{Names, Promises};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::plus;
-use crate::mir::exec::value::{Loc, Target, Value};
+use crate::mir::exec::value::{Loc, Maker, Target, Value};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::SourceFn;
@@ -331,6 +331,9 @@ impl<'a> Machine<'_, 'a> {
             Names { values: &values, unclear: &none, consts, entry, steps }
         };
 
+        self.passes_invariants(&st, &c.args, params)?;
+        // By induction, another call of the function that is verified keeps every invariant.
+        let by = if measure.is_some() { Maker::KEEPER } else { Maker::ANYWHERE };
         if !promises.requires.is_empty() {
             let (pre, needs) = self
                 .holds(&promises.requires, names(None), &st.mem, None)
@@ -372,7 +375,7 @@ impl<'a> Machine<'_, 'a> {
             // The callee can put another value there. Only a slice keeps its length.
             let any = match params.iter().find(|(name, _)| name == param) {
                 Some((_, Ty::Ref { to, .. })) if !matches!(**to, Ty::Slice(_)) => {
-                    self.cx.given(to, param)
+                    self.cx.any_at(to, param, None, by)
                 }
                 _ => self.cx.havoc(&old, param, false),
             };
@@ -380,7 +383,8 @@ impl<'a> Machine<'_, 'a> {
                 .write_target(self.cx, at, any)
                 .map_err(|_| format!("call to `{name}`: `{param}` could not be followed"))?;
         }
-        let ret = self.cx.given(&c.ret, &format!("{}(..)", Self::short_name(name)));
+        let ret = format!("{}(..)", Self::short_name(name));
+        let ret = self.cx.any_at(&c.ret, &ret, None, by);
         let (post, needs) = self
             .holds(&promises.ensures, names(Some((&values, &entry))), &st.mem, Some(&ret))
             .map_err(|e| format!("unreadable `ensures` on the callee `{name}`: {e}"))?;

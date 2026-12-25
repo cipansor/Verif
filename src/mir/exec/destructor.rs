@@ -91,6 +91,8 @@ impl<'a> Machine<'_, 'a> {
             Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => {
                 any(vec![t], seen)
             }
+            // A function, or a pointer to one.
+            Shape::Opaque(name) if is_function(&name) => Ok(false),
             Shape::Opaque(name) => match self.owned_by_std(ty) {
                 Some(args) => any(args, seen),
                 None => Err(format!("drop of `{name}` is not modelled")),
@@ -344,4 +346,14 @@ impl<'a> Machine<'_, 'a> {
         let at = Target::At(crate::mir::exec::value::Loc::slot(self.cx.outside(value)));
         self.drop_value(st, &at, ty, depth)
     }
+}
+
+/// Whether a type is that of a function: `unsafe fn(u8) -> u8`, or `fn() -> T {T::new}`.
+fn is_function(name: &str) -> bool {
+    let name = name.strip_prefix("unsafe ").unwrap_or(name);
+    let name = match name.strip_prefix("extern \"") {
+        Some(rest) => rest.split_once("\" ").map_or("", |(_, rest)| rest),
+        None => name,
+    };
+    name.starts_with("fn(")
 }
