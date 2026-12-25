@@ -1,11 +1,12 @@
 //! Iterators nobody chose, over slices of any length, against the machine that runs them.
 //!
 //! Each program is one chain: where it begins, some adapters, and what is asked of it, or of
-//! a part of it first and then of what that left, or how often its closure was run. It is
-//! compiled and run on a few inputs, and what it does there becomes its contract. One of the
-//! inputs is long, so the verifier cannot follow the items one by one and answers for all of
-//! them at once. As for the random programs, the true contract must not be refuted, a false
-//! one must never be verified, and neither must a program that panics on some input.
+//! a part of it first and then of what that left, or how often its closure was run, which may
+//! count that for itself. It is compiled and run on a few inputs, and what it does there
+//! becomes its contract. One of the inputs is long, so the verifier cannot follow the items
+//! one by one and answers for all of them at once. As for the random programs, the true
+//! contract must not be refuted, a false one must never be verified, and neither must a
+//! program that panics on some input.
 //!
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does.
 
@@ -164,6 +165,17 @@ fn chain(dice: &mut Dice) -> (String, String, bool) {
     let (end, ret) = ENDS[dice.roll(ENDS.len())];
     match dice.roll(6) {
         0 | 1 => {}
+        2 if dice.roll(2) == 0 => {
+            // A closure that counts for itself, and goes on where it was.
+            let count = "xs.iter().map(move |x| { n = n.wrapping_add(1); *x ^ n })";
+            let text = adapted(dice, count.into(), 3);
+            let (part, first) = PARTS[dice.roll(PARTS.len())];
+            let all = format!(
+                "let mut n = 0u8;\n    let mut it = {text};\n    let first: {first} = {part};\n    \
+                 let then: {ret} = it{end};\n    (n, (first, then))"
+            );
+            return (all, format!("(u8, ({first}, {ret}))"), true);
+        }
         2 => {
             // How often a closure in front of all of it was run.
             let text = adapted(dice, "xs.iter().map(|x| { n += 1; *x })".into(), 3);

@@ -190,7 +190,9 @@ to make no difference, or the function is refused.
 so when that is a function of the library or a `call_once`. `src/mir/exec/closures.rs` runs those
 drops where the closure is called by the crate. Of a function of the library it is not documented
 when it lets go, so one that is given a closure with a destructor in it is refused, unless that is
-code which came with a type.
+code which came with a type. A closure that counts for itself, `move |_| { n += 1; n }`, has to be
+in one place for all of its calls. It is put there when an iterator is made of it, and where a
+model has no such place a call that leaves the closure other than it was is refused.
 
 **A sort** of a few elements is not run, since how the library does it is not documented. What
 it leaves is one of the orders that the elements can be in, chosen by the comparisons, and those

@@ -1,4 +1,4 @@
-//! Closures: what they take with them, and who drops or clones that.
+//! Closures: what they take with them, what they leave for the next call, and who drops them.
 
 use crate::support::{none_is_proved, told_apart};
 
@@ -107,6 +107,149 @@ pub fn a_function_cannot_prove_this<F: Fn(u8) -> u8>(o: Option<u8>, f: F) -> Opt
 pub fn a_parameter<T>(o: Option<u8>, t: T) -> Option<T> { o.map(|_| t) }
 /// ensures: ret.is_none()
 pub fn a_parameter_cannot_prove_this<T>(o: Option<u8>, t: T) -> Option<T> { o.map(|_| t) }
+"#,
+    );
+}
+
+/// `move |_| { n += 1; n }` has an `n` of its own, and the next call finds what this one left.
+#[test]
+fn a_closure_goes_on_where_the_last_call_left_it() {
+    told_apart(
+        r#"
+fn twice<F: FnMut() -> u8>(mut f: F) -> u8 { f(); f() }
+fn thrice<F: FnMut() -> u8>(mut f: F) -> u8 { twice(&mut f); f() }
+
+/// ensures: ret == 3
+pub fn mapped(v: &[u8; 3]) -> u8 { let mut n = 0u8; v.iter().map(move |_| { n += 1; n }).last().unwrap_or(0) }
+/// ensures: ret == 1
+pub fn mapped_cannot_prove_this(v: &[u8; 3]) -> u8 {
+    let mut n = 0u8;
+    v.iter().map(move |_| { n += 1; n }).last().unwrap_or(0)
+}
+/// ensures: ret == 2
+pub fn sought(v: &[u8; 3]) -> usize { let mut n = 0u8; v.iter().position(move |_| { n += 1; n == 3 }).unwrap_or(9) }
+/// ensures: ret == 9
+pub fn sought_cannot_prove_this(v: &[u8; 3]) -> usize {
+    let mut n = 0u8;
+    v.iter().position(move |_| { n += 1; n == 3 }).unwrap_or(9)
+}
+/// ensures: ret == [1, 2, 3]
+pub fn made() -> [u8; 3] { let mut n = 0u8; std::array::from_fn(move |_| { n += 1; n }) }
+/// ensures: ret == [1, 1, 1]
+pub fn made_cannot_prove_this() -> [u8; 3] { let mut n = 0u8; std::array::from_fn(move |_| { n += 1; n }) }
+/// ensures: ret == 2
+pub fn asked_twice(v: &[u8; 3]) -> u8 {
+    let mut n = 0u8;
+    let mut i = v.iter().map(move |_| { n += 1; n });
+    i.next();
+    i.next().unwrap_or(0)
+}
+/// ensures: ret == 1
+pub fn asked_twice_cannot_prove_this(v: &[u8; 3]) -> u8 {
+    let mut n = 0u8;
+    let mut i = v.iter().map(move |_| { n += 1; n });
+    i.next();
+    i.next().unwrap_or(0)
+}
+/// ensures: ret == 0
+pub fn the_other_n(v: &[u8; 3]) -> u8 { let mut n = 0u8; v.iter().for_each(move |_| { n += 1; }); n }
+/// ensures: ret == 3
+pub fn the_other_n_cannot_prove_this(v: &[u8; 3]) -> u8 {
+    let mut n = 0u8;
+    v.iter().for_each(move |_| { n += 1; });
+    n
+}
+/// ensures: ret == 3
+pub fn passed_on() -> u8 { let mut n = 0u8; thrice(move || { n += 1; n }) }
+/// ensures: ret == 2
+pub fn passed_on_cannot_prove_this() -> u8 { let mut n = 0u8; thrice(move || { n += 1; n }) }
+/// ensures: ret == 1
+pub fn a_copy() -> u8 { let mut n = 0u8; let mut f = move || { n += 1; n }; let mut g = f; f(); f(); g() }
+/// ensures: ret == 3
+pub fn a_copy_cannot_prove_this() -> u8 {
+    let mut n = 0u8;
+    let mut f = move || { n += 1; n };
+    let mut g = f;
+    f();
+    f();
+    g()
+}
+/// ensures: ret == 1
+pub fn a_copy_that_is_given(v: &[u8; 2]) -> u8 {
+    let mut n = 0u8;
+    let f = move |_: &u8| { n += 1; n };
+    v.iter().map(f).for_each(|_| ());
+    v.iter().map(f).next().unwrap_or(0)
+}
+/// ensures: ret == 3
+pub fn one_that_is_lent(v: &[u8; 2]) -> u8 {
+    let mut n = 0u8;
+    let mut f = move |_: &u8| { n += 1; n };
+    v.iter().map(&mut f).for_each(|_| ());
+    f(&0)
+}
+/// ensures: ret == 1
+pub fn one_that_is_lent_cannot_prove_this(v: &[u8; 2]) -> u8 {
+    let mut n = 0u8;
+    let mut f = move |_: &u8| { n += 1; n };
+    v.iter().map(&mut f).for_each(|_| ());
+    f(&0)
+}
+/// ensures: ret.0 == 2 && ret.1 == 3
+pub fn a_clone(v: &[u8; 3]) -> (u8, u8) {
+    let mut n = 0u8;
+    let mut i = v.iter().map(move |_| { n += 1; n });
+    i.next();
+    let mut j = i.clone();
+    let first = j.next().unwrap_or(0);
+    i.next();
+    (first, i.next().unwrap_or(0))
+}
+/// ensures: ret.0 == 2 && ret.1 == 4
+pub fn a_clone_cannot_prove_this(v: &[u8; 3]) -> (u8, u8) {
+    let mut n = 0u8;
+    let mut i = v.iter().map(move |_| { n += 1; n });
+    i.next();
+    let mut j = i.clone();
+    let first = j.next().unwrap_or(0);
+    i.next();
+    (first, i.next().unwrap_or(0))
+}
+/// ensures: ret.0 == *a && ret.1 == *b
+pub fn a_reference(a: &u8, b: &u8) -> (u8, u8) {
+    let mut r = a;
+    let mut f = move || { let x = *r; r = b; x };
+    (f(), f())
+}
+/// ensures: ret.0 == ret.1
+pub fn a_reference_cannot_prove_this(a: &u8, b: &u8) -> (u8, u8) {
+    let mut r = a;
+    let mut f = move || { let x = *r; r = b; x };
+    (f(), f())
+}
+"#,
+    );
+    none_is_proved(
+        r#"
+/// ensures: !ret
+pub fn any_number_of_times(v: &[u8]) -> bool {
+    let mut n = 0u8;
+    v.iter().any(move |_| { n = n.wrapping_add(1); n == 3 })
+}
+/// ensures: ret <= 1
+pub fn in_a_loop(v: &[u8]) -> u8 {
+    let (mut n, mut last) = (0u8, 0);
+    for y in v.iter().map(move |_| { n = n.wrapping_add(1); n }) { last = y; }
+    last
+}
+/// requires: v.len() == 3
+/// ensures: v.len() == 0
+pub fn retained(v: &mut Vec<u8>) { let mut n = 0u8; v.retain(move |_| { n += 1; n == 3 }) }
+/// ensures: ret == [*a, *a]
+pub fn a_reference_that_is_replaced(a: &u8, b: &u8) -> [u8; 2] {
+    let mut r = a;
+    [1u8, 2].map(move |_| { let x = *r; r = b; x })
+}
 "#,
     );
 }

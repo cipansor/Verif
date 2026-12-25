@@ -183,16 +183,22 @@ impl<'a> Machine<'_, 'a> {
             }
             Value::Closure(ref ty, _) => {
                 let body = self.env.closure_body(ty)?;
-                let by_ref = body.ty_of(body.arg_locals[0]).is_some_and(Ty::is_ref);
-                let this =
-                    match by_ref {
-                        true => Value::Ref(at.unwrap_or_else(|| {
-                            Target::At(Loc::slot(self.cx.outside(held.clone())))
-                        })),
-                        false => held.clone(),
-                    };
-                args.insert(0, this);
-                self.run_function(body, args, st, depth)
+                if !body.ty_of(body.arg_locals[0]).is_some_and(Ty::is_ref) {
+                    args.insert(0, held);
+                    return self.run_function(body, args, st, depth);
+                }
+                if let Some(at) = at {
+                    args.insert(0, Value::Ref(at));
+                    return self.run_function(body, args, st, depth);
+                }
+                // It is in no place where the next call would look for what this one leaves.
+                let at = Target::At(Loc::slot(self.cx.outside(held.clone())));
+                args.insert(0, Value::Ref(at.clone()));
+                let done = self.run_function(body, args, st, depth)?;
+                match done.iter().all(|(st, _)| st.mem.read_target(self.cx, &at) == held) {
+                    true => Ok(done),
+                    false => Err(format!("`{ty}` changes what it holds, and is called again")),
+                }
             }
             _ => match self.given_code(&st, &f).filter(|_| self.owed.is_none()) {
                 Some(name) => self.visit_function(st, &name, &args, &tys, &ret),

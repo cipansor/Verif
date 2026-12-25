@@ -1,4 +1,4 @@
-//! What a closure took with it: who drops it, and who clones it.
+//! What a closure took with it: where that lives between two calls, and who drops it.
 //!
 //! The MIR has a body for a closure, which gets the closure or a reference to it. What the
 //! compiler adds around that is not in the dump: a closure that is called for the last time by
@@ -11,6 +11,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Elements, Iter, Loc, Step, Target, Value};
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{split_last, tail, type_head};
+use std::borrow::Cow;
 
 /// The functions that put a value somewhere or give it back as it is, by the type or module
 /// they are in. Every other one that is given a closure calls it, and then drops it.
@@ -35,6 +36,33 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// Whether the body of a closure gets a `&mut` to it, and so can change what it holds.
+    fn can_change(&self, ty: &str) -> bool {
+        let first = self.env.closure_body(ty).ok().and_then(|f| f.ty_of(f.arg_locals[0]).cloned());
+        matches!(first, None | Some(Ty::Ref { mutable: true, .. }))
+    }
+
+    /// The same closure in a place of its own, where one call finds what the last one left. One
+    /// that holds nothing but references writes through them.
+    pub(super) fn in_a_place(&self, f: Value) -> Value {
+        let is_ref = |v: &Value| matches!(self.cx.force(v), Value::Ref(_));
+        match self.closure_in(&f) {
+            Some((ty, held)) if !held.iter().all(is_ref) && self.can_change(&ty) => {
+                Value::Ref(Target::At(Loc::slot(self.cx.outside(f))))
+            }
+            _ => f,
+        }
+    }
+
+    /// A call with each closure that it is given in such a place.
+    pub(super) fn with_places<'c>(&self, c: &'c Call) -> Cow<'c, Call> {
+        let placed: Vec<Value> = c.args.iter().map(|v| self.in_a_place(v.clone())).collect();
+        match placed == c.args {
+            true => Cow::Borrowed(c),
+            false => Cow::Owned(Call { args: placed, ..c.clone() }),
+        }
+    }
+
     /// Another iterator like this one, as `clone` makes it. `None` where something that it owns
     /// may have a `clone` of its own.
     pub(super) fn clone_iter(&self, st: &State, mut it: Iter) -> Option<Iter> {
@@ -56,21 +84,22 @@ impl<'a> Machine<'_, 'a> {
         Some(it)
     }
 
-    /// The same for what an iterator calls.
+    /// The same for what an iterator calls. A closure goes on by itself from here.
     fn clone_function(&self, st: &State, f: &Value) -> Option<Value> {
         let is_ref = matches!(self.cx.force(f), Value::Ref(_));
         let of = self.follow(st, f);
         let Some((ty, held)) = self.closure_in(&of) else {
             return (is_ref || self.is_its_own_clone(&of)).then(|| f.clone());
         };
-        if is_ref {
+        // Nobody has a clone of a `&mut`, so one that leads to such a closure was made here.
+        if is_ref && !self.can_change(&ty) {
             return Some(f.clone());
         }
         let copied = match self.captured(&ty) {
             Some(tys) => tys.iter().all(|ty| self.copies(ty)),
             None => held.iter().all(|v| self.is_its_own_clone(v)),
         };
-        copied.then_some(of)
+        copied.then(|| self.in_a_place(of))
     }
 
     /// Whether a value says that a clone of it is the same.

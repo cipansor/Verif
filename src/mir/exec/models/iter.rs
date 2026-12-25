@@ -151,6 +151,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     pub(crate) fn iterator(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let c = &StdCall { call: &self.with_places(c.call), path: c.path.clone() };
         let this = self.cx.force(&c.arg(0));
         if c.method() == "into_iter" {
             let v = self.iter_over(&st, this)?;

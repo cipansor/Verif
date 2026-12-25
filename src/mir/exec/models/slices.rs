@@ -123,7 +123,8 @@ impl Machine<'_, '_> {
             }
             _ => return None,
         };
-        let done = self.array_of(&mut st, Iter::Map(Box::new(it), f), (elem, n), c);
+        let it = Iter::Map(Box::new(it), self.in_a_place(f));
+        let done = self.array_of(&mut st, it, (elem, n), c);
         Some(done.map(|v| vec![(st, v)]))
     }
 
