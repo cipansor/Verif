@@ -41,6 +41,31 @@ impl Symbols<'_> {
         }
     }
 
+    /// Whether an address is that of a raw pointer from outside of which nothing says where it
+    /// leads. What it would take to look through it is for a `valid(p, n)` to say, so that it
+    /// may not is no counterexample.
+    pub(crate) fn is_unsaid(&self, address: Var) -> bool {
+        self.asks_unsaid(smt::eq_const(address, 0))
+    }
+
+    /// Whether a condition is about such an address.
+    pub(crate) fn asks_unsaid(&self, p: Pred) -> bool {
+        let unsaid = self.unsaid.borrow();
+        !unsaid.is_empty() && smt::variables(&[p.0]).iter().any(|v| unsaid.contains(v))
+    }
+
+    /// Whether nothing is known of what a value is or leads to.
+    pub(crate) fn is_unknown(&self, v: &Value) -> bool {
+        match v {
+            Value::Unknown => true,
+            Value::Ptr(at) => at
+                .cases()
+                .iter()
+                .all(|(_, loc)| self.number_of(loc.slot).is_some_and(|a| self.is_unsaid(a))),
+            _ => false,
+        }
+    }
+
     /// How many elements fit into the buffer that those of a `Vec` are in.
     pub(crate) fn room_for(&self, s: &Seq) -> Var {
         self.room_from(s.len, &s.elem)
@@ -717,6 +742,9 @@ impl<'a> Machine<'_, 'a> {
             );
         }
         if let Some(address) = self.cx.number_of(loc.slot) {
+            if self.cx.is_unsaid(address) {
+                return self.unless(st, when, UNSAID);
+            }
             let null = smt::eq_const(address, 0);
             self.memory_if(st, smt::and(when, null), "a null pointer is looked through");
             return self.unless(st, smt::and(when, smt::not(null)), NOWHERE);
@@ -1085,6 +1113,9 @@ pub(crate) struct Moved {
 }
 
 pub(crate) const NOWHERE: &str = "a raw pointer is used, and what it points at is not known";
+/// The same of one that the function is given.
+pub(crate) const UNSAID: &str = "where a raw pointer leads is not known: for one that the function \
+                                 is given, `requires: valid(p, n)` says it";
 const SHARED: &str = "something is written through a raw pointer that was made of a `&`, or of \
                       a variable that is not `mut`";
 const MAYBE_SHARED: &str = "whether something may be written where a raw pointer leads";

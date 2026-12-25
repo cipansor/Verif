@@ -199,9 +199,8 @@ impl<'a> Machine<'_, 'a> {
                 None => self.seq_work(st, c, &Ty::U8),
             },
             // What is left of the text that it goes over.
-            Shape::Iter { .. } => {
-                matches!(c.method(), "as_str" | "offset" | "remainder").then_some(Work::Nothing)
-            }
+            Shape::Iter { .. } => (c.method() == "as_slice").then_some(Work::Nothing),
+            Shape::Chars => (c.method() == "as_str").then_some(Work::Nothing),
             Shape::Box(_) => Some(Work::Nothing),
             Shape::Enum(def) if def.is_std() => match c.method() {
                 "cloned" => {
@@ -955,7 +954,7 @@ impl<'a> Machine<'_, 'a> {
         };
         match self.cx.layouts.shape(ty) {
             Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str => Glue::Nothing,
-            Shape::Pointer { .. } | Shape::Iter { .. } => Glue::Nothing,
+            Shape::Pointer { .. } | Shape::Iter { .. } | Shape::Chars => Glue::Nothing,
             Shape::String => Glue::Constant,
             Shape::Vec(t) => match of(&t) {
                 Glue::Nothing => Glue::Constant,

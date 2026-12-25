@@ -1,0 +1,149 @@
+//! The structs of the library that are numbers of which not each is allowed: a `NonZero` and a
+//! `Duration`.
+//!
+//! Their fields are private, so nothing but the library writes there. What is made up has to be
+//! one of the values that there are.
+
+use crate::mir::exec::layout::{Field, RecordDef};
+use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::value::Value;
+use crate::mir::parse::{Int, Ty};
+use crate::smt::{self, Pred, Var};
+use std::rc::Rc;
+
+const NON_ZERO: &str = "std::num::NonZero";
+const DURATION: &str = "std::time::Duration";
+/// How many of its smaller parts a second has.
+pub(crate) const NANOS: u128 = 1_000_000_000;
+
+impl RecordDef {
+    pub(super) fn non_zero(of: &Ty) -> Rc<RecordDef> {
+        let fields = vec![Field { name: None, ty: of.clone() }];
+        Rc::new(RecordDef { name: NON_ZERO.into(), args: vec![of.clone()], fields })
+    }
+
+    pub(super) fn duration() -> Rc<RecordDef> {
+        let field = |name: &str, ty| Field { name: Some(name.into()), ty };
+        let fields = vec![field("secs", Ty::U64), field("nanos", Ty::U32)];
+        Rc::new(RecordDef { name: DURATION.into(), args: Vec::new(), fields })
+    }
+
+    pub(crate) fn is_non_zero(&self) -> bool {
+        self.name == NON_ZERO
+    }
+
+    pub(crate) fn is_duration(&self) -> bool {
+        self.name == DURATION
+    }
+
+    /// The number in a `NonZero`.
+    pub(crate) fn number_in(&self) -> Option<Int> {
+        self.fields.first().filter(|_| self.is_non_zero()).and_then(|f| Int::of(&f.ty))
+    }
+}
+
+/// The parts of a `Duration`: the seconds, and what is left in nanoseconds.
+#[derive(Clone, Copy)]
+pub(crate) struct Time {
+    pub(crate) secs: Var,
+    pub(crate) nanos: Var,
+}
+
+impl Time {
+    pub(crate) fn value(self) -> Value {
+        let parts = vec![Value::Word(self.secs, Int::U64), Value::Word(self.nanos, Int::U32)];
+        Value::Record(RecordDef::duration(), parts)
+    }
+
+    pub(crate) fn is(secs: u128, nanos: u128) -> Time {
+        Time { secs: smt::word(secs, 64), nanos: smt::word(nanos, 32) }
+    }
+
+    /// All of it in parts of which a second has so many. It is below 2 to the 94th.
+    fn all(self, a_second: u128) -> Var {
+        let nanos = smt::udiv(self.nanos, smt::word(NANOS / a_second, 32));
+        let secs = smt::mul(smt::truncate(self.secs, 128), smt::word(a_second, 128));
+        smt::add(secs, smt::truncate(nanos, 128))
+    }
+}
+
+impl Symbols<'_> {
+    pub(crate) fn time_of(&self, v: &Value) -> Option<Time> {
+        match self.force(v) {
+            Value::Record(def, parts) if def.is_duration() => Some(Time {
+                secs: self.force(&parts[0]).word()?,
+                nanos: self.force(&parts[1]).word()?,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether the parts make up a value of their type. `None` where one is not known.
+    fn is_one(&self, def: &RecordDef, parts: &[Value]) -> Option<Pred> {
+        let part = |k: usize| self.force(parts.get(k)?).word();
+        Some(match () {
+            () if def.is_non_zero() => smt::not(smt::eq_const(part(0)?, 0)),
+            () if def.is_duration() => smt::ult_const(part(1)?, NANOS),
+            () => smt::truth(true),
+        })
+    }
+
+    /// A struct that was made up of these parts.
+    pub(crate) fn made_up(&self, def: Rc<RecordDef>, parts: Vec<Value>) -> Value {
+        if def.is_non_zero() || def.is_duration() {
+            if let Some(is) = self.is_one(&def, &parts) {
+                self.assume(is);
+            }
+        }
+        Value::Record(def, parts)
+    }
+
+    /// What a method of one of these gives that has no other arguments and cannot panic.
+    pub(crate) fn of_limited(&self, of: &Value, method: &str) -> Option<Value> {
+        if let Value::Record(def, parts) = of {
+            if def.is_non_zero() && method == "get" {
+                return Some(self.force(&parts[0]));
+            }
+        }
+        let t = self.time_of(of)?;
+        let below = |k: u128| Value::Word(smt::udiv(t.nanos, smt::word(NANOS / k, 32)), Int::U32);
+        Some(match method {
+            "as_secs" => Value::Word(t.secs, Int::U64),
+            "subsec_millis" => below(1_000),
+            "subsec_micros" => below(1_000_000),
+            "subsec_nanos" => below(NANOS),
+            "as_millis" => Value::Word(t.all(1_000), Int::U128),
+            "as_micros" => Value::Word(t.all(1_000_000), Int::U128),
+            "as_nanos" => Value::Word(t.all(NANOS), Int::U128),
+            "is_zero" => Value::Bool(smt::and(smt::eq_const(t.secs, 0), smt::eq_const(t.nanos, 0))),
+            _ => return None,
+        })
+    }
+
+    /// A constant of one of these types.
+    pub(crate) fn limited_constant(&self, ty: &Ty, item: &str) -> Option<Value> {
+        let crate::mir::exec::layout::Shape::Record(def) = self.layouts.shape(ty) else {
+            return None;
+        };
+        if let Some(int) = def.number_in() {
+            let k = match item {
+                "MAX" => int.max(),
+                "MIN" if int.is_signed() => int.min(),
+                "MIN" => 1,
+                _ => return None,
+            };
+            return Some(Value::Record(def, vec![Value::Word(smt::word(k, int.width()), int)]));
+        }
+        let time = match item {
+            _ if !def.is_duration() => return None,
+            "ZERO" => Time::is(0, 0),
+            "MAX" => Time::is(u64::MAX.into(), NANOS - 1),
+            "SECOND" => Time::is(1, 0),
+            "MILLISECOND" => Time::is(0, NANOS / 1_000),
+            "MICROSECOND" => Time::is(0, NANOS / 1_000_000),
+            "NANOSECOND" => Time::is(0, 1),
+            _ => return None,
+        };
+        Some(time.value())
+    }
+}

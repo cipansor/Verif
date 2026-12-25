@@ -81,6 +81,11 @@ impl Eval<'_, '_> {
             {
                 Ok(Known { value: Value::Word(discriminant(&def, tag, to), to), ..k })
             }
+            // The address.
+            Value::Ptr(at) if to != Int::Char => {
+                let v = convert(self.s.cx.number(self.memory(), &at), Int::Usize, to);
+                Ok(Known { value: Value::Word(v, to), ..k })
+            }
             v => Err(self.not_a(e, &v, "a number")),
         }
     }

@@ -5,15 +5,16 @@
 //! where there is one, so its panics and its writes count and its value is what it
 //! returned.
 
-use crate::mir::exec::arith::overflow_pred;
+use crate::mir::exec::arith::{compare, overflow_pred};
 use crate::mir::exec::float::Float;
-use crate::mir::exec::layout::Shape;
+use crate::mir::exec::layout::{EnumDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::seq::needs_length;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
+use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
     Chars, Elements, EnumValue, Gone, Iter, Perhaps, Queue, Seq, Step, Target, Value, constant,
 };
@@ -66,6 +67,33 @@ fn holds_iter(v: &Value) -> bool {
         // A reference to an item, and not to the iterator, which was moved.
         Value::Ref(_) => false,
         _ => true,
+    }
+}
+
+impl Symbols<'_> {
+    /// What an iterator shows of itself without giving an item.
+    pub(crate) fn shown_by(&self, it: &Iter, method: &str) -> Option<Value> {
+        Some(match (it, method) {
+            (Iter::Chars(it), "as_str") => {
+                let left = smt::sub(it.end(self), it.front);
+                Value::Ref(it.at.step(Step::cut(it.front, left)))
+            }
+            // Behind the last one it is the length of the text.
+            (Iter::Chars(it), "offset") => Value::usize(it.front),
+            (Iter::Elements { of: Elements::Borrowed(at), len, front, back }, "as_slice") => {
+                let left = less(*len, smt::add(*front, *back));
+                Value::Ref(at.step(Step::window(*front, left)))
+            }
+            // What is too short to be one of them, whether they were all given or not.
+            (
+                Iter::Elements { of: Elements::Parts { of, all, size, step }, len, .. },
+                "remainder" | "into_remainder",
+            ) if size == step => {
+                let given = smt::mul(*len, usize_word(*size));
+                Value::Ref(of.step(Step::window(given, smt::sub(*all, given))))
+            }
+            _ => return None,
+        })
     }
 }
 
@@ -147,6 +175,59 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// A method that one kind of iterator has besides those of its traits.
+    pub(super) fn iterator_method(&self, st: &State, c: &StdCall<'_>) -> Model {
+        let Value::Iter(it) = self.follow(st, &c.arg(0)) else { return None };
+        Some(one(st.clone(), self.cx.shown_by(&it, c.method())?))
+    }
+
+    /// How many items there are, for one that says so itself, and whether that is a `usize`.
+    fn exactly(&self, st: &State, it: &Iter) -> Option<(Var, Pred)> {
+        let of = |i: &Iter| self.exactly(st, i);
+        let fits = smt::truth(true);
+        Some(match it {
+            Iter::Range(v) => {
+                let (start, end, int, last) = self.cx.ends_of(v)?;
+                if int.width() > 64 {
+                    return None;
+                }
+                match last {
+                    // One more than fits, where all numbers of 64 bits are in it.
+                    Some(left) if int.width() == 64 => {
+                        let some = compare(BinOp::Le, start, end, int.is_signed());
+                        let more = smt::add(smt::sub(end, start), usize_word(1));
+                        let some = smt::and(left, some);
+                        let all = smt::and(some, smt::eq_const(more, 0));
+                        (smt::ite(some, more, usize_word(0)), smt::not(all))
+                    }
+                    _ => (self.cx.positions(it, &st.mem)?, fits),
+                }
+            }
+            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => of(i)?,
+            Iter::Zip(a, b) => {
+                let ((a, x), (b, y)) = (of(a)?, of(b)?);
+                if smt::truth_of(smt::and(x, y)) != Some(true) {
+                    return None;
+                }
+                (smt::ite(smt::ult(a, b), a, b), fits)
+            }
+            Iter::Chain(a, b) => {
+                let ((a, x), (b, y)) = (of(a)?, of(b)?);
+                let sum = smt::add(a, b);
+                (sum, smt::and(smt::and(x, y), smt::ule(a, sum)))
+            }
+            Iter::Skip(i, n) | Iter::Take(i, n) => {
+                let (all, fits) = of(i)?;
+                if smt::truth_of(fits) != Some(true) {
+                    return None;
+                }
+                let left = less(all, *n);
+                (if matches!(it, Iter::Skip(..)) { left } else { smt::sub(all, left) }, fits)
+            }
+            _ => (self.remaining(it)?, fits),
+        })
     }
 
     pub(crate) fn iterator(&mut self, st: State, c: &StdCall<'_>) -> Model {
@@ -334,7 +415,18 @@ impl<'a> Machine<'_, 'a> {
                 };
                 Value::some(&def, p.some, p.item)
             }
-            "len" => Value::usize(self.remaining(&it).ok_or_else(|| needs_length(c.name()))?),
+            "len" => match self.exactly(&st, &it) {
+                Some((n, fits)) if smt::truth_of(fits) == Some(true) => Value::usize(n),
+                _ => return Err(needs_length(c.name())),
+            },
+            "size_hint" => {
+                let Some((n, fits)) = self.exactly(&st, &it) else {
+                    return Err(c.refuse("of an iterator that does not know how many there are"));
+                };
+                let least = smt::ite(fits, n, usize_word(u64::MAX));
+                let most = Value::some(&EnumDef::option(Ty::Usize), fits, Value::usize(n));
+                Value::tuple(vec![Value::usize(least), most])
+            }
             "count" if self.remaining(&it).is_some() => {
                 let n = self.remaining(&it).expect("just asked");
                 self.discards_all(&it, c.name())?;

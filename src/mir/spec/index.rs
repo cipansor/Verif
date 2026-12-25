@@ -63,7 +63,7 @@ const ONLY_IN_ALLOC: [&str; 22] = [
 ];
 
 /// What `std` has and the other two do not.
-const ONLY_IN_STD: [&str; 19] = [
+const ONLY_IN_STD: [&str; 21] = [
     "BufRead",
     "BufReader",
     "BufWriter",
@@ -83,6 +83,8 @@ const ONLY_IN_STD: [&str; 19] = [
     "Read",
     "RwLock",
     "SystemTime",
+    "SystemTimeError",
+    "ThreadId",
 ];
 
 /// `impl`s by the kind of their type.

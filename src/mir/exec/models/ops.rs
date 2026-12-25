@@ -122,7 +122,9 @@ impl<'a> Machine<'_, 'a> {
                 }
                 _ => None,
             },
-            (name, _) => self.operator(st, c, name),
+            (name, _) => {
+                self.duration_operator(&st, c, name).or_else(|| self.operator(st, c, name))
+            }
         }
     }
 
@@ -166,10 +168,21 @@ impl<'a> Machine<'_, 'a> {
             let v = self.pointer_of(&mut st, at, shared, &to);
             return Some(one(st, v));
         }
+        // The number that is in a `NonZero`.
+        if let Value::Record(def, _) = &arg {
+            if def.number_in().is_some_and(|int| Int::of(&c.call.ret) == Some(int)) {
+                let v = self.cx.of_limited(&arg, "get")?;
+                return Some(one(st, v));
+            }
+        }
         if let Some(done) = self.sequence_conversion(st.clone(), c) {
             return Some(done);
         }
         // `Box::from(x)`, `Some(x)` from `x`.
+        let to_box = matches!(self.cx.layouts.shape(&c.call.ret), Shape::Box(held) if source.as_ref() == Some(&held));
+        if c.method() == "from" && to_box {
+            return Some(one(st, Value::Boxed(Box::new(arg))));
+        }
         if let ("from" | "into", Shape::Enum(def)) =
             (c.method(), self.cx.layouts.shape(&c.call.ret))
         {
@@ -190,7 +203,11 @@ impl<'a> Machine<'_, 'a> {
             Shape::Int(int) => Value::int(0, int),
             Shape::Float(real) => Value::Float(Float::constant(0, real)),
             Shape::Bool => Value::Bool(smt::truth(false)),
-            Shape::Record(def) if def.name.is_empty() || def.is_std() && def.fields.is_empty() => {
+            Shape::Record(def)
+                if def.name.is_empty()
+                    || def.is_duration()
+                    || def.is_std() && def.fields.is_empty() =>
+            {
                 let parts = def.fields.iter().map(|f| self.default_of(&f.ty));
                 Value::Record(def.clone(), parts.collect::<Option<_>>()?)
             }
@@ -215,6 +232,19 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => return None,
         })
+    }
+
+    /// The same for any type, by what the crate wrote for it.
+    pub(super) fn default_by(&mut self, st: State, ty: &Ty, depth: u32) -> Model {
+        if let Some(v) = self.default_of(ty) {
+            return Some(one(st, v));
+        }
+        let name = format!("<{} as std::default::Default>::default", ty_label(ty));
+        if self.env.resolve(&self.cx.layouts, &name) == Resolved::Elsewhere {
+            return None;
+        }
+        let (args, tys) = (Vec::new(), Vec::new());
+        Some(self.dispatch(st, &Call { name, args, tys, ret: ty.clone(), depth }))
     }
 
     /// A `Vec` that nothing is in, with no buffer.
@@ -343,10 +373,11 @@ impl<'a> Machine<'_, 'a> {
     /// crate declares may do anything in its `clone`.
     fn clone_of(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let ty = c.path.self_ty.as_ref()?;
-        let copied = self.clones(ty, &|_| false);
+        let copied = self.clones(ty, &|_| false) || matches!(ty, Ty::Ptr { .. });
         let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
         let v = st.mem.read_target(self.cx, &at);
         match v {
+            Value::Unknown if matches!(ty, Ty::Ptr { .. }) => Some(one(st, v)),
             Value::Unknown => None,
             Value::Iter(it) => match self.clone_iter(&st, *it) {
                 Some(it) => Some(one(st, Value::Iter(Box::new(it)))),

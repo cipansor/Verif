@@ -183,6 +183,8 @@ pub(crate) enum Shape {
         elem: Ty,
         mutable: bool,
     },
+    /// `str::Chars`.
+    Chars,
     /// `&T`, `&mut T` or a raw pointer.
     Pointer {
         to: Ty,
@@ -241,6 +243,11 @@ impl<'a> Layouts<'a> {
     /// Whether the crate declares a `union` at all.
     pub(crate) fn has_unions(&self) -> bool {
         !self.krate.unions.is_empty()
+    }
+
+    /// Whether a pointer to a type is certainly an address and nothing else.
+    pub(crate) fn is_thin(&self, to: &Ty) -> bool {
+        !matches!(self.shape(to), Shape::Slice(_) | Shape::Str | Shape::Opaque(_))
     }
 
     /// Whether a type is a `union` of the crate, or could be one.
@@ -318,7 +325,7 @@ impl<'a> Layouts<'a> {
             Shape::Enum(def) => {
                 def.variants.iter().flat_map(|v| &v.payload.fields).all(|f| is(&f.ty))
             }
-            Shape::Iter { .. } | Shape::Opaque(_) => false,
+            Shape::Iter { .. } | Shape::Chars | Shape::Opaque(_) => false,
         }
     }
 
@@ -468,6 +475,7 @@ impl<'a> Layouts<'a> {
                 Shape::Opaque(_) => None,
                 _ => Some((8, 8)),
             },
+            Shape::Record(def) if def.is_non_zero() => self.size(&def.fields[0].ty),
             Shape::Record(def) => self.size_in_order(&def, self.repr(&def.name)?),
             Shape::Enum(def) if def.is_fieldless() => match self.repr(&def.name)? {
                 Repr { rules: Rules::Tag(int), align: None, .. } => {
@@ -708,7 +716,8 @@ impl<'a> Layouts<'a> {
             // A pointer, a length and a capacity.
             Shape::Vec(_) | Shape::String => (24, 8),
             Shape::Slice(_) | Shape::Str | Shape::Opaque(_) => (0, 1),
-            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Iter { .. } => (1, 1),
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool => (1, 1),
+            Shape::Iter { .. } | Shape::Chars => (1, 1),
         };
         (size.checked_next_multiple_of(align).unwrap_or(size), align)
     }
@@ -828,7 +837,8 @@ impl<'a> Layouts<'a> {
         }
         let field = |f: &Field, seen: &mut _| self.find_invariant(&f.ty, seen);
         match self.shape(ty) {
-            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str | Shape::String => false,
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool => false,
+            Shape::Str | Shape::String | Shape::Chars => false,
             Shape::Record(def) => {
                 self.with_invariant(&def.name).is_some()
                     || def.fields.iter().any(|f| field(f, seen))
@@ -1010,11 +1020,16 @@ impl<'a> Layouts<'a> {
             ("str", []) => Shape::Str,
             ("boxed::Box" | "Box", [t]) => Shape::Box(t.clone()),
             ("slice::Iter", [t]) => Shape::Iter { elem: t.clone(), mutable: false },
+            ("str::Chars", []) => Shape::Chars,
             ("slice::IterMut", [t]) => Shape::Iter { elem: t.clone(), mutable: true },
             // One that is never null, which is for whoever makes it to see to.
             ("ptr::NonNull" | "NonNull", [t]) => {
                 Shape::Pointer { to: t.clone(), mutable: true, raw: true }
             }
+            ("num::NonZero" | "NonZero", [t]) if Int::of(t).is_some_and(|t| t != Int::Char) => {
+                Shape::Record(RecordDef::non_zero(t))
+            }
+            ("time::Duration" | "Duration", []) => Shape::Record(RecordDef::duration()),
             ("cmp::Reverse" | "Reverse", [t]) => {
                 let fields = vec![Field { name: None, ty: t.clone() }];
                 let name = REVERSE.to_string();
@@ -1023,6 +1038,13 @@ impl<'a> Layouts<'a> {
             ("marker::PhantomData" | "PhantomData", [_]) => {
                 let name = "std::marker::PhantomData".to_string();
                 Shape::Record(Rc::new(RecordDef { name, args: args.to_vec(), fields: Vec::new() }))
+            }
+            // What it was called before there was one for all of them.
+            (path, []) if path.strip_prefix("num::").unwrap_or(path).starts_with("NonZero") => {
+                let of = path.strip_prefix("num::").unwrap_or(path).strip_prefix("NonZero")?;
+                let of = Ty::parse(&of.to_ascii_lowercase());
+                Int::of(&of)?;
+                Shape::Record(RecordDef::non_zero(&of))
             }
             (path, args) => {
                 let (name, fields) = match (path.strip_prefix("ops::").unwrap_or(path), args) {
@@ -1311,6 +1333,12 @@ impl RecordDef {
     /// True for a type of the standard library.
     pub(crate) fn is_std(&self) -> bool {
         self.name.starts_with("std::")
+    }
+
+    /// Whether two of them are compared by their fields from the first to the last, unless
+    /// somebody wrote something else.
+    pub(crate) fn goes_by_parts(&self) -> bool {
+        !self.is_std() || self.fields.is_empty() || self.is_non_zero() || self.is_duration()
     }
 }
 

@@ -85,7 +85,8 @@ const ADAPTERS: [&str; 24] = [
 ];
 
 /// What is asked at the end, and the type of the answer.
-const ENDS: [(&str, &str); 19] = [
+const ENDS: [(&str, &str); 20] = [
+    (".size_hint()", "(usize, Option<usize>)"),
     (".count()", "usize"),
     (".sum()", "u8"),
     (".map(|x| x as u32).sum()", "u32"),

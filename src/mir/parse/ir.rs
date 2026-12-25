@@ -773,7 +773,7 @@ impl MirProgram {
     /// The item is printed under the end of its path, from the last name in it on that there
     /// is only one of. So another one can be printed under an end of this path only where that
     /// name is of a function as well as of a module.
-    fn static_with_path(&self, path: &str) -> Option<&ConstDef> {
+    pub(crate) fn static_with_path(&self, path: &str) -> Option<&ConstDef> {
         // An `impl` is printed by where it is in the source.
         if path.contains("{impl#") {
             return None;

@@ -126,6 +126,9 @@ pub(crate) struct Symbols<'a> {
     /// The places of the raw pointers that the function was given and that a clause says
     /// something of.
     pub(super) given: RefCell<BTreeSet<Slot>>,
+    /// What the addresses of raw pointers are made of that come from outside, and of which
+    /// nothing says where they lead.
+    pub(super) unsaid: RefCell<BTreeSet<u32>>,
     /// The places that others may read as well, so that nobody may write there.
     pub(super) frozen: RefCell<BTreeSet<Slot>>,
     /// Whether something was written to one of these.
@@ -247,6 +250,7 @@ impl<'a> Symbols<'a> {
             heaps: Cell::new(0),
             drains: Cell::new(false),
             nowheres: RefCell::default(),
+            unsaid: RefCell::default(),
             sights: RefCell::default(),
             bases: RefCell::default(),
             adrift: RefCell::default(),
@@ -577,7 +581,8 @@ impl<'a> Symbols<'a> {
                     let name = f.name.clone().unwrap_or_else(|| i.to_string());
                     self.any_at(&f.ty, &format!("{label}.{name}"), at(&format!(".{i}")), by)
                 });
-                Value::Record(def.clone(), fields.collect())
+                let fields = fields.collect();
+                self.made_up(def.clone(), fields)
             }
             Shape::Enum(def) => {
                 let tag = self.place(self.tag(&def, label), at("#"));
@@ -602,6 +607,16 @@ impl<'a> Symbols<'a> {
             Shape::Vec(elem) => self.sized(elem, Kind::Vec, label, place, by),
             Shape::String => self.sized(Ty::U8, Kind::String, label, place, by),
             // It can be null or dangle, and any other pointer can be equal to it.
+            Shape::Pointer { to, raw: true, .. } if self.layouts.is_thin(&to) => {
+                let address = self.var(USIZE_WIDTH, label, Show::Int(Int::Usize));
+                let address = self.place(address, at(""));
+                if !matches!(ty, Ty::Ptr { .. }) {
+                    // A `NonNull` is not.
+                    self.assume(smt::not(smt::eq_const(address, 0)));
+                }
+                self.unsaid.borrow_mut().extend(smt::variables(&[address.0]));
+                Value::Ptr(self.nowhere(address))
+            }
             Shape::Pointer { raw: true, .. } => Value::Unknown,
             Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. }
                 if mutable && !by.alone =>
@@ -627,6 +642,14 @@ impl<'a> Symbols<'a> {
                 let (len, zero) = (*len, smt::word(0, USIZE_WIDTH));
                 let of = Elements::Borrowed(Target::At(Loc::slot(self.outside(rest))));
                 Value::Iter(Box::new(Iter::Elements { of, len, front: zero, back: zero }))
+            }
+            // What is left of a text is a text.
+            Shape::Chars => {
+                let rest = self.sized(Ty::U8, Kind::Str, label, None, by);
+                let Value::Seq(of) = rest.clone() else { return Value::Unknown };
+                let at = Target::At(Loc::slot(self.outside(rest)));
+                let (front, back) = (smt::word(0, USIZE_WIDTH), smt::word(0, USIZE_WIDTH));
+                Value::Iter(Box::new(Iter::Chars(Chars { at, of, front, back, placed: false })))
             }
             Shape::Opaque(name) if by.outside && is_code(&name) => {
                 Value::Brought(plain(label).into())
@@ -1302,7 +1325,8 @@ impl<'a> Symbols<'a> {
                     let name = f.name.clone().unwrap_or_else(|| i.to_string());
                     self.havoc(v, Some(&f.ty), &format!("{label}.{name}"), keeps)
                 });
-                Value::Record(def.clone(), parts.collect())
+                let parts = parts.collect();
+                self.made_up(def.clone(), parts)
             }
             Value::Enum(e) => {
                 let payload = e.def.variants.iter().enumerate().map(|(i, v)| {

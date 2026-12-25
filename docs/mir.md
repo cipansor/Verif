@@ -654,6 +654,7 @@ What is checked is that a pointer
 
 `as_ptr`, `as_mut_ptr`, `add`, `sub`, `offset`, `wrapping_add`, `offset_from`, `cast`, `read`,
 `write`, `read_unaligned`, `write_unaligned`, `copy`, `write_bytes`, `ptr::swap`, `ptr::replace`,
+`mem::transmute_copy`,
 `slice::from_raw_parts`, `Vec::set_len`, `Vec::from_raw_parts`, `Box::into_raw`, `Box::from_raw`,
 `drop_in_place`, and `MaybeUninit`, `ManuallyDrop` and `NonNull` are modelled. An integer is read
 as others of another size out of the bytes that it has in memory, in the order of the target.
@@ -689,11 +690,13 @@ So have numbers that are of another size, as in `transmute::<[u8; 4], u32>(x)`.
 Any other `transmute`, and a read of a field of a `union`, leaves the function `incomplete`.
 
 A clause can compare raw pointers, and use `is_null()`, `add(n)`, `sub(n)`, `offset_from(q)`,
-`xs.as_ptr()` and `v.capacity()`.
+`p as usize`, `xs.as_ptr()` and `v.capacity()`.
 
 ### A pointer that a function is given
 
-Nothing is known of where it leads until a clause says so. `valid(p, n)` in a `requires` means what
+It is an address, which can be null, and can be compared with another one: that `NonNull::new(p)`
+is `None` just where `p.is_null()` needs nothing said about `p`. Where it leads is not known
+until a clause says so, and what reads there is `incomplete`. `valid(p, n)` in a `requires` means what
 the documentation of `slice::from_raw_parts` asks for, and for a `*mut T` or a `NonNull<T>` what
 that of `from_raw_parts_mut` does: `n` values in a row, all written, aligned, and reached by nobody
 else in a way that would change them, or that would read what may be changed here. `*p` in a
@@ -878,7 +881,11 @@ included. A call to one that is not on this list is `incomplete`.
   and the other counts, `rotate_left`, `rotate_right`, `swap_bytes`, `reverse_bits`, the
   conversions to and from bytes and byte orders, `min`, `max`, `clamp`, `cmp`, `is_negative`,
   `is_positive`, `cast_signed`, `cast_unsigned`, `From`, `Into`, `TryFrom` and `TryInto`.
+- **`NonZero`**: `new`, `new_unchecked`, `get`, its comparisons, `leading_zeros`, `trailing_zeros`,
+  `is_power_of_two`, `checked_add` and what is like it, `MIN`, `MAX`, and a number divided by one.
 - **`f32` and `f64`**: what is listed [above](#floating-point).
+- **`Duration`**: `new`, `from_secs` and its like, `as_secs`, `subsec_nanos`, `as_millis` and theirs,
+  `+`, `-`, `*` and `/`, their `checked_` and `saturating_` forms, `abs_diff`, and its comparisons.
 - **`bool`, `u8` and `char`**: `to_digit`, `is_digit` and `from_digit` with a radix that is a
   constant, `len_utf8`, `then`, `then_some`, and the `is_ascii_…` and `to_ascii_…`
   methods.
@@ -918,7 +925,9 @@ included. A call to one that is not on this list is `incomplete`.
   items `nth`, `product`, `fold`, `min_by`, `max_by`, `for_each`, the `sum` of floating point
   numbers, and closures that write something. An `Option` is one as well, and so are
   `iter::once` and `iter::repeat_n`. What `next` or a search leaves is still there, through
-  `by_ref` or `for x in &mut it` too.
+  `by_ref` or `for x in &mut it` too. `len`, `size_hint`, `as_slice`, `Chars::as_str`,
+  `CharIndices::offset` and the `remainder` of `chunks_exact` say what is left. A clause can ask
+  for the last four.
 - **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,
   `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked to
   print. The `Display`, `Debug` and so on of each value of the crate is run. What was written is not

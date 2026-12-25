@@ -122,7 +122,9 @@ impl<'a> Machine<'_, 'a> {
         }
         match self.cx.layouts.shape(ty) {
             Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Str => Ok(Runs::Nothing),
-            Shape::String | Shape::Pointer { .. } | Shape::Iter { .. } => Ok(Runs::Nothing),
+            Shape::String | Shape::Pointer { .. } | Shape::Iter { .. } | Shape::Chars => {
+                Ok(Runs::Nothing)
+            }
             Shape::Record(def) => any(def.fields.iter().map(|f| f.ty.clone()).collect(), seen),
             Shape::Enum(def) => {
                 let fields = def.variants.iter().flat_map(|v| &v.payload.fields);

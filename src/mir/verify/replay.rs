@@ -151,6 +151,15 @@ impl Input<'_> {
             Shape::Int(_) | Shape::Float(_) | Shape::Bool => {
                 return scalar(ty, self.value(label)).map_or_else(cannot, Ok);
             }
+            Shape::Record(def) if def.is_non_zero() => {
+                let x = self.write(&def.fields[0].ty, &format!("{label}.0"))?;
+                format!("core::num::NonZero::new({x}).unwrap()")
+            }
+            Shape::Record(def) if def.is_duration() => {
+                let part =
+                    |k: usize, name| self.write(&def.fields[k].ty, &format!("{label}.{name}"));
+                format!("core::time::Duration::new({}, {})", part(0, "secs")?, part(1, "nanos")?)
+            }
             Shape::Record(def) if def.name.starts_with("std::") => return cannot(),
             Shape::Record(def) => {
                 let label = |i: usize, f: &Field| match &f.name {
@@ -176,6 +185,7 @@ impl Input<'_> {
                 let method = if mutable { "iter_mut" } else { "iter" };
                 format!("[{}].{method}()", self.elements(&elem, self.len(label)?, label)?)
             }
+            Shape::Chars => format!("{}.chars()", self.text(label)?),
             Shape::Pointer { .. } if matches!(ty, Ty::Ptr { .. }) => return cannot(),
             Shape::Pointer { to, mutable, .. } => {
                 let mark = if mutable { "&mut " } else { "&" };

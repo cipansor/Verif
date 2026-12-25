@@ -584,3 +584,114 @@ pub fn next_to_a_cell(x: &Both) { unsafe { (*(x as *const Both as *mut Both)).b 
 "#,
     );
 }
+
+#[test]
+fn a_pointer_is_made_and_its_bytes_are_read_as_another_type() {
+    told_apart(
+        r#"
+use std::{mem, ptr::NonNull};
+spec! { requires: !s.is_empty(), ensures: ret == s[0] }
+pub fn not_null(s: &mut [u8]) -> u8 {
+    let p = unsafe { NonNull::new_unchecked(s.as_mut_ptr()) };
+    unsafe { *p.as_ptr() }
+}
+spec! { ensures: true }
+pub fn not_null_cannot_prove_this() -> NonNull<u8> {
+    unsafe { NonNull::new_unchecked(std::ptr::null_mut()) }
+}
+spec! { ensures: ret }
+pub fn some(x: &mut u8) -> bool { NonNull::new(x as *mut u8).is_some() }
+spec! { ensures: ret }
+pub fn some_cannot_prove_this(p: *mut u8) -> bool { NonNull::new(p).is_some() }
+
+spec! { ensures: ret == x[0] as u16 | (x[1] as u16) << 8 }
+pub fn copied(x: [u8; 2]) -> u16 { unsafe { mem::transmute_copy::<[u8; 2], u16>(&x) } }
+// More than there is of it.
+spec! { ensures: true }
+pub fn copied_cannot_prove_this(x: u16) -> u32 { unsafe { mem::transmute_copy::<u16, u32>(&x) } }
+
+spec! { ensures: true }
+pub fn kept(p: &*const u8) -> *const u8 { p.clone().cast_mut().cast::<u8>() }
+"#,
+    );
+    // Not each byte is a `bool`, and where a pointer that is given leads is not known.
+    none_is_proved(
+        r#"
+spec! { ensures: true }
+pub fn a_flag_cannot_prove_this(x: u8) -> bool { unsafe { std::mem::transmute_copy::<u8, bool>(&x) } }
+spec! { ensures: true }
+pub fn read_cannot_prove_this(p: *const u32) -> u8 { unsafe { *p.cast::<u8>() } }
+"#,
+    );
+}
+
+/// Where a pointer leads that a function is given is for a `valid(p, n)` to say. What its
+/// address is can be asked all the same.
+#[test]
+fn a_pointer_from_outside_has_an_address() {
+    told_apart(
+        r#"
+use std::ptr::NonNull;
+spec! { ensures: ret == (p.is_null() && q.is_null()) }
+pub fn both_null(p: *const u8, q: *const u8) -> bool { p.is_null() && p == q }
+spec! { ensures: ret == p.is_null() }
+pub fn both_null_cannot_prove_this(p: *const u8, q: *const u8) -> bool { p == q }
+
+spec! { ensures: ret.is_some() == !p.is_null() }
+pub fn checked(p: *mut u16) -> Option<NonNull<u16>> { NonNull::new(p) }
+spec! { ensures: ret.is_some() }
+pub fn checked_cannot_prove_this(p: *mut u16) -> Option<NonNull<u16>> { NonNull::new(p) }
+
+spec! { ensures: !ret }
+pub fn never_null(p: NonNull<u32>) -> bool { p.as_ptr().is_null() }
+spec! { ensures: ret }
+pub fn never_null_cannot_prove_this(p: NonNull<u32>) -> bool { p.as_ptr() as usize > 1 }
+
+pub struct Between { pub from: *const u8, pub to: *const u8 }
+spec! { ensures: ret == (b.from as usize <= b.to as usize) }
+pub fn ordered(b: &Between) -> bool { b.from <= b.to }
+spec! { ensures: ret }
+pub fn ordered_cannot_prove_this(b: &Between) -> bool { b.from <= b.to }
+
+// It can lead to what another argument leads to as well.
+spec! { ensures: ret == ret }
+pub fn elsewhere(x: &u8, p: *const u8) -> bool { std::ptr::eq(x, p) }
+spec! { ensures: !ret }
+pub fn elsewhere_cannot_prove_this(x: &u8, p: *const u8) -> bool { std::ptr::eq(x, p) }
+spec! { ensures: ret == q[0] }
+pub fn same(p: &[*const u8; 2], q: &[*const u8; 2], i: usize) -> *const u8 {
+    if i < 2 && p[i] == q[0] { p[i] } else { q[0] }
+}
+spec! { ensures: ret == q[0] }
+pub fn same_cannot_prove_this(p: &[*const u8; 2], q: &[*const u8; 2]) -> *const u8 { p[0] }
+"#,
+    );
+    // Neither a proof nor a counterexample: nobody said what it takes to look through it.
+    let unsaid = "
+spec! { ensures: true }
+pub fn read_cannot_prove_this(p: *const u32) -> u32 { unsafe { *p } }
+spec! { ensures: true }
+pub fn read_far_cannot_prove_this(p: *const u8) -> u8 { unsafe { p.add(3).read() } }
+spec! { ensures: true }
+pub fn written_cannot_prove_this(p: *mut u16) { unsafe { p.write(1) } }
+spec! { ensures: true }
+pub fn sliced_cannot_prove_this<'a>(p: *const u16, n: usize) -> &'a [u16] {
+    unsafe { std::slice::from_raw_parts(p, n) }
+}
+spec! { ensures: true }
+pub fn owned_cannot_prove_this(p: *mut u8) -> Box<u8> { unsafe { Box::from_raw(p) } }
+spec! { ensures: true }
+pub fn dropped_cannot_prove_this(p: *mut String) { unsafe { p.drop_in_place() } }
+spec! { requires: v.len() > 0, ensures: ret == old(v[0]) }
+pub fn aside_cannot_prove_this(v: &mut Vec<u8>, p: *mut u8) -> u8 {
+    unsafe { *p = 3; }
+    v[0]
+}
+";
+    none_is_proved(unsaid);
+    let names = unsaid.lines().filter_map(|l| l.strip_prefix("pub fn ")?.split(['(', '<']).next());
+    for name in names {
+        let Some(o) = verify_src(name, &format!("{SPEC}{unsaid}")) else { return };
+        assert_eq!(verdict(&o), "incomplete", "{name}: {o}");
+    }
+}

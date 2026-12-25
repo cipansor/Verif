@@ -40,7 +40,7 @@ cargo run --release --features std --bin cargo-verif -- verif probe.rs --edition
   (`numbers::`), floating point (`floats::`), chains of iterators (`chains::`), heaps (`heaps::`),
   raw pointers (`cursors::`), running time (`rounds::`), structs with an invariant (`keepers::`),
   generic functions (`kinds::`), comparisons (`orders::`), texts (`words::`), slices that a loop
-  shortens (`spans::`) and the vectors of x86-64 (`vectors::`) further than the suite does. Do that
+  shortens (`spans::`), times (`limits::`) and the vectors of x86-64 (`vectors::`) further than the suite does. Do that
   after a change to `src/mir/exec/` or `src/mir/contract/`; it has found more than any review.
 - `VERIF_TIME_BUDGET_MS=0` takes the time limit away.
 

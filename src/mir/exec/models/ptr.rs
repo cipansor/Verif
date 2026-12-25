@@ -10,7 +10,7 @@ use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::{Model, StdCall};
-use crate::mir::exec::pointer::Moved;
+use crate::mir::exec::pointer::{Moved, UNSAID};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Index, Loc, Owner, Seq, Slot, Step, Target, Text, Value, constant};
@@ -73,6 +73,7 @@ impl<'a> Machine<'_, 'a> {
             let when = smt::and(case, off);
             let what = "a raw pointer is used that is not aligned";
             match self.cx.may_be_aligned(address) {
+                _ if self.cx.is_unsaid(address) => self.unless(st, when, UNSAID),
                 true => self.unless(st, when, what),
                 false => self.memory_if(st, when, what),
             }
@@ -232,12 +233,27 @@ impl<'a> Machine<'_, 'a> {
             _ => {}
         }
         let Some(at) = self.pointer(&st, &c.arg(0)) else {
+            // What is only made of it is not known either.
+            let m = c.method();
+            if m.starts_with("wrapping_") || matches!(m, "cast" | "cast_mut" | "cast_const") {
+                return Some(one(st, Value::Unknown));
+            }
             return Some(Err(c.refuse("on a pointer that is not known")));
         };
         let done = |st: State, v: Value| Some(one(st, v));
         let finish = |st: State, v: Result<Value, Stuck>| Some(v.map(|v| vec![(st, v)]));
         let refuse = |why: &str| Some(Err(c.refuse(why)));
         match c.method() {
+            "new" if non_null => {
+                let def = enum_def(self, &c.call.ret)?;
+                let null = self.cx.is_null(&st.mem, &at);
+                done(st, Value::some(&def, smt::not(null), Value::Ptr(at)))
+            }
+            "new_unchecked" if non_null => {
+                let null = self.cx.is_null(&st.mem, &at);
+                self.memory_if(&st, null, "a `NonNull` is made of a null pointer");
+                done(st, Value::Ptr(at))
+            }
             m
             @ ("add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset") => {
                 let n = self.word_of(&c.arg(1))?;
@@ -481,7 +497,7 @@ impl<'a> Machine<'_, 'a> {
     /// pointer or what may not have been written.
     pub(crate) fn pointer_function(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let module = std_path(&c.path.qualifier).unwrap_or(&c.path.qualifier);
-        if !matches!(module, "ptr" | "slice" | "str" | "intrinsics" | "") {
+        if !matches!(module, "ptr" | "slice" | "str" | "intrinsics" | "mem" | "") {
             return None;
         }
         let ty = c.path.generics.first().cloned();
@@ -511,6 +527,14 @@ impl<'a> Machine<'_, 'a> {
             ("ptr", "from_ref" | "from_mut") => {
                 let at = pointer!(0);
                 Some(one(st, Value::Ptr(at)))
+            }
+            // It is read as if it were of the other type, wherever that may be.
+            ("mem" | "", "transmute_copy") => {
+                let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+                let (from, to) = (ty?, c.path.generics.get(1)?.clone());
+                let at = self.cast_pointer(&st, &at, Some(&from), &to);
+                let v = self.read_through(&mut st, &at, &to);
+                Some(one(st, v))
             }
             ("ptr" | "", "eq" | "addr_eq") => {
                 let (a, b) = (pointer!(0), pointer!(1));
@@ -576,7 +600,10 @@ impl<'a> Machine<'_, 'a> {
                 let n = self.word_of(&c.arg(1))?;
                 self.aligned(&mut st, &at, &ty);
                 let null = self.cx.is_null(&st.mem, &at);
-                self.memory_if(&st, null, "a slice is made of a null pointer");
+                match self.cx.asks_unsaid(null) {
+                    true => self.unless(&st, null, UNSAID),
+                    false => self.memory_if(&st, null, "a slice is made of a null pointer"),
+                }
                 self.reach(&st, &at, n, false);
                 if c.method() == "from_raw_parts_mut" {
                     self.may_write(&st, &at, n);
@@ -679,7 +706,7 @@ impl<'a> Machine<'_, 'a> {
             Shape::Pointer { raw: true, .. } if matches!(ty, Ty::Ptr { .. }) => {
                 Value::Ptr(self.cx.nowhere(usize_word(0)))
             }
-            Shape::Record(def) => {
+            Shape::Record(def) if !def.is_non_zero() => {
                 let parts = def.fields.iter().map(|f| self.zeroed(&f.ty));
                 Value::Record(def.clone(), parts.collect::<Option<_>>()?)
             }

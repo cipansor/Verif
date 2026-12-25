@@ -36,7 +36,7 @@ input can be tried, are compared with z3. `tests/float.rs` compares floating poi
 the processor, and a format of 8 bits for every two numbers.
 
 **Running a program says what it does.** `tests/programs.rs` does the same with programs, for the
-weakest preconditions. For Rust functions, thirteen files in `tests/mir/` write programs at random,
+weakest preconditions. For Rust functions, fourteen files in `tests/mir/` write programs at random,
 compile and run them, and make a contract of what they did: `random.rs` those with bytes and what is
 made of them, `numbers.rs` those with integers of every width, `floats.rs` those with floating
 point, `chains.rs` those with iterators, `heaps.rs` those that move and free boxes, `cursors.rs`
@@ -45,7 +45,8 @@ counted as they run, `keepers.rs` those that change a struct with an `invariant`
 that it can have, `kinds.rs` generic ones, with every type that has the trait they ask for,
 `orders.rs` those that compare, with types within types that derive their order or write it,
 `words.rs` those that look for things in a text and cut it up, `spans.rs` those with a loop that
-makes a slice shorter, on every short input, and `vectors.rs` those with each instruction of SSE2
+makes a slice shorter, on every short input, `limits.rs` those that compute with a `Duration`, and
+`vectors.rs` those with each instruction of SSE2
 that is modelled. The true contract must not be refuted, and that it returns something else must not
 be proved. Neither may a program of `cursors.rs` that ends with something undefined. Most of what
 was wrong lately was found this way.

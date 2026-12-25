@@ -85,7 +85,7 @@ fn is_full(it: &Iter) -> bool {
 impl Symbols<'_> {
     /// How many positions an iterator has, a dropped item included. Where its end is still
     /// to be found, it has at most that many.
-    fn positions(&self, it: &Iter, mem: &Memory) -> Option<Var> {
+    pub(super) fn positions(&self, it: &Iter, mem: &Memory) -> Option<Var> {
         Some(match it {
             Iter::Elements { len, front, back, .. } => less(*len, smt::add(*front, *back)),
             Iter::Range(v) => {

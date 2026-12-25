@@ -11,6 +11,7 @@ mod convey;
 mod enums;
 mod fmt;
 mod iter;
+mod limits;
 mod numeric;
 mod open;
 mod ops;
@@ -117,8 +118,11 @@ impl<'a> Machine<'_, 'a> {
             }
             Shape::Box(_) => self.box_method(st, &c),
             Shape::Enum(def) if def.is_std() => self.enum_method(st, &c),
+            Shape::Record(def) if def.is_non_zero() || def.is_duration() => {
+                self.limited_method(st, &c, &def)
+            }
             Shape::Record(def) if def.is_std() => self.range_method(st, &c),
-            _ => self.chars_method(st.clone(), &c).or_else(|| self.free_function(st, &c)),
+            _ => self.iterator_method(&st, &c).or_else(|| self.free_function(st, &c)),
         }
     }
 
@@ -223,12 +227,18 @@ impl<'a> Machine<'_, 'a> {
                 let Value::Ref(at) = c.arg(0) else {
                     return Some(Err(c.refuse("of an unknown place")));
                 };
-                let empty = self.default_of(&c.call.ret)?;
-                let old = st.mem.moved(self.cx, &at);
-                if st.mem.put(self.cx, &at, empty).is_err() {
-                    return Some(Err(c.refuse("of a place that could not be followed")));
-                }
-                one(st, old)
+                let ways = match self.default_by(st, &c.call.ret, c.call.depth)? {
+                    Ok(ways) => ways,
+                    Err(why) => return Some(Err(why)),
+                };
+                let taken = ways.into_iter().map(|(mut st, empty)| {
+                    let old = st.mem.moved(self.cx, &at);
+                    match st.mem.put(self.cx, &at, empty) {
+                        Ok(()) => Ok((st, old)),
+                        Err(_) => Err(c.refuse("of a place that could not be followed")),
+                    }
+                });
+                Some(taken.collect())
             }
             ("mem", "swap") => {
                 let (Value::Ref(a), Value::Ref(b)) = (c.arg(0), c.arg(1)) else {

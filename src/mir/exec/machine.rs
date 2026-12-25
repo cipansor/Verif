@@ -7,6 +7,7 @@ use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::loops::{LoopContract, LoopContracts, Loops};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
+use crate::mir::exec::pointer::UNSAID;
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
@@ -557,9 +558,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                     Value::Bool(p) => p,
                     // A debug build asks this of every raw pointer before it is used.
                     _ if msg.contains("pointer dereference") => {
-                        return Err("where a raw pointer leads is not known: for one that the \
-                                    function is given, `requires: valid(p, n)` says it"
-                            .into());
+                        return Err(UNSAID.into());
                     }
                     _ => {
                         return Err(format!("unmodelled assert condition: {msg}"));
@@ -574,6 +573,11 @@ impl<'m, 'a> Machine<'m, 'a> {
                         when,
                         "whether a raw pointer that was cast is aligned",
                     );
+                    flow.state.assume(smt::not(fails));
+                }
+                if msg.contains("pointer dereference") && self.cx.asks_unsaid(fails) {
+                    let when = smt::and(flow.state.path, fails);
+                    self.unless(&flow.state, when, UNSAID);
                     flow.state.assume(smt::not(fails));
                 }
                 self.panic_if(&mut flow.state, fails, as_printed(msg));

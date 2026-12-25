@@ -14,6 +14,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::GUESSED;
 use crate::mir::exec::value::{Loc, Printed, Target, Value};
 use crate::mir::parse::Ty;
+use crate::mir::parse::path::{std_path, tail};
 use crate::smt;
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -34,6 +35,38 @@ const OVER_PARTS: [(&str, &[&str]); 13] = [
     ("Binary", &["fmt"]),
     ("LowerExp", &["fmt"]),
     ("UpperExp", &["fmt"]),
+];
+
+/// The types of the library that nothing is known of but that they print themselves.
+const PRINT_ALONE: [&str; 28] = [
+    "alloc::Layout",
+    "alloc::LayoutError",
+    "any::TypeId",
+    "arch::x86_64::__m128i",
+    "arch::x86_64::__m256i",
+    "arch::x86_64::__m512i",
+    "array::TryFromSliceError",
+    "cell::BorrowError",
+    "cell::BorrowMutError",
+    "char::CharTryFromError",
+    "char::DecodeUtf16Error",
+    "char::ParseCharError",
+    "char::TryFromCharError",
+    "fmt::Error",
+    "net::AddrParseError",
+    "num::ParseFloatError",
+    "num::ParseIntError",
+    "num::TryFromIntError",
+    "str::ParseBoolError",
+    "str::Utf8Error",
+    "string::FromUtf16Error",
+    "string::FromUtf8Error",
+    "sync::atomic::AtomicBool",
+    "thread::ThreadId",
+    "time::Instant",
+    "time::SystemTime",
+    "time::SystemTimeError",
+    "time::TryFromFloatSecsError",
 ];
 
 /// How many references deep a type is looked at.
@@ -68,6 +101,7 @@ impl<'a> Machine<'_, 'a> {
                 Shape::Pointer { to, .. } => self.parts_run(to, of, depth + 1),
                 Shape::Opaque(name) if is_function(name) => Runs::Nothing,
                 Shape::Opaque(name) if self.is_brought(&Ty::Other(name.clone())) => Runs::Brought,
+                Shape::Opaque(name) if of.1 == "fmt" && self.prints_alone(name) => Runs::Nothing,
                 Shape::Opaque(_) => Runs::Something,
                 _ => Runs::Nothing,
             };
@@ -78,6 +112,14 @@ impl<'a> Machine<'_, 'a> {
             true => most.get(),
             false => Runs::Something,
         }
+    }
+
+    /// Whether a type is one of the library that has nothing of the crate in it, and prints
+    /// itself.
+    fn prints_alone(&self, name: &str) -> bool {
+        let path = std_path(name).unwrap_or(name);
+        // The module is left out where nothing else is called so.
+        PRINT_ALONE.iter().any(|t| *t == path || tail(t) == path) && !self.cx.layouts.declares(name)
     }
 
     /// Whether there is a type of the crate in values of this one, or one that is not known.

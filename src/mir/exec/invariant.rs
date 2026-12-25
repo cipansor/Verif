@@ -506,7 +506,7 @@ impl<'a> Machine<'_, 'a> {
         }
         if let Value::Lazy(l) = v {
             // An input that is as it was, and nothing can have changed what it leads to.
-            let untouched = l.cell.get().is_none_or(|(v, _)| *v == Value::Unknown);
+            let untouched = l.cell.get().is_none_or(|(v, _)| self.cx.is_unknown(v));
             if l.by.kept && (untouched || !layouts.can_write_through(ty)) {
                 return;
             }
@@ -523,7 +523,11 @@ impl<'a> Machine<'_, 'a> {
             (Shape::Pointer { raw: true, .. }, Value::Unknown) if !may_have => {}
             (Shape::Pointer { to, raw: true, .. }, Value::Ptr(at)) => {
                 for (n, (case, loc)) in at.cases().into_iter().enumerate() {
-                    if matches!(loc.slot, Slot::Nowhere(_)) || self.cx.is_frozen(loc.slot) {
+                    let address = self.cx.number_of(loc.slot);
+                    if address.is_some_and(|a| self.cx.is_unsaid(a)) && may_have {
+                        missing(w);
+                    }
+                    if address.is_some() || self.cx.is_frozen(loc.slot) {
                         continue;
                     }
                     let (at, ty) = match loc.cursor() {
@@ -590,6 +594,7 @@ impl<'a> Machine<'_, 'a> {
                 }
                 _ => missing(w),
             },
+            (Shape::Chars, _) => {}
             // What it does with a value is what everybody outside of the crate can do.
             (Shape::Opaque(_), Value::Brought(_)) => {}
             // Whoever calls a function of the crate finds the invariants kept.

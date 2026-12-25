@@ -761,3 +761,41 @@ impl S {
     let Some(o) = verify_src("shadowed", src) else { return };
     assert!(o.to_string().contains("incomplete"), "{o}");
 }
+
+/// A table is lifted out of the constant that names it, and so stands under the name that is
+/// printed over that constant. It is used by the whole path.
+#[test]
+fn what_is_lifted_out_of_a_constant_is_found() {
+    told_apart(
+        r#"
+pub mod tables {
+    pub const SMALL: &[u8] = &[1, 2, 3];
+    pub static LARGE: &[(char, char)] = &[('a', 'c'), ('e', 'f'), ('x', 'z')];
+    pub const NESTED: &[&[u8]] = &[&[1], &[4, 5]];
+    pub struct S;
+    impl S { pub const OWN: &'static [u16] = &[7, 8]; }
+}
+pub mod others { pub const SMALL: &[u8] = &[9]; }
+spec! { ensures: ret == 12 }
+pub fn of_each() -> u8 { tables::SMALL[2] + others::SMALL[0] }
+spec! { ensures: ret == 6 }
+pub fn of_each_cannot_prove_this() -> u8 { tables::SMALL[2] + others::SMALL[0] }
+spec! { ensures: ret == 13 }
+pub fn within() -> u16 { tables::NESTED[1][1] as u16 + tables::S::OWN[1] }
+spec! { ensures: ret == 12 }
+pub fn within_cannot_prove_this() -> u16 { tables::NESTED[1][1] as u16 + tables::S::OWN[1] }
+
+fn is_in(c: char, r: &'static [(char, char)]) -> bool {
+    use std::cmp::Ordering::*;
+    let at = |&(lo, hi): &(char, char)| {
+        if lo <= c && c <= hi { Equal } else if hi < c { Less } else { Greater }
+    };
+    r.binary_search_by(at).is_ok()
+}
+spec! { ensures: ret == matches!(c, 'a'..='c' | 'e' | 'f' | 'x'..='z') }
+pub fn search(c: char) -> bool { is_in(c, tables::LARGE) }
+spec! { ensures: ret == matches!(c, 'a'..='c' | 'e' | 'f' | 'x'..='y') }
+pub fn search_cannot_prove_this(c: char) -> bool { is_in(c, tables::LARGE) }
+"#,
+    );
+}

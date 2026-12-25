@@ -799,22 +799,6 @@ impl Machine<'_, '_> {
         }))
     }
 
-    /// `Chars::as_str`, and that and the `offset` of `CharIndices`.
-    pub(super) fn chars_method(&self, st: State, c: &StdCall<'_>) -> Model {
-        let Value::Iter(it) = self.follow(&st, &c.arg(0)) else { return None };
-        let Iter::Chars(it) = *it else { return None };
-        let v = match c.method() {
-            "as_str" => {
-                let left = smt::sub(it.end(self.cx), it.front);
-                Value::Ref(it.at.step(Step::cut(it.front, left)))
-            }
-            // Behind the last one it is the length of the text.
-            "offset" => Value::usize(it.front),
-            _ => return None,
-        };
-        Some(one(st, v))
-    }
-
     /// Whether a type is `str` or `String`.
     pub(super) fn is_text_type(&self, c: &StdCall<'_>) -> bool {
         let shape = c.path.self_ty.as_ref().map(|t| self.cx.layouts.shape(t));

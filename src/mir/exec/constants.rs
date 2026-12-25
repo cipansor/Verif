@@ -148,7 +148,8 @@ impl<'a> Machine<'_, 'a> {
     /// `core::f32::<impl f32>::MAX` and `std::f64::consts::PI`.
     pub(crate) fn library_constant(&self, name: &str) -> Option<Value> {
         let (head, item) = name.rsplit_once("::")?;
-        std_path(head).and_then(|_| self.cx.float_constant(head, item))
+        let of_float = std_path(head).and_then(|_| self.cx.float_constant(head, item));
+        of_float.or_else(|| self.cx.limited_constant(&Ty::parse(head), item))
     }
 
     /// The value a definition gives, and when it does if that is not always.
@@ -183,19 +184,31 @@ impl<'a> Machine<'_, 'a> {
             // In a trait's own body the type is still `Self`.
             Resolved::Elsewhere => match env.provided(&self.cx.layouts, owner) {
                 Some(i) => (i, Bindings::new()),
-                None => {
-                    let item = env.loose_const(&format!("{owner}::{number}"))?;
-                    return Some(Definition {
-                        item,
-                        bindings: Bindings::new(),
-                        consts: Vec::new(),
-                    });
-                }
+                None => return self.lifted_out(owner, number),
             },
         };
         let consts = env.const_params(body);
         let item = env.promoted(body, number).or_else(|| env.const_within(body, number))?;
         Some(Definition { item, bindings, consts })
+    }
+
+    /// The definition of a constant rustc lifted out of another constant, or out of a `static`.
+    /// It stands under the name that is printed over that one, which can be shorter than the
+    /// name it is used by.
+    fn lifted_out(&self, owner: &str, number: &str) -> Option<Definition<'a>> {
+        let env = self.env;
+        let plain = |item| Definition { item, bindings: Bindings::new(), consts: Vec::new() };
+        if let Some(item) = env.loose_const(&format!("{owner}::{number}")) {
+            return Some(plain(item));
+        }
+        let of = match env.constant(&self.cx.layouts, owner) {
+            Ok(Some(of)) => of,
+            Ok(None) => plain(&env.prog.static_with_path(owner)?.item),
+            Err(()) => return None,
+        };
+        let ConstItem::Body(f) = of.item else { return None };
+        let item = env.loose_const(&format!("{}::{number}", f.name))?;
+        Some(Definition { item, ..of })
     }
 
     /// Evaluate a constant's body, and say when it has a value. rustc has worked out one that

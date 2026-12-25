@@ -141,7 +141,7 @@ impl Symbols<'_> {
             }
             (Value::Tag(d, x), Value::Tag(e, y)) if d.name == e.name => Some(smt::eq(*x, *y)),
             (Value::Record(d, xs), Value::Record(e, ys))
-                if d.name == e.name && (!d.is_std() || d.name == REVERSE || xs.is_empty()) =>
+                if d.name == e.name && (d.goes_by_parts() || d.name == REVERSE) =>
             {
                 match self.equals_itself(&d.ty(), &a, &b, mem).ok()? {
                     Some(same) => Some(same),
@@ -257,7 +257,7 @@ impl Symbols<'_> {
                 self.level_by(mem, ys.first()?, xs.first()?, trust)
             }
             (Value::Record(d, xs), Value::Record(e, ys))
-                if d.name == e.name && (!d.is_std() || xs.is_empty()) =>
+                if d.name == e.name && d.goes_by_parts() =>
             {
                 self.level_of_all(mem, xs, ys, trust)
             }

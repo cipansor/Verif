@@ -160,6 +160,12 @@ impl Eval<'_, '_> {
             Value::Enum(x) if x.def.is_std() => {
                 self.of_choice(e, m, args, &k, &x).unwrap_or_else(|| Err(refuse()))
             }
+            Value::Iter(it) if args.is_empty() && m != "into_remainder" => {
+                self.s.cx.shown_by(&it, m).map(|v| k.part(v)).ok_or_else(refuse)
+            }
+            v @ Value::Record(..) if args.is_empty() => {
+                self.s.cx.of_limited(&v, m).map(|v| k.part(v)).ok_or_else(refuse)
+            }
             _ => Err(refuse()),
         };
         self.computed.set(outer || self.computed.get());

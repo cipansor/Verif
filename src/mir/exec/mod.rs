@@ -30,6 +30,7 @@ mod given;
 mod infer;
 pub(crate) mod invariant;
 pub(crate) mod layout;
+mod limits;
 mod loops;
 mod machine;
 mod memory;

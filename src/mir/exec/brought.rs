@@ -280,7 +280,7 @@ impl<'a> Machine<'_, 'a> {
             (Shape::Iter { .. }, Value::Iter(it)) if !is_plain(&it) => {
                 Err("a function of the crate")
             }
-            (Shape::Iter { .. }, Value::Unknown) => Err(LOST),
+            (Shape::Iter { .. } | Shape::Chars, Value::Unknown) => Err(LOST),
             // The type is not that of the value.
             (_, Value::Ref(_) | Value::Record(..) | Value::Enum(_) | Value::Boxed(_)) => Err(LOST),
             _ if self.is_harmless(ty, shared, depth) => Ok(()),

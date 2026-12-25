@@ -505,3 +505,142 @@ pub fn both() -> bool {
 "#,
     );
 }
+
+/// What an iterator has left, asked of itself.
+#[test]
+fn an_iterator_shows_what_is_left() {
+    told_apart(
+        r#"
+spec! { ensures: ret.len() < 4 && ret.len() == s.len() % 4 }
+pub fn rest(s: &[u8]) -> &[u8] {
+    let mut c = s.chunks_exact(4);
+    while let Some(x) = c.next() { assert!(x.len() == 4); }
+    c.remainder()
+}
+// It is known before the first one is taken.
+spec! { requires: s.len() == 6, ensures: ret == s[4] }
+pub fn rest_at_once(s: &[u8]) -> u8 { s.chunks_exact(4).remainder()[0] }
+spec! { ensures: ret.len() < 3 }
+pub fn rest_cannot_prove_this(s: &[u8]) -> &[u8] { s.chunks_exact(4).remainder() }
+
+spec! { requires: s.len() > 2, ensures: ret.len() == s.len() - 2 && ret[0] == s[1] }
+pub fn between(s: &[u8]) -> &[u8] {
+    let mut i = s.iter();
+    i.next();
+    i.next_back();
+    i.as_slice()
+}
+spec! { requires: s.len() > 2, ensures: ret[0] == s[2] }
+pub fn between_cannot_prove_this(s: &[u8]) -> &[u8] {
+    let mut i = s.iter();
+    i.next();
+    i.next_back();
+    i.as_slice()
+}
+
+spec! { ensures: ret.len() <= s.len() && (s.is_empty() || ret.len() < s.len()) }
+pub fn behind_the_first(s: &str) -> &str {
+    let mut c = s.chars();
+    c.next();
+    c.as_str()
+}
+spec! { ensures: ret.len() + 1 == s.len() || s.is_empty() }
+pub fn behind_the_first_cannot_prove_this(s: &str) -> &str {
+    let mut c = s.chars();
+    c.next();
+    c.as_str()
+}
+
+spec! { ensures: ret == (s.len(), Some(s.len())) }
+pub fn hint(s: &[u8]) -> (usize, Option<usize>) { s.iter().map(|x| x ^ 1).size_hint() }
+spec! { ensures: ret.1.is_some() }
+pub fn hint_cannot_prove_this(r: std::ops::RangeInclusive<usize>) -> (usize, Option<usize>) {
+    r.size_hint()
+}
+spec! { ensures: ret.1.is_some() || ret.0 == usize::MAX }
+pub fn hint_of_all(r: std::ops::RangeInclusive<usize>) -> (usize, Option<usize>) { r.size_hint() }
+"#,
+    );
+}
+
+/// `str::Chars` in a struct is where it stands in a text.
+#[test]
+fn characters_can_be_an_input() {
+    told_apart(
+        r#"
+pub struct Reader<'a> { pub left: std::str::Chars<'a>, pub read: u32 }
+spec! { ensures: r.left.as_str().len() <= old(r.left.as_str().len()) }
+pub fn one(r: &mut Reader) -> Option<char> { r.left.next() }
+spec! { ensures: ret != Some('x') }
+pub fn one_cannot_prove_this(r: &mut Reader) -> Option<char> { r.left.next() }
+
+spec! { ensures: true }
+pub fn all(r: &mut Reader) -> usize {
+    let mut n = 0;
+    while let Some(c) = r.left.next() {
+        if c == 'a' { n += 1; }
+    }
+    n
+}
+spec! { ensures: ret < 9 }
+pub fn all_cannot_prove_this(r: &mut Reader) -> usize { r.left.by_ref().count() }
+"#,
+    );
+}
+
+/// What `mem::take` leaves is what the `Default` of the crate makes, and that can panic.
+#[test]
+fn what_is_taken_leaves_the_default() {
+    told_apart(
+        r#"
+#[derive(Default)]
+pub struct Made { pub a: u8, pub b: Vec<u8> }
+spec! { ensures: m.a == 0 && m.b.is_empty() && ret.a == old(m.a) }
+pub fn derived(m: &mut Made) -> Made { std::mem::take(m) }
+spec! { ensures: m.a == old(m.a) }
+pub fn derived_cannot_prove_this(m: &mut Made) -> Made { std::mem::take(m) }
+
+pub struct Seven(pub u8);
+impl Default for Seven { fn default() -> Self { Seven(7) } }
+spec! { ensures: m.0 == 7 }
+pub fn own(m: &mut Seven) -> Seven { std::mem::take(m) }
+spec! { ensures: m.0 == 0 }
+pub fn own_cannot_prove_this(m: &mut Seven) -> Seven { std::mem::take(m) }
+
+pub struct None_(pub u8);
+impl Default for None_ { fn default() -> Self { panic!() } }
+spec! { ensures: true }
+pub fn panics_cannot_prove_this(m: &mut None_) -> None_ { std::mem::take(m) }
+
+spec! { ensures: ret[1] == n[1] }
+pub fn boxed(n: [u16; 4]) -> Box<[u16; 4]> { Box::from(n) }
+spec! { ensures: ret[1] == n[0] }
+pub fn boxed_cannot_prove_this(n: [u16; 4]) -> Box<[u16; 4]> { Box::from(n) }
+"#,
+    );
+}
+
+/// The types of the library that nothing else is known of still print themselves.
+#[test]
+fn a_type_of_the_library_prints_itself() {
+    told_apart(
+        r#"
+use std::{fmt, num::ParseIntError, time::SystemTime};
+spec! { ensures: true }
+pub fn alone(t: &SystemTime, f: &mut fmt::Formatter) -> fmt::Result { fmt::Debug::fmt(t, f) }
+#[derive(Debug)]
+pub struct Entry { pub at: SystemTime, pub why: Option<ParseIntError> }
+spec! { ensures: true }
+pub fn within(e: &Entry) -> String { format!("{e:?}") }
+
+pub struct Instant(u8);
+impl fmt::Debug for Instant {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str(["a", "b"][self.0 as usize]) }
+}
+spec! { ensures: true }
+pub fn own_cannot_prove_this(t: &Instant, f: &mut fmt::Formatter) -> fmt::Result {
+    fmt::Debug::fmt(t, f)
+}
+"#,
+    );
+}
