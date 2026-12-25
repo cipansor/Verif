@@ -34,7 +34,6 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::models::numeric::enum_def;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::symbols::Show;
 use crate::mir::exec::text::is_char;
 use crate::mir::exec::value::{Seq, Value};
 use crate::mir::parse::path::std_path;
@@ -162,12 +161,7 @@ impl<'a> Machine<'_, 'a> {
             }
             // Which instructions there are is for the machine that it runs on to say.
             (m, _) if m.starts_with("std_detect::") && m.ends_with("::__is_feature_detected") => {
-                let name = c.name().to_string();
-                let new = || Value::Bool(self.cx.var(1, &name, Show::Bool).eq_val(1));
-                let known = self.constants.get(&name).cloned().flatten();
-                let there = known.unwrap_or_else(new);
-                self.constants.insert(name, Some(there.clone()));
-                Some(there)
+                Some(self.is_detected(c.method()))
             }
             ("iter", "once") => {
                 let elem = c.path.generics.first()?.clone();

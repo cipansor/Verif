@@ -180,6 +180,7 @@ impl<'a> Machine<'_, 'a> {
             return Err(format!("call depth limit reached at `{}`", f.name));
         }
         let mut st = st;
+        self.enters_body(&st, f);
         self.takes(&mut st, smt::word(1, 64));
         self.run_body(f, args, st, depth + 1)
     }
@@ -305,6 +306,7 @@ impl<'a> Machine<'_, 'a> {
         if let Some((line, text)) = contract.unknown.first() {
             return Err(format!("call to `{name}`: line {line} of its contract, `{text}`"));
         }
+        self.enters(&st, f);
         let params = f.params.as_ref().filter(|p| p.len() == c.args.len()).ok_or_else(|| {
             format!(
                 "call to `{name}`: the callee's parameters could not be read, so its contract \

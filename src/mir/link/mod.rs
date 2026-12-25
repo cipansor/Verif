@@ -296,6 +296,11 @@ impl<'a> Linked<'a> {
         self.impl_of[body]
     }
 
+    /// Whether a `#[derive(…)]` made a body.
+    pub(crate) fn is_derived(&self, body: usize) -> bool {
+        self.block(body).is_some_and(|i| self.specs.krate.impls[i].derived)
+    }
+
     /// Whether a body is what is run when a value of its type is dropped.
     pub(crate) fn is_drop(&self, f: &MirFn) -> bool {
         let of = self.number(f).and_then(|i| self.block(i));
@@ -456,8 +461,7 @@ impl<'a> Linked<'a> {
     /// The parameter of its own that a method has which a `#[derive(…)]` made. There is one:
     /// `fn hash<__H: Hasher>(&self, state: &mut __H)`.
     pub(crate) fn hashed_by(&self, body: usize) -> Option<&'static str> {
-        let derived = self.block(body).is_some_and(|i| self.specs.krate.impls[i].derived);
-        (derived && split_last(&self.at(body).name).1 == "hash").then_some("__H")
+        (self.is_derived(body) && split_last(&self.at(body).name).1 == "hash").then_some("__H")
     }
 
     /// The names of the parameters in effect in a body. `Self` is one in what a trait provides.

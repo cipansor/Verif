@@ -100,6 +100,15 @@ impl CfgSet {
         self.set.iter().find_map(|o| o.strip_prefix(name)?.strip_prefix("=\"")?.strip_suffix('"'))
     }
 
+    /// Every value of an option that can have several.
+    pub(crate) fn values(&self, name: &str) -> Vec<String> {
+        let of = |o: &String| {
+            let value = o.strip_prefix(name)?.strip_prefix("=\"")?.strip_suffix('"')?;
+            Some(value.to_string())
+        };
+        self.set.iter().filter_map(of).collect()
+    }
+
     /// The configuration, one option a line, for a key that must change with it.
     pub(crate) fn describe(&self) -> String {
         self.set.iter().map(|s| format!("{s}\n")).collect()

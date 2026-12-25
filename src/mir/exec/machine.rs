@@ -362,7 +362,9 @@ impl<'m, 'a> Machine<'m, 'a> {
         // A budget that ran out in there was reported in there. Left set, the function's
         // own paths would stop too, with nothing in their report to say so.
         self.halted = false;
-        (out, std::mem::replace(&mut self.report, outer))
+        let report = std::mem::replace(&mut self.report, outer);
+        report.processor.iter().for_each(|name| self.report.needs(name));
+        (out, report)
     }
 
     /// Do some work that leaves nothing in the report where it does not come to an end. What

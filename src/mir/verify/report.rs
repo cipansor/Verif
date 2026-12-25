@@ -39,6 +39,10 @@ pub enum FnOutcome {
         /// here, such as `<T as Add>::add`. The proof is for whatever it does, but that it does
         /// not panic is for whoever brings it to see to.
         as_long_as: Vec<String>,
+        /// The features that the processor has to have, such as `avx2`, where it runs what is
+        /// undefined on one that has not, and neither the build, nor the function's own
+        /// `#[target_feature]`, nor a test when it runs says that it has.
+        processor: Vec<String>,
     },
     /// A definite failure, with the obligation that failed.
     Failed {
@@ -78,11 +82,15 @@ impl FnOutcome {
 impl fmt::Display for FnOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as } => {
+            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
                 write!(
                     f,
                     "verified ({obligations} obligation(s), {panics_ruled_out} panic(s) ruled out)"
                 )?;
+                for (i, name) in processor.iter().enumerate() {
+                    let before = if i == 0 { ", on a processor with" } else { " and" };
+                    write!(f, "{before} `{name}`")?;
+                }
                 let (first, more) = match as_long_as.as_slice() {
                     [] => return Ok(()),
                     [one] => return write!(f, ", as long as {one} does not panic"),

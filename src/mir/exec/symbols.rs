@@ -39,6 +39,8 @@ pub(crate) struct Symbols<'a> {
     elements: RefCell<Vec<Origin>>,
     /// What each [`Slot::Outside`] held at entry.
     outside: RefCell<Vec<Value>>,
+    /// What the program asked of the processor, and whether it is there. It is the same each time.
+    pub(super) detected: RefCell<BTreeMap<String, Pred>>,
     /// What was in a box when it was made to be somewhere, by the number of the place.
     born: RefCell<BTreeMap<u32, Value>>,
     /// Variable index to the source expression it stands for.
@@ -219,6 +221,7 @@ impl<'a> Symbols<'a> {
             layouts,
             elements: RefCell::default(),
             outside: RefCell::default(),
+            detected: RefCell::default(),
             born: RefCell::default(),
             names: RefCell::default(),
             facts: RefCell::default(),

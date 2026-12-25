@@ -14,7 +14,7 @@ use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::krate::*;
 use crate::mir::spec::macros::{Macro, item_end};
 use crate::mir::spec::specs::DERIVED;
-use crate::mir::spec::token::{Kind, Pos, Token, Tokens, plain};
+use crate::mir::spec::token::{Kind, Pos, Token, Tokens, plain, string_value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -24,7 +24,11 @@ use std::rc::Rc;
 /// Without a path there is no directory to look for other files in, and each such
 /// module is a stray.
 pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
-    let krate = Crate { edition_2015: build.edition_2015, ..Crate::default() };
+    let krate = Crate {
+        edition_2015: build.edition_2015,
+        features: build.cfg.values("target_feature"),
+        ..Crate::default()
+    };
     let mut r = Reader {
         krate,
         cfg: &build.cfg,
@@ -45,6 +49,7 @@ pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crat
         r.stray(l.at.file, l.at.pos, "a contract over a loop that is in no function");
     }
     r.what_is_not_seen();
+    r.krate.minds_features = r.krate.text.contains("target_feature");
     r.krate
 }
 
@@ -298,6 +303,20 @@ const ATTRIBUTES: [&str; 51] = [
     "used",
     "warn",
 ];
+
+/// What `#[target_feature(enable = "avx2,bmi1")]` says that the processor has.
+fn needed(t: &Tokens<'_>, a: &Attr) -> Vec<Needed> {
+    if a.present == Presence::No || t.ident(a.from) != Some("target_feature") {
+        return Vec::new();
+    }
+    let sure = a.present == Presence::Yes;
+    let read = (a.from..a.to).filter(|&i| t.kind(i) == Some(Kind::Literal));
+    let read = read.filter_map(|i| string_value(t.text(i)));
+    let one = |all: String| -> Vec<Needed> {
+        all.split(',').map(|name| Needed { name: name.trim().to_string(), sure }).collect()
+    };
+    read.flat_map(one).collect()
+}
 
 /// Whether what an attribute makes of an item is known.
 fn is_builtin(t: &Tokens<'_>, a: &Attr) -> bool {
@@ -742,9 +761,11 @@ impl<'s> Items<'_, '_, 's> {
             let exported = sight == Sight::Everyone
                 || (start..k).any(|j| t.text(j) == "extern")
                 || front.attrs.iter().any(linked);
+            let needs = front.attrs.iter().flat_map(|a| needed(t, a)).collect();
             let id = self.r.krate.fns.len();
             let after = self.function(scope, start, k, end, owner, presence, contract);
             self.r.krate.fns[id].exported = exported;
+            self.r.krate.fns[id].needs = needs;
             return after;
         }
         if presence == Presence::No {
@@ -1033,6 +1054,7 @@ impl<'s> Items<'_, '_, 's> {
             wheres,
             params,
             ret,
+            needs: Vec::new(),
         });
         if has_body {
             let inner = self.r.scope(scope, path, generics, self.r.krate.scopes[scope].owner);

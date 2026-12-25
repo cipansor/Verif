@@ -283,6 +283,8 @@ pub struct MirReport {
     /// The code that was called and is not here: what came with a type parameter, a `dyn` or a
     /// function that is given. That it does not panic is for whoever brings it to see to.
     pub brought: BTreeSet<String>,
+    /// The features that the processor has to have, where nothing says that it does.
+    pub processor: BTreeSet<String>,
 }
 
 impl MirReport {

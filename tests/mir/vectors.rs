@@ -1,7 +1,10 @@
 //! The vectors of x86-64.
 #![cfg(target_arch = "x86_64")]
 
-use crate::support::{Dice, hold_what_they_gave, none_is_proved, rustc, sweep, told_apart};
+use crate::support::{
+    Dice, hold_what_they_gave, none_is_proved, pick, rustc, sweep, told_apart, verify_all_src,
+};
+use verif::mir::verify::FnOutcome;
 
 const HEAD: &str = "use std::arch::x86_64::*;\n";
 
@@ -213,6 +216,92 @@ spec! { ensures: true }
 pub fn not_aligned_cannot_prove_this(of: &[u8; 32]) -> u64 {
     unsafe { _mm_cvtsi128_si64(_mm_load_si128(of.as_ptr().add(1) as *const __m128i)) as u64 }
 }
+"#,
+    );
+}
+
+/// What needs more than every x86-64 machine has is not taken for granted.
+#[test]
+fn what_a_machine_has_to_have_is_said() {
+    let src = r#"
+macro_rules! spec { ($($t:tt)*) => {}; }
+#[target_feature(enable = "avx2")]
+unsafe fn wide(x: u8) -> u8 { x }
+#[target_feature(enable = "avx2,bmi1", enable = "fma")]
+unsafe fn most(x: u8) -> u8 { x }
+
+spec! { ensures: ret == x }
+pub fn blind(x: u8) -> u8 { unsafe { wide(x) } }
+spec! { ensures: ret == x }
+pub fn several(x: u8) -> u8 { unsafe { most(x) } }
+spec! { ensures: ret == x }
+pub fn asked(x: u8) -> u8 {
+    if std::is_x86_feature_detected!("avx2") { unsafe { wide(x) } } else { x }
+}
+spec! { ensures: ret == x }
+pub fn asked_more(x: u8) -> u8 {
+    if std::is_x86_feature_detected!("avx512f") { unsafe { wide(x) } } else { x }
+}
+spec! { ensures: ret == x }
+pub fn asked_less(x: u8) -> u8 {
+    if std::is_x86_feature_detected!("sse4.2") { unsafe { wide(x) } } else { x }
+}
+spec! { ensures: ret == x }
+pub fn asked_too_late(x: u8) -> u8 {
+    let y = unsafe { wide(x) };
+    if std::is_x86_feature_detected!("avx2") { y } else { x }
+}
+spec! { ensures: ret == x }
+#[target_feature(enable = "avx2")]
+pub unsafe fn itself(x: u8) -> u8 { unsafe { wide(x) } }
+spec! { ensures: ret == x }
+#[target_feature(enable = "avx")]
+pub unsafe fn too_little(x: u8) -> u8 { unsafe { wide(x) } }
+spec! { ensures: ret == x }
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))]
+pub unsafe fn if_there(x: u8) -> u8 { unsafe { wide(x) } }
+spec! { ensures: ret == x }
+pub fn within(x: u8) -> u8 { let f = |x| unsafe { wide(x) }; f(x) }
+spec! { ensures: ret == x }
+pub fn by_pointer(x: u8) -> u8 { let f: unsafe fn(u8) -> u8 = wide; unsafe { f(x) } }
+pub struct Wide(u8);
+impl Wide {
+    #[target_feature(enable = "avx2")]
+    unsafe fn clone(&self) -> u8 { self.0 }
+}
+#[derive(Clone)]
+pub struct Kept(u8);
+spec! { ensures: ret.0 == x.0 }
+pub fn derived(x: &Kept) -> Kept { x.clone() }
+spec! { ensures: ret == x.0 }
+pub fn of_the_same_name(x: &Wide) -> u8 { unsafe { x.clone() } }
+"#;
+    let Some(outcomes) = verify_all_src(src) else { return };
+    let needs = |name: &str| match pick(&outcomes, name) {
+        FnOutcome::Verified { processor, .. } => processor.join(" "),
+        o => panic!("`{name}`: {o}"),
+    };
+    for name in ["asked", "asked_more", "itself", "if_there", "derived"] {
+        assert_eq!(needs(name), "", "{name}");
+    }
+    let less = ["asked_less", "asked_too_late", "too_little"];
+    for name in less.iter().chain(&["blind", "within", "by_pointer", "of_the_same_name"]) {
+        assert_eq!(needs(name), "avx2", "{name}");
+    }
+    assert_eq!(needs("several"), "avx2 bmi1 fma");
+    let said = pick(&outcomes, "several").to_string();
+    assert!(said.ends_with(", on a processor with `avx2` and `bmi1` and `fma`"), "{said}");
+}
+
+/// A clause holds or not wherever the program runs, so nothing in it is only for some machines.
+#[test]
+fn a_clause_is_for_every_processor() {
+    none_is_proved(
+        r#"
+#[target_feature(enable = "avx2")]
+unsafe fn wide(x: u8) -> u8 { x }
+spec! { ensures: ret == wide(x) }
+pub fn said_cannot_prove_this(x: u8) -> u8 { unsafe { wide(x) } }
 "#,
     );
 }

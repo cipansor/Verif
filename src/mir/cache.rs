@@ -16,15 +16,25 @@ use std::path::{Path, PathBuf};
 /// A decided outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Cached {
-    Verified { obligations: usize, panics_ruled_out: usize, as_long_as: Vec<String> },
-    Failed { kind: String, detail: String, clause: Option<String>, at: Vec<Site> },
+    Verified {
+        obligations: usize,
+        panics_ruled_out: usize,
+        as_long_as: Vec<String>,
+        processor: Vec<String>,
+    },
+    Failed {
+        kind: String,
+        detail: String,
+        clause: Option<String>,
+        at: Vec<Site>,
+    },
 }
 
 impl Cached {
     pub(crate) fn to_outcome(&self) -> FnOutcome {
         match self.clone() {
-            Cached::Verified { obligations, panics_ruled_out, as_long_as } => {
-                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as }
+            Cached::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
+                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor }
             }
             Cached::Failed { kind, detail, clause, at } => {
                 FnOutcome::Failed { kind, detail, clause, at }
@@ -35,8 +45,8 @@ impl Cached {
     /// `None` for an outcome that is not kept.
     pub(crate) fn of(outcome: &FnOutcome) -> Option<Cached> {
         match outcome.clone() {
-            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as } => {
-                Some(Cached::Verified { obligations, panics_ruled_out, as_long_as })
+            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
+                Some(Cached::Verified { obligations, panics_ruled_out, as_long_as, processor })
             }
             FnOutcome::Failed { kind, detail, clause, at } => {
                 Some(Cached::Failed { kind, detail, clause, at })
@@ -90,12 +100,18 @@ impl Store {
         for (name, c) in entries {
             let mut fields = vec![name.clone()];
             match c {
-                Known::Outcome(Cached::Verified { obligations, panics_ruled_out, as_long_as }) => {
+                Known::Outcome(Cached::Verified {
+                    obligations,
+                    panics_ruled_out,
+                    as_long_as,
+                    processor,
+                }) => {
                     fields.insert(0, "V".into());
                     fields.extend([obligations.to_string(), panics_ruled_out.to_string()]);
                     // A line that ends too early must not be a proof of more.
                     fields.push(as_long_as.len().to_string());
-                    fields.extend(as_long_as.iter().cloned());
+                    fields.push(processor.len().to_string());
+                    fields.extend(as_long_as.iter().chain(processor).cloned());
                 }
                 Known::Bound(bound) => {
                     fields.insert(0, "B".into());
@@ -133,10 +149,22 @@ fn entry(line: &str) -> Option<(String, Known)> {
         Some(Site { file, line: line.parse().ok()?, col: col.parse().ok()? })
     };
     let (name, c) = match fields.as_slice() {
-        [tag, name, a, b, n, names @ ..] if tag == "V" && n.parse() == Ok(names.len()) => {
+        [tag, name, a, b, n, m, names @ ..] if tag == "V" => {
+            let (n, m): (usize, usize) = (n.parse().ok()?, m.parse().ok()?);
+            if n.checked_add(m)? != names.len() {
+                return None;
+            }
             let (obligations, panics_ruled_out) = (a.parse().ok()?, b.parse().ok()?);
-            let as_long_as = names.to_vec();
-            (name, Known::Outcome(Cached::Verified { obligations, panics_ruled_out, as_long_as }))
+            let (as_long_as, processor) = (names[..n].to_vec(), names[n..].to_vec());
+            (
+                name,
+                Known::Outcome(Cached::Verified {
+                    obligations,
+                    panics_ruled_out,
+                    as_long_as,
+                    processor,
+                }),
+            )
         }
         [tag, name] if tag == "B" => (name, Known::Bound(None)),
         [tag, name, bound] if tag == "B" => (name, Known::Bound(Some(bound.clone()))),
@@ -271,8 +299,14 @@ mod tests {
             Known::Outcome(Cached::Failed { kind, detail, clause, at })
         };
         let proved = |obligations, names: &[&str]| {
-            let as_long_as = names.iter().map(|n| n.to_string()).collect();
-            Known::Outcome(Cached::Verified { obligations, panics_ruled_out: 1, as_long_as })
+            let as_long_as: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let processor = as_long_as.iter().take(1).cloned().collect();
+            Known::Outcome(Cached::Verified {
+                obligations,
+                panics_ruled_out: 1,
+                as_long_as,
+                processor,
+            })
         };
         let entries: Entries = [
             ("a", proved(3, &[])),

@@ -48,6 +48,10 @@ pub(crate) struct Crate {
     pub(super) index: Index,
     /// The text of every file.
     pub(crate) text: String,
+    /// What the build is for a processor with.
+    pub(crate) features: Vec<String>,
+    /// Whether some function is for a processor that has more, or could be.
+    pub(crate) minds_features: bool,
 }
 
 /// What the items that a macro makes can be about, where the macro was not expanded.
@@ -239,6 +243,16 @@ pub(crate) struct SourceFn {
     /// `None` when the parameter list has something in it this reader does not know.
     pub(crate) params: Option<Vec<Param>>,
     pub(crate) ret: Ty,
+    /// What its `#[target_feature]` says that the processor has.
+    pub(crate) needs: Vec<Needed>,
+}
+
+/// A feature of a processor that a function is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Needed {
+    pub(crate) name: String,
+    /// False where a `cfg_attr` that nothing here decides may leave it out.
+    pub(crate) sure: bool,
 }
 
 /// A loop with a `spec!` block above it.

@@ -849,6 +849,13 @@ A `verified` that ends in `as long as …` hangs on [code that the caller
 brings](#code-that-the-caller-brings), and names it. With `--format json` it is the list
 `as_long_as`.
 
+One that ends in ``on a processor with `avx2` `` is for no other one: what is behind a
+`#[target_feature]`, or a function of `core::arch` that not every machine has, was called, and
+nothing in the function asked whether the processor has it. With JSON it is the list `processor`,
+which is empty where `is_x86_feature_detected!` was asked before, where the function that is
+checked has that `#[target_feature]` itself, and where the build is for such a machine
+(`-C target-cpu`, `-C target-feature`).
+
 A `requires` that no input satisfies is a failure and not a proof of everything, and so is a
 callee that never returns if its contract is to be believed.
 

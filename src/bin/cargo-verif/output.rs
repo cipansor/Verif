@@ -78,12 +78,15 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
         let (unit, report) = result;
         let outcomes = report.outcomes.iter().map(|(name, outcome)| {
             let (label, mut detail) = match outcome {
-                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as } => {
-                    let names: Vec<Json> = as_long_as.iter().map(|n| n.as_str().into()).collect();
+                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
+                    let list = |all: &[String]| -> Json {
+                        all.iter().map(|n| n.as_str().into()).collect::<Vec<Json>>().into()
+                    };
                     let fields = vec![
                         ("obligations", Json::from(*obligations)),
                         ("panics_ruled_out", (*panics_ruled_out).into()),
-                        ("as_long_as", names.into()),
+                        ("as_long_as", list(as_long_as)),
+                        ("processor", list(processor)),
                     ];
                     ("verified", fields)
                 }
