@@ -716,9 +716,23 @@ impl<'a> Machine<'_, 'a> {
                 for (case, loc) in at.cases() {
                     self.comes_from_box(&st, loc, case, held);
                 }
+                self.keeps_unwritten(&st.mem.held_target(self.cx, &at), held);
                 Some(one(st, Value::Owned(at.uncast(), Owner::Box)))
             }
             _ => None,
+        }
+    }
+
+    /// Say that a row is not known to be written where it was one of `MaybeUninit`, and is to be
+    /// one of values.
+    fn keeps_unwritten(&mut self, v: &Value, ty: &Ty) {
+        let (Value::Seq(s), layouts) = (v, &self.cx.layouts) else { return };
+        let (Shape::Vec(elem) | Shape::Slice(elem) | Shape::Array(elem, _)) = layouts.shape(ty)
+        else {
+            return;
+        };
+        if layouts.drops_uninit(&s.elem, &elem) && !self.is_whole(v, ty) {
+            self.unknown("whether something was written in a `MaybeUninit`");
         }
     }
 
@@ -877,6 +891,7 @@ impl<'a> Machine<'_, 'a> {
         }
         st.mem.note_spare(of.slot, usize_word(0), s.len);
         let now = Value::Seq(Seq { len, text: Text::No, ..s });
+        self.keeps_unwritten(&now, c.path.self_ty.as_ref()?);
         if st.mem.put(self.cx, &Target::At(of.clone()), now).is_err() {
             return refuse("of a place that could not be followed");
         }

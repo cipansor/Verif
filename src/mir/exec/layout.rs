@@ -589,6 +589,21 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// Whether there has to be a value somewhere in the second of two types, where nothing may
+    /// have been written in the first.
+    pub(crate) fn drops_uninit(&self, from: &Ty, to: &Ty) -> bool {
+        if self.is_uninit(from) != self.is_uninit(to) {
+            return self.is_uninit(from);
+        }
+        match (self.bare(from), self.bare(to)) {
+            (
+                Ty::Ref { to: x, .. } | Ty::Ptr { to: x, .. } | Ty::Slice(x) | Ty::Array(x, _),
+                Ty::Ref { to: y, .. } | Ty::Ptr { to: y, .. } | Ty::Slice(y) | Ty::Array(y, _),
+            ) => self.drops_uninit(&x, &y),
+            (x, y) => x != y && ty_label(&x).contains("MaybeUninit"),
+        }
+    }
+
     /// Whether the values of two types have the same bytes, by what the library promises of
     /// its wrappers: `&mut [MaybeUninit<T>]` is as good as `&mut [T]`.
     pub(crate) fn alike(&self, a: &Ty, b: &Ty) -> bool {

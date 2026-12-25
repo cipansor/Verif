@@ -517,7 +517,7 @@ impl<'a> Machine<'_, 'a> {
         let ty = self.cx.layouts.bare(ty);
         match v {
             Value::Lazy(l) => {
-                !self.cx.layouts.is_uninit(&l.ty) || self.is_whole(&self.cx.force(v), &ty)
+                !self.cx.layouts.drops_uninit(&l.ty, &ty) || self.is_whole(&self.cx.force(v), &ty)
             }
             Value::Unknown => false,
             Value::Record(def, vs) => {
@@ -546,7 +546,8 @@ impl<'a> Machine<'_, 'a> {
                     }
                     None => {
                         self.cx.layouts.is_uninit(&elem)
-                            || (!self.cx.layouts.is_uninit(&s.elem) && s.contents.is_known())
+                            || (!self.cx.layouts.drops_uninit(&s.elem, &elem)
+                                && s.contents.is_known())
                     }
                 }
             }
