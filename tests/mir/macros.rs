@@ -86,6 +86,25 @@ fn a_loop_in_a_macro_has_its_invariant_each_time() {
     );
 }
 
+/// `1 2 3` are three expressions, since no expression goes on with a number.
+#[test]
+fn numbers_behind_each_other_are_an_expression_each() {
+    told_apart(
+        "pub trait Made: Sized { fn made<T: AsRef<[u8]>>(t: T) -> Self; }
+         macro_rules! made { ($($n:expr)+) => { $( impl Made for [u8; $n] {
+             spec! { ensures: ret[0] == $n }
+             fn made<T: AsRef<[u8]>>(t: T) -> Self { let _ = t.as_ref().len(); [$n; $n] }
+         } )+ } }
+         made! { 1 2 3 }
+         macro_rules! each { ($($e:expr)+ ; $n:ident) => { /// ensures: ret == 2
+             fn $n() -> usize { [$($e),+].len() } } }
+         each!(-1 2; two); each!(1 -2; one_cannot_prove_this);
+         macro_rules! wrong { ($($n:expr)+) => { $( mod m { /// ensures: ret == 1
+             pub fn f_cannot_prove_this() -> u8 { $n } } )+ } }
+         wrong! { 2 }",
+    );
+}
+
 /// Which macro a name is depends on where it is said.
 #[test]
 fn a_macro_is_the_last_of_its_name_in_scope() {

@@ -593,6 +593,11 @@ impl<'t> Matching<'t> {
         if !starts {
             return Ok(None);
         }
+        // `$($n:expr)+` takes `1 2 3` for three of them.
+        let end = i + usize::from(t.text(i) == "-") + 1;
+        if (end - 1..=end).all(|j| t.kind(j) == Some(Kind::Literal)) {
+            return self.whole(Some(end));
+        }
         let mut j = i;
         while j < len && t.kind(j) != Some(Kind::Close) && !matches!(t.text(j), "," | ";" | "=>") {
             // An operator before it: what comes is the start of an operand.
