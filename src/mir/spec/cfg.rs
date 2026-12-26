@@ -215,6 +215,83 @@ fn normal(option: &str) -> String {
     }
 }
 
+/// One arm of a `cfg_if!` or a `cfg_select!`: when it is taken, where it says so, and what is in it.
+struct Arm {
+    when: Option<(usize, usize)>,
+    inside: (usize, usize),
+}
+
+/// What a `cfg_if!` or a `cfg_select!` whose input is in the brackets at `open` makes.
+pub(super) struct Chosen {
+    /// The arm that is taken, as the tokens from and to, unless there is none.
+    pub(super) taken: Option<(usize, usize)>,
+    pub(super) others: Vec<(usize, usize)>,
+}
+
+impl Chosen {
+    /// `None` where it is not written as one, or where nobody here knows which arm it is.
+    pub(super) fn of(cfg: &CfgSet, t: &Tokens<'_>, open: usize, name: &str) -> Option<Chosen> {
+        let arms = match name {
+            "cfg_if" => arms_of_if(t, open),
+            _ => arms_of_select(t, open),
+        };
+        let mut out = Chosen { taken: None, others: Vec::new() };
+        for arm in arms? {
+            match arm.when.map_or(Presence::Yes, |(from, to)| cfg.eval(t, from, to)) {
+                Presence::Yes if out.taken.is_none() => out.taken = Some(arm.inside),
+                Presence::Unknown if out.taken.is_none() => return None,
+                _ => out.others.push(arm.inside),
+            }
+        }
+        Some(out)
+    }
+}
+
+/// `if #[cfg(…)] { … } else if #[cfg(…)] { … } else { … }`
+fn arms_of_if(t: &Tokens<'_>, open: usize) -> Option<Vec<Arm>> {
+    let (mut i, end) = (open + 1, t.close(open));
+    let mut out = Vec::new();
+    loop {
+        let mut when = None;
+        if t.text(i) == "if" {
+            let (bracket, round) = (i + 2, i + 4);
+            let is = [(i + 1, "#"), (bracket, "["), (i + 3, "cfg"), (round, "(")];
+            let whole = t.close(round) + 1 == t.close(bracket);
+            if !is.iter().all(|(at, text)| t.text(*at) == *text) || !whole {
+                return None;
+            }
+            when = Some((round + 1, t.close(round)));
+            i = t.after(bracket);
+        }
+        if i >= end || t.text(i) != "{" {
+            return None;
+        }
+        out.push(Arm { when, inside: (i + 1, t.close(i)) });
+        i = t.after(i);
+        match when.is_some() && i < end && t.text(i) == "else" {
+            true => i += 1,
+            false => return (i == end).then_some(out),
+        }
+    }
+}
+
+/// `unix => { … } not(windows) => { … } _ => { … }`
+fn arms_of_select(t: &Tokens<'_>, open: usize) -> Option<Vec<Arm>> {
+    let (mut i, end) = (open + 1, t.close(open));
+    let mut out = Vec::new();
+    while i < end {
+        let arrow = t.find(i, end, "=>")?;
+        let when = (t.text(i) != "_" || arrow != i + 1).then_some((i, arrow));
+        if t.text(arrow + 1) != "{" {
+            return None;
+        }
+        out.push(Arm { when, inside: (arrow + 2, t.close(arrow + 1)) });
+        i = t.after(arrow + 1);
+        i += usize::from(i < end && t.text(i) == ",");
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

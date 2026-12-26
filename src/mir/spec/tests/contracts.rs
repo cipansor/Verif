@@ -155,6 +155,97 @@ fn a_build_has_the_functions_its_options_pick() {
     assert_eq!(contracts(&read(module, &["feature=\"a\""])), ["m::f: ; ret == 1"]);
 }
 
+/// `cfg_if!` and `cfg_select!` have the items of the first arm that holds, and no other. What an
+/// arm asks has to be answered up to there, and the macro has to be the one that everybody means.
+#[test]
+fn the_arm_that_holds_has_the_items() {
+    let f = |n: u32| format!("/// ensures: ret == {n}\nfn f() {{}}\n");
+    let (one, two, three) = (f(1), f(2), f(3));
+    let arms = format!(
+        "if #[cfg(feature = \"a\")] {{ mod m {{ {one} }} }}
+         else if #[cfg(all(feature = \"b\", not(feature = \"c\")))] {{ {two} }} else {{ {three} }}"
+    );
+    let select = format!(
+        "feature = \"a\" => {{ mod m {{ {one} }} }}
+         all(feature = \"b\", not(feature = \"c\")) => {{ {two} }}, _ => {{ {three} }}"
+    );
+    let by_path = format!("cfg_if::cfg_if! {{ {arms} }}");
+    let imported = format!("use cfg_if::cfg_if; cfg_if! {{ {arms} }}");
+    let old = format!("#[macro_use] extern crate cfg_if; mod n {{ cfg_if!({arms}); }}");
+    let select_path = format!("core::cfg_select! {{ {select} }}");
+    let select = format!("cfg_select! {{ {select} }}");
+    let inside = format!("fn g() {{ let x = 1; {by_path} }}");
+    let made =
+        format!("macro_rules! twice {{ ($($t:tt)*) => {{ $($t)* }} }} twice! {{ {by_path} }}");
+    for (all, a) in [
+        (&by_path, ""),
+        (&imported, ""),
+        (&old, "n::"),
+        (&select, ""),
+        (&select_path, ""),
+        (&inside, "g::"),
+        (&made, ""),
+    ] {
+        for (cfgs, want) in [
+            (&["feature=\"a\"", "feature=\"b\""][..], format!("{a}m::f: ; ret == 1")),
+            (&["feature=\"b\""], format!("{a}f: ; ret == 2")),
+            (&["feature=\"b\"", "feature=\"c\""], format!("{a}f: ; ret == 3")),
+            (&[], format!("{a}f: ; ret == 3")),
+        ] {
+            let specs = read(all, cfgs);
+            assert_eq!(contracts(&specs), [want], "{all}");
+            assert!(specs.krate.strays.is_empty(), "{all}: {:?}", specs.krate.strays);
+            assert!(specs.krate.not_seen.calls.is_empty(), "{all}");
+            // `mod m` is left out as one.
+            assert_eq!(specs.krate.left_out.len(), 2, "{all}: {:?}", specs.krate.left_out);
+        }
+    }
+    let none = format!("cfg_if::cfg_if! {{ if #[cfg(feature = \"a\")] {{ {one} }} }}");
+    assert!(contracts(&read(&none, &[])).is_empty());
+    assert_eq!(read(&none, &[]).krate.left_out.len(), 1);
+
+    let unknown = format!("cfg_if::cfg_if! {{ if #[cfg(unix)] {{ {one} }} else {{ {two} }} }}");
+    let odd = format!("cfg_if::cfg_if! {{ if #[cfg_attr(test)] {{ {one} }} else {{ {two} }} }}");
+    let more =
+        format!("cfg_if::cfg_if! {{ if #[cfg(test)] {{ {one} }} else {{ {two} }} {three} }}");
+    let maybe = format!("#[cfg(unix)] {by_path}");
+    for other in [
+        &unknown,
+        &odd,
+        &more,
+        &maybe,
+        // Another macro can have the name.
+        &format!("cfg_if! {{ {arms} }}"),
+        &format!("use other::cfg_if; cfg_if! {{ {arms} }}"),
+        &format!("use cfg_if::cfg_if; mod n {{ use other::cfg_if; cfg_if! {{ {arms} }} }}"),
+        &format!("macro_rules! cfg_if {{ ($($t:tt)*) => {{}} }} cfg_if::cfg_if! {{ {arms} }}"),
+        &format!("mod cfg_if {{ pub use other::cfg_if; }} cfg_if::cfg_if! {{ {arms} }}"),
+        &format!("extern crate other as cfg_if; cfg_if::cfg_if! {{ {arms} }}"),
+        &format!("use other::*; cfg_if::cfg_if! {{ {arms} }}"),
+        &format!("use other::*; {select}"),
+        &format!("#[macro_use] extern crate other; {select}"),
+        &format!("other::cfg_if! {{ {arms} }}"),
+        &format!("other::cfg_if::cfg_if! {{ {arms} }}"),
+        &select.replace("_ => {", "_ => else {"),
+    ] {
+        let specs = read(other, &["feature=\"a\""]);
+        assert!(contracts(&specs).is_empty(), "{other}: {:?}", contracts(&specs));
+        assert!(!specs.krate.not_seen.calls.is_empty(), "{other}");
+        assert!(!specs.krate.strays.is_empty(), "{other}");
+    }
+    // One of the crate's own is that one.
+    let own = "macro_rules! cfg_if { (if #[$c:meta] $a:tt $($t:tt)*) => { mod own $a } }";
+    let specs = read(&format!("{own} cfg_if! {{ {arms} }}"), &["feature=\"b\""]);
+    assert_eq!(contracts(&specs), ["own::m::f: ; ret == 1"]);
+    // What cannot matter does not.
+    for with in ["use self::m::*;", "use std::fmt::*;", "use other::Name;", "extern crate other;"] {
+        let specs = read(&format!("{with} {by_path}"), &["feature=\"a\""]);
+        assert_eq!(contracts(&specs), ["m::f: ; ret == 1"], "{with}");
+    }
+    let own = format!("use other::*; use cfg_if::cfg_if; cfg_if! {{ {arms} }}");
+    assert_eq!(contracts(&read(&own, &["feature=\"b\""])), ["f: ; ret == 2"]);
+}
+
 /// The parameters, in order, with the types and the names a clause can use.
 #[test]
 fn a_signature_is_read_whole() {

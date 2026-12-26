@@ -8,7 +8,7 @@
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::Build;
-use crate::mir::spec::cfg::{Attr, CfgSet, Presence, attr_value, expand};
+use crate::mir::spec::cfg::{Attr, CfgSet, Chosen, Presence, attr_value, expand};
 use crate::mir::spec::clause::{looks_like_block, read_block, read_docs};
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::fragment::item_end;
@@ -25,6 +25,15 @@ use std::rc::Rc;
 /// Without a path there is no directory to look for other files in, and each such
 /// module is a stray.
 pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
+    // What a name stands for is known when all of the crate is read.
+    read(path, text, build, true)
+        .or_else(|| read(path, text, build, false))
+        .expect("nothing was taken for what it need not be")
+}
+
+/// The same. `None` when a macro was taken for `cfg_if!` that can be another one, which it is not
+/// unless it `knows_arms`.
+fn read(path: Option<&Path>, text: &str, build: &Build, knows_arms: bool) -> Option<Crate> {
     let krate = Crate {
         edition_2015: build.edition_2015,
         features: build.cfg.values("target_feature"),
@@ -41,6 +50,9 @@ pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crat
         depth: 0,
         bodies: 0,
         parts: 0,
+        knows_arms,
+        by_arms: BTreeSet::new(),
+        macro_uses: Vec::new(),
     };
     r.krate.scopes.push(Scope::default());
     let dir = path.map(|p| p.parent().unwrap_or(Path::new("")).to_path_buf());
@@ -49,9 +61,12 @@ pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crat
     for l in std::mem::take(&mut r.loops) {
         r.stray(l.at.file, l.at.pos, "a contract over a loop that is in no function");
     }
+    if !r.by_arms.iter().all(|(name, module, by_path)| r.is_known(name, *module, *by_path)) {
+        return None;
+    }
     r.what_is_not_seen();
     r.krate.minds_features = r.krate.text.contains("target_feature");
-    r.krate
+    Some(r.krate)
 }
 
 struct Reader<'c> {
@@ -72,6 +87,12 @@ struct Reader<'c> {
     bodies: usize,
     /// How many parts of macro inputs were numbered.
     parts: usize,
+    /// Whether a macro called `cfg_if` is taken for the one that has that name.
+    knows_arms: bool,
+    /// Those of the kind that were read, the module they are in, and whether by a path.
+    by_arms: BTreeSet<(String, ScopeId, bool)>,
+    /// The crates that all macros are taken from.
+    macro_uses: Vec<String>,
 }
 
 /// How deep macros may expand to one another. It is the limit of `rustc`.
@@ -94,6 +115,8 @@ struct Items<'r, 'c, 's> {
     src: Source,
     /// True inside a `mod name { … }`, where a `#[path]` starts elsewhere.
     inline: bool,
+    /// Whether all that is read here is in the build.
+    presence: Presence,
 }
 
 /// What stands before an item: its documentation, contract and attributes.
@@ -135,13 +158,63 @@ impl Reader<'_> {
         match Tokens::of_file(text, src.file) {
             Ok(t) => {
                 let end = t.list.len();
-                Items { r: self, t: &t, src, inline: false }.items(scope, 0, end, Owner::Free);
+                let presence = Presence::Yes;
+                Items { r: self, t: &t, src, inline: false, presence }.items(
+                    scope,
+                    0,
+                    end,
+                    Owner::Free,
+                );
             }
             Err(e) => {
                 self.krate.not_seen.files = true;
                 self.stray(src.file, Pos::default(), format!("the file cannot be read: {e}"));
             }
         }
+    }
+
+    /// Whether `cfg_if` or `cfg_select` is the macro that everybody knows by the name in a module
+    /// that calls it, by its path or not: nothing that is read here or can be brought in from
+    /// elsewhere has the name too.
+    fn is_known(&self, name: &str, module: ScopeId, by_path: bool) -> bool {
+        let scopes = &self.krate.scopes;
+        let is_it = |u: &Use| {
+            let path: Vec<&str> =
+                u.path.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
+            match name {
+                "cfg_if" => matches!(path[..], ["cfg_if"] | ["cfg_if", "cfg_if"]),
+                _ => matches!(path[..], ["core" | "std", "cfg_select"]),
+            }
+        };
+        let has = |s: &Scope, n: &str| s.names.contains_key(n);
+        let named = |u: &Use| u.name.as_deref() == Some(name);
+        let mut uses = scopes.iter().flat_map(|s| &s.uses);
+        if self.macros.iter().any(|(m, _)| m.name == name)
+            || scopes.iter().any(|s| has(s, name))
+            || uses.clone().any(|u| named(u) && !is_it(u))
+        {
+            return false;
+        }
+        // What a module names itself goes before all that a glob brings.
+        let mut own = scopes.iter().filter(|s| s.module == module).flat_map(|s| &s.uses);
+        if own.any(|u| named(u) && u.presence == Presence::Yes) {
+            return true;
+        }
+        let ours = |first: &str| {
+            matches!(first, "crate" | "self" | "super" | "std" | "core" | "alloc")
+                || scopes.iter().any(|s| has(s, first))
+        };
+        let foreign = |u: &Use| {
+            let first = u.path.iter().find(|p| !p.is_empty());
+            u.name.is_none() && !first.is_some_and(|f| ours(f))
+        };
+        let brings =
+            |krate: &String| !matches!(krate.as_str(), "cfg_if" | "std" | "core" | "alloc");
+        !uses.clone().any(foreign)
+            && !self.macro_uses.iter().any(brings)
+            && (by_path
+                || name != "cfg_if"
+                || uses.any(|u| named(u) && u.presence == Presence::Yes))
     }
 
     /// Go from the macro calls that were not expanded to what the macros that they name could
@@ -385,7 +458,17 @@ impl<'s> Items<'_, '_, 's> {
             (i, statement) = match self.t.text(i) {
                 "{" | "}" | ";" => (i + 1, true),
                 "!" if self.macro_at(i) => {
-                    self.not_expanded(i - 1, i + 1);
+                    match self.chosen(scope, i) {
+                        Some(Chosen { taken, others }) => {
+                            if let Some((from, to)) = taken {
+                                self.body(scope, from, to);
+                            }
+                            let was = std::mem::replace(&mut self.presence, Presence::No);
+                            others.into_iter().for_each(|(from, to)| self.body(scope, from, to));
+                            self.presence = was;
+                        }
+                        None => self.not_expanded(i - 1, i + 1),
+                    }
                     (self.t.after(i + 1), self.t.text(i + 1) == "{")
                 }
                 _ => (i + 1, false),
@@ -412,7 +495,7 @@ impl<'s> Items<'_, '_, 's> {
 
     /// Keep the contract over the loop from `i` to `close`.
     fn loop_contract(&mut self, scope: ScopeId, i: usize, close: usize, mut front: Front) {
-        if front.presence(self.r.cfg, self.t) == Presence::No {
+        if self.presence_of(&front) == Presence::No {
             return;
         }
         let Some(mut contract) = self.contract(&mut front) else { return };
@@ -461,6 +544,9 @@ impl<'s> Items<'_, '_, 's> {
     /// `open`, and report a contract in that: nothing here expands it.
     fn not_expanded(&mut self, from: usize, open: usize) {
         let t = self.t;
+        if self.presence == Presence::No {
+            return;
+        }
         for i in from..t.close(open) {
             let Some(word) = t.ident(i) else { continue };
             self.r.krate.not_seen.words.insert(word.to_string());
@@ -486,6 +572,36 @@ impl<'s> Items<'_, '_, 's> {
         let at = contract.map(|line| Place { file: t.file(open), pos: Pos { line, col: 1 } });
         self.r.in_scope.push(self.r.macros.len());
         self.r.macros.push((Rc::new(m), at));
+    }
+
+    /// Whether something is in the build, by its attributes and by where it is.
+    fn presence_of(&self, front: &Front) -> Presence {
+        front.presence(self.r.cfg, self.t).and(self.presence)
+    }
+
+    /// The arms of the `cfg_if!` or `cfg_select!` that a call to the `!` at `bang` names. They have
+    /// the same meaning in every crate, and one of them has all that is in the build.
+    fn chosen(&mut self, scope: ScopeId, bang: usize) -> Option<Chosen> {
+        let t = self.t;
+        let name = t.ident(bang - 1)?;
+        let before = |n: usize| bang.checked_sub(n).map_or("", |i| t.text(i));
+        let by_path = before(2) == "::";
+        let of_the_crate =
+            (by_path && before(4) == "::" && t.ident(bang.checked_sub(5)?).is_some())
+                || self.r.macros.iter().any(|(m, _)| m.name == name);
+        let is = match (name, by_path) {
+            ("cfg_if", true) => before(3) == "cfg_if",
+            ("cfg_select", true) => matches!(before(3), "core" | "std"),
+            ("cfg_if" | "cfg_select", false) => true,
+            _ => false,
+        };
+        if !is || of_the_crate || !self.r.knows_arms {
+            return None;
+        }
+        let chosen = Chosen::of(self.r.cfg, t, bang + 1, name)?;
+        let module = self.r.krate.scopes[scope].module;
+        self.r.by_arms.insert((name.to_string(), module, by_path));
+        Some(chosen)
     }
 
     /// The crate's macro that a call from `from` to the `!` at `bang` names, if it is certain.
@@ -514,10 +630,20 @@ impl<'s> Items<'_, '_, 's> {
                 self.r.expanded.insert(n);
                 self.r.depth += 1;
                 let (end, src) = (made.list.len(), self.src.clone());
-                Items { r: self.r, t: &made, src, inline: self.inline }.items(scope, 0, end, owner);
+                let (inline, presence) = (self.inline, self.presence);
+                Items { r: self.r, t: &made, src, inline, presence }.items(scope, 0, end, owner);
                 self.r.depth -= 1;
                 return;
             }
+        }
+        if let Some(Chosen { taken, others }) = sure.then(|| self.chosen(scope, bang)).flatten() {
+            if let Some((from, to)) = taken {
+                self.items(scope, from, to, owner);
+            }
+            let was = std::mem::replace(&mut self.presence, Presence::No);
+            others.into_iter().for_each(|(from, to)| self.items(scope, from, to, owner));
+            self.presence = was;
+            return;
         }
         self.not_expanded(from, open);
     }
@@ -533,6 +659,11 @@ impl<'s> Items<'_, '_, 's> {
         for i in from..to {
             if t.kind(i) == Some(Kind::Doc) {
                 docs.extend(doc_lines(&t.list[i]));
+            }
+            // What a macro was given has its documentation as attributes.
+            if t.ident(i) == Some("doc") && t.text(i + 1) == "=" {
+                let text = string_value(t.text(i + 2)).unwrap_or_default();
+                docs.extend(text.lines().map(|l| (t.at(i).line, l.to_string())));
             }
             if is_spec(t, i) || (t.text(i) == "!" && looks_like_block(t, i + 1)) {
                 return Some(t.at(i).line);
@@ -650,7 +781,7 @@ impl<'s> Items<'_, '_, 's> {
     }
 
     fn abandon(&mut self, mut front: Front, whose: &str, i: usize) {
-        if front.presence(self.r.cfg, self.t) == Presence::No {
+        if self.presence_of(&front) == Presence::No {
             return;
         }
         if let Some(c) = self.contract(&mut front) {
@@ -722,7 +853,7 @@ impl<'s> Items<'_, '_, 's> {
         mut front: Front,
     ) -> usize {
         let t = self.t;
-        let presence = front.presence(self.r.cfg, t);
+        let presence = self.presence_of(&front);
         let (sight, start) = self.visibility(i);
         // `unsafe`, `const`, `extern "C"` and the like come before the word that says
         // what the item is.
@@ -828,6 +959,9 @@ impl<'s> Items<'_, '_, 's> {
             }
             "extern" if t.text(k + 1) == "crate" => {
                 let krate = t.ident(k + 2).unwrap_or("").to_string();
+                if attrs.iter().any(|a| t.ident(a.from) == Some("macro_use")) {
+                    self.r.macro_uses.push(krate.clone());
+                }
                 let library = &mut self.r.krate.library;
                 library.has_std |= krate == "std" && presence == Presence::Yes;
                 library.has_alloc |= krate == "alloc" && presence == Presence::Yes;
@@ -1514,7 +1648,8 @@ impl<'s> Items<'_, '_, 's> {
             let children = self.src.children.as_ref().map(|d| d.join(below));
             let src = Source { children, ..self.src.clone() };
             let (from, to) = (k + 3, t.close(k + 2));
-            Items { r: self.r, t, src, inline: true }.items(inner, from, to, Owner::Free);
+            let presence = self.presence;
+            Items { r: self.r, t, src, inline: true, presence }.items(inner, from, to, Owner::Free);
             return;
         }
         let at = t.at(k);

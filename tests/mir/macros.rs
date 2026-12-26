@@ -7,7 +7,9 @@
 //!
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does.
 
-use crate::support::{Dice, Files, SPEC, probe_opts, rustc, sweep, told_apart, verify_src};
+use crate::support::{
+    Dice, Files, SPEC, probe_opts, rustc, sweep, told_apart, verdict, verify_src,
+};
 use std::fmt::Write;
 use std::process::Command;
 use verif::mir::spec;
@@ -216,6 +218,94 @@ fn an_item_that_goes_through_a_macro_is_itself() {
              fn c() -> u8 { C }
          }",
     );
+}
+
+/// The items that the crate `cfg-if` has for this build are the crate's like any other, and those
+/// of a macro of the same name that does something else are not known.
+#[test]
+fn the_items_of_cfg_if_are_those_of_the_build() {
+    if rustc().is_none() {
+        return;
+    }
+    // The second has the items of the arms that do not hold.
+    let of = |yes: &str, no: &str| {
+        format!(
+            "#[macro_export] macro_rules! cfg_if {{
+                 (@all $($t:tt)*) => {{ $($t)* }};
+                 (if #[cfg($c:meta)] {{ $($y:tt)* }} else if $($more:tt)*) => {{
+                     #[cfg({yes})] $crate::cfg_if! {{ @all $($y)* }}
+                     #[cfg({no})] $crate::cfg_if! {{ if $($more)* }}
+                 }};
+                 (if #[cfg($c:meta)] {{ $($y:tt)* }} else {{ $($n:tt)* }}) => {{
+                     #[cfg({yes})] $crate::cfg_if! {{ @all $($y)* }}
+                     #[cfg({no})] $crate::cfg_if! {{ @all $($n)* }}
+                 }};
+             }}"
+        )
+    };
+    let same = format!(
+        "{SPEC} use cfg_if::cfg_if;
+         trait Tr {{ fn n(&self) -> u8; }}
+         cfg_if! {{
+             if #[cfg(target_pointer_width = \"16\")] {{
+                 impl Tr for u8 {{ fn n(&self) -> u8 {{ 16 }} }}
+                 spec! {{ ensures: ret == 16 }} pub fn width() -> u8 {{ 16 }}
+             }} else if #[cfg(not(target_pointer_width = \"16\"))] {{
+                 mod wide {{
+                     #[derive(Clone, Copy)] pub enum Of {{ One = 1, Two = 2 }}
+                     impl crate::Tr for Of {{ fn n(&self) -> u8 {{ *self as u8 }} }}
+                     spec! {{ ensures: ret <= 2 }}
+                     pub fn number(o: Of) -> u8 {{ o as u8 }}
+                     spec! {{ ensures: ret == 1 }}
+                     pub fn number_cannot_prove_this(o: Of) -> u8 {{ o as u8 }}
+                 }}
+                 pub use wide::Of;
+             }} else {{
+                 impl Tr for u8 {{ fn n(&self) -> u8 {{ 3 }} }}
+             }}
+         }}
+         spec! {{ ensures: ret <= 2 }}
+         fn all<T: Tr>(t: &T) -> u8 {{ t.n() }}
+         spec! {{ ensures: ret == 2 }}
+         fn all_cannot_prove_this<T: Tr>(t: &T) -> u8 {{ t.n() }}
+         pub fn used() -> u8 {{ all(&Of::One) + all_cannot_prove_this(&Of::One) }}"
+    );
+    let other = format!(
+        "{SPEC} use turned::cfg_if;
+         trait Tr {{ fn n(&self) -> u8; }}
+         impl Tr for u8 {{ fn n(&self) -> u8 {{ 1 }} }}
+         cfg_if! {{
+             if #[cfg(target_pointer_width = \"16\")] {{
+                 impl Tr for u16 {{ fn n(&self) -> u8 {{ 2 }} }}
+             }} else {{}}
+         }}
+         spec! {{ ensures: ret == 1 }}
+         fn all<T: Tr>(t: &T) -> u8 {{ t.n() }}
+         pub fn used() -> u8 {{ all(&7u8) }}"
+    );
+    let files = Files::new(&[
+        ("cfg_if.rs", &of("$c", "not($c)")),
+        ("turned.rs", &of("not($c)", "$c")),
+        ("same.rs", &same),
+        ("other.rs", &other),
+        ("known.rs", &other.replace("turned::", "cfg_if::")),
+    ]);
+    let known = files.with_library("cfg_if", "rlib");
+    let report = files.verify("same.rs", &known);
+    assert_eq!(report.outcomes.len(), 4, "{report}");
+    assert!(report.missing.is_empty() && report.left_out.len() == 1, "{report}");
+    for (name, o) in &report.outcomes {
+        let want = if name.ends_with("_cannot_prove_this") { "failed" } else { "verified" };
+        assert_eq!(verdict(o), want, "{name}: {o}");
+    }
+    let turned = files.with_library("turned", "rlib");
+    for (file, opts, want) in
+        [("known.rs", &known, "verified"), ("other.rs", &turned, "incomplete")]
+    {
+        let report = files.verify(file, opts);
+        assert_eq!(report.outcomes.len(), 1, "{report}");
+        assert_eq!(verdict(&report.outcomes[0].1), want, "{file}: {report}");
+    }
 }
 
 /// A contract that no function is found for is said to be unchecked.

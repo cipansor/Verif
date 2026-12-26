@@ -23,14 +23,17 @@ also for a debug build, and by then a function has lost what nothing comes of: w
 ends, or a read through a raw pointer whose value is not used. That read can be what is wrong.
 
 **The source has the rest**: contracts, the names and order of fields, the numbers of variants,
-which trait an `impl` is of. `src/mir/spec/` reads it with Rust's own tokens, follows the
-modules of the crate, leaves out what a `#[cfg]` leaves out, and expands the `macro_rules!`
-macros of the crate wherever an item can be. Which rule of a macro is taken depends on where the
-compiler's parser says that an expression or a type ends, so `src/mir/spec/fragment.rs` follows that
-parser, and a macro is not expanded where it would need more of it than is there. A type that cannot
-be read for certain is one about which nothing is known. The dump prints what is in the `impl`s that a macro makes under one
-name, for they are all in one place. It goes through the crate in the order that the reader
-does, so where both have as many of them, the first is the first.
+which trait an `impl` is of. `src/mir/spec/` reads it with Rust's own tokens, follows the modules of
+the crate, leaves out what a `#[cfg]` leaves out, and expands the `macro_rules!` macros of the crate
+wherever an item can be. Which rule of a macro is taken depends on where the compiler's parser says
+that an expression or a type ends, so `src/mir/spec/fragment.rs` follows that parser, and a macro is
+not expanded where it would need more of it than is there. Of the macros of other crates it knows
+`cfg_if!` and `cfg_select!`, whose arms it reads as if a `#[cfg]` stood over them. It does that only
+when nothing in the crate gives the name to another macro, and no `use other::*` or `#[macro_use]`
+could: that is known at the end, and if it is not so the crate is read once more without them. A
+type that cannot be read for certain is one about which nothing is known. The dump prints what is in
+the `impl`s that a macro makes under one name, for they are all in one place. It goes through the
+crate in the order that the reader does, so where both have as many of them, the first is the first.
 
 **A generic function is run as it is written, or once for each type that it can have.** What is
 true of it with a type of which nothing is known is true for all of them, and most of the time that

@@ -81,6 +81,8 @@ capped!(Reading, u16, 4095);
 This checks `Percent::new` and `Reading::new`. It has to be a `spec!` block, as Rust replaces no
 `$max` in documentation. A macro of another crate, or one that is called among the statements of
 a function, is not expanded, and a contract that is in there is reported as not checked.
+`cfg_if::cfg_if!` and `cfg_select!` are known: what is in the arm that this build has is read like
+the rest of the crate.
 
 A clause that cannot be read makes the function `skipped`, which is a failure. So does a word
 that is nearly a clause, such as `ensuers:`. A contract that `rustc` would find wrong, had it
