@@ -213,6 +213,7 @@ programs that were wrong for one reason.
 | 171 | `format!("{:?}", d)` was counted as no time where `d` is a struct, a tuple or an enum: `steps: 20` was `verified` with a `Vec` of any length in it | false proof | `what_is_in_a_value_that_is_printed_takes_time` (`tests/mir/steps.rs`) | `e6a46e9` | 2026-12-26 |
 | 172 | `format_args!("{:>1$}", x, n)` was `verified` never to panic, and does for an `n` of more than 65535 since Rust keeps a width in 16 bits | false proof | `a_width_that_is_given_can_be_too_much` (`tests/mir/printed.rs`) | `86240e5` | 2026-12-26 |
 | 173 | a function that hands `a.iter_mut()` to one whose body is not there, or to itself with `decreases:`, was `verified` with `a` as it was before the call | false proof | `a_callee_writes_through_an_iterator_that_it_is_given` (`tests/mir/pointers.rs`) | `acd0805` | 2026-12-26 |
+| 174 | `std::ptr::eq(at, &a)` after a loop with `at = Some(&a)` was `verified` to be false | false proof | `a_reference_from_an_earlier_round_can_lead_to_a_variable` (`tests/mir/pointers.rs`) | `e9b572e` | 2026-12-26 |
 
 ## What this says about a proof
 
