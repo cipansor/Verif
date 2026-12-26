@@ -217,6 +217,7 @@ programs that were wrong for one reason.
 | 175 | a method was `verified` for what had been found to be true of every value of its struct, `self.at != 0`, though another function of the crate, a `main` say, made a value without that and called the method on it; what was found was only asked of what each function leaves, so nothing was said unless that other function was checked too | false proof | `a_function_is_told_nothing_that_is_not_true_of_all_it_is_given` (`tests/mir/kept.rs`) | `890ec70` | 2026-12-26 |
 | 176 | a method of a generic type that declares a constant, or a type with a method, was `verified` for the value of the constant or for the method that the type itself has under that name: `const K: u8 = 2; K` was 1 where `V::K` is | false proof | `what_a_method_has_in_it_is_not_what_its_type_has` (`tests/mir/inner.rs`) | `a7ce13a` | 2026-12-26 |
 | 177 | a true assertion in a loop over a slice and then the same slice again was `FAILED`, with an input in which `ys[0]` is both 0 and 1 | false refutation | `an_element_that_is_read_twice_is_the_same_one` (`tests/mir/library.rs`) | `48f4eec` | 2026-12-26 |
+| 178 | the closure of a `take_while` in the first part of a `chain` was run again for the item that it ended at, once for each item of the second part: `ret == 4` was `verified` for a count that is 3 | false proof | `what_is_run_for_the_end_of_a_part_is_run_once` (`tests/mir/library.rs`) | `2047e7c` | 2026-12-26 |
 
 ## What this says about a proof
 
