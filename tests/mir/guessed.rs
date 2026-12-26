@@ -435,3 +435,44 @@ pub fn search(a: &[u32], v: u32) -> usize {
         assert!(is_so, "{name}: {said}");
     }
 }
+
+/// A loop with many ways through it has more paths of a few rounds than are looked at, so nothing is
+/// said of how often it goes round. It is one of a function that is called, whose own invariant is
+/// guessed only then.
+#[test]
+fn a_loop_with_many_ways_in_what_is_called() {
+    told_apart(
+        r#"
+/// ensures: ret.is_none_or(|v| v < 16)
+fn digit(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'0'..=b'9' => Some(c - b'0'),
+        _ => None,
+    }
+}
+fn decode(data: &[u8], out: &mut [u8], more: usize) -> Option<()> {
+    if data.len() % 2 != 0 || data.len() / 2 != out.len() {
+        return None;
+    }
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = digit(data[2 * i])? << 4 | digit(data[2 * i + more])?;
+    }
+    Some(())
+}
+/// ensures: ret.is_none() || data.len() == 100
+pub fn fifty(data: &[u8]) -> Option<[u8; 50]> {
+    let mut out = [0; 50];
+    decode(data, &mut out, 1)?;
+    Some(out)
+}
+/// ensures: ret.is_none() || data.len() == 8
+pub fn one_beyond_cannot_prove_this(data: &[u8]) -> Option<[u8; 4]> {
+    let mut out = [0; 4];
+    decode(data, &mut out, 2)?;
+    Some(out)
+}
+"#,
+    );
+}

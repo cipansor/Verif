@@ -12,13 +12,14 @@ Each item says how to see that it is done.
 
 | | functions |
 | --- | --- |
-| proved to be free of panics | 528 |
-| an input that panics, for a function that says nothing of it | 267 |
-| not decided | 1603 |
+| proved to be free of panics | 1862 |
+| an input that panics, for a function that says nothing of it | 780 |
+| not decided | 835 |
 
-So a fifth of what such crates have is proved. Most of the rest needs a method of a type parameter,
-a pointer that came from elsewhere, or which elements of an array were written. The reasons in the
-reports decide the order below.
+So about half of what such crates have is proved, and three of four are decided. A generic function
+that is run for several types counts once for each. Most of the rest needs a method of a type
+parameter, a pointer that came from elsewhere, or which elements of an array were written. The
+reasons in the reports decide the order below.
 
 On the 40 functions of [the comparison](docs/comparison.md), which have only what is modelled,
 everything is decided. The gap is in what can be read and not in what can be proved.

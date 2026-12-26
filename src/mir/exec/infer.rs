@@ -211,6 +211,18 @@ impl Guesses {
         self.wrong.contains(fact)
     }
 
+    /// Give one up, and say what is left to try of it. How two numbers compare is as `hard` to
+    /// tell in each of the ways to ask.
+    fn give_up(&mut self, fact: Fact, hard: bool) -> Option<Fact> {
+        let next = fact.weaker();
+        let is_alike = matches!(fact, Fact::Below(..) | Fact::Within(..));
+        self.wrong.push(fact);
+        if hard && is_alike {
+            return next.and_then(|weaker| self.give_up(weaker, true)).and(None);
+        }
+        next
+    }
+
     /// The way that a number goes, by the rounds that were looked at. `None` where it goes both
     /// ways, or does not change.
     pub(super) fn way(&self, n: &Number) -> Option<Way> {
@@ -516,11 +528,9 @@ impl<'a> Machine<'_, 'a> {
                 } else if !guesses.facts.contains(&fact)
                     && (guesses.facts.len() < MAX_GUESSES || matches!(fact, Fact::Said(_)))
                 {
-                    if self.keeps(&fact, before, before, worth(&fact)) == Some(true) {
-                        guesses.facts.push(fact);
-                    } else {
-                        next = fact.weaker();
-                        guesses.wrong.push(fact);
+                    match self.keeps(&fact, before, before, worth(&fact)) {
+                        Some(true) => guesses.facts.push(fact),
+                        known => next = guesses.give_up(fact, known.is_none()),
                     }
                 }
             }
@@ -736,10 +746,7 @@ impl<'a> Machine<'_, 'a> {
                 Some(None) if !guesses.hard.contains(&fact) && !hard.contains(&fact) => {
                     hard.push(fact);
                 }
-                Some(_) => {
-                    next = fact.weaker();
-                    guesses.wrong.push(fact);
-                }
+                Some(known) => next = guesses.give_up(fact, known.is_none()),
             }
         }
     }

@@ -286,6 +286,8 @@ pub struct MirReport {
     pub brought: BTreeSet<String>,
     /// The features that the processor has to have, where nothing says that it does.
     pub processor: BTreeSet<String>,
+    /// Whether a loop was gone round one round after the other, with nothing written over it.
+    pub(crate) went_round: bool,
 }
 
 impl MirReport {

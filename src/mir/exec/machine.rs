@@ -767,6 +767,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                 let n = flow.trips.entry(to).or_insert(0);
                 *n += 1;
                 let bound = contract.and_then(|c| c.unwind).or(self.root.promises.unwind);
+                self.report.went_round |= bound.is_none();
                 // One of a known size ends by itself.
                 let usual = if self.mode.size.is_some() { MAX_ROUNDS } else { DEFAULT_UNWIND };
                 if *n > bound.unwrap_or(usual) {

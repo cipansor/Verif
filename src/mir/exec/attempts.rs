@@ -153,7 +153,7 @@ impl Attempts<'_, '_> {
         let mut guessed = None;
         if bare {
             // Before the loops are gone round one by one, which seldom says how long they take.
-            guessed = self.guessed();
+            guessed = self.guessed(GUESS);
             if let Some(done) = guessed.take_if(|r| self.is_proved(r)) {
                 return Ok(done);
             }
@@ -165,9 +165,12 @@ impl Attempts<'_, '_> {
         if self.is_settled(&report) {
             return Ok(report);
         }
-        if stopped(&report, TOO_MANY_ROUNDS) && !bare {
-            // One of a function that it calls.
-            if let Some(done) = self.guessed().filter(|r| self.is_proved(r)) {
+        let is_unfinished = stopped(&report, TOO_MANY_ROUNDS) || stopped(&report, TOO_MANY_PATHS);
+        if is_unfinished && report.went_round && !bare {
+            // A loop of a function that it calls. What is left to try but that is only of use where
+            // there were too many paths.
+            let part = if stopped(&report, TOO_MANY_PATHS) { 2 } else { 1 };
+            if let Some(done) = self.guessed(part).filter(|r| self.is_proved(r)) {
                 return Ok(done);
             }
         }
@@ -209,9 +212,9 @@ impl Attempts<'_, '_> {
     }
 
     /// The report with the invariants guessed that are not written. What is false then can be true
-    /// with a better guess, so only what it proves counts.
-    fn guessed(&self) -> Option<MirReport> {
-        let clock = self.options.clock.map(|c| c.part(GUESS));
+    /// with a better guess, so only what it proves counts. It may take one of `parts` of the time.
+    fn guessed(&self, parts: u32) -> Option<MirReport> {
+        let clock = self.options.clock.map(|c| c.part(parts));
         let options = RunOptions { clock, ..self.options };
         let cuts = Mode { cuts: true, ..Mode::default() };
         let mut report = self.attempt(cuts, options).ok()?;

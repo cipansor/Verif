@@ -7,7 +7,7 @@
 //! It is seen in one round, taken for true in the next, and every round has to show it, as with
 //! the other guesses.
 
-use crate::mir::exec::infer::{Fact, Guesses, Number, Of};
+use crate::mir::exec::infer::{Fact, Guesses, Number, Of, Way};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::state::State;
 use crate::mir::exec::value::{Loc, Value};
@@ -50,15 +50,26 @@ impl Machine<'_, '_> {
         changed: &[Loc],
         back: &[State],
     ) {
+        // How much of an iterator is gone is nothing that something else could be made of.
+        let (words, others): (Vec<Number>, Vec<Number>) =
+            self.numbers_of(before, changed).into_iter().partition(|n| self.is_word(head, n));
+        if words.iter().all(|n| guesses.has_tied(n) || guesses.ties_to(n)) {
+            return;
+        }
         let moved = |n: Number| {
             let steps: Option<Vec<Step>> =
                 back.iter().map(|st| self.step_of(&n, head, st)).collect();
             Some(Moved { steps: steps?, n })
         };
-        let all = self.numbers_of(before, changed).into_iter().filter_map(moved);
-        // How much of an iterator is gone is nothing that something else could be made of.
-        let (words, others): (Vec<Moved>, Vec<Moved>) =
-            all.partition(|m| self.word_at(head, &m.n).is_some());
+        let words: Vec<Moved> = words.into_iter().filter_map(moved).collect();
+        let by_one = |mut m: Moved| {
+            // Nothing may be guessed of how much of a range is gone, and it only gets more.
+            let gone = (m.n.of == Of::Gone).then_some(Way::Up);
+            let way = guesses.way(&m.n).or(gone);
+            self.goes_by_one(&mut m, way, head, back);
+            m
+        };
+        let others: Vec<Moved> = others.into_iter().filter_map(moved).map(by_one).collect();
         let of_head = self.made_for(&words, before, head);
         // First each with those in front of it, and then with those behind it as well: there is
         // no going half as far.
@@ -106,19 +117,44 @@ impl Machine<'_, '_> {
 
     /// How far a number went from one state to another, in its own bits.
     fn step_of(&self, n: &Number, head: &State, now: &State) -> Option<Step> {
-        let at = |st| match self.word_at(st, n) {
-            Some((v, int)) => Some((v, int.width())),
-            None => Some((smt::truncate(self.number_in(st, n)?, USIZE_WIDTH), USIZE_WIDTH)),
+        let by = smt::sub(self.bits_of(n, now)?, self.bits_of(n, head)?);
+        Some(Step { by, known: signed(by) })
+    }
+
+    /// Find out whether a number goes by one in each round, where that cannot be seen: what an
+    /// iterator gives depends on whether it has something left, which is known on the way back.
+    fn goes_by_one(&self, m: &mut Moved, way: Option<Way>, head: &State, back: &[State]) {
+        let (one, then) = match (way, self.bits_of(&m.n, head)) {
+            (Some(Way::Up), Some(then)) => (1, then),
+            (Some(Way::Down), Some(then)) => (-1, then),
+            _ => return,
         };
-        let ((then, _), (next, width)) = (at(head)?, at(now)?);
-        let by = smt::sub(next, then);
-        // What an iterator gives depends on whether it has something left, which is known here.
-        let is = |k: &i128| {
-            let there = smt::add(then, smt::word(*k as u128 & smt::mask(width), width));
+        for (step, now) in m.steps.iter_mut().zip(back) {
+            let Some(next) = self.bits_of(&m.n, now) else { return };
+            let there =
+                smt::add(then, smt::word(one as u128 & smt::mask(USIZE_WIDTH), USIZE_WIDTH));
             let path = smt::and(now.path, self.cx.known());
-            self.soon_never(smt::and(path, smt::not(smt::eq(next, there))), Effort::Little)
-        };
-        Some(Step { by, known: signed(by).or_else(|| [1, -1].into_iter().find(is)) })
+            if step.known.is_none() {
+                let other = smt::and(path, smt::not(smt::eq(next, there)));
+                if !self.soon_never(other, Effort::Little) {
+                    // What it does in the other rounds is of no use then.
+                    return;
+                }
+                step.known = Some(one);
+            }
+        }
+    }
+
+    /// A number in the bits that it has, or in as many as an index.
+    fn bits_of(&self, n: &Number, st: &State) -> Option<Var> {
+        match self.word_at(st, n) {
+            Some((v, _)) => Some(v),
+            None => Some(smt::truncate(self.number_in(st, n)?, USIZE_WIDTH)),
+        }
+    }
+
+    fn is_word(&self, st: &State, n: &Number) -> bool {
+        self.word_at(st, n).is_some()
     }
 
     /// How much `x` changes whenever `y` changes by one, when that is the same on every way back.
