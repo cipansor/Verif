@@ -87,6 +87,63 @@ pub fn of_the_recursive_call_cannot_prove_this(x: &mut u8, n: u8) -> &mut u8 {
 }
 
 #[test]
+fn a_callee_writes_through_an_iterator_that_it_is_given() {
+    none_is_proved(
+        r#"
+use std::slice::IterMut;
+pub struct Held<'a> { pub it: IterMut<'a, u32> }
+unsafe extern "Rust" {
+    /// ensures: true
+    fn wipe(it: IterMut<'_, u32>);
+    /// ensures: true
+    fn wipe_some(it: &mut IterMut<'_, u32>);
+    /// ensures: true
+    fn wipe_held(it: Held<'_>);
+}
+spec! { ensures: true }
+pub fn all_cannot_prove_this() {
+    let mut a = [9; 3];
+    unsafe { wipe(a.iter_mut()) };
+    assert!(a[0] == 9);
+}
+spec! { ensures: true }
+pub fn some_cannot_prove_this() {
+    let mut a = [9; 3];
+    unsafe { wipe_some(&mut a.iter_mut()) };
+    assert!(a[0] == 9);
+}
+spec! { ensures: true }
+pub fn held_cannot_prove_this() {
+    let mut a = [9; 3];
+    unsafe { wipe_held(Held { it: a.iter_mut() }) };
+    assert!(a[0] == 9);
+}
+spec! { decreases: n, ensures: true }
+pub fn by_itself_cannot_prove_this(it: Option<IterMut<'_, u32>>, n: u8) {
+    if n > 0 {
+        let mut a = [9; 3];
+        by_itself_cannot_prove_this(Some(a.iter_mut()), n - 1);
+        assert!(a[0] == 9);
+    }
+    if let Some(mut it) = it { if let Some(x) = it.next() { *x = 0; } }
+}
+"#,
+    );
+    told_apart(
+        r#"
+unsafe extern "Rust" {
+    /// ensures: true
+    fn look(it: std::slice::Iter<'_, u32>);
+}
+spec! { ensures: ret == 9 }
+pub fn only_read() -> u32 { let a = [9; 3]; unsafe { look(a.iter()) }; a[0] }
+spec! { ensures: ret == 8 }
+pub fn only_read_cannot_prove_this() -> u32 { let a = [9; 3]; unsafe { look(a.iter()) }; a[0] }
+"#,
+    );
+}
+
+#[test]
 fn a_reference_that_a_loop_changes_can_point_at_any_variable() {
     none_is_proved(
         r#"

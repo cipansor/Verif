@@ -394,7 +394,11 @@ impl<'a> Machine<'_, 'a> {
 
     fn owns_no_pointer(&self, ty: &Ty) -> bool {
         self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &|s| {
-            !matches!(s, Shape::Pointer { .. } | Shape::Opaque(_))
+            // An `IterMut` leads to what it goes over.
+            !matches!(
+                s,
+                Shape::Pointer { .. } | Shape::Iter { mutable: true, .. } | Shape::Opaque(_)
+            )
         })
     }
 
