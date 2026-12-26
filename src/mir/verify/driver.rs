@@ -3,7 +3,7 @@
 use crate::mir::cache::{Cached, Entries, Known, Store};
 use crate::mir::exec;
 use crate::mir::link::Linked;
-use crate::mir::link::nested::by_declaration;
+use crate::mir::link::nested::{by_declaration, shown};
 use crate::mir::parse;
 use crate::mir::spec::Specs;
 use crate::mir::verify::dump::Dump;
@@ -182,7 +182,9 @@ fn run(
         report.outcomes.iter().any(|(_, o)| given(o))
     };
     let all = known.values().filter_map(|k| match k {
-        Known::Found(f) if rests(f) => Some(f.clone()),
+        Known::Found(f) if rests(f) => {
+            Some(Found { of: shown(&f.of, &env.specs.krate), ..f.clone() })
+        }
         _ => None,
     });
     report.found = all.collect();

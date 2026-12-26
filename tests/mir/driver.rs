@@ -501,3 +501,43 @@ fn a_test_can_have_arguments_of_any_type() {
     let report = dump.verify(&specs, &["pointer".into()], &MirOptions::default()).unwrap();
     assert!(verify::emit_test_source(&specs, &report, "pointer", "dev").is_err());
 }
+
+/// No test can name what is in the body of a function.
+#[test]
+fn what_is_in_a_function_is_not_called_from_a_test() {
+    let Some(_) = rustc() else { return };
+    let source = r#"
+pub struct V<T>(T);
+impl<T> V<T> {
+    pub fn f(&self) -> u8 {
+        struct P { a: u8 }
+        impl P { fn in_a_method(&self) -> u8 { self.a + 1 } }
+        P { a: 1 }.in_a_method()
+    }
+}
+pub fn g() -> u8 {
+    struct Q { a: u8 }
+    impl Q { fn in_a_function(&self) -> u8 { self.a + 1 } }
+    fn alone(a: u8) -> u8 { a + 1 }
+    Q { a: 1 }.in_a_function() + alone(2)
+}
+pub mod m {
+    pub struct R { pub a: u8 }
+    impl R { pub fn in_a_module(&self) -> u8 { self.a + 1 } }
+}
+"#;
+    let files = Files::new(&[("f.rs", source)]);
+    let options = MirOptions { all_functions: true, search: false, ..probe_opts() };
+    let dump = Dump::of_file(&files.path("f.rs"), &options).unwrap();
+    let specs = dump.specs().unwrap();
+    let report = dump.verify(&specs, &[], &options).unwrap();
+    let write = |name: &str| verify::emit_test_source(&specs, &report, name, "dev");
+    for name in ["in_a_method", "in_a_function"] {
+        let why = write(name).unwrap_err();
+        assert!(why.contains("declared in the body of a function"), "{why}");
+        assert!(!why.contains('#'), "{why}");
+    }
+    assert!(write("in_a_module").unwrap().contains("<crate::m::R>::in_a_module(&crate::m::R {"));
+    let alone = report.outcomes.iter().find(|(n, _)| n.ends_with("alone")).unwrap();
+    assert!(write(&alone.0).is_err(), "{}", alone.0);
+}

@@ -1,6 +1,5 @@
 //! The result vocabulary: one outcome per function, one report per crate.
 
-use crate::mir::parse::path::readable;
 use crate::mir::verify::edition::Edition;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -280,11 +279,7 @@ impl fmt::Display for FileReport {
         }
         for s in &self.found {
             let what = s.says.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ");
-            write!(
-                f,
-                "  every `{}` has {what}: all that can change one keeps it",
-                readable(&s.of)
-            )?;
+            write!(f, "  every `{}` has {what}: all that can change one keeps it", s.of)?;
             match s.as_long_as.as_slice() {
                 [] => writeln!(f)?,
                 all => {

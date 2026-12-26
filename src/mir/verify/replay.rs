@@ -1,6 +1,7 @@
 //! Turning a counterexample into a `#[test]`.
 
 use crate::mir::exec::layout::{EnumDef, Field, Layouts, Shape};
+use crate::mir::link::nested::{IMPL, shown};
 use crate::mir::parse::path::{split_last, type_args, type_head};
 use crate::mir::parse::{Len, Real, Ty};
 use crate::mir::spec::Specs;
@@ -44,6 +45,13 @@ pub fn emit_test_source(
         let what = p.name.as_ref().ok_or("a parameter without a name has no value to look up")?;
         args.push(input.write(&p.ty, what)?);
     }
+    let args = args.join(", ");
+    if let Some(what) = [&call, &args].into_iter().find_map(|text| out_of_reach(specs, text)) {
+        return Err(format!(
+            "`{name}` needs `{what}`, which is declared in the body of a function, where no test \
+             can name it"
+        ));
+    }
     let test: String =
         name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
     // `cargo test` builds with the `test` profile, whose settings can be other ones.
@@ -54,9 +62,23 @@ pub fn emit_test_source(
          // function and it passes.\n    \
          // Replay it with `cargo test --profile {profile}`: the profile decides whether\n    \
          // the panic exists.\n    \
-         let _ = {call}({});\n}}\n",
-        args.join(", ")
+         let _ = {call}({args});\n}}\n"
     ))
+}
+
+/// The first path in some Rust that goes through a function.
+fn out_of_reach(specs: &Specs, text: &str) -> Option<String> {
+    let krate = &specs.krate;
+    let is_function = |path: &str| {
+        path.starts_with(IMPL)
+            || krate.fns_named(split_last(path).1).iter().any(|&f| krate.fns[f].path == path)
+    };
+    text.split("crate::").skip(1).find_map(|rest| {
+        let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':' | '#');
+        let path = &rest[..rest.find(|c| !is_part(c)).unwrap_or(rest.len())];
+        let mut within = path.match_indices("::").map(|(at, _)| &path[..at]);
+        within.any(is_function).then(|| shown(path, krate))
+    })
 }
 
 /// The function that a report calls `name`, and how to call it from anywhere in the crate.
