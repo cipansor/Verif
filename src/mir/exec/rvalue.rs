@@ -9,6 +9,7 @@ use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{
     EnumValue, Grant, Index, Loc, Message, Owner, Seq, Slot, Step, Target, Value,
 };
+use crate::mir::parse::captures::LEFT_OUT;
 use crate::mir::parse::path::{tail, type_head};
 use crate::mir::parse::{
     BinOp, Const, Int, Operand, Place, Proj, Real, Rvalue, Ty, USIZE_WIDTH, UnOp,
@@ -539,6 +540,12 @@ impl<'a> Machine<'_, 'a> {
                     Value::Enum(EnumValue { def, tag: Some(tag), .. }) => Value::Tag(def, tag),
                     _ => Value::Unknown,
                 }
+            }
+            Rvalue::Unknown(text) if text.contains(LEFT_OUT) => {
+                let why = "a closure takes two parts of one variable by value, and this `rustc` \
+                           prints only one of them: 1.100 and later prints all, and so does any \
+                           when each has a name of its own";
+                return Err(why.into());
             }
             Rvalue::Unknown(text) => return Err(format!("unmodelled operation: {text}")),
         })

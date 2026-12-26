@@ -9,6 +9,7 @@
 //! [`Term::Unknown`] — which the executor turns into `Unknown`, never into a
 //! proof. A parse failure is a gap in coverage, not a silent assumption.
 
+pub(crate) mod captures;
 mod closures;
 mod constant;
 mod ir;

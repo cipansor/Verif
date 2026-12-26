@@ -356,3 +356,74 @@ pub fn behind_references_cannot_prove_this() -> u8 { let g: &dyn Fn(u8) -> u8 = 
 "#,
     );
 }
+
+/// Two parts of one variable, each taken on its own. Before 1.100 `rustc` prints only the first
+/// of them.
+#[test]
+fn parts_of_one_variable_are_all_taken() {
+    told_apart(
+        "
+pub struct P { n: u32, m: u32, inner: Q, name: Box<u8> }
+pub struct Q { x: u8, y: [u8; 4] }
+/// requires: p.n < 10 && p.m < 10
+/// ensures: p.n == old(p.n) + 1 && p.m == old(p.m) + 2
+pub fn two(p: &mut P) { let mut f = || { p.n += 1; p.m += 2; }; f() }
+/// requires: p.n < 10 && p.m < 10
+/// ensures: p.n == old(p.n) + 2 && p.m == old(p.m) + 1
+pub fn two_cannot_prove_this(p: &mut P) { let mut f = || { p.n += 1; p.m += 2; }; f() }
+/// requires: p.n < 10 && p.m < 10 && k < 5
+/// ensures: p.m == old(p.m) + k && p.n == k && p.inner.y[1] == 3
+pub fn with_others(p: &mut P, k: u32) {
+    let y = 3;
+    let mut f = || { p.m += k; p.n = k; p.inner.y[1] = y; };
+    f()
+}
+/// requires: p.n < 10 && p.m < 10 && k < 5
+/// ensures: p.m == old(p.n) + k
+pub fn with_others_cannot_prove_this(p: &mut P, k: u32) {
+    let y = 3;
+    let mut f = || { p.m += k; p.n = k; p.inner.y[1] = y; };
+    f()
+}
+/// ensures: ret == a.n as u64 + b.m as u64 + b.n as u64
+pub fn of_two(a: P, b: P) -> u64 { let f = || a.n as u64 + b.m as u64 + b.n as u64; f() }
+/// ensures: ret == a.n as u64 + b.m as u64 + a.m as u64
+pub fn of_two_cannot_prove_this(a: P, b: P) -> u64 { let f = || a.n as u64 + b.m as u64 + b.n as u64; f() }
+/// ensures: ret.is_ok() == r.is_ok()
+pub fn given_to_the_library(p: &mut P, r: Result<u32, u8>) -> Result<(), u8> { r.map(|c| { p.n = c; p.m = c; }) }
+/// ensures: p.n == old(p.n)
+pub fn given_to_the_library_cannot_prove_this(p: &mut P, r: Result<u32, u8>) -> Result<(), u8> {
+    r.map(|c| { p.m = c; p.n = c; })
+}
+",
+    );
+}
+
+/// One that is taken by value is missing for good there, and whether something runs when the
+/// closure is dropped is then not known.
+#[test]
+fn a_part_that_is_not_printed_is_not_forgotten() {
+    none_is_proved(&format!(
+        "{OWN}
+/// ensures: true
+pub fn dropped(x: u8) {{ let o = (1u8, Own(x)); let _f = move || o.0 ^ o.1.get(); }}
+/// ensures: true
+pub fn boxed(x: u8) {{
+    let o = (1u8, Own(x));
+    let _f: Box<dyn Fn() -> u8> = Box::new(move || o.0 ^ o.1.get());
+}}
+/// ensures: true
+pub fn called(x: u8) -> u8 {{ let o = (1u8, Own(x)); once(move || o.0 ^ o.1.get()) }}
+/// ensures: true
+pub fn not_called(x: u8) -> Option<u8> {{
+    let o = (1u8, Own(x));
+    None::<u8>.map(move |y| y ^ o.0 ^ o.1.get())
+}}
+/// ensures: ret == 2
+pub fn next_to_something_like_it(t: (&mut usize, &mut usize), mut y: usize) -> usize {{
+    match &mut y {{ _ => {{ let mut f = move || {{ *t.0 = 1; *t.1 = 2; }}; f(); }} }}
+    y
+}}
+"
+    ));
+}

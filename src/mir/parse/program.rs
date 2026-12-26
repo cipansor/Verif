@@ -1,5 +1,6 @@
 //! From a whole dump to its functions and constants.
 
+use crate::mir::parse::captures::complete;
 use crate::mir::parse::closures::tell_apart;
 use crate::mir::parse::constant::parse_const;
 use crate::mir::parse::ir::{
@@ -103,7 +104,8 @@ fn split_place<'t>(line: &'t str, files: &mut Vec<String>) -> (&'t str, At) {
 /// Parse every function and constant in a dump.
 pub fn parse_program(text: &str) -> MirProgram {
     let mut prog = MirProgram::default();
-    let text = &*tell_apart(text);
+    let text = tell_apart(text);
+    let text = &*complete(&text);
     let lines: Vec<(&str, At)> = text.lines().map(|l| split_place(l, &mut prog.files)).collect();
     let mut i = 0;
     let mut ctfe_copy = false;
