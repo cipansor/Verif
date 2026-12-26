@@ -215,6 +215,7 @@ programs that were wrong for one reason.
 | 173 | a function that hands `a.iter_mut()` to one whose body is not there, or to itself with `decreases:`, was `verified` with `a` as it was before the call | false proof | `a_callee_writes_through_an_iterator_that_it_is_given` (`tests/mir/pointers.rs`) | `acd0805` | 2026-12-26 |
 | 174 | `std::ptr::eq(at, &a)` after a loop with `at = Some(&a)` was `verified` to be false | false proof | `a_reference_from_an_earlier_round_can_lead_to_a_variable` (`tests/mir/pointers.rs`) | `e9b572e` | 2026-12-26 |
 | 175 | a method was `verified` for what had been found to be true of every value of its struct, `self.at != 0`, though another function of the crate, a `main` say, made a value without that and called the method on it; what was found was only asked of what each function leaves, so nothing was said unless that other function was checked too | false proof | `a_function_is_told_nothing_that_is_not_true_of_all_it_is_given` (`tests/mir/kept.rs`) | `890ec70` | 2026-12-26 |
+| 176 | a method of a generic type that declares a constant, or a type with a method, was `verified` for the value of the constant or for the method that the type itself has under that name: `const K: u8 = 2; K` was 1 where `V::K` is | false proof | `what_a_method_has_in_it_is_not_what_its_type_has` (`tests/mir/inner.rs`) | `a7ce13a` | 2026-12-26 |
 
 ## What this says about a proof
 
