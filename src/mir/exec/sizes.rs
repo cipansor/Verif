@@ -22,9 +22,13 @@ const MOST_ALIGNED: u64 = 1 << 29;
 #[derive(Clone, Debug)]
 pub(crate) struct LaidOut {
     ty: String,
-    /// What its size and its alignment are with the rustc of today, where that is known.
-    now: Option<Pred>,
+    /// What its size and its alignment can be with the rustc of today, of which one is so. None
+    /// where that is not known.
+    now: Vec<Pred>,
 }
+
+/// Of how many ways to lay out the types of one question each is asked about.
+const MAX_LAYOUTS: usize = 8;
 
 fn max(a: Var, b: Var) -> Var {
     smt::ite(smt::ult(a, b), b, a)
@@ -84,9 +88,9 @@ impl Symbols<'_> {
             self.sizes.borrow_mut().insert(name.clone(), new);
             // What a parameter stands for is up to whoever calls.
             if !matches!(ty, Ty::Other(n) if n.starts_with('<') || self.type_params.contains(n)) {
-                let now = self.as_laid_out_now(&shape);
+                let now = self.as_laid_out_now(&shape).into_iter();
                 let now = now.map(|(s, a)| smt::and(smt::eq(new.0, s), smt::eq(new.1, a)));
-                let laid = LaidOut { ty: name, now };
+                let laid = LaidOut { ty: name, now: now.collect() };
                 let both = [new.0, new.1].map(|v| (smt::index(v), laid.clone()));
                 self.laid_out.borrow_mut().extend(both);
             }
@@ -157,18 +161,27 @@ impl Symbols<'_> {
     }
 
     /// Whether something depends on how rustc lays a type out where that is up to it: one such
-    /// type, and what is so of the layouts that it chooses now, if that is known of them all.
-    pub(crate) fn depends_on_layout(&self, of: Pred) -> Option<(String, Option<Pred>)> {
+    /// type, and what can be so of the layouts that it chooses now. Nothing if that is not known.
+    pub(crate) fn depends_on_layout(&self, of: Pred) -> Option<(String, Vec<Pred>)> {
         let all = self.laid_out.borrow();
         if all.is_empty() {
             return None;
         }
         let mut left = smt::variables(&[of.0]);
-        let (mut seen, mut ty, mut now) = (BTreeSet::new(), None, Some(smt::truth(true)));
+        let (mut seen, mut ty, mut now) = (BTreeSet::new(), None, vec![smt::truth(true)]);
+        // The size and the alignment of a type have one.
+        let mut types = BTreeSet::new();
         while let Some(v) = left.pop() {
             let Some(laid) = all.get(&v).filter(|_| seen.insert(v)) else { continue };
             ty.get_or_insert_with(|| laid.ty.clone());
-            now = now.zip(laid.now).map(|(all, one)| smt::and(all, one));
+            if !types.insert(&laid.ty) {
+                continue;
+            }
+            let each = now.iter().flat_map(|all| laid.now.iter().map(|one| smt::and(*all, *one)));
+            now = each.take(MAX_LAYOUTS + 1).collect();
+            if now.len() > MAX_LAYOUTS {
+                now.clear();
+            }
             // The types that it is made of can be such as well.
             left.extend(laid.now.iter().flat_map(|p| smt::variables(&[p.0])));
         }
@@ -177,9 +190,48 @@ impl Symbols<'_> {
 
     /// The size and the alignment that rustc gives a type that it lays out as it likes, which
     /// Rust does not promise. It puts the fields that have to be aligned the most first, so
-    /// that nothing is between them. `None` for what makes use of values that a field cannot
-    /// have, and may keep a tag there.
-    fn as_laid_out_now(&self, shape: &Shape) -> Option<(Var, Var)> {
+    /// that nothing is between them. The tag of an enum can be where a field has values that it
+    /// cannot have, so there it is one of two. Nothing where that is not known.
+    fn as_laid_out_now(&self, shape: &Shape) -> Vec<(Var, Var)> {
+        match shape {
+            Shape::Enum(def) if !def.is_fieldless() => self.enum_as_laid_out_now(def),
+            _ => self.known_as_laid_out_now(shape).into_iter().collect(),
+        }
+    }
+
+    /// The same for one with a field. There is room for the largest variant. A tag of a byte goes
+    /// before it, and what is between that and the fields is less than the alignment, so there is
+    /// no more than that much besides.
+    fn enum_as_laid_out_now(&self, def: &EnumDef) -> Vec<(Var, Var)> {
+        let is_plain = self.layouts.repr(&def.name).unwrap_or_default() == Repr::default();
+        if !is_plain || !def.has_a_small_tag() {
+            return Vec::new();
+        }
+        let (mut most, mut align) = (usize_word(0), usize_word(1));
+        for v in &def.variants {
+            let mut all = usize_word(0);
+            for f in &v.payload.fields {
+                let Some((s, a)) = self.size_of(&f.ty) else { return Vec::new() };
+                (all, align) = (smt::add(all, s), max(align, a));
+            }
+            most = max(most, all);
+        }
+        let without = up(most, align);
+        if def.variants.len() == 1 {
+            return vec![(without, align)];
+        }
+        let mut fields = def.variants.iter().flat_map(|v| &v.payload.fields);
+        let least = match fields.all(|f| self.has_every_value(&f.ty)) {
+            true => up(smt::add(most, usize_word(1)), align),
+            false => without,
+        };
+        let mut all = vec![(least, align), (smt::add(without, align), align)];
+        all.dedup();
+        all
+    }
+
+    /// The same for what is laid out in one way.
+    fn known_as_laid_out_now(&self, shape: &Shape) -> Option<(Var, Var)> {
         match shape {
             Shape::Vec(_) | Shape::String => Some((usize_word(24), usize_word(8))),
             Shape::Record(def) => {
@@ -195,19 +247,9 @@ impl Symbols<'_> {
                 Some((up(all.0, all.1), all.1))
             }
             Shape::Enum(def) if def.is_fieldless() => {
-                let all = || def.variants.iter().map(|v| v.discriminant);
-                let small =
-                    all().all(|d| (0..256).contains(&d)) || all().all(|d| (-128..128).contains(&d));
                 let size = u64::from(def.variants.len() > 1);
                 let plain = self.layouts.repr(&def.name).unwrap_or_default() == Repr::default();
-                (small && plain).then(|| (usize_word(size), usize_word(1)))
-            }
-            // A number can have every value, as a raw pointer can, so the tag has a place of
-            // its own.
-            Shape::Enum(def) if def.name == "std::option::Option" => {
-                let some = &def.variants[1].payload.fields[0].ty;
-                let (size, align) = self.size_of(some).filter(|_| self.has_every_value(some))?;
-                Some((smt::add(size, align), align))
+                (def.has_a_small_tag() && plain).then(|| (usize_word(size), usize_word(1)))
             }
             _ => None,
         }

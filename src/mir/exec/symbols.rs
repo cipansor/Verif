@@ -18,7 +18,7 @@ use crate::mir::exec::value::{
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
-use crate::smt::{self, Pred, Var, Verdict};
+use crate::smt::{self, Cex, Pred, Var, Verdict};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -378,8 +378,22 @@ impl<'a> Symbols<'a> {
                 None => label.clear(),
             }
         }
-        let mut before = BTreeSet::new();
+        // What an enum would have as another one of its variants is not there.
+        let mut not_there = Vec::new();
         for (var, (label, show)) in &names {
+            let (Some(value), Show::Variant(def)) = (input.get(var), show) else { continue };
+            let others = def.variants.iter().enumerate().filter(|(k, _)| *k as u128 != *value);
+            not_there.extend(others.map(|(_, v)| format!("{label}.{}", v.name)));
+        }
+        let is_there = |label: &str| {
+            let is_in = |of: &String| match label.strip_prefix(of.as_str()) {
+                Some(rest) => !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'),
+                None => false,
+            };
+            !not_there.iter().any(is_in)
+        };
+        let mut before = BTreeSet::new();
+        for (var, (label, show)) in names.iter().filter(|(_, (label, _))| is_there(label)) {
             let Some(&value) = input.get(var) else { continue };
             // One element can have been read under several names for its index. Two results of
             // one function have one name.
@@ -445,6 +459,14 @@ impl<'a> Symbols<'a> {
     #[cfg(test)]
     pub(crate) fn names(&self) -> Vec<(u32, String)> {
         self.names.borrow().iter().map(|(v, (name, _))| (*v, plain(name))).collect()
+    }
+
+    /// Whether each number that a counterexample shows is what it is in this one.
+    pub(crate) fn is_shown_the_same(&self, as_in: &Cex) -> Pred {
+        let names = self.names.borrow();
+        let shown = as_in.iter().filter(|(v, ..)| names.contains_key(v));
+        let is_so = |(v, width, value)| smt::eq_const(smt::var_named(v, width), value);
+        shown.map(is_so).fold(smt::truth(true), smt::and)
     }
 
     /// A new variable that no counterexample shows.

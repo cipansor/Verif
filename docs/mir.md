@@ -1213,7 +1213,9 @@ included. A call to one that is not on this list is `incomplete`.
   `mem::size_of` and `mem::align_of` of any type, `cmp::min`, `cmp::max`, `Default`, `Clone`,
   `PhantomData`, and the arguments of a `panic!`. Where rustc lays a type out as it likes, only
   what Rust promises of its size is taken to hold. A clause that is wrong with the size that rustc
-  gives it now is refuted, and one that is only right because of it is `incomplete`.
+  gives it now is refuted, and one that is only right because of it is `incomplete`. An enum can
+  have its tag where a field has no value, so there it has one of two sizes, and what is refuted
+  is wrong with both.
 
 An array of `N` elements, where `N` is a parameter of the function or its type, is a sequence of
 any length that Rust allows, and what is proved holds for each `N`.

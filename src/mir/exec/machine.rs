@@ -201,26 +201,33 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     /// What `ask` finds out about something on a path that is wrong when `wrong` holds. Where
     /// that is about the size of a type which rustc lays out as it likes, no input chooses it.
-    /// It is wrong then if it is with the size that rustc gives it now, and open if only
-    /// another would make it so.
+    /// It is wrong then if one input makes it so with every size that rustc may give it now, and
+    /// open if only another size would.
     pub(crate) fn whatever_the_layout(
         &mut self,
         path: Pred,
         wrong: Pred,
         ask: impl Fn(&Self, Pred) -> Verdict,
     ) -> Verdict {
-        let verdict = ask(self, path);
+        let mut verdict = ask(self, path);
         if !matches!(verdict, Verdict::Counterexample(_)) {
             return verdict;
         }
         let Some((ty, now)) = self.cx.depends_on_layout(smt::and(path, wrong)) else {
             return verdict;
         };
-        if let Some(now) = now {
-            let verdict = ask(self, smt::and(path, now));
-            if matches!(verdict, Verdict::Counterexample(_)) {
-                return verdict;
-            }
+        let mut same = smt::truth(true);
+        let mut is_wrong = !now.is_empty();
+        for now in now {
+            verdict = ask(self, smt::and(path, smt::and(now, same)));
+            let Verdict::Counterexample(input) = &verdict else {
+                is_wrong = false;
+                break;
+            };
+            same = self.cx.is_shown_the_same(input);
+        }
+        if is_wrong {
+            return verdict;
         }
         self.layout = Some(ty);
         Verdict::Unknown

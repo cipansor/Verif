@@ -109,6 +109,12 @@ impl EnumDef {
         self.variants.iter().all(|v| v.payload.fields.is_empty())
     }
 
+    /// Whether a byte says which of them it is.
+    pub(crate) fn has_a_small_tag(&self) -> bool {
+        let all = || self.variants.iter().map(|v| v.discriminant);
+        all().all(|d| (0..256).contains(&d)) || all().all(|d| (-128..128).contains(&d))
+    }
+
     pub(crate) fn payload_len(&self, variant: u32) -> usize {
         self.variants.get(variant as usize).map_or(0, |v| v.payload.fields.len())
     }

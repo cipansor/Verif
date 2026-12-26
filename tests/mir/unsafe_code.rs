@@ -908,7 +908,7 @@ pub struct One(u32);
 pub struct Two(u32, u8);
 /// ensures: ret == 24
 pub fn of_the_library() -> usize { size_of::<Vec<u8>>() }
-/// ensures: ret == 4
+/// ensures: ret == 1
 pub fn of_an_option() -> usize { size_of::<Option<bool>>() }
 /// ensures: ret == 0
 pub fn one_way_only() -> usize { if size_of::<One>() != 4 { panic!("odd") } 0 }
@@ -921,6 +921,10 @@ pub fn needs(a: usize) -> usize { a - 4 }
 pub fn a_call() -> usize { needs(size_of::<One>()) }
 /// ensures: ret == 8
 pub fn wrong_of_a_parameter<T>() -> usize { size_of::<T>() }
+/// ensures: ret == 4
+pub fn wrong_of_an_option() -> usize { size_of::<Option<bool>>() }
+/// ensures: true
+pub fn wrong_for_another_input(n: usize) { assert!(n != size_of::<Option<bool>>() || n > 8); }
 /// ensures: ret == 0
 pub fn wrong_call() -> usize { needs(size_of::<Two>()) }
 /// ensures: ret > 0
@@ -934,13 +938,22 @@ pub fn wrong_after_a_way(i: usize) -> usize {
 /// ensures: ret <= x.len() * 8
 pub fn wrong_of_a_slice(x: &[Two]) -> usize { x.len() * size_of::<Two>() + 1 }
 "#;
-    for name in ["of_the_library", "of_an_option", "one_way_only", "an_index", "a_call"] {
+    // Which input the last one is wrong for hangs on that too.
+    for name in [
+        "of_the_library",
+        "of_an_option",
+        "one_way_only",
+        "an_index",
+        "a_call",
+        "wrong_for_another_input",
+    ] {
         let Some(o) = verify_src(name, src) else { return };
         let open = "is laid out is for rustc to choose";
         assert!(matches!(o, FnOutcome::Incomplete { .. }) && o.to_string().contains(open), "{o}");
     }
     for name in [
         "wrong_of_a_parameter",
+        "wrong_of_an_option",
         "wrong_call",
         "wrong_beside_one",
         "wrong_after_a_way",
@@ -973,35 +986,36 @@ fn the_sizes_of_today_are_those_of_rustc() {
         #[repr(Rust, packed(2))] struct Packed(u8, u32, u16);
         #[repr(align(64))] struct Far(u8, u32);
         struct Of<T>(T, u8);
+        enum Tree { Leaf(u32), Fork(Box<Tree>, Box<Tree>), Not(Box<Tree>) }
+        enum Some8 { No, This(u8, u32), That(u16), Both(u8, u16, u8) }
+        enum Room { A(u32, u8), B(u64), C([u8; 5]) }
+        enum Only { It(u8, u32) }
+        enum Text { Short(u8, [u8; 7]), Long(String), Kind(Kind, bool) }
+        enum Within { A(Some8), B(Room, u8), C }
         }
         Mixed, Nest, Kind, Alone, Below, Packed, Far, Of<u32>, Of<u64>, (u8, u16, u8),
         (u8, (u32, u8)), Option<u32>, Option<u8>, Option<f64>, Vec<u8>, String,
         std::ops::Range<u32>, [Mixed; 3], [(u8, u16); 5], Option<*const u32>, Option<*mut [u8]>,
         Option<(u8, u32)>, Option<One>, Option<bool>, Option<Kind>, Result<u8, u32>,
         Option<std::num::NonZeroU32>, Option<Vec<u8>>, Option<Box<u8>>, Option<char>,
+        Tree, Some8, Room, Only, Text, Within, Option<Tree>, Option<Some8>, Option<Room>,
+        Result<Tree, u8>, Result<u64, String>, Result<(), u8>, [Tree; 2], (Some8, u8),
     };
     for (ty, size, align) in all {
         let src = format!(
             "{items}\n\
              /// ensures: ret == {size}\npub fn it_is() -> usize {{ std::mem::size_of::<{ty}>() }}\n\
              /// ensures: ret == {}\npub fn it_is_not() -> usize {{ std::mem::size_of::<{ty}>() }}",
-            size + align
+            // A tag can be where a part has no value. Where that is not known, there is one more
+            // `align` for each enum in another one.
+            size + 4 * align
         );
         let Some(o) = verify_src("it_is", &src) else { return };
         assert!(!matches!(o, FnOutcome::Failed { .. }), "`{ty}` has {size} bytes: {o}");
         let Some(o) = verify_src("it_is_not", &src) else { return };
-        // Values that a part cannot have can save the tag, and are not looked for.
-        let is_open = [
-            "Option<bool>",
-            "Option<Kind>",
-            "Result<u8, u32>",
-            "Option<std::num::NonZeroU32>",
-            "Option<Vec<u8>>",
-            "Option<char>",
-        ];
-        let said = match is_open.contains(&ty) {
-            true => !o.is_verified(),
-            false => matches!(o, FnOutcome::Failed { .. }),
+        let said = match ty {
+            "Option<std::num::NonZeroU32>" => !o.is_verified(),
+            _ => matches!(o, FnOutcome::Failed { .. }),
         };
         assert!(said, "`{ty}` has {size} bytes: {o}");
     }
