@@ -205,6 +205,7 @@ programs that were wrong for one reason.
 | 163 | a loop that filled half of a `MaybeUninit<[u8; 16]>`, or that emptied one again, left it as good as written, and `assume_init` was right | false proof | `a_loop_can_leave_nothing` (`tests/mir/unwritten.rs`) | `74bb3b2` | 2026-12-25 |
 | 164 | what nobody wrote was put in the place of a `u32` through a `*mut u32` that was cast to a `*mut MaybeUninit<u32>`, or by a copy of bytes, and was read as a number | false proof | `a_value_is_not_emptied_through_a_pointer` (`tests/mir/unwritten.rs`) | `74bb3b2` | 2026-12-25 |
 | 165 | the contract of another rule of a macro, where an expression, a type or an empty turn ended for `rustc` before it did here | false proof | `an_expression_ends_where_it_does_for_the_compiler` (`tests/mir/macros.rs`) | `0422a7b` | 2026-12-26 |
+| 166 | a struct with an invariant whose fields a generic function of the crate filled in through a raw pointer to its type parameter, or that a macro of another crate had made one of plain bytes: neither function was checked, and what relied on the invariant was verified | false proof | `what_makes_one_of_any_type_does_not_go_unseen` (`tests/mir/invariants.rs`) | `0a1457e` | 2026-12-26 |
 
 ## What this says about a proof
 
