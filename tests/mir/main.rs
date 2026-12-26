@@ -109,4 +109,5 @@ mod unwritten;
 mod vecs;
 mod vectors;
 mod verdicts;
+mod walkers;
 mod words;

@@ -8,7 +8,7 @@
 use crate::mir::exec::call::TOO_DEEP;
 use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::closed::Subject;
-use crate::mir::exec::induction::{Facts, fact};
+use crate::mir::exec::induction::{Facts, fact, own_calls};
 use crate::mir::exec::machine::{TOO_MANY_PATHS, TOO_MANY_ROUNDS};
 use crate::mir::exec::obligation::{MirReport, Obligation};
 use crate::mir::exec::root::{RunOptions, run_fn};
@@ -204,7 +204,7 @@ impl Attempts<'_, '_> {
         let mut facts = Facts::default();
         let mut options = self.options;
         let is_open = self.claim.is_none_or(|c| c.contract.decreases.is_empty());
-        if is_open && self.of.f.own_calls() > 1 {
+        if is_open && own_calls(self.env, self.of.f) > 1 {
             if let Some(done) = self.in_a_few_calls()? {
                 return Ok(done);
             }
@@ -220,7 +220,7 @@ impl Attempts<'_, '_> {
                 break;
             };
             let found = facts.keep(asked, fact(self.env, asked, self.options));
-            if found.is_none() && self.env.at(asked.body).own_calls() > 1 {
+            if found.is_none() && own_calls(self.env, self.env.at(asked.body)) > 1 {
                 if let Some(done) = self.in_a_few_calls()? {
                     return Ok(done);
                 }

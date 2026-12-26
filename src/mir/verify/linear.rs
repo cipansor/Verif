@@ -40,7 +40,7 @@ pub(super) fn bound(env: &Linked<'_>, check: Check) -> Result<Option<String>, Ve
         return whole.map(Some);
     }
     // What is not known of every type can be of each that there is.
-    let choices = env.choices(&Layouts::new(&env.specs.krate), check.body).unwrap_or_default();
+    let choices = env.choices(&Layouts::of(env), check.body).unwrap_or_default();
     let mut found: Vec<(String, String)> = Vec::new();
     for c in &choices {
         let mut subject = Subject::with(env, check.body, c);

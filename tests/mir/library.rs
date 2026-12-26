@@ -1,7 +1,7 @@
 //! Functions of the standard library, each with a contract that says what it does and with
 //! one that it does not keep.
 
-use crate::support::{none_is_proved, told_apart, verify_all_src};
+use crate::support::{none_is_proved, sorted, told_apart, verify_all_src};
 use verif::mir::verify::FnOutcome;
 
 /// `Vec` operations that move elements: each says where every element went.
@@ -461,6 +461,39 @@ pub fn texts(s: &str) -> usize { let v = vec![s, "ab"]; v[0].len() }
 
 /// `Vec::with_capacity(n)` and what else makes a buffer for a number of elements panics where no
 /// buffer can be that large, which has nothing to do with how much memory there is.
+/// A loop is run nine times, or as often as there are items where these are few.
+#[test]
+fn a_loop_over_few_items_is_run_to_its_end() {
+    sorted(
+        r#"
+/// requires: (xs.len() == 20 && xs.iter().all(|x| *x == 1)) || (xs.len() == 2 && xs[0] == 3 && xs[1] == 5)
+/// ensures: ret == xs.len() as u8
+pub fn each(xs: &[u8]) -> u8 { let mut n = 0; for x in xs { if x % 2 == 1 { n += 1; } } n }
+/// requires: (xs.len() == 20 && xs.iter().all(|x| *x == 1)) || (xs.len() == 2 && xs[0] == 3 && xs[1] == 5)
+/// ensures: ret == 20
+pub fn each_cannot_prove_this(xs: &[u8]) -> u8 { let mut n = 0; for x in xs { if x % 2 == 1 { n += 1; } } n }
+
+/// requires: (xs.len() == 20 && xs.iter().all(|x| *x == 1)) || (xs.len() == 2 && xs[0] == 3 && xs[1] == 5)
+/// ensures: ret
+pub fn is_in_order(xs: &[u8]) -> bool { xs.iter().map(|x| x ^ 1).is_sorted() }
+/// requires: (xs.len() == 20 && xs.iter().all(|x| *x == 1)) || (xs.len() == 2 && xs[0] == 3 && xs[1] == 5)
+/// ensures: ret
+pub fn is_in_order_cannot_prove_this(xs: &[u8]) -> bool { xs.iter().map(|x| x ^ 7).is_sorted() }
+
+/// requires: xs.len() == 30 && xs.iter().all(|x| *x > 0)
+/// ensures: ret.len() == 30
+pub fn collected(xs: &[u8]) -> Vec<u8> {
+    xs.iter().map(|x| x.checked_sub(1)).collect::<Option<Vec<u8>>>().unwrap_or_default()
+}
+/// requires: xs.len() == 30 && xs[1..].iter().all(|x| *x > 0)
+/// ensures: ret.len() == 30
+pub fn collected_cannot_prove_this(xs: &[u8]) -> Vec<u8> {
+    xs.iter().map(|x| x.checked_sub(1)).collect::<Option<Vec<u8>>>().unwrap_or_default()
+}
+"#,
+    );
+}
+
 #[test]
 fn a_buffer_can_be_too_large_for_any_memory() {
     none_is_proved(

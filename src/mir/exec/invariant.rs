@@ -257,7 +257,7 @@ pub(crate) fn unreadable(env: &Linked<'_>, item: &StructDef) -> Option<String> {
     if let Err(why) = clauses_over(item) {
         return Some(why);
     }
-    let mut cx = Symbols::new(Layouts::new(&env.specs.krate), 1);
+    let mut cx = Symbols::new(Layouts::of(env), 1);
     cx.code = Some((env, true));
     for p in item.params.iter().filter(|p| p.constant == Some(Ty::Usize)) {
         cx.counts.borrow_mut().insert(p.name.clone(), cx.hidden(USIZE_WIDTH));

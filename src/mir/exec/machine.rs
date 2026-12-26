@@ -4,7 +4,7 @@ use crate::mir::contract::Truth;
 use crate::mir::exec::attempts::Mode;
 use crate::mir::exec::budget::{DEFAULT_UNWIND, ROUNDS_PER_BLOCK, TimeBudget, path_budget};
 use crate::mir::exec::cfg::Cfg;
-use crate::mir::exec::infer::GivenUp;
+use crate::mir::exec::infer::{Bounds, GivenUp};
 use crate::mir::exec::loops::{LoopContract, LoopContracts, Loops};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
@@ -12,8 +12,8 @@ use crate::mir::exec::pointer::UNSAID;
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Slot, Target, Value, constant};
-use crate::mir::link::Linked;
+use crate::mir::exec::value::{Loc, Slot, Target, Value, constant};
+use crate::mir::link::{Linked, library};
 use crate::mir::parse::{At, Block, Int, Len, MirFn, Rvalue, Stmt, Term};
 use crate::smt::until::Effort;
 use crate::smt::{self, Pred, Verdict};
@@ -30,6 +30,8 @@ pub(super) const UNDEFINED: &str = "undefined behaviour: ";
 
 /// The most rounds of a loop that is run with an input of a known size.
 const MAX_ROUNDS: u32 = 200;
+/// How many rounds more a loop is run that goes over something with no more items than that.
+const MORE_ROUNDS: u32 = 32;
 
 /// One verification run.
 pub(crate) struct Machine<'m, 'a> {
@@ -57,6 +59,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(super) frames: BTreeMap<u32, &'a MirFn>,
     /// The contracts of the loops in the bodies called so far.
     pub(crate) called_loops: BTreeMap<*const MirFn, LoopContracts>,
+    /// The constants that numbers of a body may stay inside of.
+    pub(super) bounds: BTreeMap<*const MirFn, Bounds>,
     /// True while a constant is worked out. A loop on the way is run to its end then,
     /// whatever contract it has: an invariant says less than the value.
     pub(crate) exact: bool,
@@ -139,6 +143,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             cfgs: BTreeMap::new(),
             frames: BTreeMap::new(),
             called_loops: BTreeMap::new(),
+            bounds: BTreeMap::new(),
             exact: false,
             clock,
             blocks_run: 0,
@@ -710,7 +715,11 @@ impl<'m, 'a> Machine<'m, 'a> {
                     self.unless(&flow.state, when, UNSAID);
                     flow.state.assume(smt::not(fails));
                 }
-                self.panic_if(&mut flow.state, fails, as_printed(msg));
+                // The library checks its sums where the crate that uses it does.
+                let is_checked = self.overflow_checks || !msg.contains("which would overflow");
+                if is_checked || !library::has(frame.f) {
+                    self.panic_if(&mut flow.state, fails, as_printed(msg));
+                }
                 flow.unchecked = true;
                 self.enter(frame, block.id, *target, flow, region);
             }
@@ -813,7 +822,13 @@ impl<'m, 'a> Machine<'m, 'a> {
                 self.report.went_round |= bound.is_none();
                 // One of a known size ends by itself.
                 let usual = if self.mode.size.is_some() { MAX_ROUNDS } else { DEFAULT_UNWIND };
-                if *n > bound.unwrap_or(usual) {
+                let is_first = *n == usual + 1;
+                let is_known = |m: &Self, st: &State| match is_first {
+                    true => m.is_soon_over(frame, st),
+                    false => *n <= usual + MORE_ROUNDS,
+                };
+                if *n > bound.unwrap_or(usual) && (bound.is_some() || !is_known(self, &flow.state))
+                {
                     self.unwound_past(frame, from, &flow.state, bound);
                     return;
                 }
@@ -834,6 +849,20 @@ impl<'m, 'a> Machine<'m, 'a> {
             constant(self.cx.settled(self.positions_left(st, &iter)?))
         };
         contract.inferred && rounds().is_some_and(|n| n <= DEFAULT_UNWIND.into())
+    }
+
+    /// Whether a loop is over something that has so few items left that it can be run to its end.
+    fn is_soon_over(&self, frame: &Frame<'a>, st: &State) -> bool {
+        let most = smt::word(MORE_ROUNDS.into(), 128);
+        let few = |at: Loc| {
+            let is_there = st.mem.holds(&at.slot);
+            let v = is_there.then(|| self.cx.force(&st.mem.held(self.cx, &at)))?;
+            let v = if let Value::Ref(_) = v { self.follow(st, &v) } else { v };
+            let Value::Iter(it) = v else { return None };
+            Some(smt::ule(self.positions_left(st, &it)?, most))
+        };
+        let mut all = frame.f.locals.keys().filter_map(|l| few(frame.local(*l)));
+        all.any(|p| self.always(st.path, p))
     }
 
     fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State, bound: Option<u32>) {

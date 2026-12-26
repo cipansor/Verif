@@ -5,7 +5,7 @@ use crate::mir::exec::attempts::Depth;
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::closed::Written;
-use crate::mir::exec::induction::{About, Size};
+use crate::mir::exec::induction::{About, Size, own_calls};
 use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
@@ -14,7 +14,7 @@ use crate::mir::exec::span::Keeps;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::plus;
 use crate::mir::exec::value::{Loc, Maker, Step, Target, Value};
-use crate::mir::link::Bindings;
+use crate::mir::link::{Bindings, library};
 use crate::mir::parse::path::{split_as, split_last, type_head};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
@@ -116,8 +116,15 @@ impl<'a> Machine<'_, 'a> {
                 self.invoke(st, f, Passed { args, tys }, ret, frame.depth)
             }
             Callee::Name(name) => {
+                if let Some(some) = self.up_to(frame, name, &args) {
+                    return Ok(vec![(st, some)]);
+                }
                 let call = Call { name: name.clone(), args, ret, depth: frame.depth, tys };
-                let careful = self.mode.keeps && self.env.is_careful(frame.f);
+                // What the library calls it calls for the function that called it.
+                let careful = match library::has(frame.f) {
+                    true => self.careful,
+                    false => self.mode.keeps && self.env.is_careful(frame.f),
+                };
                 let outer = std::mem::replace(&mut self.careful, careful);
                 let done = self.dispatch(st, &call);
                 self.careful = outer;
@@ -167,9 +174,16 @@ impl<'a> Machine<'_, 'a> {
         }
         let known = self.with_code(c);
         let before = self.spent.len();
-        if let Some(done) = self.counted_model(st.clone(), &known) {
+        let modelled = self.counted_model(st.clone(), &known);
+        if !matches!(modelled, Some(Ok(_))) {
+            if let Some(Ok(done)) = self.run_of_library(&st, &known) {
+                return Ok(done);
+            }
+        }
+        if let Some(done) = modelled {
             let spent = self.spent.split_off(before);
-            return self.lets_go(&known, done?, &spent);
+            let done = done.map_err(|why| self.asks_another(&known).unwrap_or(why))?;
+            return self.lets_go(&known, done, &spent);
         }
         self.spent.truncate(before);
         if self.owed.is_some() {
@@ -183,7 +197,9 @@ impl<'a> Machine<'_, 'a> {
             None => match self.call_brought(&st, c, false) {
                 Some(done) => done,
                 None if self.careful && declared.is_none() => self.call_outside(st, c),
-                None => Err(format!("call to unmodelled function `{}`", c.name)),
+                None => Err(self
+                    .asks_another(c)
+                    .unwrap_or_else(|| format!("call to unmodelled function `{}`", c.name))),
             },
         }
     }
@@ -218,7 +234,7 @@ impl<'a> Machine<'_, 'a> {
         let is_it = |n: &&u32| self.frames.get(n).is_some_and(|g| std::ptr::eq(*g, f));
         let around = self.active.iter().filter(is_it).count();
         let into_itself = self.mode.into_itself;
-        let is_a_chain = into_itself == Depth::Many && around > 0 && f.own_calls() == 1;
+        let is_a_chain = into_itself == Depth::Many && around > 0 && own_calls(self.env, f) == 1;
         let most = match self.mode.size {
             _ if is_a_chain => MAX_OWN_CALLS,
             None if into_itself == Depth::Few => FEW_OWN_CALLS,

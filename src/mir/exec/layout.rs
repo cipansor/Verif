@@ -14,7 +14,7 @@ use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::models::vector::is_module_of_vectors;
 use crate::mir::exec::promised::Promised;
 use crate::mir::exec::value::Grant;
-use crate::mir::link::Bindings;
+use crate::mir::link::{Bindings, Linked};
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
 use crate::mir::parse::{Int, Len, Proj, Real, Ty, split_top_level};
 use crate::mir::spec::index::ImplOf;
@@ -243,6 +243,8 @@ pub(crate) struct Layouts<'a> {
     pub(crate) guesses: bool,
     /// Whether a parameter of a type of the crate can be left out.
     has_defaults: bool,
+    /// The bodies of the crate, where they are at hand.
+    pub(super) code: Option<&'a Linked<'a>>,
     /// Whether a `MaybeUninit` was seen by now.
     uninit: Cell<bool>,
     /// What the caller of the function under check has to see to.
@@ -302,6 +304,7 @@ impl<'a> Layouts<'a> {
             only: None,
             guesses: false,
             has_defaults,
+            code: None,
             uninit: Cell::new(false),
             promised,
         }
@@ -1220,7 +1223,9 @@ impl<'a> Layouts<'a> {
             Ok(None) if self.vector_bits(head) == Some(256) => {
                 Shape::Record(RecordDef::wide_vector(head))
             }
-            Ok(None) => Self::standard(head, &args).unwrap_or_else(opaque),
+            Ok(None) => {
+                Self::standard(head, &args).or_else(|| self.walks(name)).unwrap_or_else(opaque)
+            }
         }
     }
 
@@ -1628,6 +1633,11 @@ impl RecordDef {
     /// True for a type of the standard library.
     pub(crate) fn is_std(&self) -> bool {
         self.name.starts_with("std::")
+    }
+
+    /// True for an iterator of the library that is run.
+    pub(crate) fn is_walker(&self) -> bool {
+        self.name.starts_with("std::iter::") && self.name != FROM_FN
     }
 
     /// Whether two of them are compared by their fields from the first to the last, unless

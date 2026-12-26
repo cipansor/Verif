@@ -6,6 +6,7 @@
 //! that it does not keep are left out, until it keeps all that are left. They hold in every
 //! round then, like an invariant that was written.
 
+use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::filled::Part;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::Machine;
@@ -13,7 +14,8 @@ use crate::mir::exec::said::Said;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::tied::Pace;
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
-use crate::mir::parse::{At, BinOp, Const, Int, MirFn, Operand, Rvalue, Stmt};
+use crate::mir::parse::path::{split_last, type_args};
+use crate::mir::parse::{At, BinOp, Callee, Const, Int, MirFn, Operand, Rvalue, Stmt, Term};
 use crate::smt::until::Effort;
 use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
@@ -25,12 +27,19 @@ const MAX_CHANGED: usize = 8;
 const MAX_NUMBERS: usize = 16;
 /// The most places where one of them may stop, of either kind.
 const MAX_LIMITS: usize = 6;
+/// The most constants that one of them may be inside of.
+const MAX_BOUNDS: usize = 8;
 /// The largest power of two that a number is guessed to go by, as in a loop over whole words, or
 /// over a few vectors at a time. And how many other steps are tried.
 const MAX_STRIDE: u128 = 256;
 const MAX_STEPS: usize = 3;
 /// The most guesses about one loop.
 const MAX_GUESSES: usize = 96;
+/// Of how many threes it is guessed that two share what the third does.
+const MAX_SHARED: usize = 12;
+
+/// Constants, each with its type.
+pub(crate) type Bounds = Rc<Vec<(u128, Int)>>;
 
 /// A number that a state has, by the place where it is.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +61,8 @@ pub(super) enum Of {
     /// The number that its next item will have, if it counts them. More than any other one where
     /// there is none.
     Next,
+    /// The variant that an enum is.
+    Tag,
 }
 
 impl Number {
@@ -60,7 +71,7 @@ impl Number {
         match self.of {
             Of::Value(int) => Some(int),
             Of::Front | Of::Next => Some(Int::Usize),
-            Of::Gone => None,
+            Of::Gone | Of::Tag => None,
         }
     }
 }
@@ -105,6 +116,9 @@ pub(super) enum Fact {
     /// The first grew by at most as much as the second shrank, or shrank by as much as it grew.
     Traded(Number, Number),
     Returned(Number, Number),
+    /// The first two together grew by as much as the third did, or by as much as it got less if
+    /// that is the way that it goes. By at most as much, where they are not told to be the same.
+    Shared([Number; 3], Way, bool),
     /// The first went this many times as far as the second.
     Tied(Number, Number, Pace),
     /// Both grew, and the first by at most this many times as much as the second.
@@ -112,6 +126,12 @@ pub(super) enum Fact {
     /// It went no further than there, up or down, unless it was beyond that at first.
     UpTo(Number, Limit),
     DownTo(Number, Limit),
+    /// It is no more than a constant, or no less, wherever it began.
+    Under(Number, u128),
+    Over(Number, u128),
+    /// What it has left on its way down, or up, is no more than at first. One in a variant that
+    /// is not there has nothing left.
+    Left(Number, bool),
     /// The value there has the invariant of its type.
     Holds(Loc),
     /// This part of the row there was written.
@@ -153,10 +173,14 @@ impl Fact {
             Fact::Strode(x, by) => Fact::Strode(n(x), *by),
             Fact::Traded(x, y) => Fact::Traded(n(x), n(y)),
             Fact::Returned(x, y) => Fact::Returned(n(x), n(y)),
+            Fact::Shared(all, way, exact) => Fact::Shared(all.each_ref().map(n), *way, *exact),
             Fact::Tied(x, y, pace) => Fact::Tied(n(x), n(y), *pace),
             Fact::Slower(x, y, by) => Fact::Slower(n(x), n(y), *by),
             Fact::UpTo(x, l) => Fact::UpTo(n(x), limit(l)),
             Fact::DownTo(x, l) => Fact::DownTo(n(x), limit(l)),
+            Fact::Left(x, up) => Fact::Left(n(x), *up),
+            Fact::Under(x, c) => Fact::Under(n(x), *c),
+            Fact::Over(x, c) => Fact::Over(n(x), *c),
             Fact::Holds(at) => Fact::Holds(loc(at)),
             Fact::Written(at, part) => Fact::Written(
                 loc(at),
@@ -167,7 +191,7 @@ impl Fact {
                 },
             ),
             Fact::Spare(slot, base, x) => Fact::Spare(*slot, *base, n(x)),
-            Fact::Said(said) => Fact::Said(Box::new(said.with_place(n))),
+            Fact::Said(said) => Fact::Said(Box::new(said.in_calls(n, calls))),
             Fact::When(at, v, fact) => Fact::When(loc(at), *v, Box::new(fact.in_calls(calls))),
         }
     }
@@ -180,6 +204,7 @@ impl Fact {
             Fact::Within(x, y) => Some(Fact::AtMost(x.clone(), y.clone())),
             Fact::Strode(x, by) if by % 4 == 0 => Some(Fact::Strode(x.clone(), by / 2)),
             Fact::UpTo(x, Limit::Number(n)) => Some(Fact::UpTo(x.clone(), Limit::After(n.clone()))),
+            Fact::Shared(all, way, true) => Some(Fact::Shared(all.clone(), *way, false)),
             Fact::When(at, variant, fact) => {
                 Some(Fact::When(at.clone(), *variant, Box::new(fact.weaker()?)))
             }
@@ -324,12 +349,70 @@ impl<'a> Machine<'_, 'a> {
             (Value::Iter(it), Of::Front) => {
                 Some(smt::truncate(self.place_of(st, &it, false)?, 128))
             }
-            (v, Of::Gone) => {
-                let it = self.as_iter(v).filter(|it| !matches!(it, Iter::At(_)))?;
-                let left = self.positions_left(st, &it)?;
-                Some(smt::sub(smt::word(1 << 65, 128), left))
-            }
+            (v, Of::Gone) => Some(smt::sub(smt::word(1 << 65, 128), self.left_in(st, v)?)),
+            (Value::Enum(e), Of::Tag) => Some(smt::truncate(e.tag?, 128)),
             _ => None,
+        }
+    }
+
+    /// How many items an iterator still has at most, which are less after each that it gives.
+    fn left_in(&self, st: &State, v: Value) -> Option<Var> {
+        let (def, parts) = match v {
+            Value::Record(def, parts) if def.is_walker() => (def, parts),
+            v => {
+                let it = self.as_iter(v).filter(|it| !matches!(it, Iter::At(_)))?;
+                return self.positions_left(st, &it);
+            }
+        };
+        let left = |v: &Value| self.left_in(st, self.cx.force(v));
+        let less = |a, b| smt::ite(smt::ult(a, b), a, b);
+        let either = |a: Option<Var>, b: Option<Var>| match (a, b) {
+            (Some(a), Some(b)) => Some(less(a, b)),
+            (a, b) => a.or(b),
+        };
+        let none = smt::word(0, 128);
+        // What is left of the one in an `Option`.
+        let held = |v: &Value| {
+            let Value::Enum(e) = self.cx.force(v) else { return None };
+            match smt::truth_of(e.is(1)?) {
+                Some(false) => Some(none),
+                _ => Some(smt::ite(e.is(1)?, left(e.payload.get(&1)?.first()?)?, none)),
+            }
+        };
+        match def.name.strip_prefix("std::iter::")? {
+            "Take" => {
+                let most = parts[1].word().map(|n| smt::truncate(n, 128));
+                either(left(&parts[0]), most)
+            }
+            "Zip" => either(left(&parts[0]), left(&parts[1])),
+            "Chain" => Some(smt::add(held(&parts[0])?, held(&parts[1])?)),
+            "Fuse" => held(&parts[0]),
+            "Peekable" => {
+                let Value::Enum(peeked) = self.cx.force(&parts[1]) else { return None };
+                let item = match peeked.payload.get(&1).and_then(|p| p.first()) {
+                    _ if !peeked.admits(1) => smt::truth(false),
+                    Some(item) => match self.cx.force(item) {
+                        Value::Enum(item) => smt::and(peeked.is(1)?, item.is(1)?),
+                        _ => return None,
+                    },
+                    None => return None,
+                };
+                Some(smt::add(left(&parts[0])?, smt::ite(item, smt::word(1, 128), none)))
+            }
+            // Each of the first one still brings as many as one like the others can have.
+            "FlatMap" | "Flatten" => {
+                let Value::Enum(near) = self.cx.force(&parts[1]) else { return None };
+                let each =
+                    self.cx.most_items(&near.def.variants.get(1)?.payload.fields.first()?.ty)?;
+                let (first, near) =
+                    (held(&parts[0])?, smt::add(held(&parts[1])?, held(&parts[2])?));
+                // A slice has no more elements than that, and neither has an array.
+                let is_so_many = |n| smt::ule_const(n, u128::from(u64::MAX));
+                let all = smt::add(smt::mul(first, smt::truncate(each, 128)), near);
+                Some(smt::ite(is_so_many(first), all, smt::word(u128::MAX, 128)))
+            }
+            "Cycle" | "Repeat" | "RepeatWith" | "Successors" => None,
+            _ => left(&parts[0]),
         }
     }
 
@@ -365,8 +448,12 @@ impl<'a> Machine<'_, 'a> {
     /// The numbers that the variables of a function hold, or lead to.
     fn numbers_near(&self, frame: &Frame<'a>, st: &State) -> Vec<Number> {
         let mut out: Vec<Number> = Vec::new();
-        for b in &frame.f.debug_bindings {
-            let Some(local) = b.value.as_ref().and_then(Operand::as_local) else { continue };
+        let named = frame.f.debug_bindings.iter();
+        let named = named.filter_map(|b| b.value.as_ref().and_then(Operand::as_local));
+        // The variables of `library.mir` have no names.
+        let given = frame.f.arg_locals.iter().copied();
+        let given = given.filter(|_| frame.f.debug_bindings.is_empty());
+        for local in named.chain(given) {
             let at = frame.local(local);
             if !st.mem.holds(&at.slot) {
                 continue;
@@ -384,7 +471,9 @@ impl<'a> Machine<'_, 'a> {
                 }
                 match self.cx.force(&st.mem.read(self.cx, &at)) {
                     Value::Ref(Target::At(to)) if depth < 3 => open.push((to, depth + 1)),
-                    Value::Record(_, parts) if depth < 3 && parts.len() <= 8 => {
+                    Value::Record(_, parts) | Value::Closure(_, parts)
+                        if depth < 3 && parts.len() <= 8 =>
+                    {
                         let part = |i| (at.step(Step::Field(i as u32)), depth + 1);
                         open.extend((0..parts.len()).map(part));
                     }
@@ -439,6 +528,7 @@ impl<'a> Machine<'_, 'a> {
         frame: &Frame<'a>,
         (before, head): (&State, &State),
         changed: &[Loc],
+        bounds: &Bounds,
     ) {
         let mut mine = self.numbers_of(before, changed);
         let said = self.guess_said(frame, before, &mine, guesses);
@@ -473,6 +563,7 @@ impl<'a> Machine<'_, 'a> {
                 all.push(Fact::Returned(y.clone(), x.clone()));
             }
         }
+        all.extend(shared(&mine, guesses));
         let next = mine.iter().map(|n| Number { of: Of::Next, ..n.clone() });
         let next: Vec<Number> = next.filter(|n| self.number_in(before, n).is_some()).collect();
         let near: Vec<&Number> = near.iter().chain(&next).collect();
@@ -488,6 +579,12 @@ impl<'a> Machine<'_, 'a> {
                 for (x, y) in pairs {
                     all.push(Fact::Below(x.clone(), y.clone()));
                 }
+            }
+        }
+        for n in self.numbers_within(before, head, changed) {
+            let is_in_one = |s: &Step| matches!(s, Step::Payload(_));
+            if n.of == Of::Tag || n.at.path.iter().any(is_in_one) {
+                all.extend([true, false].map(|up| Fact::Left(n.clone(), up)));
             }
         }
         let held = self.numbers_held(before, changed);
@@ -507,16 +604,123 @@ impl<'a> Machine<'_, 'a> {
         }
         // One that went up and not down can only be stopped above, and the other way round.
         let limits = self.limits(frame, before, &mine);
+        let casts = casts(frame.f);
         for x in &mine {
             let Some(way) = guesses.way(x) else { continue };
-            for limit in limits.iter().filter(|l| l.int() == x.int()) {
+            let is_one = |l: &&Limit| match (l.int(), x.int()) {
+                (Some(from), Some(to)) => from == to || casts.contains(&(from, to)),
+                _ => false,
+            };
+            for limit in limits.iter().filter(is_one) {
                 all.push(match way {
                     Way::Up => Fact::UpTo(x.clone(), limit.clone()),
                     Way::Down => Fact::DownTo(x.clone(), limit.clone()),
                 });
             }
         }
+        // One that goes both ways can still be inside of something.
+        for x in mine.iter().filter(|x| matches!(x.of, Of::Value(_)) && guesses.way(x).is_none()) {
+            for (c, int) in bounds.iter().filter(|(_, int)| Some(*int) == x.int()) {
+                let of = |c: u128| smt::const_of(unsigned(smt::word(c, int.width()), *int));
+                all.extend(of(*c).map(|c| Fact::Under(x.clone(), c)));
+                if int.is_signed() {
+                    let less = c.wrapping_neg() & smt::mask(int.width());
+                    all.extend(of(less).map(|c| Fact::Over(x.clone(), c)));
+                }
+            }
+        }
         self.take_up(guesses, before, all);
+    }
+
+    /// The constants that a number may stay inside of in a function, by what that does, what the
+    /// closures do that it has, and what it calls: what is left of a division by one, what is
+    /// masked with one, what is compared with one, and the largest of those that are all there is.
+    pub(crate) fn bounds_in(&mut self, f: &'a MirFn) -> Bounds {
+        if let Some(known) = self.bounds.get(&std::ptr::from_ref(f)) {
+            return known.clone();
+        }
+        let mut all: Vec<&MirFn> = vec![f];
+        let in_it = |f: &MirFn| f.locals.values().map(|ty| ty.referent().label()).collect();
+        let mut tys: Vec<String> = in_it(f);
+        while let Some(ty) = tys.pop() {
+            if !ty.starts_with("{closure@") {
+                tys.extend(type_args(&ty).iter().map(|ty| ty.referent().label()));
+                continue;
+            }
+            // There can be another one in it.
+            let Ok(body) = self.env.closure_body(&ty) else { continue };
+            if !all.iter().any(|g| std::ptr::eq(*g, body)) {
+                all.push(body);
+                tys.extend::<Vec<String>>(in_it(body));
+            }
+        }
+        for b in &f.blocks {
+            let Term::Call { callee: Callee::Name(name), .. } = &b.term else { continue };
+            if let Resolved::Body(i, _) = self.env.resolve(&self.cx.layouts, name) {
+                all.push(self.env.at(i));
+            }
+        }
+        let mut out: Vec<(u128, Int)> = Vec::new();
+        let mut largest: Vec<(u128, Int)> = Vec::new();
+        for b in all.iter().flat_map(|f| &f.blocks) {
+            let mut found: Vec<(&Operand, u128)> = Vec::new();
+            for s in &b.stmts {
+                match s {
+                    Stmt::Assign(_, Rvalue::Binary(BinOp::Rem, _, by)) => found.push((by, 1)),
+                    Stmt::Assign(_, Rvalue::Binary(BinOp::BitAnd, a, by)) => {
+                        found.extend([(a, 0), (by, 0)]);
+                    }
+                    Stmt::Assign(_, Rvalue::Binary(op, a, by)) if op.is_comparison() => {
+                        found.extend([(a, 1), (a, 0), (by, 1), (by, 0)]);
+                    }
+                    Stmt::Assign(_, Rvalue::Use(Operand::Const(Const::UInt(n, Some(ty))))) => {
+                        let Some(int) = Int::of(ty).filter(|i| !i.is_signed()) else { continue };
+                        match largest.iter_mut().find(|(_, of)| *of == int) {
+                            Some((most, _)) => *most = (*most).max(*n),
+                            None => largest.push((*n, int)),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Term::Call { callee: Callee::Name(name), args, .. } = &b.term {
+                if matches!(split_last(name).1, "min" | "clamp") {
+                    found.extend(args.iter().map(|c| (c, 0)));
+                }
+            }
+            for (c, less) in found {
+                let Some((n, int)) = self.constant_of(c) else { continue };
+                let bound = (n.wrapping_sub(less) & smt::mask(int.width()), int);
+                if out.len() < MAX_BOUNDS && !out.contains(&bound) {
+                    out.push(bound);
+                }
+            }
+        }
+        largest.retain(|l| !out.contains(l));
+        out.extend(largest);
+        let out = Rc::new(out);
+        self.bounds.insert(std::ptr::from_ref(f), out.clone());
+        out
+    }
+
+    /// The number that an operand is, where it is one, by its name too.
+    fn constant_of(&mut self, c: &Operand) -> Option<(u128, Int)> {
+        let (v, int) = match c {
+            Operand::Const(Const::UInt(n, Some(ty))) => {
+                let int = Int::of(ty)?;
+                (smt::word(*n & smt::mask(int.width()), int.width()), int)
+            }
+            Operand::Const(Const::Other(name)) => {
+                // That it compiles is asked where it is used.
+                let asked = self.compiled.len();
+                let v = self.named_constant(name);
+                self.compiled.truncate(asked);
+                let Value::Word(v, int) = v else { return None };
+                (v, int)
+            }
+            _ => return None,
+        };
+        smt::const_of(v).filter(|_| int.width() <= 64).map(|n| (n, int))
     }
 
     fn take_up(&self, guesses: &mut Guesses, before: &State, all: Vec<Fact>) {
@@ -643,6 +847,14 @@ impl<'a> Machine<'_, 'a> {
                     },
                 )
             }
+            Fact::Shared([x, y, z], way, exact) => {
+                let ((x0, x), (y0, y), (z0, z)) = (two(x)?, two(y)?, two(z)?);
+                let grew = smt::and(smt::ule(x0, x), smt::ule(y0, y));
+                let (from, to) = if *way == Way::Up { (z0, z) } else { (z, z0) };
+                let went = smt::add(smt::add(x, y), from);
+                let had = smt::add(smt::add(x0, y0), to);
+                smt::and(grew, if *exact { smt::eq(went, had) } else { smt::ule(went, had) })
+            }
             Fact::Tied(x, y, pace) => {
                 let (v, int) = self.tied_to((x, y, *pace), first, now)?;
                 smt::eq(self.number_in(now, x)?, unsigned(v, int))
@@ -663,6 +875,9 @@ impl<'a> Machine<'_, 'a> {
                     _ => smt::or(smt::ule(x, first), is_up_to),
                 }
             }
+            Fact::Left(x, up) => smt::ule(self.left_of(now, x, *up)?, self.left_of(first, x, *up)?),
+            Fact::Under(x, c) => smt::ule(self.number_in(now, x)?, smt::word(*c, 128)),
+            Fact::Over(x, c) => smt::ule(smt::word(*c, 128), self.number_in(now, x)?),
             Fact::DownTo(x, limit) => {
                 let ((first, x), limit) = (two(x)?, self.limit_in(now, limit)?);
                 smt::or(smt::ule(first, x), smt::ule(limit, x))
@@ -780,6 +995,43 @@ fn steps(f: &MirFn) -> Vec<u128> {
         }
     }
     out.truncate(1 + MAX_STEPS);
+    out
+}
+
+/// Two numbers that share what is done in a round: the items of a row go to the one or to the
+/// other.
+fn shared(mine: &[Number], guesses: &Guesses) -> Vec<Fact> {
+    let is_up = |n: &&Number| matches!(n.of, Of::Value(_)) && guesses.way(n) == Some(Way::Up);
+    let up: Vec<&Number> = mine.iter().filter(is_up).collect();
+    let mut out = Vec::new();
+    for (i, x) in up.iter().enumerate() {
+        for y in &up[i + 1..] {
+            for z in mine.iter().filter(|z| z != x && z != y) {
+                let Some(way) = guesses.way(z) else { continue };
+                if out.len() < MAX_SHARED {
+                    out.push(Fact::Shared([*x, *y, z].map(Number::clone), way, true));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// From which type of number without a sign to which larger one a function casts something.
+fn casts(f: &MirFn) -> Vec<(Int, Int)> {
+    let mut out = Vec::new();
+    for s in f.blocks.iter().flat_map(|b| &b.stmts) {
+        let Stmt::Assign(_, Rvalue::Cast(Operand::Copy(from) | Operand::Move(from), to, _)) = s
+        else {
+            continue;
+        };
+        let from = f.ty_of(from.local).filter(|_| from.proj.is_empty()).and_then(Int::of);
+        let (Some(from), Some(to)) = (from, Int::of(to)) else { continue };
+        let is_same = !from.is_signed() && !to.is_signed() && from.width() <= to.width();
+        if is_same && !out.contains(&(from, to)) {
+            out.push((from, to));
+        }
+    }
     out
 }
 

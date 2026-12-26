@@ -114,7 +114,7 @@ pub(super) fn take_until_close(s: &str) -> Option<(&str, &str)> {
 }
 
 /// The byte offset of the `)` that closes the `(` at byte offset `open`.
-pub(super) fn matching_paren(s: &str, open: usize) -> Option<usize> {
+pub(crate) fn matching_paren(s: &str, open: usize) -> Option<usize> {
     let (inner, _) = take_until_close(s.get(open + 1..)?)?;
     Some(open + 1 + inner.len())
 }

@@ -4,6 +4,44 @@ use crate::random::{self, Program};
 use crate::support::{none_is_proved, told_apart};
 use std::fmt::Write;
 
+/// Every place of the table is looked at, and what was written over it before and after.
+#[test]
+fn a_table_is_looked_up() {
+    told_apart(
+        r#"
+const T: [u8; 13] = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9];
+fn by_hand(i: usize) -> u8 {
+    match i { 0 | 9 => 3, 1 | 3 => 1, 2 => 4, 4 | 8 | 10 => 5, 5 | 12 => 9, 6 => 2, 7 => 6, _ => 8 }
+}
+spec! { requires: i < 13, ensures: ret }
+pub fn read(i: usize) -> bool { T[i] == by_hand(i) }
+spec! { requires: i < 13, ensures: !ret }
+pub fn read_cannot_prove_this(i: usize) -> bool { T[i] == by_hand(i) }
+
+spec! { requires: i < 13 && j < 13, ensures: ret == if i == j { x } else if i == 7 { 77 } else { T[i] } }
+pub fn written(i: usize, j: usize, x: u8) -> u8 { let mut t = T; t[7] = 76; t[7] = 77; t[j] = x; t[i] }
+spec! { requires: i < 13 && j < 13, ensures: ret == if i == j { x } else { T[i] } }
+pub fn written_cannot_prove_this(i: usize, j: usize, x: u8) -> u8 { let mut t = T; t[7] = 77; t[j] = x; t[i] }
+
+spec! { requires: i < 13 && j < 13, ensures: ret == if i == 7 { 77 } else if i == j { x } else { T[i] } }
+pub fn written_first(i: usize, j: usize, x: u8) -> u8 { let mut t = T; t[j] = x; t[7] = 77; t[i] }
+spec! { requires: i < 13 && j < 13, ensures: ret == if i == j { x } else if i == 7 { 77 } else { T[i] } }
+pub fn written_first_cannot_prove_this(i: usize, j: usize, x: u8) -> u8 { let mut t = T; t[j] = x; t[7] = 77; t[i] }
+
+spec! { requires: s.len() == 20 && i < 20, ensures: ret == if i >= 4 && i < 14 { 1 } else { old(s[i]) } }
+pub fn over_an_input(s: &mut [u8], i: usize) -> u8 {
+    s[4] = 1; s[5] = 1; s[6] = 1; s[7] = 1; s[8] = 1; s[9] = 1; s[10] = 1; s[11] = 1; s[12] = 1; s[13] = 1;
+    s[i]
+}
+spec! { requires: s.len() == 20 && i < 20, ensures: ret == if i >= 4 && i < 15 { 1 } else { old(s[i]) } }
+pub fn over_an_input_cannot_prove_this(s: &mut [u8], i: usize) -> u8 {
+    s[4] = 1; s[5] = 1; s[6] = 1; s[7] = 1; s[8] = 1; s[9] = 1; s[10] = 1; s[11] = 1; s[12] = 1; s[13] = 1;
+    s[i]
+}
+"#,
+    );
+}
+
 #[test]
 fn an_array_is_as_long_as_its_parameter() {
     told_apart(

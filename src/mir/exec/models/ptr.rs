@@ -13,9 +13,10 @@ use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::pointer::{Moved, UNSAID};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
+use crate::mir::exec::symbols::{GUESSED, Show};
 use crate::mir::exec::value::{Index, Loc, Owner, Seq, Slot, Step, Target, Text, Value, constant};
 use crate::mir::parse::path::std_path;
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var};
 use std::rc::Rc;
 
@@ -865,6 +866,19 @@ impl<'a> Machine<'_, 'a> {
                 _ => None,
             },
             "capacity" if s.growable => {
+                // Where nothing points into it, it says so itself.
+                let is_owned = matches!(st.mem.held_target(self.cx, at), Value::Owned(..));
+                if let Some(room) = s.room.filter(|_| !is_owned) {
+                    return Some(Ok(Value::usize(room)));
+                }
+                if !self.cx.minds_buffers {
+                    // No function of the crate asks, so that nobody noted it.
+                    let of = &format!("{GUESSED}v.capacity()");
+                    let room = self.cx.var(USIZE_WIDTH, of, Show::Int(Int::Usize));
+                    st.assume(smt::ule(len, room));
+                    st.assume(smt::ule(room, self.cx.most_of(&s.elem)));
+                    return Some(Ok(Value::usize(room)));
+                }
                 let first = self.first_of(st, at);
                 let Target::At(loc) = &first else { return None };
                 let room = st.mem.room(loc.slot)?;

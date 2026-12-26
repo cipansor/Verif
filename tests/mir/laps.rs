@@ -146,6 +146,11 @@ const INPUTS: &str = "fn hold(f: fn(&[u8], &[u8], usize, &mut u64)) -> u64 {
     let mut held = !0;
     for xs in &all { for ys in &all { for k in 0..5 { f(xs, ys, k, &mut held); } } }
     for n in 0..4000 { f(&some(), &some(), n % 14, &mut held); }
+    // A claim about how many laps there are can be wrong only of a few numbers one after the other.
+    let mut seed = 7u32;
+    let mut next = move || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 24) as usize };
+    let mut few = || -> Vec<u8> { (0..next() % 14).map(|_| (next() % 3) as u8).collect() };
+    for n in 0..12000 { f(&few(), &few(), n % 4, &mut held); }
     held
 }
 fn keep(held: &mut u64, from: usize, claims: &[bool]) {

@@ -10,7 +10,7 @@ use crate::mir::exec::destructor::Runs;
 use crate::mir::exec::layout::ty_label;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Elements, Iter, Loc, Step, Target, Value};
+use crate::mir::exec::value::{Elements, EnumValue, Iter, Loc, Step, Target, Value};
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{split_last, tail, type_head};
 use crate::smt::{self, Pred};
@@ -134,6 +134,34 @@ impl<'a> Machine<'_, 'a> {
         Some(it)
     }
 
+    /// The same for what the library makes of an iterator that is run: each part is cloned.
+    pub(super) fn clone_walker(&self, st: &State, v: &Value) -> Option<Value> {
+        let each = |vs: &[Value]| vs.iter().map(|v| self.clone_walker(st, v)).collect();
+        Some(match self.cx.force(v) {
+            Value::Record(def, parts) if def.is_walker() => {
+                let parts: Option<Vec<Value>> = each(&parts);
+                Value::Record(def, parts?)
+            }
+            Value::Enum(e) if e.def.is_std() => {
+                let there = e.payload.iter().filter(|(k, _)| e.admits(**k));
+                let payload = there.map(|(k, held)| Some((*k, each(held)?)));
+                Value::Enum(EnumValue { payload: payload.collect::<Option<_>>()?, ..e.clone() })
+            }
+            Value::Iter(it) => Value::Iter(Box::new(self.clone_iter(st, *it)?)),
+            Value::Closure(ty, held) if self.clones_closure(&ty, &held) => Value::Closure(ty, held),
+            v if self.is_its_own_clone(&v) => v,
+            _ => return None,
+        })
+    }
+
+    /// Whether a clone of a closure holds the same.
+    fn clones_closure(&self, ty: &str, held: &[Value]) -> bool {
+        match self.captured(ty) {
+            Some(tys) => tys.iter().all(|ty| self.copies(ty)),
+            None => held.iter().all(|v| self.is_its_own_clone(v)),
+        }
+    }
+
     /// The same for what an iterator calls. A closure goes on by itself from here.
     fn clone_function(&self, st: &State, f: &Value) -> Option<Value> {
         let is_ref = matches!(self.cx.force(f), Value::Ref(_));
@@ -145,11 +173,7 @@ impl<'a> Machine<'_, 'a> {
         if is_ref && !self.can_change(&ty) {
             return Some(f.clone());
         }
-        let copied = match self.captured(&ty) {
-            Some(tys) => tys.iter().all(|ty| self.copies(ty)),
-            None => held.iter().all(|v| self.is_its_own_clone(v)),
-        };
-        copied.then(|| self.in_a_place(of))
+        self.clones_closure(&ty, &held).then(|| self.in_a_place(of))
     }
 
     /// Whether a value says that a clone of it is the same.

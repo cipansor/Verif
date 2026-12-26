@@ -125,7 +125,7 @@ impl Symbols<'_> {
 
     /// An arbitrary value whose `&mut`s were made of the places of a loop.
     pub(super) fn lent(&self, n: u32, ty: &Ty, label: &str) -> Value {
-        self.any_at(ty, label, None, Maker { lent: Some(n), ..Maker::ANYWHERE })
+        self.any_at(ty, label, None, Maker { lent: Some(n), ..Maker::ROUND })
     }
 }
 

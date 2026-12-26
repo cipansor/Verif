@@ -509,7 +509,7 @@ fn keeps(env: &Linked<'_>, how: Check) -> Kept {
             return whole;
         }
         // For each type that there is, where it was not decided for whatever they are.
-        let choices = env.choices(&Layouts::new(&env.specs.krate), how.body).unwrap_or_default();
+        let choices = env.choices(&Layouts::of(env), how.body).unwrap_or_default();
         if choices.is_empty() {
             return whole;
         }

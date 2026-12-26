@@ -49,6 +49,7 @@ Part of the [`verif` README](../README.md).
 │   └── bare_metal.rs   the engine without `std`, and the others that use it as a library
 ├── tools/
 │   ├── mir-oracle/     the reader of the MIR against the compiler's own data
+│   ├── library/        writes the bodies of what the iterators of the library do
 │   ├── compare/        the same programs for Kani and Verus, and the script that times all three
 │   └── ferrocene/      building with the qualified compiler
 ├── scripts/

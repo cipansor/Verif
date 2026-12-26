@@ -36,6 +36,7 @@ pub(crate) mod invariant;
 mod later;
 pub(crate) mod layout;
 mod lent;
+mod library;
 mod limits;
 mod loops;
 mod machine;
@@ -66,6 +67,7 @@ mod transmute;
 mod trees;
 mod unwritten;
 mod value;
+mod walkers;
 mod within;
 
 pub(crate) use attempts::{Kept, find_kept, verify_fn};

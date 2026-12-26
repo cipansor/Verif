@@ -10,6 +10,7 @@
 //! body is reported.
 
 mod instances;
+pub(crate) mod library;
 pub(crate) mod nested;
 mod pairing;
 #[cfg(test)]
@@ -113,6 +114,8 @@ pub(crate) struct Pairs<'a> {
     files: Vec<Vec<usize>>,
     /// Copies of generic bodies with their parameters filled in.
     instances: Instances,
+    /// The same of those of the [library].
+    of_library: Instances,
     /// Whether some function has a raw pointer or asks for a capacity. Where none does, it is
     /// of no matter to which buffer the elements of a `Vec` are in.
     pub(crate) minds_buffers: bool,
@@ -210,6 +213,7 @@ impl<'a> Pairs<'a> {
             widths_are_u16: OnceLock::new(),
             values: OnceLock::new(),
             instances: Instances::new(prog.fns.len()),
+            of_library: Instances::new(library::bodies().len()),
             closed: OnceLock::new(),
             drops: OnceLock::new(),
             held: OnceLock::new(),
@@ -683,6 +687,13 @@ impl<'a> Linked<'a> {
             return f;
         }
         self.instances.get(body, bindings, |tag, bindings| self.fill(f, tag, bindings, &consts))
+    }
+
+    /// The body of a method that comes with the trait `Iterator`, with its parameters filled in.
+    pub(crate) fn of_library(&'a self, name: &str, bindings: Bindings) -> Option<&'a MirFn> {
+        let n = library::named(name)?;
+        let fill = |tag, bindings: &_| self.fill(&library::bodies()[n], tag, bindings, &[]);
+        Some(self.of_library.get(n, bindings, fill))
     }
 
     /// The body that computes a constant, with its parameters filled in.

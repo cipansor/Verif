@@ -48,6 +48,24 @@ impl<'a> Machine<'_, 'a> {
             }
             ("ToString", "to_string") => self.written_as_text(st, c),
             ("FromStr", "from_str") => self.read_text(st, c),
+            // What `library.mir` asks of an `a..`.
+            ("Step", "forward") => {
+                let (Value::Word(x, int), Value::Word(by, Int::Usize)) =
+                    (self.cx.force(&c.arg(0)), self.cx.force(&c.arg(1)))
+                else {
+                    return None;
+                };
+                let w = int.width();
+                let far = match w < 64 {
+                    true => smt::ult(smt::word(smt::mask(w), 64), by),
+                    false => smt::truth(false),
+                };
+                let to = smt::add(x, smt::truncate(by, w));
+                let wrapped = if int.is_signed() { smt::slt(to, x) } else { smt::ult(to, x) };
+                let over = smt::or(far, wrapped);
+                self.overflow_if(&mut st, over, "attempt to add with overflow");
+                Some(one(st, Value::Word(to, int)))
+            }
             ("From" | "Into" | "TryFrom" | "TryInto", _) => self.conversion(st, c),
             // `impl<T> Borrow<T> for T`, and there can be no other.
             ("Borrow" | "BorrowMut", _) if c.path.trait_args.first() == c.path.self_ty.as_ref() => {
@@ -216,6 +234,11 @@ impl<'a> Machine<'_, 'a> {
             return None;
         }
         st.absorb(self.cx);
+        // As a value, the function does not say what it returns: `iter.map(u32::from)`.
+        if let ("from", Some(to)) = (c.method(), &c.path.self_ty) {
+            let call = Call { ret: to.clone(), ..c.call.clone() };
+            return self.number_conversion(st, &StdCall { call: &call, path: c.path.clone() });
+        }
         self.number_conversion(st, c)
     }
 
@@ -435,6 +458,10 @@ impl<'a> Machine<'_, 'a> {
                 let v = st.mem.whole(self.cx, &v);
                 Some(one(st, v))
             }
+            Value::Record(ref def, _) if def.is_walker() => match self.clone_walker(&st, &v) {
+                Some(v) => Some(one(st, v)),
+                None => Some(Err(c.refuse("of an iterator over what may have a clone of its own"))),
+            },
             v => self.clones_with(&mut st, ty).then(|| one(st, v)),
         }
     }

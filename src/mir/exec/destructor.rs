@@ -21,9 +21,14 @@ const MAX_DROPPED: u64 = 16;
 
 /// The standard library's types that own nothing but their arguments. Dropping one
 /// drops those and does nothing else.
-const TRANSPARENT: [&str; 41] = [
+const TRANSPARENT: [&str; 49] = [
     "slice::Iter",
     "slice::IterMut",
+    "slice::Chunks",
+    "slice::ChunksMut",
+    "slice::ChunksExact",
+    "slice::ChunksExactMut",
+    "slice::Windows",
     "array::IntoIter",
     "vec::IntoIter",
     // What it was made of is out of the `Vec` by then.
@@ -42,6 +47,9 @@ const TRANSPARENT: [&str; 41] = [
     "iter::StepBy",
     "iter::Map",
     "iter::Filter",
+    "iter::FilterMap",
+    "iter::TakeWhile",
+    "iter::SkipWhile",
     "iter::Zip",
     "iter::Chain",
     "ops::RangeFrom",
@@ -123,7 +131,7 @@ fn is_among(these: &[&str], path: &str) -> bool {
 }
 
 /// How the type of a closure prints.
-const CLOSURE: &str = "{closure@";
+pub(super) const CLOSURE: &str = "{closure@";
 
 pub(crate) const FREED: &str = "what was freed is freed again";
 

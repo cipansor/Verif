@@ -414,7 +414,8 @@ impl<'a> Machine<'_, 'a> {
                 head.assume(holds.yes);
             }
             if contract.inferred {
-                self.guess(&mut guesses, frame, (&before, &head), &changed);
+                let bounds = self.bounds_in(frame.f);
+                self.guess(&mut guesses, frame, (&before, &head), &changed, &bounds);
             }
             self.guess_invariants(&mut guesses, &before, &changed);
             let guessed = self.guessed(&guesses, &before, &mut head);
@@ -789,7 +790,9 @@ impl<'a> Machine<'_, 'a> {
 
     fn moved_on(&self, from: &Value, to: &Value) -> Option<Pred> {
         match (self.cx.force(from), self.cx.force(to)) {
-            (Value::Record(def, a), Value::Record(_, b)) if def.is_std() => {
+            (Value::Record(def, a), Value::Record(_, b))
+                if matches!(&*def.name, "std::ops::Range" | "std::ops::RangeInclusive") =>
+            {
                 let word = |v: &Value| match self.cx.force(v) {
                     Value::Word(v, int) => Some((v, int)),
                     _ => None,

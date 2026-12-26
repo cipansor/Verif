@@ -82,7 +82,7 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
     }
     // What was not decided for whatever its types are can be for each that there is, and what
     // their methods do is known then.
-    let choices = match env.choices(&exec::Layouts::new(&env.specs.krate), of.body) {
+    let choices = match env.choices(&exec::Layouts::of(env), of.body) {
         Ok(choices) => choices,
         Err(_) if hangs => return whole,
         Err(why) => return also(whole, why),

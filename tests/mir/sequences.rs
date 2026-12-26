@@ -753,9 +753,9 @@ pub fn xor_symbolic(xs: &[u8]) -> u8 { xs.iter().fold(0, |a, x| a ^ x) }
         matches!(&o, FnOutcome::Failed { kind, .. } if kind.starts_with("panic")),
         "a sum of any number of items can overflow, got: {o}"
     );
-    // Where it cannot, how many items there are is what is missing.
+    // Where it cannot, how many items there are does not matter.
     let Some(o) = verify_src("xor_symbolic", src) else { return };
-    assert!(matches!(o, FnOutcome::Incomplete { .. }), "a fold of any length, got: {o}");
+    assert!(o.is_verified(), "a fold of any length, got: {o}");
 }
 
 /// Iterator consumers `last`, `nth`, `max` and `min` on a slice/array cursor.

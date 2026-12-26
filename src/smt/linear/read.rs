@@ -25,6 +25,9 @@ const PARTS: usize = 9;
 const MOST: usize = 1 << 15;
 /// A word that wraps further than this below zero is not looked at.
 const FAR: i128 = 1 << 126;
+/// Of more constants than this it is not read when a term is which. The number of the first bit that
+/// is set in a word is one of 65, and that it is less than 64 follows from there being one.
+const TABLE: usize = 65;
 /// How many steps of the search for a point are taken while reading.
 const ASKING: u32 = 6000;
 
@@ -185,17 +188,44 @@ impl<'t> Reader<'t> {
     /// Read some terms and everything in them, the first made first.
     fn read(&mut self, roots: &[Id]) {
         let (mut left, mut new) = (roots.to_vec(), BTreeSet::new());
+        let mut tables = BTreeSet::new();
         while let Some(id) = left.pop() {
             if id >= FIRST && !self.words.contains_key(&id) && new.insert(id) {
-                left.extend(self.terms.node(id).operands());
+                if self.is_table(id) {
+                    tables.insert(id);
+                } else {
+                    left.extend(self.terms.node(id).operands());
+                }
             }
         }
         for id in new {
             let small = self.system.rooms.len() < MOST || self.terms.op(id) == Op::Const;
-            let read = if small { self.word(id) } else { None };
+            let read = match small {
+                true if tables.contains(&id) => self.out_of_table(id),
+                true => self.word(id),
+                false => None,
+            };
             let short = read.or_else(|| self.opaque(id)).and_then(|s| self.shorter(id, s));
             self.words.insert(id, short);
         }
+    }
+
+    /// Whether a term is one of so many constants that nothing is gained by going through when it
+    /// is which: a number out of a table.
+    fn is_table(&self, id: Id) -> bool {
+        let (mut left, mut found) = (Vec::from([id]), 0);
+        while let Some(id) = left.pop() {
+            let n = self.terms.node(id);
+            match n.op {
+                Op::Ite => left.extend([n.b, n.c]),
+                Op::Const => found += 1,
+                _ => return false,
+            }
+            if found > TABLE {
+                return true;
+            }
+        }
+        false
     }
 
     fn of(&self, id: Id) -> Option<Part> {
@@ -294,6 +324,12 @@ impl<'t> Reader<'t> {
     fn opaque(&mut self, id: Id) -> Option<Part> {
         let most = i128::try_from(mask(self.terms.width(id))).ok()?;
         Some(self.atom(Is::Term(id), (0, most)).0)
+    }
+
+    /// A number out of a table, of which only the least and the largest are known.
+    fn out_of_table(&mut self, id: Id) -> Option<Part> {
+        let (from, to) = self.terms.room(id);
+        self.within(id, (i128::try_from(from).ok()?, i128::try_from(to).ok()?))
     }
 
     /// A term between two numbers.

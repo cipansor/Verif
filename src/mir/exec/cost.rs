@@ -8,7 +8,7 @@
 use crate::mir::exec::call::Call;
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::cfg::{Cfg, successors};
-use crate::mir::exec::destructor::is_function;
+use crate::mir::exec::destructor::{CLOSURE, is_function};
 use crate::mir::exec::layout::{RecordDef, Shape, ty_label, type_name};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::models::vector::is_vector_function;
@@ -1011,6 +1011,10 @@ impl<'a> Machine<'_, 'a> {
                 held.map(|f| of(&f.ty)).fold(own(&def.name), Glue::max)
             }
             Shape::Opaque(name) if is_function(&name) => Glue::Nothing,
+            Shape::Opaque(name) if name.starts_with(CLOSURE) => match self.captured(&name) {
+                Some(held) => held.iter().map(of).fold(Glue::Nothing, Glue::max),
+                None => Glue::Long,
+            },
             // An error of the library has nothing to give back.
             Shape::Opaque(_) => match self.owned_by_std(ty) {
                 Some(held) if held.is_empty() => Glue::Nothing,

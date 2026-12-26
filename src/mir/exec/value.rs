@@ -1299,12 +1299,17 @@ pub(crate) struct Maker {
     pub(crate) outside: bool,
     /// The loop that made it, where each `&mut` in it was made of a place that is noted there.
     pub(crate) lent: Option<u32>,
+    /// Whether it is what an earlier round of a loop left, so that nothing is found to be wrong
+    /// because of a value that no program can make.
+    pub(crate) round: bool,
 }
 
 impl Maker {
     /// A callee, or an earlier round of a loop.
     pub(crate) const ANYWHERE: Maker =
-        Maker { alone: false, kept: false, there: None, outside: false, lent: None };
+        Maker { alone: false, kept: false, there: None, outside: false, lent: None, round: false };
+    /// An earlier round of a loop.
+    pub(crate) const ROUND: Maker = Maker { round: true, ..Maker::ANYWHERE };
     /// A callee that is known to keep the invariants, or whoever has what it returned.
     pub(crate) const KEEPER: Maker = Maker { kept: true, ..Maker::ANYWHERE };
     /// Whoever calls the function.

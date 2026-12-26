@@ -53,7 +53,7 @@ const BEHIND_ITS_BACK: [&str; 4] = ["no_mangle", "export_name", "asm!", "static 
 /// All that there can be in each `static` that only the crate writes to, by its name. The time is
 /// for all of them together.
 pub(crate) fn find_held(env: &Linked<'_>, options: RunOptions) -> BTreeMap<String, Vec<Held>> {
-    let layouts = Layouts::new(&env.specs.krate);
+    let layouts = Layouts::of(env);
     let mut out = BTreeMap::new();
     for (number, item) in env.prog.statics.iter().enumerate() {
         let ConstItem::Body(f) = &item.item else { continue };
@@ -151,7 +151,7 @@ impl Uses<'_, '_> {
 
     /// What is there before anything is stored.
     fn first(&self, options: RunOptions) -> Option<(Put, BTreeSet<String>)> {
-        let cx = Symbols::new(Layouts::new(&self.env.specs.krate), 1);
+        let cx = Symbols::new(Layouts::of(self.env), 1);
         let root = Root::new(None, Default::default(), Memory::default());
         let mut m = Machine::new(self.env, &cx, root, options.clock, options.overflow_checks);
         let (v, _) = m.run_constant(self.env.at(self.env.number_of_static(self.number)))?;

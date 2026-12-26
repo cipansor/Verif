@@ -30,6 +30,6 @@ pub use ir::{
 };
 pub use program::parse_program;
 pub(crate) use statement::parse_rvalue;
-pub(crate) use text::{literal_end, split_top_level};
+pub(crate) use text::{literal_end, matching_paren, split_top_level};
 pub(crate) use ty::Num;
 pub use ty::{Int, Len, Real, Ty, USIZE_WIDTH};

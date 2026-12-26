@@ -171,7 +171,7 @@ pub(crate) fn run_fn(
     (root.bindings, root.source) = (of.bindings.clone(), of.source);
     (root.named, root.facts) = (of.named.clone(), of.facts.clone());
     let first_free = f.arg_locals.iter().max().map_or(1, |l| l + 1);
-    let mut cx = Symbols::new(Layouts::new(&env.specs.krate), first_free);
+    let mut cx = Symbols::new(Layouts::of(env), first_free);
     cx.layouts.guesses = mode.keeps;
     cx.code = Some((env, options.overflow_checks));
     cx.minds_buffers = env.minds_buffers;

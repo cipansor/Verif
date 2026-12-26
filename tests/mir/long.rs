@@ -13,7 +13,13 @@ fn each(n: u32, text: &str) -> String {
 }
 
 /// Check a function twice, with a contract that is true of it and with one that just is not.
-fn told_apart(before: &str, [right, wrong]: [&str; 2], function: &str) {
+fn told_apart(before: &str, contracts: [&str; 2], function: &str) {
+    told_apart_in(Duration::from_secs(10), before, contracts, function);
+}
+
+/// The same in a time that is more than it takes on a machine that has much else to do, and less
+/// than it took before.
+fn told_apart_in(time: Duration, before: &str, [right, wrong]: [&str; 2], function: &str) {
     if rustc().is_none() {
         return;
     }
@@ -22,8 +28,7 @@ fn told_apart(before: &str, [right, wrong]: [&str; 2], function: &str) {
         write!(source, "{contract}\n{}\n", function.replace("NAME", name)).unwrap();
     }
     let files = Files::new(&[("f.rs", &source)]);
-    let time_budget = Some(Duration::from_secs(10));
-    let options = MirOptions { jobs: 2, time_budget, ..probe_opts() };
+    let options = MirOptions { jobs: 2, time_budget: Some(time), ..probe_opts() };
     let report = files.verify("f.rs", &options);
     let of = |name: &str| &report.outcomes.iter().find(|(n, _)| n == name).expect(name).1;
     assert!(of("right").is_verified(), "{}", of("right"));
@@ -80,6 +85,41 @@ fn an_element_after_another() {
             "/// requires: s.len() == 149\n/// ensures: ret <= 150",
         ],
         &format!("pub fn NAME(s: &[bool]) -> u32 {{\n let mut t = 0;\n{steps} t\n}}"),
+    );
+}
+
+/// As where a search picks the two rarest bytes of a text. Every item is looked up in a table, and
+/// so is what was found so far.
+#[test]
+fn a_table_of_every_byte() {
+    let ranks: Vec<String> = (0..256u32).map(|i| (i * 167 % 251).to_string()).collect();
+    told_apart_in(
+        Duration::from_secs(30),
+        &format!(
+            "const RANK: [u8; 256] = [{}];\nfn rank(b: u8) -> u8 {{ RANK[b as usize] }}\n",
+            ranks.join(", ")
+        ),
+        [
+            "/// requires: s.len() > 1\n/// ensures: ret.0 != ret.1",
+            "/// requires: s.len() > 1\n/// ensures: ret.0 > ret.1",
+        ],
+        r"pub fn NAME(s: &[u8]) -> (u8, u8) {
+            let (mut a, mut i) = (s[0], 0);
+            let (mut b, mut j) = (s[1], 1);
+            if rank(b) < rank(a) {
+                std::mem::swap(&mut a, &mut b);
+                std::mem::swap(&mut i, &mut j);
+            }
+            for (k, &x) in s.iter().enumerate().take(255).skip(2) {
+                if rank(x) < rank(a) {
+                    (b, j, a, i) = (a, i, x, u8::try_from(k).unwrap());
+                } else if x != a && rank(x) < rank(b) {
+                    (b, j) = (x, u8::try_from(k).unwrap());
+                }
+            }
+            assert_ne!(i, j);
+            (i, j)
+        }",
     );
 }
 

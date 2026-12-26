@@ -37,8 +37,8 @@ pub(crate) struct Said {
     at: Option<Number>,
     /// The argument that says how often it goes round, for which there is how often it did.
     rounds: Option<Rounds>,
-    /// What is going to be returned.
-    ret: Option<Returned>,
+    /// What is going to be returned, and by which call.
+    ret: Option<(u32, Returned)>,
     /// Whether it is one of the precondition, which names the arguments as they are by now.
     given: bool,
     /// Whether it says something only where it means something, as where a subscript is inside
@@ -47,9 +47,16 @@ pub(crate) struct Said {
 }
 
 impl Said {
-    /// The same with another number for how far the loop came.
-    pub(super) fn with_place(&self, place: impl Fn(&Number) -> Number) -> Said {
+    /// The same with other numbers for the calls whose variables it is about.
+    pub(super) fn in_calls(
+        &self,
+        place: impl Fn(&Number) -> Number,
+        calls: &dyn Fn(u32) -> Option<u32>,
+    ) -> Said {
         let mut said = self.clone();
+        if let Some((call, _)) = &mut said.ret {
+            *call = calls(*call).unwrap_or(*call);
+        }
         let numbers = said.at.iter_mut().chain(said.rounds.as_mut().map(|r| &mut r.by));
         numbers.for_each(|n| *n = place(n));
         said
@@ -111,7 +118,8 @@ impl Done {
 }
 
 impl<'a> Machine<'_, 'a> {
-    /// The guesses about a loop of the function that is checked.
+    /// The guesses about a loop of the function that is checked, or of one that it calls and that
+    /// gives a value of the same type, which can be what it returns.
     pub(crate) fn guess_said(
         &self,
         frame: &Frame<'a>,
@@ -120,12 +128,15 @@ impl<'a> Machine<'_, 'a> {
         guesses: &Guesses,
     ) -> Vec<Fact> {
         let promises = &self.root.promises;
-        if frame.call != 0 || promises.ensures.is_empty() && promises.requires.is_empty() {
+        let own = frame.call == 0;
+        let gives_it =
+            || self.root.f.is_some_and(|f| self.cx.layouts.is_one(&f.ret_ty, &frame.f.ret_ty));
+        if promises.ensures.is_empty() && promises.requires.is_empty() || !own && !gives_it() {
             return Vec::new();
         }
-        let returned = returned(frame.f);
-        let returned = returned.into_iter().filter(|r| self.value_of(before, r).is_some());
-        let returned: Vec<Returned> = returned.take(MAX_RETURNED).collect();
+        let returned = returned(frame.f).into_iter().map(|r| (frame.call, r));
+        let returned = returned.filter(|r| self.value_of(before, r).is_some());
+        let returned: Vec<(u32, Returned)> = returned.take(MAX_RETURNED).collect();
         let places = self.places_of(before, mine);
         let mut out: Vec<Said> = Vec::new();
         let mut add = |clause: Expr, at: Option<&Number>, rounds: Option<Rounds>, given| {
@@ -137,8 +148,8 @@ impl<'a> Machine<'_, 'a> {
             };
             for ret in rets {
                 // From where it is to itself there is nothing.
-                let one = |r: &Option<Returned>, at: &Number| match r {
-                    Some(Returned::One(l)) => at.at == frame.local(*l),
+                let one = |r: &Option<(u32, Returned)>, at: &Number| match r {
+                    Some((_, Returned::One(l))) => at.at == frame.local(*l),
                     _ => false,
                 };
                 if at.is_some_and(|at| one(&ret, at)) && goes_from_here_to_ret(&clause) {
@@ -221,7 +232,11 @@ impl<'a> Machine<'_, 'a> {
         for c in all.iter().filter(|c| !old(c).is_empty()) {
             add((*c).clone(), None, None, false);
         }
+        // Only its own arguments are named in the contract.
         let moves = |name: &&str| {
+            if !own {
+                return false;
+            }
             let arg = self.root.param_names.iter().position(|n| n == name);
             let arg = arg.and_then(|i| frame.f.arg_locals.get(i));
             arg.is_some_and(|l| mine.iter().any(|n| n.at.slot == frame.local(*l).slot))
@@ -296,9 +311,9 @@ impl<'a> Machine<'_, 'a> {
             .then(|| if is_backwards(&it) { Way::Down } else { Way::Up })
     }
 
-    fn value_of(&self, st: &State, ret: &Returned) -> Option<Value> {
+    fn value_of(&self, st: &State, (call, ret): &(u32, Returned)) -> Option<Value> {
         let read = |l: LocalIdx| {
-            let at = Loc::slot(Slot::Local { call: 0, local: l });
+            let at = Loc::slot(Slot::Local { call: *call, local: l });
             st.mem.holds(&at.slot).then(|| st.mem.read(self.cx, &at))
         };
         match ret {

@@ -64,7 +64,7 @@ impl Sizes {
     }
 
     fn of(env: &Linked<'_>, subject: &Subject<'_>, claim: &Claim<'_>) -> Sizes {
-        let of = Layouts::new(&env.specs.krate);
+        let of = Layouts::of(env);
         let mut out = Sizes::default();
         let params = claim.source.params.iter().flatten();
         for (p, l) in params.zip(&subject.f.arg_locals) {

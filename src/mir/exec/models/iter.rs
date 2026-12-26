@@ -239,6 +239,48 @@ impl<'a> Machine<'_, 'a> {
         })
     }
 
+    /// What `size_hint` says: how many items there are at least, and at most where that is known,
+    /// which the condition in the middle says.
+    fn between(&self, st: &State, it: &Iter) -> Option<(Var, Pred, Var)> {
+        if let Some((n, fits)) = self.exactly(st, it) {
+            return Some((smt::ite(fits, n, usize_word(u64::MAX)), fits, n));
+        }
+        let of = |i: &Iter| self.between(st, i);
+        let (none, yes) = (usize_word(0), smt::truth(true));
+        let least = |a, b| smt::ite(smt::ult(a, b), a, b);
+        Some(match it {
+            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => of(i)?,
+            Iter::Filter(i, _) | Iter::FilterMap(i, _) | Iter::SkipWhile(i, ..) => {
+                let (_, known, most) = of(i)?;
+                (none, known, most)
+            }
+            Iter::TakeWhile(i, _, over) => {
+                let (_, known, most) = of(i)?;
+                (none, smt::or(*over, known), smt::ite(*over, none, most))
+            }
+            Iter::Skip(i, n) => {
+                let (low, known, most) = of(i)?;
+                (less(low, *n), known, less(most, *n))
+            }
+            Iter::Take(i, n) => {
+                let (low, known, most) = of(i)?;
+                (least(low, *n), yes, smt::ite(known, least(most, *n), *n))
+            }
+            Iter::Zip(a, b, _) => {
+                let ((a, x, m), (b, y, n)) = (of(a)?, of(b)?);
+                let most = smt::ite(smt::and(x, y), least(m, n), smt::ite(x, m, n));
+                (least(a, b), smt::or(x, y), most)
+            }
+            Iter::Chain(a, b) => {
+                let ((a, x, m), (b, y, n)) = (of(a)?, of(b)?);
+                let (low, most) = (smt::add(a, b), smt::add(m, n));
+                let low = smt::ite(smt::ult(low, a), usize_word(u64::MAX), low);
+                (low, smt::all(&[x, y, smt::ule(m, most)]), most)
+            }
+            _ => return None,
+        })
+    }
+
     pub(crate) fn iterator(&mut self, st: State, c: &StdCall<'_>) -> Model {
         let c = &StdCall { call: &self.with_places(c.call), path: c.path.clone() };
         let this = self.cx.force(&c.arg(0));
@@ -463,11 +505,10 @@ impl<'a> Machine<'_, 'a> {
                 _ => return Err(needs_length(c.name())),
             },
             "size_hint" => {
-                let Some((n, fits)) = self.exactly(&st, &it) else {
+                let Some((least, known, most)) = self.between(&st, &it) else {
                     return Err(c.refuse("of an iterator that does not know how many there are"));
                 };
-                let least = smt::ite(fits, n, usize_word(u64::MAX));
-                let most = Value::some(&EnumDef::option(Ty::Usize), fits, Value::usize(n));
+                let most = Value::some(&EnumDef::option(Ty::Usize), known, Value::usize(most));
                 Value::tuple(vec![Value::usize(least), most])
             }
             "count" if self.remaining(&it).is_some() => {

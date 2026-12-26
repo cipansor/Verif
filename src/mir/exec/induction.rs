@@ -10,6 +10,7 @@
 
 use crate::mir::contract::{Expr, Measure};
 use crate::mir::exec::attempts::verify_fn;
+use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::closed::Subject;
 use crate::mir::exec::layout::{Layouts, Shape};
 use crate::mir::exec::machine::Machine;
@@ -21,7 +22,7 @@ use crate::mir::exec::times::{Times, takes_at_most};
 use crate::mir::exec::trees::Pile;
 use crate::mir::exec::value::{EnumValue, Loc, Step, Target, Value};
 use crate::mir::link::{Bindings, Claim, Linked};
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Int, MirFn, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Pred};
@@ -309,13 +310,30 @@ fn prove(env: &Linked<'_>, of: &About, options: RunOptions) -> Option<Fact> {
     Some(Fact { contract, relied: report.relied })
 }
 
+/// How many of the calls in a body can be of a function: all of its name but those that certainly
+/// go elsewhere, as a `new` that calls that of another type.
+fn calls_of(env: &Linked<'_>, layouts: &Layouts<'_>, of: usize, within: &MirFn) -> usize {
+    let can_be = |name: &&str| match env.resolve(layouts, name) {
+        Resolved::Body(i, _) => i == of,
+        Resolved::Unsure(_) => true,
+        Resolved::Elsewhere => {
+            CalleeName::parse(name).self_ty.is_some_and(|ty| layouts.is_open(&ty))
+        }
+    };
+    within.namesakes(&env.at(of).name).filter(can_be).count()
+}
+
+/// How many calls of a function in its own body can be of itself.
+pub(crate) fn own_calls(env: &Linked<'_>, f: &MirFn) -> usize {
+    env.number(f).map_or(0, |body| calls_of(env, &Layouts::of(env), body, f))
+}
+
 /// Whether a function calls itself, or a closure in it does, and does not say why that ends.
 pub(crate) fn is_open(env: &Linked<'_>, body: usize, claim: Option<&Claim<'_>>) -> bool {
-    let f = env.at(body);
-    let within = format!("{}::{{closure#", f.name);
-    let all = &env.prog.fns;
-    let calls = || all.iter().any(|g| g.name.starts_with(&within) && g.uses(&f.name));
-    claim.is_none_or(|c| c.contract.decreases.is_empty()) && (f.uses(&f.name) || calls())
+    let (f, layouts) = (env.at(body), Layouts::of(env));
+    let calls = |g: &MirFn| calls_of(env, &layouts, body, g) > 0 || g.mentions(&f.name);
+    claim.is_none_or(|c| c.contract.decreases.is_empty())
+        && (calls(f) || env.closures_in(f).any(calls))
 }
 
 /// What gets less each time, where the function is right with that.
@@ -330,7 +348,7 @@ pub(crate) fn find(
     let source = claim.map(|c| c.source).or_else(|| env.source(body))?;
     let given = claim.map(|c| c.contract.clone()).unwrap_or_default();
     let inherited = claim.is_some_and(|c| c.inherited);
-    let layouts = Layouts::new(&env.specs.krate);
+    let layouts = Layouts::of(env);
     let is_a_number = |int: Int| !int.is_signed() && int.width() <= 64 && int != Int::Char;
     let gives_one = matches!(layouts.shape(&subject.f.ret_ty), Shape::Int(i) if is_a_number(i));
     let with = |measure: &Guess, ensures: Option<String>| {
@@ -364,7 +382,7 @@ pub(crate) fn find(
 
 /// What may get less: a number, how long something is, and how far one number is from another.
 fn measures(env: &Linked<'_>, subject: &Subject<'_>, source: &SourceFn) -> Vec<Guess> {
-    let layouts = Layouts::new(&env.specs.krate);
+    let layouts = Layouts::of(env);
     let (mut lens, mut numbers, mut only_read) = (Vec::new(), Vec::new(), Vec::new());
     let mut wholes = Vec::new();
     for (p, l) in source.params.iter().flatten().zip(&subject.f.arg_locals) {

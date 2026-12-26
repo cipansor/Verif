@@ -149,6 +149,14 @@ fn hold(f: F, g: G) -> u64 {
             for v in 0..3 { one(&xs, &[], v); one(&xs, &some(), v); }
         }
     }
+    // And what is in order by chance as long as there are few of them takes any numbers, with one
+    // to compare them with that is in between.
+    let mut seed = 7u32;
+    let mut next = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 24) as usize };
+    for _ in 0..8000 {
+        let xs: Vec<u8> = (0..next() % 11).map(|_| (next() % 7) as u8).collect();
+        one(&xs, &some(), (next() % 8) as u8);
+    }
     held
 }
 ";

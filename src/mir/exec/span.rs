@@ -119,6 +119,20 @@ impl Symbols<'_> {
                 Some(smt::all(&all.collect::<Option<Vec<Pred>>>()?))
             }
             (Value::Boxed(any), Value::Boxed(now)) => self.all_inside(mem, any, &now),
+            (Value::Closure(_, any), Value::Closure(_, now)) => {
+                let all = any.iter().zip(&now).map(|(a, n)| self.all_inside(mem, a, n));
+                Some(smt::all(&all.collect::<Option<Vec<Pred>>>()?))
+            }
+            (Value::Enum(any), Value::Enum(now)) => {
+                let mut all = smt::truth(true);
+                for (k, any) in &any.payload {
+                    let Some(now) = now.payload.get(k).filter(|_| now.admits(*k)) else { continue };
+                    for (a, n) in any.iter().zip(now) {
+                        all = smt::and(all, self.all_inside(mem, a, n)?);
+                    }
+                }
+                Some(all)
+            }
             (Value::Ref(any), Value::Ref(now)) if any.is_window() => self.is_inside(mem, &now),
             _ => Some(smt::truth(true)),
         }

@@ -25,15 +25,16 @@ ends, or a read through a raw pointer whose value is not used. That read can be 
 **The source has the rest**: contracts, the names and order of fields, the numbers of variants,
 which trait an `impl` is of. `src/mir/spec/` reads it with Rust's own tokens, follows the modules of
 the crate, leaves out what a `#[cfg]` leaves out, and expands the `macro_rules!` macros of the crate
-wherever an item can be, among statements too. Which rule of a macro is taken depends on where the compiler's parser says
-that an expression or a type ends, so `src/mir/spec/fragment.rs` follows that parser, and a macro is
-not expanded where it would need more of it than is there. Of the macros of other crates it knows
-`cfg_if!` and `cfg_select!`, whose arms it reads as if a `#[cfg]` stood over them. It does that only
-when nothing in the crate gives the name to another macro, and no `use other::*` or `#[macro_use]`
-could: that is known at the end, and if it is not so the crate is read once more without them. A
-type that cannot be read for certain is one about which nothing is known. The dump prints what is in
-the `impl`s that a macro makes under one name, for they are all in one place. It goes through the
-crate in the order that the reader does, so where both have as many of them, the first is the first.
+wherever an item can be, among statements too. Which rule of a macro is taken depends on where the
+compiler's parser says that an expression or a type ends, so `src/mir/spec/fragment.rs` follows that
+parser, and a macro is not expanded where it would need more of it than is there. Of the macros of
+other crates it knows `cfg_if!` and `cfg_select!`, whose arms it reads as if a `#[cfg]` stood over
+them. It does that only when nothing in the crate gives the name to another macro, and no `use
+other::*` or `#[macro_use]` could: that is known at the end, and if it is not so the crate is read
+once more without them. A type that cannot be read for certain is one about which nothing is known.
+The dump prints what is in the `impl`s that a macro makes under one name, for they are all in one
+place. It goes through the crate in the order that the reader does, so where both have as many of
+them, the first is the first.
 
 **A generic function is run as it is written, or once for each type that it can have.** What is true
 of it with a type of which nothing is known is true for all of them, and most of the time that is
@@ -83,6 +84,11 @@ back and still only forty steps of a history. Everything that goes through it th
 step once for each index that it is asked for, and an index is written in one form, or `(x - 1) + 1`
 would be another one than `x`. When a slice is one of two parts of the same sequence, it is one part
 whose ends are chosen, and not two that every write has to go to.
+
+**A table is looked up by halves.** `RANK[b]` is one of 256 numbers. Written as one `if` after the
+other, a comparison of two of them takes the solver far longer than with `b < 128` first, then `b <
+64`, and so on. The part that knows about sums does not go into it at all, and takes from it only
+what the least and the largest of the numbers are.
 
 **What is freed is freed where a condition holds.** A box can go into a closure that `map` calls
 for a `Some` and drops for a `None`, so each place on the heap has two conditions: when it is
@@ -180,21 +186,22 @@ listed, and a write through three references and a `push` is found as an assignm
 **An invariant that nobody wrote is guessed and then proved.** `src/mir/exec/infer.rs` takes the
 numbers that a loop changes and everything simple that could be true of them: that one only goes up,
 is less than another one or at most as much, is never the same as another one, goes as fast, gets
-what another one loses, goes by a multiple of what it is moved by, or stops at a constant that the
-function compares something with. The number in a `Some` is one as well, for as long as it is there,
-and so is the one that `enumerate` gives next. How many elements are in front of a raw pointer is
-such a number, so that `while p < end` stays inside of the slice. A slice has two, how long it is
-and how much is in front of it, for a loop that makes it shorter: `rest = &rest[1..]`. Where such a
-variable leads is kept as any part of the sequence that it was in, when every round leaves it in
-there, and forgotten when one does not (`span.rs`). All that are true at the start are assumed for
-one round, the ones that it breaks are dropped, and so on until it breaks none. What is left holds
-in every round, by induction, and nothing has to be believed. A guess can only save work, so little
-is put into each: one that is hard to decide, as those about a checksum are, is dropped too. And
-what a loop inside of another one broke is not tried again in the next round of the outer one, which
-knows less than the last. Without that the rounds of loops inside of each other multiply. A function
-with such a loop counts as proved only when the loop is also shown to end, since nobody said that it
-need not. A search that begins again one place further ends as well: either the place moves on, or
-it stays and what is compared there does.
+what another one loses, shares with another one what a third one does, goes by a multiple of what it
+is moved by, or stops at a constant that the function compares something with. The number in a
+`Some` is one as well, for as long as it is there, and so is the one that `enumerate` gives next.
+How many elements are in front of a raw pointer is such a number, so that `while p < end` stays
+inside of the slice. A slice has two, how long it is and how much is in front of it, for a loop that
+makes it shorter: `rest = &rest[1..]`. Where such a variable leads is kept as any part of the
+sequence that it was in, when every round leaves it in there, and forgotten when one does not
+(`span.rs`). All that are true at the start are assumed for one round, the ones that it breaks are
+dropped, and so on until it breaks none. What is left holds in every round, by induction, and
+nothing has to be believed. A guess can only save work, so little is put into each: one that is hard
+to decide, as those about a checksum are, is dropped too. And what a loop inside of another one
+broke is not tried again in the next round of the outer one, which knows less than the last. Without
+that the rounds of loops inside of each other multiply. A function with such a loop counts as proved
+only when the loop is also shown to end, since nobody said that it need not. A search that begins
+again one place further ends as well: either the place moves on, or it stays and what is compared
+there does.
 
 **A loop over a list ends when there is less of it.** `src/mir/exec/trees.rs` counts the structs and
 enums that a value is made of. Every value has so many, for what owns something was made after it.
@@ -352,6 +359,21 @@ Where closures write or panic it matters which items are asked for, and the docu
 not always say. `std` may ask what is inside of a `zip` or a `skip` once more than it has to, or
 not, and from the back it asks a longer one for items that nobody gets. What is not documented has
 to make no difference, or the function is refused.
+
+**An iterator that the crate wrote is run, and so is all that the library does with it.** Nothing
+can be said there of the item at a position before the others were asked for. So `src/mir/link/` has
+in `library.mir` the bodies of the methods that come with `Iterator` and of the `next` of each
+adapter, in the MIR that `rustc` prints, which `tools/library/bodies.py` writes, and
+`src/mir/exec/library.rs` says which of them a call is about. They are followed like functions of
+the crate: their loops are cut, what is true in them is guessed, and their steps are counted. An
+adapter over such an iterator is a struct (`walkers.rs`) whose fields are what the library keeps, by
+what its documentation says. The same bodies stand in where an iterator over a sequence gets a
+closure that leaves something for the next item. What the library may do in one way or in another is
+not in a body. Which of its own methods it calls is one of those things, and it only shows where the
+crate has written one, so there the call is refused. How far `eq` goes over what is only lent is
+another, and it changed between two versions of Rust. What `take` and `enumerate` have counted once
+there was no item is a third: it shows where the iterator goes on after that, so from there on it is
+any number that it can be.
 
 **What a closure took** is dropped by whoever lets go of the closure, and nothing in the MIR says
 so when that is a function of the library or a `call_once`. `src/mir/exec/closures.rs` runs those

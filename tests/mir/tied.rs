@@ -373,3 +373,64 @@ pub fn escaped_cannot_prove_this(xs: &[u8]) -> Vec<u8> {
 "#,
     );
 }
+
+/// The items of a row go to the one or to the other, or to none of them.
+#[test]
+fn two_share_what_a_third_one_does() {
+    crate::support::sorted(
+        r#"
+/// ensures: ret.0.len() + ret.1.len() == s.len()
+pub fn halves(s: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for x in s { if *x < 9 { a.push(*x) } else { b.push(*x) } }
+    (a, b)
+}
+/// ensures: ret.0.len() + ret.1.len() == s.len()
+pub fn halves_cannot_prove_this(s: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for x in s { if *x < 9 { a.push(*x) } else if *x > 9 { b.push(*x) } }
+    (a, b)
+}
+/// ensures: ret <= s.len()
+pub fn some(s: &[u8]) -> usize {
+    let (mut a, mut b, mut i) = (0usize, 0usize, 0);
+    while i < s.len() {
+        if s[i] < 9 { a += 1; } else if s[i] > 9 { b += 1; }
+        i += 1;
+    }
+    a + b
+}
+/// ensures: ret < s.len() || ret == 0
+pub fn some_cannot_prove_this(s: &[u8]) -> usize {
+    let (mut a, mut b, mut i) = (0usize, 0usize, 0);
+    while i < s.len() {
+        if s[i] < 9 { a += 1; } else if s[i] > 9 { b += 1; }
+        i += 1;
+    }
+    a + b
+}
+/// ensures: ret == s.len() + 5
+pub fn shortened(mut s: &[u8]) -> usize {
+    let (mut a, mut b) = (2usize, 3usize);
+    while let [x, rest @ ..] = s {
+        if *x < 9 { a += 1; } else { b += 1; }
+        s = rest;
+    }
+    a + b
+}
+/// requires: s.len() < 200
+/// ensures: ret as usize == s.len()
+pub fn narrow(s: &[u8]) -> u8 {
+    let (mut a, mut b) = (0u8, 0u8);
+    for x in s { if *x < 9 { a += 1; } else { b += 1; } }
+    a + b
+}
+/// requires: s.len() < 200
+pub fn narrow_cannot_prove_this(s: &[u8]) -> u8 {
+    let (mut a, mut b) = (250u8, 3u8);
+    for x in s { if *x < 9 { a += 1; } else { b += 1; } }
+    a + b
+}
+"#,
+    );
+}

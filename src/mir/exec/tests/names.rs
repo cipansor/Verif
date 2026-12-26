@@ -1,6 +1,7 @@
 //! Taking a printed callee apart, and finding the body it goes to.
 
 use crate::mir::exec::callee::{CalleeName, Resolved};
+use crate::mir::exec::induction::own_calls;
 use crate::mir::exec::layout::Layouts;
 use crate::mir::link::Linked;
 use crate::mir::parse::{Ty, parse_program};
@@ -130,4 +131,38 @@ fn a_default_body_does_not_stand_in_for_an_override() {
             ("<X as T>::v", None),
         ],
     );
+}
+
+/// Of a `new` that calls that of a field, nothing gets less each time.
+#[test]
+fn a_call_of_a_namesake_is_no_call_of_itself() {
+    let src = "struct A;\nstruct B<T>(T);\ntrait Tr { fn new() -> u8; }\n\
+               impl A { fn new() -> u8 { 1 } }\nimpl<T: Tr> B<T> { fn new() -> u8 { 2 } }\n\
+               impl<T: Tr> Tr for B<T> { fn new() -> u8 { 3 } }\n";
+    let bodies = ["f.rs:4:1: 4:7", "f.rs:5:1: 5:18", "f.rs:6:1: 6:25"];
+    for (within, call, want) in [
+        (1, "A::new", 0),
+        (1, "Vec::<u8>::new", 0),
+        (1, "<B<T> as Tr>::new", 0),
+        (1, "<T as Tr>::new", 1),
+        (1, "B::<T>::new", 1),
+        (2, "B::<T>::new", 0),
+        (2, "<T as Tr>::new", 1),
+        (2, "<B<B<T>> as Tr>::new", 1),
+    ] {
+        let dump: String = (0..3)
+            .map(|i| {
+                let call = if i == within { call } else { "f" };
+                format!(
+                    "fn <impl at {}>::new() -> u8 {{\n    let mut _0: u8;\n\n    bb0: {{\n        \
+                     _0 = {call}() -> [return: bb1, unwind continue];\n    }}\n\n    bb1: {{\n        \
+                     return;\n    }}\n}}\n\n",
+                    bodies[i]
+                )
+            })
+            .collect();
+        let (prog, specs) = (parse_program(&dump), extract(src));
+        let env = Linked::new(&prog, &specs);
+        assert_eq!(own_calls(&env, env.at(within)), want, "`{call}` in {within}");
+    }
 }

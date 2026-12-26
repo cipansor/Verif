@@ -58,12 +58,11 @@ everything is decided. The gap is in what can be read and not in what can be pro
    what is behind a `&` then, and a loop, a call and `old(…)` have to know of it.
 7. **Sorting any number of elements**: the result is in order and has the same elements. Today
    `sort` is followed for up to eight.
-8. **More of lists and trees**, by loops and by [functions that call themselves](docs/mir.md#recursion).
-   Their size has no name, so `--linear` finds no bound over one and a contract cannot say how many
-   are in it. The methods that come with `Iterator` are not known of an iterator of the crate
-   (`self.iter().fold(…)`), nor what an iterator gives whose closure calls the function that it is
-   in (`kids.iter().map(|k| k.size()).sum()`). A `&mut dyn FnMut` cannot be handed on, and two
-   functions that call each other have no `decreases` for both.
+8. **More of lists and trees**, by loops and by [functions that call
+   themselves](docs/mir.md#recursion). Their size has no name, so `--linear` finds no bound over one
+   and a contract cannot say how many are in it. What an iterator gives is not known where its
+   closure calls the function that it is in (`kids.iter().map(|k| k.size()).sum()`). A `&mut dyn
+   FnMut` cannot be handed on, and two functions that call each other have no `decreases` for both.
 9. **What threads and interrupt handlers agree on**, for firmware: that an atomic only grows, or
    that a `static` is only used in a critical section. Today an atomic can have any value each
    time.
@@ -83,9 +82,9 @@ everything is decided. The gap is in what can be read and not in what can be pro
     `i * i` over `1..=n`, for which the time runs out where a `while` is proved, the loops of a
     function that is called, and a fact with an `or`: that nothing changed yet or `x` is one of the
     elements. *Done when* an insertion sort is proved with nothing written in it. Of loops over
-    iterators, those are open that go over a `zip` or a `skip`
-    of a `filter` whose closure can be noticed, that take a `map` with such a closure from behind,
-    and that go in steps and divide by the step.
+    iterators, those are open that go over a `zip` or a `skip` of a `filter` whose closure can be
+    noticed, that take a `map` with such a closure from behind, that go in steps and divide by the
+    step, and that take items from an iterator whose closure changes what it has captured by `move`.
 14. **The rest of what a macro can make**: a `$p:pat` or `$s:stmt`, a macro that is called by a
     path, and one that is defined in a body. A contract on one of those is reported as not checked,
     and so is one over a loop of a macro that names a variable of which there are two. Closures that

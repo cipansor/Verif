@@ -393,16 +393,6 @@ pub struct MirFn {
     pub field_types: Vec<(Place, Ty)>,
 }
 
-impl Term {
-    /// Whether it calls a function that is called this in its module.
-    fn calls(&self, of: &str) -> bool {
-        match self {
-            Term::Call { callee: Callee::Name(name), .. } => last_name(name) == last_name(of),
-            _ => false,
-        }
-    }
-}
-
 /// The last part of a path, without its arguments.
 fn last_name(path: &str) -> &str {
     type_head(split_last(path).1)
@@ -502,18 +492,24 @@ impl MirFn {
         })
     }
 
-    /// How many calls in the body are of a function with the name of this one.
-    pub(crate) fn own_calls(&self) -> usize {
-        self.blocks.iter().filter(|b| b.term.calls(&self.name)).count()
+    /// The functions that are called in the body by the name that this one has in its module, as
+    /// they are written there.
+    pub(crate) fn namesakes(&self, of: &str) -> impl Iterator<Item = &str> {
+        self.blocks
+            .iter()
+            .filter_map(move |b| match &b.term {
+                Term::Call { callee: Callee::Name(name), .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .filter(move |name| last_name(name) == last_name(of))
     }
 
-    /// Whether a function with this name is called in the body, or is a value there.
-    pub(crate) fn uses(&self, name: &str) -> bool {
-        let is_it = |o: &Operand| match o {
-            Operand::Const(Const::Other(text)) => last_name(text) == last_name(name),
+    /// Whether something with the name that a function has in its module is a value in the body.
+    pub(crate) fn mentions(&self, of: &str) -> bool {
+        self.operands().any(|o| match o {
+            Operand::Const(Const::Other(text)) => last_name(text) == last_name(of),
             _ => false,
-        };
-        self.blocks.iter().any(|b| b.term.calls(name)) || self.operands().any(is_it)
+        })
     }
 
     /// Whether the body has a raw pointer or asks a `Vec` for its capacity.

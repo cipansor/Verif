@@ -1,0 +1,6925 @@
+fn fold(_1: I, _2: B, _3: F) -> B {
+    let mut _0: B;
+    let mut _4: &mut I;
+    let mut _5: std::option::Option<Item>;
+    let mut _6: isize;
+    let mut _7: &mut F;
+    let mut _8: (B, Item);
+
+    bb0: {
+        _4 = &mut _1;
+        _5 = <I as Iterator>::next(move _4) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_4);
+        _6 = discriminant(_5);
+        switchInt(move _6) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _7 = &mut _3;
+        _8 = (move _2, move ((_5 as Some).0: Item));
+        _2 = <F as FnMut<(B, Item)>>::call_mut(move _7, move _8) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_5);
+        StorageDead(_6);
+        goto -> bb0;
+    }
+
+    bb4: {
+        _0 = move _2;
+        goto -> bb5;
+    }
+
+    bb5: {
+        drop(_3) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        drop(_1) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn for_each(_1: I, _2: F) -> () {
+    let mut _0: ();
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: (Item,);
+
+    bb0: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _6 = &mut _2;
+        _7 = (move ((_4 as Some).0: Item),);
+        _0 = <F as FnMut<(Item,)>>::call_mut(move _6, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_6);
+        StorageDead(_7);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb4: {
+        drop(_2) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn all(_1: &mut I, _2: F) -> bool {
+    let mut _0: bool;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: (Item,);
+    let mut _8: bool;
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _6 = &mut _2;
+        _7 = (move ((_4 as Some).0: Item),);
+        _8 = <F as FnMut<(Item,)>>::call_mut(move _6, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_6);
+        StorageDead(_7);
+        switchInt(move _8) -> [0: bb5, otherwise: bb4];
+    }
+
+    bb4: {
+        StorageDead(_8);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _0 = const false;
+        goto -> bb7;
+    }
+
+    bb6: {
+        _0 = const true;
+        goto -> bb7;
+    }
+
+    bb7: {
+        drop(_2) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn any(_1: &mut I, _2: F) -> bool {
+    let mut _0: bool;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: (Item,);
+    let mut _8: bool;
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _6 = &mut _2;
+        _7 = (move ((_4 as Some).0: Item),);
+        _8 = <F as FnMut<(Item,)>>::call_mut(move _6, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_6);
+        StorageDead(_7);
+        switchInt(move _8) -> [0: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        StorageDead(_8);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _0 = const true;
+        goto -> bb7;
+    }
+
+    bb6: {
+        _0 = const false;
+        goto -> bb7;
+    }
+
+    bb7: {
+        drop(_2) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn find(_1: &mut I, _2: F) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: &Item;
+    let mut _8: (&Item,);
+    let mut _9: bool;
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb7];
+    }
+
+    bb2: {
+        _7 = &((_4 as Some).0: Item);
+        _6 = &mut _2;
+        _8 = (move _7,);
+        _9 = <F as FnMut<(&Item,)>>::call_mut(move _6, move _8) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_6);
+        StorageDead(_7);
+        StorageDead(_8);
+        switchInt(move _9) -> [0: bb4, otherwise: bb6];
+    }
+
+    bb4: {
+        drop(((_4 as Some).0: Item)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Item>::Some(move ((_4 as Some).0: Item));
+        goto -> bb8;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb8;
+    }
+
+    bb8: {
+        drop(_2) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn find_map(_1: &mut I, _2: F) -> std::option::Option<B> {
+    let mut _0: std::option::Option<B>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: (Item,);
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb5];
+    }
+
+    bb2: {
+        _6 = &mut _2;
+        _7 = (move ((_4 as Some).0: Item),);
+        _0 = <F as FnMut<(Item,)>>::call_mut(move _6, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_6);
+        StorageDead(_7);
+        StorageDead(_4);
+        _5 = discriminant(_0);
+        switchInt(move _5) -> [1: bb6, otherwise: bb4];
+    }
+
+    bb4: {
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _0 = std::option::Option::<B>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        drop(_2) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn position(_1: &mut I, _2: F) -> std::option::Option<usize> {
+    let mut _0: std::option::Option<usize>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: (Item,);
+    let mut _8: bool;
+    let mut _9: usize;
+    let mut _10: (usize, bool);
+
+    bb0: {
+        _9 = const 0_usize;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb8];
+    }
+
+    bb3: {
+        _6 = &mut _2;
+        _7 = (move ((_4 as Some).0: Item),);
+        _8 = <F as FnMut<(Item,)>>::call_mut(move _6, move _7) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_6);
+        StorageDead(_7);
+        switchInt(move _8) -> [0: bb5, otherwise: bb7];
+    }
+
+    bb5: {
+        _10 = AddWithOverflow(copy _9, const 1_usize);
+        assert(!move (_10.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _9, const 1_usize) -> [success: bb6, unwind continue];
+    }
+
+    bb6: {
+        _9 = move (_10.0: usize);
+        StorageDead(_10);
+        StorageDead(_8);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<usize>::Some(copy _9);
+        goto -> bb9;
+    }
+
+    bb8: {
+        _0 = std::option::Option::<usize>::None;
+        goto -> bb9;
+    }
+
+    bb9: {
+        drop(_2) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        return;
+    }
+}
+
+fn count(_1: I) -> usize {
+    let mut _0: usize;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: (usize, bool);
+
+    bb0: {
+        _0 = const 0_usize;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb6];
+    }
+
+    bb3: {
+        drop(((_3 as Some).0: Item)) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _5 = AddWithOverflow(copy _0, const 1_usize);
+        assert(!move (_5.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _0, const 1_usize) -> [success: bb5, unwind continue];
+    }
+
+    bb5: {
+        _0 = move (_5.0: usize);
+        StorageDead(_5);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb6: {
+        drop(_1) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn last(_1: I) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+
+    bb0: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        drop(_0) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _0 = move _3;
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn nth(_1: &mut I, _2: usize) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: bool;
+
+    bb0: {
+        _6 = Eq(copy _2, const 0_usize);
+        switchInt(move _6) -> [0: bb1, otherwise: bb5];
+    }
+
+    bb1: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb6];
+    }
+
+    bb3: {
+        drop(((_4 as Some).0: Item)) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _2 = Sub(copy _2, const 1_usize);
+        StorageDead(_6);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _3 = &mut (*_1);
+        _0 = <I as Iterator>::next(move _3) -> [return: bb7, unwind continue];
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb7;
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn reduce(_1: I, _2: F) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: Item;
+    let mut _7: &mut F;
+    let mut _8: (Item, Item);
+
+    bb0: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb7];
+    }
+
+    bb2: {
+        _6 = move ((_4 as Some).0: Item);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb5, otherwise: bb8];
+    }
+
+    bb5: {
+        _7 = &mut _2;
+        _8 = (move _6, move ((_4 as Some).0: Item));
+        _6 = <F as FnMut<(Item, Item)>>::call_mut(move _7, move _8) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb3;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb9;
+    }
+
+    bb8: {
+        _0 = std::option::Option::<Item>::Some(move _6);
+        goto -> bb9;
+    }
+
+    bb9: {
+        drop(_2) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        drop(_1) -> [return: bb11, unwind continue];
+    }
+
+    bb11: {
+        return;
+    }
+}
+
+fn max(_1: I) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: Item;
+    let mut _6: &Item;
+    let mut _7: &Item;
+    let mut _8: std::cmp::Ordering;
+    let mut _9: i8;
+
+    bb0: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb11];
+    }
+
+    bb2: {
+        _5 = move ((_3 as Some).0: Item);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb5, otherwise: bb12];
+    }
+
+    bb5: {
+        _6 = &_5;
+        _7 = &((_3 as Some).0: Item);
+        _8 = <Item as Ord>::cmp(move _6, move _7) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_6);
+        StorageDead(_7);
+        _9 = discriminant(_8);
+        switchInt(move _9) -> [1: bb7, otherwise: bb8];
+    }
+
+    bb7: {
+        drop(((_3 as Some).0: Item)) -> [return: bb10, unwind continue];
+    }
+
+    bb8: {
+        drop(_5) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        _5 = move ((_3 as Some).0: Item);
+        goto -> bb10;
+    }
+
+    bb10: {
+        StorageDead(_9);
+        StorageDead(_8);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb3;
+    }
+
+    bb11: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb13;
+    }
+
+    bb12: {
+        _0 = std::option::Option::<Item>::Some(move _5);
+        goto -> bb13;
+    }
+
+    bb13: {
+        drop(_1) -> [return: bb14, unwind continue];
+    }
+
+    bb14: {
+        return;
+    }
+}
+
+fn max_by(_1: I, _2: F) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: Item;
+    let mut _7: &Item;
+    let mut _8: &Item;
+    let mut _9: std::cmp::Ordering;
+    let mut _10: i8;
+    let mut _11: &mut F;
+    let mut _12: (&Item, &Item);
+
+    bb0: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb11];
+    }
+
+    bb2: {
+        _6 = move ((_4 as Some).0: Item);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb5, otherwise: bb12];
+    }
+
+    bb5: {
+        _7 = &_6;
+        _8 = &((_4 as Some).0: Item);
+        _11 = &mut _2;
+        _12 = (move _7, move _8);
+        _9 = <F as FnMut<(&Item, &Item)>>::call_mut(move _11, move _12) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_11);
+        StorageDead(_12);
+        StorageDead(_7);
+        StorageDead(_8);
+        _10 = discriminant(_9);
+        switchInt(move _10) -> [1: bb7, otherwise: bb8];
+    }
+
+    bb7: {
+        drop(((_4 as Some).0: Item)) -> [return: bb10, unwind continue];
+    }
+
+    bb8: {
+        drop(_6) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        _6 = move ((_4 as Some).0: Item);
+        goto -> bb10;
+    }
+
+    bb10: {
+        StorageDead(_10);
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb3;
+    }
+
+    bb11: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb13;
+    }
+
+    bb12: {
+        _0 = std::option::Option::<Item>::Some(move _6);
+        goto -> bb13;
+    }
+
+    bb13: {
+        drop(_2) -> [return: bb14, unwind continue];
+    }
+
+    bb14: {
+        drop(_1) -> [return: bb15, unwind continue];
+    }
+
+    bb15: {
+        return;
+    }
+}
+
+fn max_by_key(_1: I, _2: F) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: Item;
+    let mut _7: B;
+    let mut _8: B;
+    let mut _9: &Item;
+    let mut _10: &B;
+    let mut _11: &B;
+    let mut _12: std::cmp::Ordering;
+    let mut _13: i8;
+    let mut _14: &mut F;
+    let mut _15: (&Item,);
+
+    bb0: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb15];
+    }
+
+    bb2: {
+        _6 = move ((_4 as Some).0: Item);
+        _9 = &_6;
+        _14 = &mut _2;
+        _15 = (move _9,);
+        _7 = <F as FnMut<(&Item,)>>::call_mut(move _14, move _15) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_14);
+        StorageDead(_15);
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb4;
+    }
+
+    bb4: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb6, otherwise: bb16];
+    }
+
+    bb6: {
+        _9 = &((_4 as Some).0: Item);
+        _14 = &mut _2;
+        _15 = (move _9,);
+        _8 = <F as FnMut<(&Item,)>>::call_mut(move _14, move _15) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        StorageDead(_14);
+        StorageDead(_15);
+        StorageDead(_9);
+        _10 = &_7;
+        _11 = &_8;
+        _12 = <B as Ord>::cmp(move _10, move _11) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_10);
+        StorageDead(_11);
+        _13 = discriminant(_12);
+        switchInt(move _13) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        drop(_8) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        drop(((_4 as Some).0: Item)) -> [return: bb14, unwind continue];
+    }
+
+    bb11: {
+        drop(_7) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        drop(_6) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        _7 = move _8;
+        _6 = move ((_4 as Some).0: Item);
+        goto -> bb14;
+    }
+
+    bb14: {
+        StorageDead(_8);
+        StorageDead(_13);
+        StorageDead(_12);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb4;
+    }
+
+    bb15: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb18;
+    }
+
+    bb16: {
+        drop(_7) -> [return: bb17, unwind continue];
+    }
+
+    bb17: {
+        _0 = std::option::Option::<Item>::Some(move _6);
+        goto -> bb18;
+    }
+
+    bb18: {
+        drop(_2) -> [return: bb19, unwind continue];
+    }
+
+    bb19: {
+        drop(_1) -> [return: bb20, unwind continue];
+    }
+
+    bb20: {
+        return;
+    }
+}
+
+fn min(_1: I) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: Item;
+    let mut _6: &Item;
+    let mut _7: &Item;
+    let mut _8: std::cmp::Ordering;
+    let mut _9: i8;
+
+    bb0: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb11];
+    }
+
+    bb2: {
+        _5 = move ((_3 as Some).0: Item);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb5, otherwise: bb12];
+    }
+
+    bb5: {
+        _6 = &_5;
+        _7 = &((_3 as Some).0: Item);
+        _8 = <Item as Ord>::cmp(move _6, move _7) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_6);
+        StorageDead(_7);
+        _9 = discriminant(_8);
+        switchInt(move _9) -> [1: bb8, otherwise: bb7];
+    }
+
+    bb7: {
+        drop(((_3 as Some).0: Item)) -> [return: bb10, unwind continue];
+    }
+
+    bb8: {
+        drop(_5) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        _5 = move ((_3 as Some).0: Item);
+        goto -> bb10;
+    }
+
+    bb10: {
+        StorageDead(_9);
+        StorageDead(_8);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb3;
+    }
+
+    bb11: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb13;
+    }
+
+    bb12: {
+        _0 = std::option::Option::<Item>::Some(move _5);
+        goto -> bb13;
+    }
+
+    bb13: {
+        drop(_1) -> [return: bb14, unwind continue];
+    }
+
+    bb14: {
+        return;
+    }
+}
+
+fn min_by(_1: I, _2: F) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: Item;
+    let mut _7: &Item;
+    let mut _8: &Item;
+    let mut _9: std::cmp::Ordering;
+    let mut _10: i8;
+    let mut _11: &mut F;
+    let mut _12: (&Item, &Item);
+
+    bb0: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb11];
+    }
+
+    bb2: {
+        _6 = move ((_4 as Some).0: Item);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb5, otherwise: bb12];
+    }
+
+    bb5: {
+        _7 = &_6;
+        _8 = &((_4 as Some).0: Item);
+        _11 = &mut _2;
+        _12 = (move _7, move _8);
+        _9 = <F as FnMut<(&Item, &Item)>>::call_mut(move _11, move _12) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_11);
+        StorageDead(_12);
+        StorageDead(_7);
+        StorageDead(_8);
+        _10 = discriminant(_9);
+        switchInt(move _10) -> [1: bb8, otherwise: bb7];
+    }
+
+    bb7: {
+        drop(((_4 as Some).0: Item)) -> [return: bb10, unwind continue];
+    }
+
+    bb8: {
+        drop(_6) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        _6 = move ((_4 as Some).0: Item);
+        goto -> bb10;
+    }
+
+    bb10: {
+        StorageDead(_10);
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb3;
+    }
+
+    bb11: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb13;
+    }
+
+    bb12: {
+        _0 = std::option::Option::<Item>::Some(move _6);
+        goto -> bb13;
+    }
+
+    bb13: {
+        drop(_2) -> [return: bb14, unwind continue];
+    }
+
+    bb14: {
+        drop(_1) -> [return: bb15, unwind continue];
+    }
+
+    bb15: {
+        return;
+    }
+}
+
+fn min_by_key(_1: I, _2: F) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: Item;
+    let mut _7: B;
+    let mut _8: B;
+    let mut _9: &Item;
+    let mut _10: &B;
+    let mut _11: &B;
+    let mut _12: std::cmp::Ordering;
+    let mut _13: i8;
+    let mut _14: &mut F;
+    let mut _15: (&Item,);
+
+    bb0: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb15];
+    }
+
+    bb2: {
+        _6 = move ((_4 as Some).0: Item);
+        _9 = &_6;
+        _14 = &mut _2;
+        _15 = (move _9,);
+        _7 = <F as FnMut<(&Item,)>>::call_mut(move _14, move _15) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_14);
+        StorageDead(_15);
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb4;
+    }
+
+    bb4: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb6, otherwise: bb16];
+    }
+
+    bb6: {
+        _9 = &((_4 as Some).0: Item);
+        _14 = &mut _2;
+        _15 = (move _9,);
+        _8 = <F as FnMut<(&Item,)>>::call_mut(move _14, move _15) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        StorageDead(_14);
+        StorageDead(_15);
+        StorageDead(_9);
+        _10 = &_7;
+        _11 = &_8;
+        _12 = <B as Ord>::cmp(move _10, move _11) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_10);
+        StorageDead(_11);
+        _13 = discriminant(_12);
+        switchInt(move _13) -> [1: bb11, otherwise: bb9];
+    }
+
+    bb9: {
+        drop(_8) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        drop(((_4 as Some).0: Item)) -> [return: bb14, unwind continue];
+    }
+
+    bb11: {
+        drop(_7) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        drop(_6) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        _7 = move _8;
+        _6 = move ((_4 as Some).0: Item);
+        goto -> bb14;
+    }
+
+    bb14: {
+        StorageDead(_8);
+        StorageDead(_13);
+        StorageDead(_12);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb4;
+    }
+
+    bb15: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb18;
+    }
+
+    bb16: {
+        drop(_7) -> [return: bb17, unwind continue];
+    }
+
+    bb17: {
+        _0 = std::option::Option::<Item>::Some(move _6);
+        goto -> bb18;
+    }
+
+    bb18: {
+        drop(_2) -> [return: bb19, unwind continue];
+    }
+
+    bb19: {
+        drop(_1) -> [return: bb20, unwind continue];
+    }
+
+    bb20: {
+        return;
+    }
+}
+
+fn sum(_1: I, _2: N) -> N {
+    let mut _0: N;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: N;
+    let mut _7: (N, bool);
+
+    bb0: {
+        _0 = copy _2;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _6 = copy ((_4 as Some).0: Item);
+        _7 = AddWithOverflow(copy _0, copy _6);
+        assert(!move (_7.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _0, copy _6) -> [success: bb4, unwind continue];
+    }
+
+    bb4: {
+        _0 = move (_7.0: N);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn sum_behind(_1: I, _2: N) -> N {
+    let mut _0: N;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: N;
+    let mut _7: (N, bool);
+
+    bb0: {
+        _0 = copy _2;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _6 = copy (*((_4 as Some).0: Item));
+        _7 = AddWithOverflow(copy _0, copy _6);
+        assert(!move (_7.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _0, copy _6) -> [success: bb4, unwind continue];
+    }
+
+    bb4: {
+        _0 = move (_7.0: N);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn product(_1: I, _2: N) -> N {
+    let mut _0: N;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: N;
+    let mut _7: (N, bool);
+
+    bb0: {
+        _0 = copy _2;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _6 = copy ((_4 as Some).0: Item);
+        _7 = MulWithOverflow(copy _0, copy _6);
+        assert(!move (_7.1: bool), "attempt to compute `{} * {}`, which would overflow", copy _0, copy _6) -> [success: bb4, unwind continue];
+    }
+
+    bb4: {
+        _0 = move (_7.0: N);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn product_behind(_1: I, _2: N) -> N {
+    let mut _0: N;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: N;
+    let mut _7: (N, bool);
+
+    bb0: {
+        _0 = copy _2;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _6 = copy (*((_4 as Some).0: Item));
+        _7 = MulWithOverflow(copy _0, copy _6);
+        assert(!move (_7.1: bool), "attempt to compute `{} * {}`, which would overflow", copy _0, copy _6) -> [success: bb4, unwind continue];
+    }
+
+    bb4: {
+        _0 = move (_7.0: N);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn collect(_1: I) -> std::vec::Vec<Item> {
+    let mut _0: std::vec::Vec<Item>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut std::vec::Vec<Item>;
+    let mut _6: ();
+
+    bb0: {
+        _0 = Vec::<Item>::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _5 = &mut _0;
+        _6 = Vec::<Item>::push(move _5, move ((_3 as Some).0: Item)) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn size_hint(_1: &I) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: std::option::Option<usize>;
+
+    bb0: {
+        _2 = std::option::Option::<usize>::None;
+        _0 = (const 0_usize, move _2);
+        return;
+    }
+}
+
+fn Map::next(_1: &mut std::iter::Map<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: (Item,);
+    let mut _7: Out;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _5 = &mut ((*_1).1: F);
+        _6 = (move ((_3 as Some).0: Item),);
+        _7 = <F as FnMut<(Item,)>>::call_mut(move _5, move _6) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::Some(move _7);
+        return;
+    }
+
+    bb4: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn Filter::next(_1: &mut std::iter::Filter<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: &Item;
+    let mut _7: (&Item,);
+    let mut _8: bool;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb7];
+    }
+
+    bb2: {
+        _6 = &((_3 as Some).0: Item);
+        _5 = &mut ((*_1).1: F);
+        _7 = (move _6,);
+        _8 = <F as FnMut<(&Item,)>>::call_mut(move _5, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_7);
+        switchInt(move _8) -> [0: bb4, otherwise: bb6];
+    }
+
+    bb4: {
+        drop(((_3 as Some).0: Item)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_8);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb0;
+    }
+
+    bb6: {
+        _0 = move _3;
+        return;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn FilterMap::next(_1: &mut std::iter::FilterMap<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: (Item,);
+    let mut _7: std::option::Option<Out>;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _5 = &mut ((*_1).1: F);
+        _6 = (move ((_3 as Some).0: Item),);
+        _7 = <F as FnMut<(Item,)>>::call_mut(move _5, move _6) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_3);
+        _4 = discriminant(_7);
+        switchInt(move _4) -> [1: bb5, otherwise: bb4];
+    }
+
+    bb4: {
+        StorageDead(_7);
+        StorageDead(_4);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _0 = move _7;
+        return;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn Inspect::next(_1: &mut std::iter::Inspect<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: &Item;
+    let mut _7: (&Item,);
+    let mut _8: ();
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _6 = &((_3 as Some).0: Item);
+        _5 = &mut ((*_1).1: F);
+        _7 = (move _6,);
+        _8 = <F as FnMut<(&Item,)>>::call_mut(move _5, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _0 = move _3;
+        return;
+    }
+
+    bb4: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn Rev::next(_1: &mut std::iter::Rev<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _0 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+fn Copied::next(_1: &mut std::iter::Copied<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb3];
+    }
+
+    bb2: {
+        _0 = std::option::Option::<Out>::Some(copy (*((_3 as Some).0: Item)));
+        return;
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb4: {
+        return;
+    }
+}
+
+fn Cloned::next(_1: &mut std::iter::Cloned<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: Out;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _5 = <Out as Clone>::clone(copy ((_3 as Some).0: Item)) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::Some(move _5);
+        return;
+    }
+
+    bb4: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn Chain::next(_1: &mut std::iter::Chain<I, J>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut J;
+
+    bb0: {
+        _2 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).0: std::option::Option<I>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        ((*_1).0: std::option::Option<I>) = std::option::Option::<I>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).1: std::option::Option<J>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb8];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).1: std::option::Option<J>) as Some).0: J);
+        _0 = <J as Iterator>::next(move _5) -> [return: bb9, unwind continue];
+    }
+
+    bb8: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn Fuse::next(_1: &mut std::iter::Fuse<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+
+    bb0: {
+        _4 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _4) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _2 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _3;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).0: std::option::Option<I>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        ((*_1).0: std::option::Option<I>) = std::option::Option::<I>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn FlatMap::next(_1: &mut std::iter::FlatMap<I, U, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut Inner;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut std::iter::Map<I, F>;
+    let mut _6: std::option::Option<U>;
+    let mut _7: Inner;
+
+    bb0: {
+        _2 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).1: std::option::Option<Inner>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_4);
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<std::iter::Map<I, F>>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb13];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<std::iter::Map<I, F>>) as Some).0: std::iter::Map<I, F>);
+        _6 = <std::iter::Map<I, F> as Iterator>::next(move _5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_5);
+        _2 = discriminant(_6);
+        switchInt(move _2) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        _7 = <U as IntoIterator>::into_iter(move ((_6 as Some).0: U)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::Some(move _7);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_2);
+        goto -> bb0;
+    }
+
+    bb11: {
+        drop(((*_1).0: std::option::Option<std::iter::Map<I, F>>)) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        ((*_1).0: std::option::Option<std::iter::Map<I, F>>) = std::option::Option::<std::iter::Map<I, F>>::None;
+        goto -> bb13;
+    }
+
+    bb13: {
+        _2 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb14, otherwise: bb19];
+    }
+
+    bb14: {
+        _3 = &mut ((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as Iterator>::next(move _3) -> [return: bb15, unwind continue];
+    }
+
+    bb15: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb16, otherwise: bb17];
+    }
+
+    bb16: {
+        _0 = move _4;
+        return;
+    }
+
+    bb17: {
+        drop(((*_1).2: std::option::Option<Inner>)) -> [return: bb18, unwind continue];
+    }
+
+    bb18: {
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb19;
+    }
+
+    bb19: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb20: {
+        return;
+    }
+}
+
+fn Flatten::next(_1: &mut std::iter::Flatten<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut Inner;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut I;
+    let mut _6: std::option::Option<U>;
+    let mut _7: Inner;
+
+    bb0: {
+        _2 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).1: std::option::Option<Inner>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_4);
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb13];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _6 = <I as Iterator>::next(move _5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_5);
+        _2 = discriminant(_6);
+        switchInt(move _2) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        _7 = <U as IntoIterator>::into_iter(move ((_6 as Some).0: U)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::Some(move _7);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_2);
+        goto -> bb0;
+    }
+
+    bb11: {
+        drop(((*_1).0: std::option::Option<I>)) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        ((*_1).0: std::option::Option<I>) = std::option::Option::<I>::None;
+        goto -> bb13;
+    }
+
+    bb13: {
+        _2 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb14, otherwise: bb19];
+    }
+
+    bb14: {
+        _3 = &mut ((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as Iterator>::next(move _3) -> [return: bb15, unwind continue];
+    }
+
+    bb15: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb16, otherwise: bb17];
+    }
+
+    bb16: {
+        _0 = move _4;
+        return;
+    }
+
+    bb17: {
+        drop(((*_1).2: std::option::Option<Inner>)) -> [return: bb18, unwind continue];
+    }
+
+    bb18: {
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb19;
+    }
+
+    bb19: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb20: {
+        return;
+    }
+}
+
+fn Fuse::next_kept(_1: &mut std::iter::Fuse<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+
+    bb0: {
+        _4 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _4) -> [1: bb1, otherwise: bb4];
+    }
+
+    bb1: {
+        _2 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _3;
+        return;
+    }
+
+    bb4: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn FlatMap::next_kept(_1: &mut std::iter::FlatMap<I, U, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut Inner;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut std::iter::Map<I, F>;
+    let mut _6: std::option::Option<U>;
+    let mut _7: Inner;
+
+    bb0: {
+        _2 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).1: std::option::Option<Inner>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_4);
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<std::iter::Map<I, F>>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb11];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<std::iter::Map<I, F>>) as Some).0: std::iter::Map<I, F>);
+        _6 = <std::iter::Map<I, F> as Iterator>::next(move _5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_5);
+        _2 = discriminant(_6);
+        switchInt(move _2) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        _7 = <U as IntoIterator>::into_iter(move ((_6 as Some).0: U)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::Some(move _7);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_2);
+        goto -> bb0;
+    }
+
+    bb11: {
+        _2 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb12, otherwise: bb17];
+    }
+
+    bb12: {
+        _3 = &mut ((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as Iterator>::next(move _3) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb14, otherwise: bb15];
+    }
+
+    bb14: {
+        _0 = move _4;
+        return;
+    }
+
+    bb15: {
+        drop(((*_1).2: std::option::Option<Inner>)) -> [return: bb16, unwind continue];
+    }
+
+    bb16: {
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb17;
+    }
+
+    bb17: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb18: {
+        return;
+    }
+}
+
+fn Flatten::next_kept(_1: &mut std::iter::Flatten<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut Inner;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut I;
+    let mut _6: std::option::Option<U>;
+    let mut _7: Inner;
+
+    bb0: {
+        _2 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).1: std::option::Option<Inner>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_4);
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb11];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _6 = <I as Iterator>::next(move _5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_5);
+        _2 = discriminant(_6);
+        switchInt(move _2) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        _7 = <U as IntoIterator>::into_iter(move ((_6 as Some).0: U)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::Some(move _7);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_2);
+        goto -> bb0;
+    }
+
+    bb11: {
+        _2 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb12, otherwise: bb17];
+    }
+
+    bb12: {
+        _3 = &mut ((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as Iterator>::next(move _3) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb14, otherwise: bb15];
+    }
+
+    bb14: {
+        _0 = move _4;
+        return;
+    }
+
+    bb15: {
+        drop(((*_1).2: std::option::Option<Inner>)) -> [return: bb16, unwind continue];
+    }
+
+    bb16: {
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb17;
+    }
+
+    bb17: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb18: {
+        return;
+    }
+}
+
+fn Map::next_back(_1: &mut std::iter::Map<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: (Item,);
+    let mut _7: Out;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _5 = &mut ((*_1).1: F);
+        _6 = (move ((_3 as Some).0: Item),);
+        _7 = <F as FnMut<(Item,)>>::call_mut(move _5, move _6) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::Some(move _7);
+        return;
+    }
+
+    bb4: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn Filter::next_back(_1: &mut std::iter::Filter<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: &Item;
+    let mut _7: (&Item,);
+    let mut _8: bool;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb7];
+    }
+
+    bb2: {
+        _6 = &((_3 as Some).0: Item);
+        _5 = &mut ((*_1).1: F);
+        _7 = (move _6,);
+        _8 = <F as FnMut<(&Item,)>>::call_mut(move _5, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_7);
+        switchInt(move _8) -> [0: bb4, otherwise: bb6];
+    }
+
+    bb4: {
+        drop(((_3 as Some).0: Item)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_8);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb0;
+    }
+
+    bb6: {
+        _0 = move _3;
+        return;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn FilterMap::next_back(_1: &mut std::iter::FilterMap<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: (Item,);
+    let mut _7: std::option::Option<Out>;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _5 = &mut ((*_1).1: F);
+        _6 = (move ((_3 as Some).0: Item),);
+        _7 = <F as FnMut<(Item,)>>::call_mut(move _5, move _6) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_3);
+        _4 = discriminant(_7);
+        switchInt(move _4) -> [1: bb5, otherwise: bb4];
+    }
+
+    bb4: {
+        StorageDead(_7);
+        StorageDead(_4);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _0 = move _7;
+        return;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn Inspect::next_back(_1: &mut std::iter::Inspect<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: &Item;
+    let mut _7: (&Item,);
+    let mut _8: ();
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _6 = &((_3 as Some).0: Item);
+        _5 = &mut ((*_1).1: F);
+        _7 = (move _6,);
+        _8 = <F as FnMut<(&Item,)>>::call_mut(move _5, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _0 = move _3;
+        return;
+    }
+
+    bb4: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn Rev::next_back(_1: &mut std::iter::Rev<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _0 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+fn Copied::next_back(_1: &mut std::iter::Copied<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb3];
+    }
+
+    bb2: {
+        _0 = std::option::Option::<Out>::Some(copy (*((_3 as Some).0: Item)));
+        return;
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb4: {
+        return;
+    }
+}
+
+fn Cloned::next_back(_1: &mut std::iter::Cloned<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: Out;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _5 = <Out as Clone>::clone(copy ((_3 as Some).0: Item)) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::Some(move _5);
+        return;
+    }
+
+    bb4: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn Chain::next_back(_1: &mut std::iter::Chain<I, J>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut J;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut I;
+
+    bb0: {
+        _2 = discriminant(((*_1).1: std::option::Option<J>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).1: std::option::Option<J>) as Some).0: J);
+        _4 = <J as DoubleEndedIterator>::next_back(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).1: std::option::Option<J>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        ((*_1).1: std::option::Option<J>) = std::option::Option::<J>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb8];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _0 = <I as DoubleEndedIterator>::next_back(move _5) -> [return: bb9, unwind continue];
+    }
+
+    bb8: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn Fuse::next_back(_1: &mut std::iter::Fuse<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+
+    bb0: {
+        _4 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _4) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _2 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _3;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).0: std::option::Option<I>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        ((*_1).0: std::option::Option<I>) = std::option::Option::<I>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn FlatMap::next_back(_1: &mut std::iter::FlatMap<I, U, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut Inner;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut std::iter::Map<I, F>;
+    let mut _6: std::option::Option<U>;
+    let mut _7: Inner;
+
+    bb0: {
+        _2 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as DoubleEndedIterator>::next_back(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).2: std::option::Option<Inner>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_4);
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<std::iter::Map<I, F>>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb13];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<std::iter::Map<I, F>>) as Some).0: std::iter::Map<I, F>);
+        _6 = <std::iter::Map<I, F> as DoubleEndedIterator>::next_back(move _5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_5);
+        _2 = discriminant(_6);
+        switchInt(move _2) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        _7 = <U as IntoIterator>::into_iter(move ((_6 as Some).0: U)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::Some(move _7);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_2);
+        goto -> bb0;
+    }
+
+    bb11: {
+        drop(((*_1).0: std::option::Option<std::iter::Map<I, F>>)) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        ((*_1).0: std::option::Option<std::iter::Map<I, F>>) = std::option::Option::<std::iter::Map<I, F>>::None;
+        goto -> bb13;
+    }
+
+    bb13: {
+        _2 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb14, otherwise: bb19];
+    }
+
+    bb14: {
+        _3 = &mut ((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as DoubleEndedIterator>::next_back(move _3) -> [return: bb15, unwind continue];
+    }
+
+    bb15: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb16, otherwise: bb17];
+    }
+
+    bb16: {
+        _0 = move _4;
+        return;
+    }
+
+    bb17: {
+        drop(((*_1).1: std::option::Option<Inner>)) -> [return: bb18, unwind continue];
+    }
+
+    bb18: {
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb19;
+    }
+
+    bb19: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb20: {
+        return;
+    }
+}
+
+fn Flatten::next_back(_1: &mut std::iter::Flatten<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut Inner;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut I;
+    let mut _6: std::option::Option<U>;
+    let mut _7: Inner;
+
+    bb0: {
+        _2 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as DoubleEndedIterator>::next_back(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).2: std::option::Option<Inner>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_4);
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb13];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _6 = <I as DoubleEndedIterator>::next_back(move _5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_5);
+        _2 = discriminant(_6);
+        switchInt(move _2) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        _7 = <U as IntoIterator>::into_iter(move ((_6 as Some).0: U)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::Some(move _7);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_2);
+        goto -> bb0;
+    }
+
+    bb11: {
+        drop(((*_1).0: std::option::Option<I>)) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        ((*_1).0: std::option::Option<I>) = std::option::Option::<I>::None;
+        goto -> bb13;
+    }
+
+    bb13: {
+        _2 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb14, otherwise: bb19];
+    }
+
+    bb14: {
+        _3 = &mut ((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as DoubleEndedIterator>::next_back(move _3) -> [return: bb15, unwind continue];
+    }
+
+    bb15: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb16, otherwise: bb17];
+    }
+
+    bb16: {
+        _0 = move _4;
+        return;
+    }
+
+    bb17: {
+        drop(((*_1).1: std::option::Option<Inner>)) -> [return: bb18, unwind continue];
+    }
+
+    bb18: {
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb19;
+    }
+
+    bb19: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb20: {
+        return;
+    }
+}
+
+fn Fuse::next_back_kept(_1: &mut std::iter::Fuse<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+
+    bb0: {
+        _4 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _4) -> [1: bb1, otherwise: bb4];
+    }
+
+    bb1: {
+        _2 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _3;
+        return;
+    }
+
+    bb4: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn FlatMap::next_back_kept(_1: &mut std::iter::FlatMap<I, U, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut Inner;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut std::iter::Map<I, F>;
+    let mut _6: std::option::Option<U>;
+    let mut _7: Inner;
+
+    bb0: {
+        _2 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as DoubleEndedIterator>::next_back(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).2: std::option::Option<Inner>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_4);
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<std::iter::Map<I, F>>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb11];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<std::iter::Map<I, F>>) as Some).0: std::iter::Map<I, F>);
+        _6 = <std::iter::Map<I, F> as DoubleEndedIterator>::next_back(move _5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_5);
+        _2 = discriminant(_6);
+        switchInt(move _2) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        _7 = <U as IntoIterator>::into_iter(move ((_6 as Some).0: U)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::Some(move _7);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_2);
+        goto -> bb0;
+    }
+
+    bb11: {
+        _2 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb12, otherwise: bb17];
+    }
+
+    bb12: {
+        _3 = &mut ((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as DoubleEndedIterator>::next_back(move _3) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb14, otherwise: bb15];
+    }
+
+    bb14: {
+        _0 = move _4;
+        return;
+    }
+
+    bb15: {
+        drop(((*_1).1: std::option::Option<Inner>)) -> [return: bb16, unwind continue];
+    }
+
+    bb16: {
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb17;
+    }
+
+    bb17: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb18: {
+        return;
+    }
+}
+
+fn Flatten::next_back_kept(_1: &mut std::iter::Flatten<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: &mut Inner;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: &mut I;
+    let mut _6: std::option::Option<U>;
+    let mut _7: Inner;
+
+    bb0: {
+        _2 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _3 = &mut ((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as DoubleEndedIterator>::next_back(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb3, otherwise: bb4];
+    }
+
+    bb3: {
+        _0 = move _4;
+        return;
+    }
+
+    bb4: {
+        drop(((*_1).2: std::option::Option<Inner>)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_4);
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _2 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _2) -> [1: bb7, otherwise: bb11];
+    }
+
+    bb7: {
+        _5 = &mut ((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _6 = <I as DoubleEndedIterator>::next_back(move _5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_5);
+        _2 = discriminant(_6);
+        switchInt(move _2) -> [1: bb9, otherwise: bb11];
+    }
+
+    bb9: {
+        _7 = <U as IntoIterator>::into_iter(move ((_6 as Some).0: U)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        ((*_1).2: std::option::Option<Inner>) = std::option::Option::<Inner>::Some(move _7);
+        StorageDead(_7);
+        StorageDead(_6);
+        StorageDead(_2);
+        goto -> bb0;
+    }
+
+    bb11: {
+        _2 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _2) -> [1: bb12, otherwise: bb17];
+    }
+
+    bb12: {
+        _3 = &mut ((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _4 = <Inner as DoubleEndedIterator>::next_back(move _3) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        StorageDead(_3);
+        _2 = discriminant(_4);
+        switchInt(move _2) -> [1: bb14, otherwise: bb15];
+    }
+
+    bb14: {
+        _0 = move _4;
+        return;
+    }
+
+    bb15: {
+        drop(((*_1).1: std::option::Option<Inner>)) -> [return: bb16, unwind continue];
+    }
+
+    bb16: {
+        ((*_1).1: std::option::Option<Inner>) = std::option::Option::<Inner>::None;
+        goto -> bb17;
+    }
+
+    bb17: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb18: {
+        return;
+    }
+}
+
+fn Enumerate::next(_1: &mut std::iter::Enumerate<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: usize;
+    let mut _6: (usize, bool);
+    let mut _7: (usize, Item);
+    let mut _8: usize;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb2];
+    }
+
+    bb2: {
+        _8 = copy ((*_1).1: usize);
+        ((*_1).1: usize) = up_to(copy _8) -> [return: bb5, unwind continue];
+    }
+
+    bb3: {
+        _5 = copy ((*_1).1: usize);
+        _6 = AddWithOverflow(copy _5, const 1_usize);
+        assert(!move (_6.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _5, const 1_usize) -> [success: bb4, unwind continue];
+    }
+
+    bb4: {
+        ((*_1).1: usize) = move (_6.0: usize);
+        _7 = (copy _5, move ((_3 as Some).0: Item));
+        _0 = std::option::Option::<Out>::Some(move _7);
+        return;
+    }
+
+    bb5: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn Take::next(_1: &mut std::iter::Take<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: bool;
+    let mut _6: usize;
+
+    bb0: {
+        _5 = Eq(copy ((*_1).1: usize), const 0_usize);
+        switchInt(move _5) -> [0: bb1, otherwise: bb5];
+    }
+
+    bb1: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb4, otherwise: bb3];
+    }
+
+    bb3: {
+        _6 = copy ((*_1).1: usize);
+        ((*_1).1: usize) = up_to(copy _6) -> [return: bb5, unwind continue];
+    }
+
+    bb4: {
+        ((*_1).1: usize) = Sub(copy ((*_1).1: usize), const 1_usize);
+        _0 = move _3;
+        return;
+    }
+
+    bb5: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn Skip::next(_1: &mut std::iter::Skip<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: bool;
+    let mut _3: &mut I;
+    let mut _4: usize;
+
+    bb0: {
+        _4 = copy ((*_1).1: usize);
+        _2 = Eq(copy _4, const 0_usize);
+        _3 = &mut ((*_1).0: I);
+        switchInt(move _2) -> [0: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        ((*_1).1: usize) = const 0_usize;
+        _0 = <I as Iterator>::nth(move _3, copy _4) -> [return: bb3, unwind continue];
+    }
+
+    bb2: {
+        _0 = <I as Iterator>::next(move _3) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        return;
+    }
+}
+
+fn StepBy::next(_1: &mut std::iter::StepBy<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: bool;
+    let mut _3: &mut I;
+
+    bb0: {
+        _2 = copy ((*_1).2: bool);
+        _3 = &mut ((*_1).0: I);
+        switchInt(move _2) -> [0: bb2, otherwise: bb1];
+    }
+
+    bb1: {
+        ((*_1).2: bool) = const false;
+        _0 = <I as Iterator>::nth(move _3, const 0_usize) -> [return: bb3, unwind continue];
+    }
+
+    bb2: {
+        _0 = <I as Iterator>::nth(move _3, copy ((*_1).1: usize)) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        return;
+    }
+}
+
+fn Zip::next(_1: &mut std::iter::Zip<I, J>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut J;
+    let mut _6: std::option::Option<Other>;
+    let mut _7: (Item, Other);
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _5 = &mut ((*_1).1: J);
+        _6 = <J as Iterator>::next(move _5) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_5);
+        _4 = discriminant(_6);
+        switchInt(move _4) -> [1: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        _7 = (move ((_3 as Some).0: Item), move ((_6 as Some).0: Other));
+        _0 = std::option::Option::<Out>::Some(move _7);
+        return;
+    }
+
+    bb5: {
+        drop(((_3 as Some).0: Item)) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn TakeWhile::next(_1: &mut std::iter::TakeWhile<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: &Item;
+    let mut _7: (&Item,);
+    let mut _8: bool;
+
+    bb0: {
+        _8 = copy ((*_1).1: bool);
+        switchInt(move _8) -> [0: bb1, otherwise: bb7];
+    }
+
+    bb1: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb7];
+    }
+
+    bb3: {
+        _6 = &((_3 as Some).0: Item);
+        _5 = &mut ((*_1).2: F);
+        _7 = (move _6,);
+        _8 = <F as FnMut<(&Item,)>>::call_mut(move _5, move _7) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        switchInt(move _8) -> [0: bb5, otherwise: bb6];
+    }
+
+    bb5: {
+        ((*_1).1: bool) = const true;
+        drop(((_3 as Some).0: Item)) -> [return: bb7, unwind continue];
+    }
+
+    bb6: {
+        _0 = move _3;
+        return;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn SkipWhile::next(_1: &mut std::iter::SkipWhile<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: &Item;
+    let mut _7: (&Item,);
+    let mut _8: bool;
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb9];
+    }
+
+    bb2: {
+        _8 = copy ((*_1).1: bool);
+        switchInt(move _8) -> [0: bb3, otherwise: bb8];
+    }
+
+    bb3: {
+        _6 = &((_3 as Some).0: Item);
+        _5 = &mut ((*_1).2: F);
+        _7 = (move _6,);
+        _8 = <F as FnMut<(&Item,)>>::call_mut(move _5, move _7) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_7);
+        switchInt(move _8) -> [0: bb7, otherwise: bb5];
+    }
+
+    bb5: {
+        drop(((_3 as Some).0: Item)) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_8);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb0;
+    }
+
+    bb7: {
+        ((*_1).1: bool) = const true;
+        goto -> bb8;
+    }
+
+    bb8: {
+        _0 = move _3;
+        return;
+    }
+
+    bb9: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb10: {
+        return;
+    }
+}
+
+fn MapWhile::next(_1: &mut std::iter::MapWhile<I, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: (Item,);
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb3];
+    }
+
+    bb2: {
+        _5 = &mut ((*_1).1: F);
+        _6 = (move ((_3 as Some).0: Item),);
+        _0 = <F as FnMut<(Item,)>>::call_mut(move _5, move _6) -> [return: bb4, unwind continue];
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb4: {
+        return;
+    }
+}
+
+fn Scan::next(_1: &mut std::iter::Scan<I, S, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut F;
+    let mut _6: &mut S;
+    let mut _7: (&mut S, Item);
+
+    bb0: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb3];
+    }
+
+    bb2: {
+        _6 = &mut ((*_1).2: S);
+        _5 = &mut ((*_1).1: F);
+        _7 = (move _6, move ((_3 as Some).0: Item));
+        _0 = <F as FnMut<(&mut S, Item)>>::call_mut(move _5, move _7) -> [return: bb4, unwind continue];
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb4: {
+        return;
+    }
+}
+
+fn Cycle::next(_1: &mut std::iter::Cycle<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &I;
+    let mut _6: I;
+
+    bb0: {
+        _2 = &mut ((*_1).1: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb3];
+    }
+
+    bb2: {
+        _0 = move _3;
+        return;
+    }
+
+    bb3: {
+        _5 = &((*_1).0: I);
+        _6 = <I as Clone>::clone(move _5) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        drop(((*_1).1: I)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        ((*_1).1: I) = move _6;
+        _2 = &mut ((*_1).1: I);
+        _0 = <I as Iterator>::next(move _2) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn Peekable::next(_1: &mut std::iter::Peekable<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: isize;
+
+    bb0: {
+        _3 = discriminant(((*_1).1: std::option::Option<std::option::Option<Out>>));
+        switchInt(move _3) -> [1: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        _0 = move ((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>);
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::None;
+        return;
+    }
+
+    bb2: {
+        _2 = &mut ((*_1).0: I);
+        _0 = <I as Iterator>::next(move _2) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        return;
+    }
+}
+
+fn Peekable::next_back(_1: &mut std::iter::Peekable<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+
+    bb0: {
+        _4 = discriminant(((*_1).1: std::option::Option<std::option::Option<Out>>));
+        switchInt(move _4) -> [1: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _4 = discriminant(((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>));
+        switchInt(move _4) -> [1: bb2, otherwise: bb7];
+    }
+
+    bb2: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        _0 = move _3;
+        return;
+    }
+
+    bb5: {
+        _0 = move ((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>);
+        ((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>) = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb6: {
+        _2 = &mut ((*_1).0: I);
+        _0 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb8, unwind continue];
+    }
+
+    bb7: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn Peekable::peek(_1: &mut std::iter::Peekable<I>) -> std::option::Option<&Out> {
+    let mut _0: std::option::Option<&Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &std::option::Option<Out>;
+    let mut _6: &Out;
+
+    bb0: {
+        _4 = discriminant(((*_1).1: std::option::Option<std::option::Option<Out>>));
+        switchInt(move _4) -> [1: bb3, otherwise: bb1];
+    }
+
+    bb1: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::Some(move _3);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _5 = &((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>);
+        _4 = discriminant((*_5));
+        switchInt(move _4) -> [1: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        _6 = &(((*_5) as Some).0: Out);
+        _0 = std::option::Option::<&Out>::Some(move _6);
+        return;
+    }
+
+    bb5: {
+        _0 = std::option::Option::<&Out>::None;
+        return;
+    }
+}
+
+fn Peekable::peek_mut(_1: &mut std::iter::Peekable<I>) -> std::option::Option<&mut Out> {
+    let mut _0: std::option::Option<&mut Out>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut std::option::Option<Out>;
+    let mut _6: &mut Out;
+
+    bb0: {
+        _4 = discriminant(((*_1).1: std::option::Option<std::option::Option<Out>>));
+        switchInt(move _4) -> [1: bb3, otherwise: bb1];
+    }
+
+    bb1: {
+        _2 = &mut ((*_1).0: I);
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::Some(move _3);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _5 = &mut ((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>);
+        _4 = discriminant((*_5));
+        switchInt(move _4) -> [1: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        _6 = &mut (((*_5) as Some).0: Out);
+        _0 = std::option::Option::<&mut Out>::Some(move _6);
+        return;
+    }
+
+    bb5: {
+        _0 = std::option::Option::<&mut Out>::None;
+        return;
+    }
+}
+
+fn Peekable::next_if(_1: &mut std::iter::Peekable<I>, _2: F) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _3: &mut std::iter::Peekable<I>;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: isize;
+    let mut _6: &Out;
+    let mut _7: (&Out,);
+    let mut _8: bool;
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <std::iter::Peekable<I> as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb5];
+    }
+
+    bb2: {
+        _6 = &((_4 as Some).0: Out);
+        _7 = (move _6,);
+        _8 = <F as FnOnce<(&Out,)>>::call_once(move _2, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        switchInt(move _8) -> [0: bb6, otherwise: bb4];
+    }
+
+    bb4: {
+        _0 = move _4;
+        return;
+    }
+
+    bb5: {
+        drop(_2) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::Some(move _4);
+        goto -> bb7;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+}
+
+fn Peekable::next_if_eq(_1: &mut std::iter::Peekable<I>, _2: &F) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _3: &mut std::iter::Peekable<I>;
+    let mut _4: std::option::Option<Out>;
+    let mut _5: isize;
+    let mut _6: &Out;
+    let mut _7: bool;
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <std::iter::Peekable<I> as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb5];
+    }
+
+    bb2: {
+        _6 = &((_4 as Some).0: Out);
+        _7 = <Out as PartialEq<F>>::eq(move _6, copy _2) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        switchInt(move _7) -> [0: bb5, otherwise: bb4];
+    }
+
+    bb4: {
+        _0 = move _4;
+        return;
+    }
+
+    bb5: {
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::Some(move _4);
+        goto -> bb6;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+}
+
+fn Repeat::next(_1: &mut std::iter::Repeat<Out>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &Out;
+    let mut _3: Out;
+
+    bb0: {
+        _2 = &((*_1).0: Out);
+        _3 = <Out as Clone>::clone(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = std::option::Option::<Out>::Some(move _3);
+        return;
+    }
+}
+
+fn Repeat::next_back(_1: &mut std::iter::Repeat<Out>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &Out;
+    let mut _3: Out;
+
+    bb0: {
+        _2 = &((*_1).0: Out);
+        _3 = <Out as Clone>::clone(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = std::option::Option::<Out>::Some(move _3);
+        return;
+    }
+}
+
+fn RepeatWith::next(_1: &mut std::iter::RepeatWith<F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut F;
+    let mut _3: ();
+    let mut _4: Out;
+
+    bb0: {
+        _2 = &mut ((*_1).0: F);
+        _3 = ();
+        _4 = <F as FnMut<()>>::call_mut(move _2, move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = std::option::Option::<Out>::Some(move _4);
+        return;
+    }
+}
+
+fn Successors::next(_1: &mut std::iter::Successors<Out, F>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: isize;
+    let mut _3: Out;
+    let mut _4: &mut F;
+    let mut _5: &Out;
+    let mut _6: (&Out,);
+    let mut _7: std::option::Option<Out>;
+
+    bb0: {
+        _2 = discriminant(((*_1).0: std::option::Option<Out>));
+        switchInt(move _2) -> [1: bb1, otherwise: bb3];
+    }
+
+    bb1: {
+        _3 = move ((((*_1).0: std::option::Option<Out>) as Some).0: Out);
+        ((*_1).0: std::option::Option<Out>) = std::option::Option::<Out>::None;
+        _5 = &_3;
+        _4 = &mut ((*_1).1: F);
+        _6 = (move _5,);
+        _7 = <F as FnMut<(&Out,)>>::call_mut(move _4, move _6) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        ((*_1).0: std::option::Option<Out>) = move _7;
+        _0 = std::option::Option::<Out>::Some(move _3);
+        return;
+    }
+
+    bb3: {
+        _0 = std::option::Option::<Out>::None;
+        return;
+    }
+}
+
+fn map(_1: I, _2: F) -> std::iter::Map<I, F> {
+    let mut _0: std::iter::Map<I, F>;
+
+    bb0: {
+        _0 = std::iter::Map::<I, F>(move _1, move _2);
+        return;
+    }
+}
+
+fn filter(_1: I, _2: F) -> std::iter::Filter<I, F> {
+    let mut _0: std::iter::Filter<I, F>;
+
+    bb0: {
+        _0 = std::iter::Filter::<I, F>(move _1, move _2);
+        return;
+    }
+}
+
+fn filter_map(_1: I, _2: F) -> std::iter::FilterMap<I, F> {
+    let mut _0: std::iter::FilterMap<I, F>;
+
+    bb0: {
+        _0 = std::iter::FilterMap::<I, F>(move _1, move _2);
+        return;
+    }
+}
+
+fn inspect(_1: I, _2: F) -> std::iter::Inspect<I, F> {
+    let mut _0: std::iter::Inspect<I, F>;
+
+    bb0: {
+        _0 = std::iter::Inspect::<I, F>(move _1, move _2);
+        return;
+    }
+}
+
+fn map_while(_1: I, _2: F) -> std::iter::MapWhile<I, F> {
+    let mut _0: std::iter::MapWhile<I, F>;
+
+    bb0: {
+        _0 = std::iter::MapWhile::<I, F>(move _1, move _2);
+        return;
+    }
+}
+
+fn take_while(_1: I, _2: F) -> std::iter::TakeWhile<I, F> {
+    let mut _0: std::iter::TakeWhile<I, F>;
+
+    bb0: {
+        _0 = std::iter::TakeWhile::<I, F>(move _1, const false, move _2);
+        return;
+    }
+}
+
+fn skip_while(_1: I, _2: F) -> std::iter::SkipWhile<I, F> {
+    let mut _0: std::iter::SkipWhile<I, F>;
+
+    bb0: {
+        _0 = std::iter::SkipWhile::<I, F>(move _1, const false, move _2);
+        return;
+    }
+}
+
+fn rev(_1: I) -> std::iter::Rev<I> {
+    let mut _0: std::iter::Rev<I>;
+
+    bb0: {
+        _0 = std::iter::Rev::<I>(move _1);
+        return;
+    }
+}
+
+fn copied(_1: I) -> std::iter::Copied<I> {
+    let mut _0: std::iter::Copied<I>;
+
+    bb0: {
+        _0 = std::iter::Copied::<I>(move _1);
+        return;
+    }
+}
+
+fn cloned(_1: I) -> std::iter::Cloned<I> {
+    let mut _0: std::iter::Cloned<I>;
+
+    bb0: {
+        _0 = std::iter::Cloned::<I>(move _1);
+        return;
+    }
+}
+
+fn enumerate(_1: I) -> std::iter::Enumerate<I> {
+    let mut _0: std::iter::Enumerate<I>;
+
+    bb0: {
+        _0 = std::iter::Enumerate::<I>(move _1, const 0_usize);
+        return;
+    }
+}
+
+fn take(_1: I, _2: usize) -> std::iter::Take<I> {
+    let mut _0: std::iter::Take<I>;
+
+    bb0: {
+        _0 = std::iter::Take::<I>(move _1, move _2);
+        return;
+    }
+}
+
+fn skip(_1: I, _2: usize) -> std::iter::Skip<I> {
+    let mut _0: std::iter::Skip<I>;
+
+    bb0: {
+        _0 = std::iter::Skip::<I>(move _1, move _2);
+        return;
+    }
+}
+
+fn step_by(_1: I, _2: usize) -> std::iter::StepBy<I> {
+    let mut _0: std::iter::StepBy<I>;
+    let mut _3: bool;
+    let mut _4: usize;
+
+    bb0: {
+        _3 = Ne(copy _2, const 0_usize);
+        assert(copy _3, "assertion failed: step != 0") -> [success: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = Sub(copy _2, const 1_usize);
+        goto -> bb2;
+    }
+
+    bb2: {
+        _0 = std::iter::StepBy::<I>(move _1, move _4, const true);
+        return;
+    }
+}
+
+fn zip(_1: I, _2: U) -> std::iter::Zip<I, J> {
+    let mut _0: std::iter::Zip<I, J>;
+    let mut _3: J;
+
+    bb0: {
+        _3 = <U as IntoIterator>::into_iter(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = std::iter::Zip::<I, J>(move _1, move _3);
+        return;
+    }
+}
+
+fn chain(_1: I, _2: U) -> std::iter::Chain<I, J> {
+    let mut _0: std::iter::Chain<I, J>;
+    let mut _3: J;
+    let mut _4: std::option::Option<I>;
+    let mut _5: std::option::Option<J>;
+
+    bb0: {
+        _3 = <U as IntoIterator>::into_iter(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = std::option::Option::<I>::Some(move _1);
+        _5 = std::option::Option::<J>::Some(move _3);
+        goto -> bb2;
+    }
+
+    bb2: {
+        _0 = std::iter::Chain::<I, J>(move _4, move _5);
+        return;
+    }
+}
+
+fn scan(_1: I, _2: S, _3: F) -> std::iter::Scan<I, S, F> {
+    let mut _0: std::iter::Scan<I, S, F>;
+
+    bb0: {
+        _0 = std::iter::Scan::<I, S, F>(move _1, move _3, move _2);
+        return;
+    }
+}
+
+fn cycle(_1: I) -> std::iter::Cycle<I> {
+    let mut _0: std::iter::Cycle<I>;
+    let mut _2: &I;
+    let mut _3: I;
+
+    bb0: {
+        _2 = &_1;
+        _3 = <I as Clone>::clone(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = std::iter::Cycle::<I>(move _3, move _1);
+        return;
+    }
+}
+
+fn peekable(_1: I) -> std::iter::Peekable<I> {
+    let mut _0: std::iter::Peekable<I>;
+    let mut _2: std::option::Option<std::option::Option<Out>>;
+
+    bb0: {
+        _2 = std::option::Option::<std::option::Option<Out>>::None;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _0 = std::iter::Peekable::<I>(move _1, move _2);
+        return;
+    }
+}
+
+fn fuse(_1: I) -> std::iter::Fuse<I> {
+    let mut _0: std::iter::Fuse<I>;
+    let mut _2: std::option::Option<I>;
+
+    bb0: {
+        _2 = std::option::Option::<I>::Some(move _1);
+        goto -> bb1;
+    }
+
+    bb1: {
+        _0 = std::iter::Fuse::<I>(move _2);
+        return;
+    }
+}
+
+fn flat_map(_1: I, _2: F) -> std::iter::FlatMap<I, U, F> {
+    let mut _0: std::iter::FlatMap<I, U, F>;
+    let mut _3: std::iter::Map<I, F>;
+    let mut _4: std::option::Option<std::iter::Map<I, F>>;
+    let mut _5: std::option::Option<Inner>;
+    let mut _6: std::option::Option<Inner>;
+
+    bb0: {
+        _3 = <I as Iterator>::map::<U, F>(move _1, move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = std::option::Option::<std::iter::Map<I, F>>::Some(move _3);
+        _5 = std::option::Option::<Inner>::None;
+        _6 = std::option::Option::<Inner>::None;
+        goto -> bb2;
+    }
+
+    bb2: {
+        _0 = std::iter::FlatMap::<I, U, F>(move _4, move _5, move _6);
+        return;
+    }
+}
+
+fn flatten(_1: I) -> std::iter::Flatten<I> {
+    let mut _0: std::iter::Flatten<I>;
+    let mut _2: std::option::Option<I>;
+    let mut _3: std::option::Option<Inner>;
+    let mut _4: std::option::Option<Inner>;
+
+    bb0: {
+        _2 = std::option::Option::<I>::Some(move _1);
+        _3 = std::option::Option::<Inner>::None;
+        _4 = std::option::Option::<Inner>::None;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _0 = std::iter::Flatten::<I>(move _2, move _3, move _4);
+        return;
+    }
+}
+
+fn repeat(_1: Out) -> std::iter::Repeat<Out> {
+    let mut _0: std::iter::Repeat<Out>;
+
+    bb0: {
+        _0 = std::iter::Repeat::<Out>(move _1);
+        return;
+    }
+}
+
+fn repeat_with(_1: F) -> std::iter::RepeatWith<F> {
+    let mut _0: std::iter::RepeatWith<F>;
+
+    bb0: {
+        _0 = std::iter::RepeatWith::<F>(move _1);
+        return;
+    }
+}
+
+fn successors(_1: std::option::Option<Out>, _2: F) -> std::iter::Successors<Out, F> {
+    let mut _0: std::iter::Successors<Out, F>;
+
+    bb0: {
+        _0 = std::iter::Successors::<Out, F>(move _1, move _2);
+        return;
+    }
+}
+
+fn next(_1: &mut &mut I) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _2: &mut I;
+
+    bb0: {
+        _2 = &mut (*(*_1));
+        _0 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+fn next_back(_1: &mut &mut I) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _2: &mut I;
+
+    bb0: {
+        _2 = &mut (*(*_1));
+        _0 = <I as DoubleEndedIterator>::next_back(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+fn Map::size_hint(_1: &std::iter::Map<I, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = move _3;
+        return;
+    }
+}
+
+fn Enumerate::size_hint(_1: &std::iter::Enumerate<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = move _3;
+        return;
+    }
+}
+
+fn Rev::size_hint(_1: &std::iter::Rev<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = move _3;
+        return;
+    }
+}
+
+fn Copied::size_hint(_1: &std::iter::Copied<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = move _3;
+        return;
+    }
+}
+
+fn Cloned::size_hint(_1: &std::iter::Cloned<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = move _3;
+        return;
+    }
+}
+
+fn Inspect::size_hint(_1: &std::iter::Inspect<I, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = move _3;
+        return;
+    }
+}
+
+fn Filter::size_hint(_1: &std::iter::Filter<I, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = copy (_3.1: std::option::Option<usize>);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn FilterMap::size_hint(_1: &std::iter::FilterMap<I, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = copy (_3.1: std::option::Option<usize>);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn SkipWhile::size_hint(_1: &std::iter::SkipWhile<I, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = copy (_3.1: std::option::Option<usize>);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn MapWhile::size_hint(_1: &std::iter::MapWhile<I, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = copy (_3.1: std::option::Option<usize>);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn Scan::size_hint(_1: &std::iter::Scan<I, S, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = copy (_3.1: std::option::Option<usize>);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn TakeWhile::size_hint(_1: &std::iter::TakeWhile<I, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: bool;
+
+    bb0: {
+        _5 = copy ((*_1).1: bool);
+        switchInt(move _5) -> [0: bb1, otherwise: bb3];
+    }
+
+    bb1: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _4 = copy (_3.1: std::option::Option<usize>);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+
+    bb3: {
+        _4 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn Take::size_hint(_1: &std::iter::Take<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: bool;
+    let mut _6: isize;
+    let mut _7: usize;
+    let mut _8: usize;
+    let mut _9: usize;
+
+    bb0: {
+        _7 = copy ((*_1).1: usize);
+        _5 = Eq(copy _7, const 0_usize);
+        switchInt(move _5) -> [0: bb1, otherwise: bb6];
+    }
+
+    bb1: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _9 = std::cmp::min::<usize>(copy (_3.0: usize), copy _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _6 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(move _6) -> [1: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        _8 = copy (((_3.1: std::option::Option<usize>) as Some).0: usize);
+        _7 = std::cmp::min::<usize>(copy _8, copy _7) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _4 = std::option::Option::<usize>::Some(copy _7);
+        _0 = (copy _9, move _4);
+        return;
+    }
+
+    bb6: {
+        _4 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn Skip::size_hint(_1: &std::iter::Skip<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: isize;
+    let mut _6: usize;
+    let mut _7: usize;
+    let mut _8: usize;
+
+    bb0: {
+        _6 = copy ((*_1).1: usize);
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _8 = core::num::<impl usize>::saturating_sub(copy (_3.0: usize), copy _6) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _5 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(move _5) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _7 = core::num::<impl usize>::saturating_sub(copy (((_3.1: std::option::Option<usize>) as Some).0: usize), copy _6) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _4 = std::option::Option::<usize>::Some(copy _7);
+        goto -> bb6;
+    }
+
+    bb5: {
+        _4 = std::option::Option::<usize>::None;
+        goto -> bb6;
+    }
+
+    bb6: {
+        _0 = (copy _8, move _4);
+        return;
+    }
+}
+
+fn Zip::size_hint(_1: &std::iter::Zip<I, J>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: &J;
+    let mut _5: (usize, std::option::Option<usize>);
+    let mut _6: std::option::Option<usize>;
+    let mut _7: isize;
+    let mut _8: usize;
+    let mut _9: usize;
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = &((*_1).1: J);
+        _5 = <J as Iterator>::size_hint(move _4) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _9 = std::cmp::min::<usize>(copy (_3.0: usize), copy (_5.0: usize)) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _7 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(move _7) -> [1: bb4, otherwise: bb8];
+    }
+
+    bb4: {
+        _7 = discriminant((_5.1: std::option::Option<usize>));
+        switchInt(move _7) -> [1: bb5, otherwise: bb7];
+    }
+
+    bb5: {
+        _8 = std::cmp::min::<usize>(copy (((_3.1: std::option::Option<usize>) as Some).0: usize), copy (((_5.1: std::option::Option<usize>) as Some).0: usize)) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        _6 = std::option::Option::<usize>::Some(copy _8);
+        goto -> bb9;
+    }
+
+    bb7: {
+        _6 = copy (_3.1: std::option::Option<usize>);
+        goto -> bb9;
+    }
+
+    bb8: {
+        _6 = copy (_5.1: std::option::Option<usize>);
+        goto -> bb9;
+    }
+
+    bb9: {
+        _0 = (copy _9, move _6);
+        return;
+    }
+}
+
+fn Chain::size_hint(_1: &std::iter::Chain<I, J>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: &J;
+    let mut _5: (usize, std::option::Option<usize>);
+    let mut _6: std::option::Option<usize>;
+    let mut _7: isize;
+    let mut _8: usize;
+    let mut _9: usize;
+
+    bb0: {
+        _7 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _7) -> [1: bb1, otherwise: bb4];
+    }
+
+    bb1: {
+        _2 = &((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _7 = discriminant(((*_1).1: std::option::Option<J>));
+        switchInt(move _7) -> [1: bb7, otherwise: bb3];
+    }
+
+    bb3: {
+        _0 = move _3;
+        return;
+    }
+
+    bb4: {
+        _7 = discriminant(((*_1).1: std::option::Option<J>));
+        switchInt(move _7) -> [1: bb5, otherwise: bb14];
+    }
+
+    bb5: {
+        _4 = &((((*_1).1: std::option::Option<J>) as Some).0: J);
+        _5 = <J as Iterator>::size_hint(move _4) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        _0 = move _5;
+        return;
+    }
+
+    bb7: {
+        _4 = &((((*_1).1: std::option::Option<J>) as Some).0: J);
+        _5 = <J as Iterator>::size_hint(move _4) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        _9 = core::num::<impl usize>::saturating_add(copy (_3.0: usize), copy (_5.0: usize)) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        _7 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(move _7) -> [1: bb10, otherwise: bb12];
+    }
+
+    bb10: {
+        _7 = discriminant((_5.1: std::option::Option<usize>));
+        switchInt(move _7) -> [1: bb11, otherwise: bb12];
+    }
+
+    bb11: {
+        _6 = core::num::<impl usize>::checked_add(copy (((_3.1: std::option::Option<usize>) as Some).0: usize), copy (((_5.1: std::option::Option<usize>) as Some).0: usize)) -> [return: bb13, unwind continue];
+    }
+
+    bb12: {
+        _6 = std::option::Option::<usize>::None;
+        goto -> bb13;
+    }
+
+    bb13: {
+        _0 = (copy _9, move _6);
+        return;
+    }
+
+    bb14: {
+        _6 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _6);
+        return;
+    }
+}
+
+fn Fuse::size_hint(_1: &std::iter::Fuse<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: isize;
+
+    bb0: {
+        _5 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _5) -> [1: bb1, otherwise: bb3];
+    }
+
+    bb1: {
+        _2 = &((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _0 = move _3;
+        return;
+    }
+
+    bb3: {
+        _4 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn FlatMap::size_hint_one(_1: &std::iter::FlatMap<I, U, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &std::iter::Map<I, F>;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: isize;
+
+    bb0: {
+        _5 = discriminant(((*_1).0: std::option::Option<std::iter::Map<I, F>>));
+        switchInt(move _5) -> [1: bb1, otherwise: bb3];
+    }
+
+    bb1: {
+        _2 = &((((*_1).0: std::option::Option<std::iter::Map<I, F>>) as Some).0: std::iter::Map<I, F>);
+        _3 = <std::iter::Map<I, F> as Iterator>::size_hint(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _4 = copy (_3.1: std::option::Option<usize>);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+
+    bb3: {
+        _4 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn Flatten::size_hint_one(_1: &std::iter::Flatten<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: isize;
+
+    bb0: {
+        _5 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _5) -> [1: bb1, otherwise: bb3];
+    }
+
+    bb1: {
+        _2 = &((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _4 = copy (_3.1: std::option::Option<usize>);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+
+    bb3: {
+        _4 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn Peekable::size_hint(_1: &std::iter::Peekable<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: isize;
+    let mut _6: usize;
+    let mut _7: usize;
+
+    bb0: {
+        _6 = const 0_usize;
+        _5 = discriminant(((*_1).1: std::option::Option<std::option::Option<Out>>));
+        switchInt(move _5) -> [1: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        _6 = const 1_usize;
+        _5 = discriminant(((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>));
+        switchInt(move _5) -> [1: bb2, otherwise: bb8];
+    }
+
+    bb2: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _7 = core::num::<impl usize>::saturating_add(copy (_3.0: usize), copy _6) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _5 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(move _5) -> [1: bb5, otherwise: bb6];
+    }
+
+    bb5: {
+        _4 = core::num::<impl usize>::checked_add(copy (((_3.1: std::option::Option<usize>) as Some).0: usize), copy _6) -> [return: bb7, unwind continue];
+    }
+
+    bb6: {
+        _4 = std::option::Option::<usize>::None;
+        goto -> bb7;
+    }
+
+    bb7: {
+        _0 = (copy _7, move _4);
+        return;
+    }
+
+    bb8: {
+        _4 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+}
+
+fn collect_asked(_1: I) -> std::vec::Vec<Item> {
+    let mut _0: std::vec::Vec<Item>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: (usize, std::option::Option<usize>);
+    let mut _6: &I;
+    let mut _7: usize;
+    let mut _8: &mut std::vec::Vec<Item>;
+    let mut _9: &std::vec::Vec<Item>;
+    let mut _10: usize;
+    let mut _11: usize;
+    let mut _12: bool;
+    let mut _13: ();
+
+    bb0: {
+        _0 = Vec::<Item>::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb12];
+    }
+
+    bb3: {
+        _9 = &_0;
+        _10 = Vec::<Item>::len(copy _9) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        switchInt(copy _10) -> [0: bb7, otherwise: bb5];
+    }
+
+    bb5: {
+        _11 = Vec::<Item>::capacity(copy _9) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        _12 = Eq(copy _10, copy _11);
+        switchInt(move _12) -> [0: bb10, otherwise: bb7];
+    }
+
+    bb7: {
+        _6 = &_1;
+        _5 = <I as Iterator>::size_hint(copy _6) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        _7 = core::num::<impl usize>::saturating_add(copy (_5.0: usize), const 1_usize) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        _8 = &mut _0;
+        _13 = Vec::<Item>::reserve(move _8, copy _7) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        _8 = &mut _0;
+        _13 = Vec::<Item>::push(move _8, move ((_3 as Some).0: Item)) -> [return: bb11, unwind continue];
+    }
+
+    bb11: {
+        StorageDead(_8);
+        StorageDead(_9);
+        StorageDead(_6);
+        StorageDead(_5);
+        StorageDead(_7);
+        StorageDead(_11);
+        StorageDead(_10);
+        StorageDead(_12);
+        StorageDead(_13);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb12: {
+        drop(_1) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        return;
+    }
+}
+
+fn len(_1: &I) -> usize {
+    let mut _0: usize;
+    let mut _2: (usize, std::option::Option<usize>);
+    let mut _3: isize;
+    let mut _4: usize;
+    let mut _5: bool;
+
+    bb0: {
+        _2 = <I as Iterator>::size_hint(copy _1) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = copy (_2.0: usize);
+        _3 = discriminant((_2.1: std::option::Option<usize>));
+        switchInt(move _3) -> [1: bb2, otherwise: bb3];
+    }
+
+    bb2: {
+        _4 = copy (((_2.1: std::option::Option<usize>) as Some).0: usize);
+        _5 = Eq(copy _4, copy _0);
+        assert(copy _5, "assertion `left == right` failed") -> [success: bb4, unwind continue];
+    }
+
+    bb3: {
+        _5 = const false;
+        assert(copy _5, "assertion `left == right` failed") -> [success: bb4, unwind continue];
+    }
+
+    bb4: {
+        return;
+    }
+}
+
+fn FlatMap::size_hint(_1: &std::iter::FlatMap<I, U, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: (usize, std::option::Option<usize>);
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: (usize, std::option::Option<usize>);
+    let mut _5: &Inner;
+    let mut _6: &std::iter::Map<I, F>;
+    let mut _7: std::option::Option<usize>;
+    let mut _8: isize;
+    let mut _9: usize;
+    let mut _10: usize;
+
+    bb0: {
+        _8 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _8) -> [1: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        _5 = &((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _2 = <Inner as Iterator>::size_hint(move _5) -> [return: bb3, unwind continue];
+    }
+
+    bb2: {
+        _7 = std::option::Option::<usize>::Some(const 0_usize);
+        _2 = (const 0_usize, move _7);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _8 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _8) -> [1: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        _5 = &((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _3 = <Inner as Iterator>::size_hint(move _5) -> [return: bb6, unwind continue];
+    }
+
+    bb5: {
+        _7 = std::option::Option::<usize>::Some(const 0_usize);
+        _3 = (const 0_usize, move _7);
+        goto -> bb6;
+    }
+
+    bb6: {
+        _9 = core::num::<impl usize>::saturating_add(copy (_2.0: usize), copy (_3.0: usize)) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        _8 = discriminant(((*_1).0: std::option::Option<std::iter::Map<I, F>>));
+        switchInt(move _8) -> [1: bb8, otherwise: bb9];
+    }
+
+    bb8: {
+        _6 = &((((*_1).0: std::option::Option<std::iter::Map<I, F>>) as Some).0: std::iter::Map<I, F>);
+        _4 = <std::iter::Map<I, F> as Iterator>::size_hint(move _6) -> [return: bb10, unwind continue];
+    }
+
+    bb9: {
+        _7 = std::option::Option::<usize>::Some(const 0_usize);
+        _4 = (const 0_usize, move _7);
+        goto -> bb10;
+    }
+
+    bb10: {
+        _10 = copy (_4.0: usize);
+        switchInt(move _10) -> [0: bb11, otherwise: bb16];
+    }
+
+    bb11: {
+        _8 = discriminant((_4.1: std::option::Option<usize>));
+        switchInt(move _8) -> [1: bb12, otherwise: bb16];
+    }
+
+    bb12: {
+        _10 = copy (((_4.1: std::option::Option<usize>) as Some).0: usize);
+        switchInt(move _10) -> [0: bb13, otherwise: bb16];
+    }
+
+    bb13: {
+        _8 = discriminant((_2.1: std::option::Option<usize>));
+        switchInt(move _8) -> [1: bb14, otherwise: bb16];
+    }
+
+    bb14: {
+        _8 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(move _8) -> [1: bb15, otherwise: bb16];
+    }
+
+    bb15: {
+        _7 = core::num::<impl usize>::checked_add(copy (((_2.1: std::option::Option<usize>) as Some).0: usize), copy (((_3.1: std::option::Option<usize>) as Some).0: usize)) -> [return: bb17, unwind continue];
+    }
+
+    bb16: {
+        _7 = std::option::Option::<usize>::None;
+        goto -> bb17;
+    }
+
+    bb17: {
+        _0 = (copy _9, move _7);
+        return;
+    }
+}
+
+fn Flatten::size_hint(_1: &std::iter::Flatten<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: (usize, std::option::Option<usize>);
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: (usize, std::option::Option<usize>);
+    let mut _5: &Inner;
+    let mut _6: &I;
+    let mut _7: std::option::Option<usize>;
+    let mut _8: isize;
+    let mut _9: usize;
+    let mut _10: usize;
+
+    bb0: {
+        _8 = discriminant(((*_1).1: std::option::Option<Inner>));
+        switchInt(move _8) -> [1: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        _5 = &((((*_1).1: std::option::Option<Inner>) as Some).0: Inner);
+        _2 = <Inner as Iterator>::size_hint(move _5) -> [return: bb3, unwind continue];
+    }
+
+    bb2: {
+        _7 = std::option::Option::<usize>::Some(const 0_usize);
+        _2 = (const 0_usize, move _7);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _8 = discriminant(((*_1).2: std::option::Option<Inner>));
+        switchInt(move _8) -> [1: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        _5 = &((((*_1).2: std::option::Option<Inner>) as Some).0: Inner);
+        _3 = <Inner as Iterator>::size_hint(move _5) -> [return: bb6, unwind continue];
+    }
+
+    bb5: {
+        _7 = std::option::Option::<usize>::Some(const 0_usize);
+        _3 = (const 0_usize, move _7);
+        goto -> bb6;
+    }
+
+    bb6: {
+        _9 = core::num::<impl usize>::saturating_add(copy (_2.0: usize), copy (_3.0: usize)) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        _8 = discriminant(((*_1).0: std::option::Option<I>));
+        switchInt(move _8) -> [1: bb8, otherwise: bb9];
+    }
+
+    bb8: {
+        _6 = &((((*_1).0: std::option::Option<I>) as Some).0: I);
+        _4 = <I as Iterator>::size_hint(move _6) -> [return: bb10, unwind continue];
+    }
+
+    bb9: {
+        _7 = std::option::Option::<usize>::Some(const 0_usize);
+        _4 = (const 0_usize, move _7);
+        goto -> bb10;
+    }
+
+    bb10: {
+        _10 = copy (_4.0: usize);
+        switchInt(move _10) -> [0: bb11, otherwise: bb16];
+    }
+
+    bb11: {
+        _8 = discriminant((_4.1: std::option::Option<usize>));
+        switchInt(move _8) -> [1: bb12, otherwise: bb16];
+    }
+
+    bb12: {
+        _10 = copy (((_4.1: std::option::Option<usize>) as Some).0: usize);
+        switchInt(move _10) -> [0: bb13, otherwise: bb16];
+    }
+
+    bb13: {
+        _8 = discriminant((_2.1: std::option::Option<usize>));
+        switchInt(move _8) -> [1: bb14, otherwise: bb16];
+    }
+
+    bb14: {
+        _8 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(move _8) -> [1: bb15, otherwise: bb16];
+    }
+
+    bb15: {
+        _7 = core::num::<impl usize>::checked_add(copy (((_2.1: std::option::Option<usize>) as Some).0: usize), copy (((_3.1: std::option::Option<usize>) as Some).0: usize)) -> [return: bb17, unwind continue];
+    }
+
+    bb16: {
+        _7 = std::option::Option::<usize>::None;
+        goto -> bb17;
+    }
+
+    bb17: {
+        _0 = (copy _9, move _7);
+        return;
+    }
+}
+
+fn Cycle::size_hint(_1: &std::iter::Cycle<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: isize;
+    let mut _6: usize;
+
+    bb0: {
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _6 = copy (_3.0: usize);
+        switchInt(move _6) -> [0: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _5 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(move _5) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _6 = copy (((_3.1: std::option::Option<usize>) as Some).0: usize);
+        switchInt(move _6) -> [0: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        _4 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+
+    bb5: {
+        _4 = std::option::Option::<usize>::None;
+        _0 = (const 0_usize, move _4);
+        return;
+    }
+
+    bb6: {
+        _4 = std::option::Option::<usize>::None;
+        _0 = (const usize::MAX, move _4);
+        return;
+    }
+}
+
+fn Repeat::size_hint(_1: &std::iter::Repeat<Out>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: std::option::Option<usize>;
+
+    bb0: {
+        _2 = std::option::Option::<usize>::None;
+        _0 = (const usize::MAX, move _2);
+        return;
+    }
+}
+
+fn RepeatWith::size_hint(_1: &std::iter::RepeatWith<F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: std::option::Option<usize>;
+
+    bb0: {
+        _2 = std::option::Option::<usize>::None;
+        _0 = (const usize::MAX, move _2);
+        return;
+    }
+}
+
+fn Successors::size_hint(_1: &std::iter::Successors<Out, F>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: std::option::Option<usize>;
+    let mut _3: isize;
+
+    bb0: {
+        _3 = discriminant(((*_1).0: std::option::Option<Out>));
+        switchInt(move _3) -> [1: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        _2 = std::option::Option::<usize>::None;
+        _0 = (const 1_usize, move _2);
+        return;
+    }
+
+    bb2: {
+        _2 = std::option::Option::<usize>::Some(const 0_usize);
+        _0 = (const 0_usize, move _2);
+        return;
+    }
+}
+
+fn StepBy::size_hint(_1: &std::iter::StepBy<I>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+    let mut _3: (usize, std::option::Option<usize>);
+    let mut _4: std::option::Option<usize>;
+    let mut _5: isize;
+    let mut _6: usize;
+    let mut _7: usize;
+    let mut _8: usize;
+    let mut _9: bool;
+    let mut _10: usize;
+
+    bb0: {
+        _6 = Add(copy ((*_1).1: usize), const 1_usize);
+        _2 = &((*_1).0: I);
+        _3 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _8 = copy (_3.0: usize);
+        _9 = copy ((*_1).2: bool);
+        _5 = discriminant((_3.1: std::option::Option<usize>));
+        switchInt(copy _9) -> [0: bb7, otherwise: bb2];
+    }
+
+    bb2: {
+        _10 = copy _8;
+        switchInt(copy _10) -> [0: bb4, otherwise: bb3];
+    }
+
+    bb3: {
+        _8 = Sub(copy _8, const 1_usize);
+        _8 = Div(copy _8, copy _6);
+        _8 = Add(copy _8, const 1_usize);
+        goto -> bb4;
+    }
+
+    bb4: {
+        switchInt(copy _5) -> [1: bb5, otherwise: bb10];
+    }
+
+    bb5: {
+        _7 = copy (((_3.1: std::option::Option<usize>) as Some).0: usize);
+        switchInt(copy _7) -> [0: bb9, otherwise: bb6];
+    }
+
+    bb6: {
+        _7 = Sub(copy _7, const 1_usize);
+        _7 = Div(copy _7, copy _6);
+        _7 = Add(copy _7, const 1_usize);
+        goto -> bb9;
+    }
+
+    bb7: {
+        _8 = Div(copy _8, copy _6);
+        switchInt(copy _5) -> [1: bb8, otherwise: bb10];
+    }
+
+    bb8: {
+        _7 = copy (((_3.1: std::option::Option<usize>) as Some).0: usize);
+        _7 = Div(copy _7, copy _6);
+        goto -> bb9;
+    }
+
+    bb9: {
+        _4 = std::option::Option::<usize>::Some(copy _7);
+        goto -> bb11;
+    }
+
+    bb10: {
+        _4 = std::option::Option::<usize>::None;
+        goto -> bb11;
+    }
+
+    bb11: {
+        _0 = (copy _8, move _4);
+        return;
+    }
+}
+
+fn size_hint_lent(_1: &&mut I) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: &I;
+
+    bb0: {
+        _2 = &(*(*_1));
+        _0 = <I as Iterator>::size_hint(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+fn try_fold_option(_1: &mut I, _2: B, _3: F) -> std::option::Option<B> {
+    let mut _0: std::option::Option<B>;
+    let mut _4: &mut I;
+    let mut _5: std::option::Option<Item>;
+    let mut _6: isize;
+    let mut _7: &mut F;
+    let mut _8: B;
+    let mut _9: (B, Item);
+    let mut _10: std::option::Option<B>;
+    let mut _11: isize;
+
+    bb0: {
+        _8 = move _2;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _4 = &mut (*_1);
+        _5 = <I as Iterator>::next(move _4) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_4);
+        _6 = discriminant(_5);
+        switchInt(move _6) -> [1: bb3, otherwise: bb7];
+    }
+
+    bb3: {
+        _7 = &mut _3;
+        _9 = (move _8, move ((_5 as Some).0: Item));
+        _10 = <F as FnMut<(B, Item)>>::call_mut(move _7, move _9) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _11 = discriminant(_10);
+        switchInt(move _11) -> [1: bb5, otherwise: bb6];
+    }
+
+    bb5: {
+        _8 = move ((_10 as Some).0: B);
+        StorageDead(_7);
+        StorageDead(_9);
+        StorageDead(_10);
+        StorageDead(_11);
+        StorageDead(_5);
+        StorageDead(_6);
+        goto -> bb1;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<B>::None;
+        goto -> bb8;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<B>::Some(move _8);
+        goto -> bb8;
+    }
+
+    bb8: {
+        drop(_3) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn try_for_each_option(_1: &mut I, _2: F) -> std::option::Option<()> {
+    let mut _0: std::option::Option<()>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: (Item,);
+    let mut _8: std::option::Option<()>;
+    let mut _9: isize;
+    let mut _10: ();
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _6 = &mut _2;
+        _7 = (move ((_4 as Some).0: Item),);
+        _8 = <F as FnMut<(Item,)>>::call_mut(move _6, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _9 = discriminant(_8);
+        switchInt(move _9) -> [1: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        StorageDead(_6);
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _0 = std::option::Option::<()>::None;
+        goto -> bb7;
+    }
+
+    bb6: {
+        _10 = ();
+        _0 = std::option::Option::<()>::Some(move _10);
+        goto -> bb7;
+    }
+
+    bb7: {
+        drop(_2) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn try_fold_result(_1: &mut I, _2: B, _3: F) -> std::result::Result<B, E> {
+    let mut _0: std::result::Result<B, E>;
+    let mut _4: &mut I;
+    let mut _5: std::option::Option<Item>;
+    let mut _6: isize;
+    let mut _7: &mut F;
+    let mut _8: B;
+    let mut _9: (B, Item);
+    let mut _10: std::result::Result<B, E>;
+    let mut _11: isize;
+
+    bb0: {
+        _8 = move _2;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _4 = &mut (*_1);
+        _5 = <I as Iterator>::next(move _4) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_4);
+        _6 = discriminant(_5);
+        switchInt(move _6) -> [1: bb3, otherwise: bb7];
+    }
+
+    bb3: {
+        _7 = &mut _3;
+        _9 = (move _8, move ((_5 as Some).0: Item));
+        _10 = <F as FnMut<(B, Item)>>::call_mut(move _7, move _9) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _11 = discriminant(_10);
+        switchInt(move _11) -> [0: bb5, otherwise: bb6];
+    }
+
+    bb5: {
+        _8 = move ((_10 as Ok).0: B);
+        StorageDead(_7);
+        StorageDead(_9);
+        StorageDead(_10);
+        StorageDead(_11);
+        StorageDead(_5);
+        StorageDead(_6);
+        goto -> bb1;
+    }
+
+    bb6: {
+        _0 = std::result::Result::<B, E>::Err(move ((_10 as Err).0: E));
+        goto -> bb8;
+    }
+
+    bb7: {
+        _0 = std::result::Result::<B, E>::Ok(move _8);
+        goto -> bb8;
+    }
+
+    bb8: {
+        drop(_3) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn try_for_each_result(_1: &mut I, _2: F) -> std::result::Result<(), E> {
+    let mut _0: std::result::Result<(), E>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: (Item,);
+    let mut _8: std::result::Result<(), E>;
+    let mut _9: isize;
+    let mut _10: ();
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _6 = &mut _2;
+        _7 = (move ((_4 as Some).0: Item),);
+        _8 = <F as FnMut<(Item,)>>::call_mut(move _6, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _9 = discriminant(_8);
+        switchInt(move _9) -> [0: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        StorageDead(_6);
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _0 = std::result::Result::<(), E>::Err(move ((_8 as Err).0: E));
+        goto -> bb7;
+    }
+
+    bb6: {
+        _10 = ();
+        _0 = std::result::Result::<(), E>::Ok(move _10);
+        goto -> bb7;
+    }
+
+    bb7: {
+        drop(_2) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn try_fold_flow(_1: &mut I, _2: B, _3: F) -> std::ops::ControlFlow<E, B> {
+    let mut _0: std::ops::ControlFlow<E, B>;
+    let mut _4: &mut I;
+    let mut _5: std::option::Option<Item>;
+    let mut _6: isize;
+    let mut _7: &mut F;
+    let mut _8: B;
+    let mut _9: (B, Item);
+    let mut _10: std::ops::ControlFlow<E, B>;
+    let mut _11: isize;
+
+    bb0: {
+        _8 = move _2;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _4 = &mut (*_1);
+        _5 = <I as Iterator>::next(move _4) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_4);
+        _6 = discriminant(_5);
+        switchInt(move _6) -> [1: bb3, otherwise: bb7];
+    }
+
+    bb3: {
+        _7 = &mut _3;
+        _9 = (move _8, move ((_5 as Some).0: Item));
+        _10 = <F as FnMut<(B, Item)>>::call_mut(move _7, move _9) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _11 = discriminant(_10);
+        switchInt(move _11) -> [0: bb5, otherwise: bb6];
+    }
+
+    bb5: {
+        _8 = move ((_10 as Continue).0: B);
+        StorageDead(_7);
+        StorageDead(_9);
+        StorageDead(_10);
+        StorageDead(_11);
+        StorageDead(_5);
+        StorageDead(_6);
+        goto -> bb1;
+    }
+
+    bb6: {
+        _0 = std::ops::ControlFlow::<E, B>::Break(move ((_10 as Break).0: E));
+        goto -> bb8;
+    }
+
+    bb7: {
+        _0 = std::ops::ControlFlow::<E, B>::Continue(move _8);
+        goto -> bb8;
+    }
+
+    bb8: {
+        drop(_3) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn try_for_each_flow(_1: &mut I, _2: F) -> std::ops::ControlFlow<E, ()> {
+    let mut _0: std::ops::ControlFlow<E, ()>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: (Item,);
+    let mut _8: std::ops::ControlFlow<E, ()>;
+    let mut _9: isize;
+    let mut _10: ();
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <I as Iterator>::next(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb6];
+    }
+
+    bb2: {
+        _6 = &mut _2;
+        _7 = (move ((_4 as Some).0: Item),);
+        _8 = <F as FnMut<(Item,)>>::call_mut(move _6, move _7) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _9 = discriminant(_8);
+        switchInt(move _9) -> [0: bb4, otherwise: bb5];
+    }
+
+    bb4: {
+        StorageDead(_6);
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb5: {
+        _0 = std::ops::ControlFlow::<E, ()>::Break(move ((_8 as Break).0: E));
+        goto -> bb7;
+    }
+
+    bb6: {
+        _10 = ();
+        _0 = std::ops::ControlFlow::<E, ()>::Continue(move _10);
+        goto -> bb7;
+    }
+
+    bb7: {
+        drop(_2) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn rfold(_1: I, _2: B, _3: F) -> B {
+    let mut _0: B;
+    let mut _4: &mut I;
+    let mut _5: std::option::Option<Item>;
+    let mut _6: isize;
+    let mut _7: &mut F;
+    let mut _8: (B, Item);
+
+    bb0: {
+        _4 = &mut _1;
+        _5 = <I as DoubleEndedIterator>::next_back(move _4) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_4);
+        _6 = discriminant(_5);
+        switchInt(move _6) -> [1: bb2, otherwise: bb4];
+    }
+
+    bb2: {
+        _7 = &mut _3;
+        _8 = (move _2, move ((_5 as Some).0: Item));
+        _2 = <F as FnMut<(B, Item)>>::call_mut(move _7, move _8) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_5);
+        StorageDead(_6);
+        goto -> bb0;
+    }
+
+    bb4: {
+        _0 = move _2;
+        drop(_3) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn rfind(_1: &mut I, _2: F) -> std::option::Option<Item> {
+    let mut _0: std::option::Option<Item>;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: &Item;
+    let mut _8: (&Item,);
+    let mut _9: bool;
+
+    bb0: {
+        _3 = &mut (*_1);
+        _4 = <I as DoubleEndedIterator>::next_back(move _3) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb2, otherwise: bb7];
+    }
+
+    bb2: {
+        _7 = &((_4 as Some).0: Item);
+        _6 = &mut _2;
+        _8 = (move _7,);
+        _9 = <F as FnMut<(&Item,)>>::call_mut(move _6, move _8) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_6);
+        StorageDead(_7);
+        StorageDead(_8);
+        switchInt(move _9) -> [0: bb4, otherwise: bb6];
+    }
+
+    bb4: {
+        drop(((_4 as Some).0: Item)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_9);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb0;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<Item>::Some(move ((_4 as Some).0: Item));
+        goto -> bb8;
+    }
+
+    bb7: {
+        _0 = std::option::Option::<Item>::None;
+        goto -> bb8;
+    }
+
+    bb8: {
+        drop(_2) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn extend(_1: &mut std::vec::Vec<Item>, _2: U) -> () {
+    let mut _0: ();
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: I;
+    let mut _7: &mut std::vec::Vec<Item>;
+    let mut _8: ();
+
+    bb0: {
+        _6 = <U as IntoIterator>::into_iter(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _3 = &mut _6;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _7 = &mut (*_1);
+        _8 = Vec::<Item>::push(move _7, move ((_4 as Some).0: Item)) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_6) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        _0 = ();
+        return;
+    }
+}
+
+fn extend_behind(_1: &mut std::vec::Vec<Out>, _2: U) -> () {
+    let mut _0: ();
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: I;
+    let mut _7: &mut std::vec::Vec<Out>;
+    let mut _8: ();
+
+    bb0: {
+        _6 = <U as IntoIterator>::into_iter(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _3 = &mut _6;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _7 = &mut (*_1);
+        _8 = Vec::<Out>::push(move _7, copy (*((_4 as Some).0: Item))) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_6) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        _0 = ();
+        return;
+    }
+}
+
+fn partition(_1: I, _2: F) -> (std::vec::Vec<Item>, std::vec::Vec<Item>) {
+    let mut _0: (std::vec::Vec<Item>, std::vec::Vec<Item>);
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: &mut F;
+    let mut _7: std::vec::Vec<Item>;
+    let mut _8: std::vec::Vec<Item>;
+    let mut _9: &Item;
+    let mut _10: (&Item,);
+    let mut _11: bool;
+    let mut _12: &mut std::vec::Vec<Item>;
+    let mut _13: ();
+
+    bb0: {
+        _7 = Vec::<Item>::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _8 = Vec::<Item>::new() -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb4, otherwise: bb9];
+    }
+
+    bb4: {
+        _9 = &((_4 as Some).0: Item);
+        _6 = &mut _2;
+        _10 = (move _9,);
+        _11 = <F as FnMut<(&Item,)>>::call_mut(move _6, move _10) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_6);
+        StorageDead(_9);
+        StorageDead(_10);
+        switchInt(move _11) -> [0: bb7, otherwise: bb6];
+    }
+
+    bb6: {
+        _12 = &mut _7;
+        _13 = Vec::<Item>::push(move _12, move ((_4 as Some).0: Item)) -> [return: bb8, unwind continue];
+    }
+
+    bb7: {
+        _12 = &mut _8;
+        _13 = Vec::<Item>::push(move _12, move ((_4 as Some).0: Item)) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        StorageDead(_12);
+        StorageDead(_13);
+        StorageDead(_11);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb2;
+    }
+
+    bb9: {
+        _0 = (move _7, move _8);
+        drop(_2) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        drop(_1) -> [return: bb11, unwind continue];
+    }
+
+    bb11: {
+        return;
+    }
+}
+
+fn unzip(_1: I) -> (std::vec::Vec<A>, std::vec::Vec<B>) {
+    let mut _0: (std::vec::Vec<A>, std::vec::Vec<B>);
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: std::vec::Vec<A>;
+    let mut _6: std::vec::Vec<B>;
+    let mut _7: A;
+    let mut _8: &mut std::vec::Vec<A>;
+    let mut _9: &mut std::vec::Vec<B>;
+    let mut _10: ();
+
+    bb0: {
+        _5 = Vec::<A>::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _6 = Vec::<B>::new() -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb4, otherwise: bb7];
+    }
+
+    bb4: {
+        _8 = &mut _5;
+        _10 = Vec::<A>::push(move _8, move (((_3 as Some).0: (A, B)).0: A)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _9 = &mut _6;
+        _10 = Vec::<B>::push(move _9, move (((_3 as Some).0: (A, B)).1: B)) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_8);
+        StorageDead(_9);
+        StorageDead(_10);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb2;
+    }
+
+    bb7: {
+        _0 = (move _5, move _6);
+        drop(_1) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        return;
+    }
+}
+
+fn collect_option(_1: I) -> std::option::Option<std::vec::Vec<B>> {
+    let mut _0: std::option::Option<std::vec::Vec<B>>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: std::vec::Vec<B>;
+    let mut _6: isize;
+    let mut _7: &mut std::vec::Vec<B>;
+    let mut _8: ();
+
+    bb0: {
+        _5 = Vec::<B>::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb7];
+    }
+
+    bb3: {
+        _6 = discriminant(((_3 as Some).0: Item));
+        switchInt(move _6) -> [1: bb4, otherwise: bb6];
+    }
+
+    bb4: {
+        _7 = &mut _5;
+        _8 = Vec::<B>::push(move _7, move ((((_3 as Some).0: Item) as Some).0: B)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_6);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb6: {
+        _0 = std::option::Option::<std::vec::Vec<B>>::None;
+        drop(_5) -> [return: bb8, unwind continue];
+    }
+
+    bb7: {
+        _0 = std::option::Option::<std::vec::Vec<B>>::Some(move _5);
+        goto -> bb8;
+    }
+
+    bb8: {
+        drop(_1) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn collect_result(_1: I) -> std::result::Result<std::vec::Vec<B>, E> {
+    let mut _0: std::result::Result<std::vec::Vec<B>, E>;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: std::vec::Vec<B>;
+    let mut _6: isize;
+    let mut _7: &mut std::vec::Vec<B>;
+    let mut _8: ();
+
+    bb0: {
+        _5 = Vec::<B>::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb7];
+    }
+
+    bb3: {
+        _6 = discriminant(((_3 as Some).0: Item));
+        switchInt(move _6) -> [0: bb4, otherwise: bb6];
+    }
+
+    bb4: {
+        _7 = &mut _5;
+        _8 = Vec::<B>::push(move _7, move ((((_3 as Some).0: Item) as Ok).0: B)) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_7);
+        StorageDead(_8);
+        StorageDead(_6);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb6: {
+        _0 = std::result::Result::<std::vec::Vec<B>, E>::Err(move ((((_3 as Some).0: Item) as Err).0: E));
+        drop(_5) -> [return: bb8, unwind continue];
+    }
+
+    bb7: {
+        _0 = std::result::Result::<std::vec::Vec<B>, E>::Ok(move _5);
+        goto -> bb8;
+    }
+
+    bb8: {
+        drop(_1) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        return;
+    }
+}
+
+fn collect_chars(_1: I) -> std::string::String {
+    let mut _0: std::string::String;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut std::string::String;
+    let mut _6: ();
+
+    bb0: {
+        _0 = std::string::String::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _5 = &mut _0;
+        _6 = std::string::String::push(move _5, copy ((_3 as Some).0: Item)) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn collect_chars_behind(_1: I) -> std::string::String {
+    let mut _0: std::string::String;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut std::string::String;
+    let mut _6: ();
+
+    bb0: {
+        _0 = std::string::String::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _5 = &mut _0;
+        _6 = std::string::String::push(move _5, copy (*((_3 as Some).0: Item))) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn collect_texts(_1: I) -> std::string::String {
+    let mut _0: std::string::String;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: &mut std::string::String;
+    let mut _6: ();
+
+    bb0: {
+        _0 = std::string::String::new() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb3, otherwise: bb5];
+    }
+
+    bb3: {
+        _5 = &mut _0;
+        _6 = std::string::String::push_str(move _5, copy ((_3 as Some).0: Item)) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_5);
+        StorageDead(_6);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb1;
+    }
+
+    bb5: {
+        drop(_1) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+
+fn eq(_1: I, _2: U) -> bool {
+    let mut _0: bool;
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: J;
+    let mut _7: &mut J;
+    let mut _8: std::option::Option<Other>;
+    let mut _9: &Item;
+    let mut _10: &Other;
+    let mut _11: bool;
+
+    bb0: {
+        _6 = <U as IntoIterator>::into_iter(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _3 = &mut _1;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb11];
+    }
+
+    bb3: {
+        _7 = &mut _6;
+        _8 = <J as Iterator>::next(move _7) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_7);
+        _5 = discriminant(_8);
+        switchInt(move _5) -> [1: bb5, otherwise: bb10];
+    }
+
+    bb5: {
+        _9 = &((_4 as Some).0: Item);
+        _10 = &((_8 as Some).0: Other);
+        _11 = <Item as PartialEq<Other>>::eq(move _9, move _10) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        drop(((_8 as Some).0: Other)) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        drop(((_4 as Some).0: Item)) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        switchInt(copy _11) -> [0: bb15, otherwise: bb9];
+    }
+
+    bb9: {
+        StorageDead(_9);
+        StorageDead(_10);
+        StorageDead(_11);
+        StorageDead(_8);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb10: {
+        drop(((_4 as Some).0: Item)) -> [return: bb15, unwind continue];
+    }
+
+    bb11: {
+        _7 = &mut _6;
+        _8 = <J as Iterator>::next(move _7) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        StorageDead(_7);
+        _5 = discriminant(_8);
+        switchInt(move _5) -> [1: bb13, otherwise: bb14];
+    }
+
+    bb13: {
+        drop(((_8 as Some).0: Other)) -> [return: bb15, unwind continue];
+    }
+
+    bb14: {
+        _0 = const true;
+        goto -> bb16;
+    }
+
+    bb15: {
+        _0 = const false;
+        goto -> bb16;
+    }
+
+    bb16: {
+        drop(_6) -> [return: bb17, unwind continue];
+    }
+
+    bb17: {
+        drop(_1) -> [return: bb18, unwind continue];
+    }
+
+    bb18: {
+        return;
+    }
+}
+
+fn is_sorted(_1: I) -> bool {
+    let mut _0: bool;
+    let mut _2: &mut I;
+    let mut _3: std::option::Option<Item>;
+    let mut _4: isize;
+    let mut _5: Item;
+    let mut _6: &Item;
+    let mut _7: &Item;
+    let mut _8: bool;
+
+    bb0: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb2, otherwise: bb12];
+    }
+
+    bb2: {
+        _5 = move ((_3 as Some).0: Item);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb3;
+    }
+
+    bb3: {
+        _2 = &mut _1;
+        _3 = <I as Iterator>::next(move _2) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        StorageDead(_2);
+        _4 = discriminant(_3);
+        switchInt(move _4) -> [1: bb5, otherwise: bb10];
+    }
+
+    bb5: {
+        _6 = &_5;
+        _7 = &((_3 as Some).0: Item);
+        _8 = <Item as PartialOrd>::le(move _6, move _7) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_6);
+        StorageDead(_7);
+        switchInt(move _8) -> [0: bb9, otherwise: bb7];
+    }
+
+    bb7: {
+        drop(_5) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        _5 = move ((_3 as Some).0: Item);
+        StorageDead(_8);
+        StorageDead(_3);
+        StorageDead(_4);
+        goto -> bb3;
+    }
+
+    bb9: {
+        _0 = const false;
+        drop(((_3 as Some).0: Item)) -> [return: bb11, unwind continue];
+    }
+
+    bb10: {
+        _0 = const true;
+        goto -> bb11;
+    }
+
+    bb11: {
+        drop(_5) -> [return: bb13, unwind continue];
+    }
+
+    bb12: {
+        _0 = const true;
+        goto -> bb13;
+    }
+
+    bb13: {
+        drop(_1) -> [return: bb14, unwind continue];
+    }
+
+    bb14: {
+        return;
+    }
+}
+
+fn RangeFrom::next(_1: &mut std::iter::RangeFrom<Out>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: Out;
+    let mut _3: Out;
+
+    bb0: {
+        _2 = copy ((*_1).0: Out);
+        _3 = <Out as std::iter::Step>::forward(copy _2, const 1_usize) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        ((*_1).0: Out) = move _3;
+        _0 = std::option::Option::<Out>::Some(move _2);
+        return;
+    }
+}
+
+fn RangeFrom::nth(_1: &mut std::iter::RangeFrom<Out>, _2: usize) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _3: Out;
+    let mut _4: Out;
+
+    bb0: {
+        _3 = <Out as std::iter::Step>::forward(copy ((*_1).0: Out), copy _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _4 = <Out as std::iter::Step>::forward(copy _3, const 1_usize) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        ((*_1).0: Out) = move _4;
+        _0 = std::option::Option::<Out>::Some(move _3);
+        return;
+    }
+}
+
+fn RangeFrom::size_hint(_1: &std::iter::RangeFrom<Out>) -> (usize, std::option::Option<usize>) {
+    let mut _0: (usize, std::option::Option<usize>);
+    let mut _2: std::option::Option<usize>;
+
+    bb0: {
+        _2 = std::option::Option::<usize>::None;
+        _0 = (const usize::MAX, move _2);
+        return;
+    }
+}
+
+fn extend_asked(_1: &mut std::vec::Vec<Item>, _2: U) -> () {
+    let mut _0: ();
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: I;
+    let mut _7: (usize, std::option::Option<usize>);
+    let mut _8: &I;
+    let mut _9: usize;
+    let mut _10: &mut std::vec::Vec<Item>;
+    let mut _11: &std::vec::Vec<Item>;
+    let mut _12: usize;
+    let mut _13: usize;
+    let mut _14: bool;
+    let mut _15: ();
+
+    bb0: {
+        _6 = <U as IntoIterator>::into_iter(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _3 = &mut _6;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb11];
+    }
+
+    bb3: {
+        _11 = &(*_1);
+        _12 = Vec::<Item>::len(copy _11) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _13 = Vec::<Item>::capacity(copy _11) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _14 = Eq(copy _12, copy _13);
+        switchInt(move _14) -> [0: bb9, otherwise: bb6];
+    }
+
+    bb6: {
+        _8 = &_6;
+        _7 = <I as Iterator>::size_hint(copy _8) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        _9 = core::num::<impl usize>::saturating_add(copy (_7.0: usize), const 1_usize) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        _10 = &mut (*_1);
+        _15 = Vec::<Item>::reserve(move _10, copy _9) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        _10 = &mut (*_1);
+        _15 = Vec::<Item>::push(move _10, move ((_4 as Some).0: Item)) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        StorageDead(_10);
+        StorageDead(_11);
+        StorageDead(_8);
+        StorageDead(_7);
+        StorageDead(_9);
+        StorageDead(_13);
+        StorageDead(_12);
+        StorageDead(_14);
+        StorageDead(_15);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb11: {
+        drop(_6) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        _0 = ();
+        return;
+    }
+}
+
+fn extend_behind_asked(_1: &mut std::vec::Vec<Out>, _2: U) -> () {
+    let mut _0: ();
+    let mut _3: &mut I;
+    let mut _4: std::option::Option<Item>;
+    let mut _5: isize;
+    let mut _6: I;
+    let mut _7: (usize, std::option::Option<usize>);
+    let mut _8: &I;
+    let mut _9: usize;
+    let mut _10: &mut std::vec::Vec<Out>;
+    let mut _11: &std::vec::Vec<Out>;
+    let mut _12: usize;
+    let mut _13: usize;
+    let mut _14: bool;
+    let mut _15: ();
+
+    bb0: {
+        _6 = <U as IntoIterator>::into_iter(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _3 = &mut _6;
+        _4 = <I as Iterator>::next(move _3) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        StorageDead(_3);
+        _5 = discriminant(_4);
+        switchInt(move _5) -> [1: bb3, otherwise: bb11];
+    }
+
+    bb3: {
+        _11 = &(*_1);
+        _12 = Vec::<Out>::len(copy _11) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _13 = Vec::<Out>::capacity(copy _11) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _14 = Eq(copy _12, copy _13);
+        switchInt(move _14) -> [0: bb9, otherwise: bb6];
+    }
+
+    bb6: {
+        _8 = &_6;
+        _7 = <I as Iterator>::size_hint(copy _8) -> [return: bb7, unwind continue];
+    }
+
+    bb7: {
+        _9 = core::num::<impl usize>::saturating_add(copy (_7.0: usize), const 1_usize) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        _10 = &mut (*_1);
+        _15 = Vec::<Out>::reserve(move _10, copy _9) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        _10 = &mut (*_1);
+        _15 = Vec::<Out>::push(move _10, copy (*((_4 as Some).0: Item))) -> [return: bb10, unwind continue];
+    }
+
+    bb10: {
+        StorageDead(_10);
+        StorageDead(_11);
+        StorageDead(_8);
+        StorageDead(_7);
+        StorageDead(_9);
+        StorageDead(_13);
+        StorageDead(_12);
+        StorageDead(_14);
+        StorageDead(_15);
+        StorageDead(_4);
+        StorageDead(_5);
+        goto -> bb1;
+    }
+
+    bb11: {
+        drop(_6) -> [return: bb12, unwind continue];
+    }
+
+    bb12: {
+        _0 = ();
+        return;
+    }
+}

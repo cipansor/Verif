@@ -27,6 +27,7 @@ check_package() {
   python3 scripts/check_doc_links.py
   python3 scripts/check_actions_pinned.py
   sh scripts/check_package.sh
+  python3 tools/library/bodies.py | cmp - src/mir/link/library.mir
   # Nothing but this repository is in what a user builds.
   others=$(cargo tree --workspace -e normal,build --all-features --prefix none \
     | sed 's/ (\*)$//' | grep -v "($PWD" || true)

@@ -18,6 +18,7 @@ use crate::mir::exec::value::{
     Place, Rest, Seq, Sink, Slot, Step, Target, Text, Value, Written, constant,
 };
 use crate::mir::link::Linked;
+use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
 use crate::smt::{self, Cex, Pred, Var, Verdict};
 use std::cell::{Cell, RefCell};
@@ -29,6 +30,8 @@ const MAX_TYPE_DEPTH: u32 = 8;
 /// The longest array whose elements a symbolic subscript is compared against one by
 /// one. A longer one still answers, but as an element nothing else is known about.
 const MAX_CHAIN: u64 = 16;
+/// How many elements at places that are known are looked up as in a table.
+const LEAST_TABLE: usize = 8;
 /// To how many places a pointer is followed that is one of several.
 const MAX_PLACES: usize = 32;
 
@@ -672,6 +675,8 @@ impl<'a> Symbols<'a> {
             Shape::Bool => {
                 Value::Bool(self.place(self.var(1, label, Show::Bool), at("")).eq_val(1))
             }
+            // Not everything that fits in the fields is one that somebody can have made.
+            Shape::Record(def) if def.is_walker() && !by.round => Value::Unknown,
             Shape::Record(def) => {
                 let fields = def.fields.iter().enumerate().map(|(i, f)| {
                     let name = f.name.clone().unwrap_or_else(|| i.to_string());
@@ -756,8 +761,54 @@ impl<'a> Symbols<'a> {
                 let guessed = if label.contains(GUESSED) { GUESSED.to_string() } else { "".into() };
                 Value::Brought((guessed + &plain(label)).into())
             }
-            Shape::Opaque(_) => Value::Unknown,
+            Shape::Opaque(name) => self.any_items(&name, label, by).unwrap_or(Value::Unknown),
         }
+    }
+
+    /// An arbitrary iterator that owns its items, which are a row of them: what is left of an
+    /// array, of a `Vec` or of an `Option`.
+    fn any_items(&self, ty: &str, label: &str, by: Maker) -> Option<Value> {
+        let most = self.most_items(&Ty::Other(ty.to_string()));
+        let is_of_a_vec = std_path(type_head(ty)) == Some("vec::IntoIter")
+            && !self.layouts.declares(type_head(ty));
+        if most.is_none() && !is_of_a_vec {
+            return None;
+        }
+        let row = self.sized(type_args(ty).first()?.clone(), Kind::Fixed, label, None, by);
+        let Value::Seq(row) = row else { return None };
+        if let Some(most) = most {
+            self.assume(smt::ule(row.len, most));
+        }
+        let (len, zero) = (row.len, smt::word(0, USIZE_WIDTH));
+        let of = Elements::Owned(row);
+        Some(Value::Iter(Box::new(Iter::Elements { of, len, front: zero, back: zero })))
+    }
+
+    /// How many items an iterator of this type has at most, where its type says so.
+    pub(super) fn most_items(&self, ty: &Ty) -> Option<Var> {
+        let name = ty_label(ty);
+        let head = type_head(&name);
+        if self.layouts.declares(head) {
+            return None;
+        }
+        match (std_path(head)?, type_args(&name).as_slice()) {
+            ("array::IntoIter", [_, n]) => self.array_len(&Len::parse(&ty_label(n))?),
+            ("option::IntoIter" | "result::IntoIter", [_]) => Some(smt::word(1, USIZE_WIDTH)),
+            _ => None,
+        }
+    }
+
+    /// Whether an iterator is what [`Self::any_items`] made of a row of this type for a round of a
+    /// loop, and so any of them.
+    fn is_any_row(&self, row: &Seq, front: Var, back: Var, elem: &Ty) -> bool {
+        let Contents::Base { rest: Rest::Origin(n), writes } = &*row.contents else { return false };
+        let all = self.elements.borrow();
+        let Some(from) = all.get(*n as usize).filter(|o| o.by.round) else { return false };
+        let is_whole = constant(front) == Some(0) && constant(back) == Some(0);
+        is_whole
+            && writes.is_empty()
+            && from.len == row.len
+            && ty_label(&row.elem) == ty_label(elem)
     }
 
     /// Something is made up from now on of which a trait may promise more than is known here.
@@ -1143,7 +1194,8 @@ impl<'a> Symbols<'a> {
                 }
             }
             Contents::Base { rest, writes } => {
-                let mut guards: Vec<(Pred, Value)> = Vec::new();
+                // The last one that was written is the first.
+                let mut others: Vec<(Index, Value)> = Vec::new();
                 let mut settled = None;
                 for (i, v) in writes.iter().rev() {
                     match (*i, at) {
@@ -1152,29 +1204,48 @@ impl<'a> Symbols<'a> {
                             break;
                         }
                         (Index::At(_), Index::At(_)) => {}
-                        (i, at) => guards.push((smt::eq(i.word(), at.word()), v.clone())),
+                        (i, _) => others.push((i, v.clone())),
                     }
                 }
-                let base = settled.unwrap_or_else(|| match rest {
-                    Rest::Origin(o) => self.symbolic_element(*o, at, len),
-                    Rest::Fill(v) => (**v).clone(),
-                    Rest::Each(each) => self.collected(each, at),
-                    Rest::Seen(of, inner) => self.seen_element(of, at, len, &|at, len| {
+                let below = settled.or_else(|| match rest {
+                    Rest::Origin(o) => Some(self.symbolic_element(*o, at, len)),
+                    Rest::Fill(v) => Some((**v).clone()),
+                    Rest::Each(each) => Some(self.collected(each, at)),
+                    Rest::Seen(of, inner) => Some(self.seen_element(of, at, len, &|at, len| {
                         self.shared(&of.had.of, inner, at, len, read)
-                    }),
-                    Rest::Over(under) => self.shared(elem, under, at, len, read),
-                    // No element that there is is read here, so the first that was written
-                    // stands for "none of the others".
-                    Rest::Nothing => match guards.pop() {
-                        Some((_, v)) => v,
-                        None => self.given(elem, ""),
-                    },
-                    Rest::Unknown if covers(writes, len) => {
-                        guards.pop().map_or(Value::Unknown, |g| g.1)
-                    }
-                    Rest::Unknown => Value::Unknown,
+                    })),
+                    Rest::Over(under) => Some(self.shared(elem, under, at, len, read)),
+                    // It is one of those that were written.
+                    Rest::Nothing if !others.is_empty() => None,
+                    Rest::Nothing => Some(self.given(elem, "")),
+                    Rest::Unknown if !others.is_empty() && covers(writes, len) => None,
+                    Rest::Unknown => Some(Value::Unknown),
                 });
-                guards.iter().rev().fold(base, |rest, (c, v)| self.select(*c, v, &rest))
+                let base = match (table(&mut others), below) {
+                    (Some(table), below) => self.looked_up(&table, at.word(), below.as_ref()),
+                    (None, Some(below)) => below,
+                    // So it is the first of them if it is none of the others.
+                    (None, None) => others.pop().map_or(Value::Unknown, |(_, v)| v),
+                };
+                others
+                    .iter()
+                    .rev()
+                    .fold(base, |rest, (i, v)| self.select(smt::eq(i.word(), at.word()), v, &rest))
+            }
+        }
+    }
+
+    /// The value at an index in a table, where `none` is what is at all others. It is looked for
+    /// by halves. A formula in which it is one after the other takes far longer to decide.
+    fn looked_up(&self, table: &[(u64, Value)], at: Var, none: Option<&Value>) -> Value {
+        match (table, none) {
+            ([(_, v)], None) => v.clone(),
+            ([(k, v)], Some(none)) => self.select(smt::eq_const(at, (*k).into()), v, none),
+            _ => {
+                let (low, high) = table.split_at(table.len() / 2);
+                let is_low = smt::ult_const(at, high[0].0.into());
+                let (low, high) = (self.looked_up(low, at, none), self.looked_up(high, at, none));
+                self.select(is_low, &low, &high)
             }
         }
     }
@@ -1277,6 +1348,7 @@ impl<'a> Symbols<'a> {
             there: a.by.there.filter(|_| a.by == b.by),
             outside: a.by.outside && b.by.outside,
             lent: a.by.lent.filter(|_| a.by == b.by),
+            round: a.by.round || b.by.round,
         };
         let either = Some(Rc::new((c, a.clone(), b.clone())));
         let new = Lazy { place: None, by, cell: Rc::default(), either, ..a.clone() };
@@ -1507,6 +1579,15 @@ impl<'a> Symbols<'a> {
         Some((x.is(1)?, held.cloned().unwrap_or(Value::Unknown)))
     }
 
+    /// Whether something in a value says what runs, which its type may not say.
+    fn has_code(&self, v: &Value) -> bool {
+        match self.force(v) {
+            Value::Closure(..) | Value::Iter(_) => true,
+            Value::Record(_, vs) => vs.iter().any(|v| self.has_code(v)),
+            _ => false,
+        }
+    }
+
     /// Whether a value is one of those that an arbitrary one stands for. What
     /// [`Symbols::havoc`] kept has to be the same in both.
     pub(crate) fn stands_for(&self, any: &Value, now: &Value) -> bool {
@@ -1533,6 +1614,24 @@ impl<'a> Symbols<'a> {
             (Value::Ref(Target::At(any)), now) if Target::At(any.clone()).is_window() => {
                 matches!(now, Value::Ref(now) if self.is_span_of(any, &now))
             }
+            (Value::Closure(name, any), Value::Closure(other, now)) => {
+                let same = |(any, now): (&Value, &Value)| match any {
+                    Value::Ref(_) => *any == self.force(now),
+                    any => self.stands_for(any, now),
+                };
+                *name == other && any.iter().zip(&now).all(same)
+            }
+            (Value::Closure(..), _) => false,
+            (Value::Enum(any), Value::Enum(now)) => any.payload.iter().all(|(k, any)| {
+                match now.payload.get(k).filter(|_| now.admits(*k)) {
+                    Some(now) => any.iter().zip(now).all(|(any, now)| self.stands_for(any, now)),
+                    None => true,
+                }
+            }),
+            (Value::Enum(any), _) => {
+                let kept = |v: &&Value| !matches!(v, Value::Lazy(_));
+                !any.payload.values().flatten().filter(kept).any(|v| self.has_code(v))
+            }
             // Any number, any variant with anything in it, or nothing at all.
             _ => true,
         }
@@ -1541,6 +1640,10 @@ impl<'a> Symbols<'a> {
     /// Whether an iterator is another one after some items.
     fn moved_from(&self, any: &Iter, now: &Iter) -> bool {
         match (any, now) {
+            (
+                Iter::Elements { of: Elements::Owned(any), front, back, .. },
+                Iter::Elements { of: Elements::Owned(now), .. },
+            ) if self.is_any_row(any, *front, *back, &now.elem) => true,
             (Iter::Elements { of, len, .. }, Iter::Elements { of: other, len: n, .. }) => {
                 of == other && len == n
             }
@@ -1579,6 +1682,7 @@ impl<'a> Symbols<'a> {
     /// may be another one that is not known either.
     pub(crate) fn havoc(&self, v: &Value, ty: Option<&Ty>, label: &str, keeps: Keeps<'_>) -> Value {
         let whole = keeps.nothing();
+        let given = |ty: &Ty| self.any_at(ty, label, None, Maker::ROUND);
         match v {
             Value::Word(_, int) => self.word(self.var(int.width(), label, Show::Int(*int)), *int),
             Value::Float(Float { real, .. }) => {
@@ -1596,7 +1700,15 @@ impl<'a> Symbols<'a> {
             }
             Value::Enum(e) => {
                 let payload = e.def.variants.iter().enumerate().map(|(i, v)| {
-                    let any = v.payload.fields.iter().map(|f| self.given(&f.ty, label));
+                    let held = e.payload.get(&(i as u32)).filter(|_| !whole);
+                    let any = v.payload.fields.iter().enumerate().map(|(k, f)| {
+                        match held.and_then(|held| held.get(k)).map(|v| self.force(v)) {
+                            Some(v) if self.has_code(&v) => {
+                                self.havoc(&v, Some(&f.ty), label, keeps)
+                            }
+                            _ => given(&f.ty),
+                        }
+                    });
                     (i as u32, any.collect())
                 });
                 let payload = payload.collect();
@@ -1616,12 +1728,12 @@ impl<'a> Symbols<'a> {
             Value::Held(_, v) => {
                 let ty = ty.and_then(|ty| self.layouts.wrapped(ty));
                 let v = match (&**v, &ty) {
-                    (Value::Unknown, Some(ty)) => self.given(ty, label),
+                    (Value::Unknown, Some(ty)) => given(ty),
                     _ => self.havoc(v, ty.as_ref(), label, keeps),
                 };
                 self.held(self.maybe_written(label), v)
             }
-            Value::Lazy(l) => self.given(&l.ty, label),
+            Value::Lazy(l) => given(&l.ty),
             Value::Iter(_) if whole => Value::Unknown,
             Value::Iter(it) => match self.havoc_iter(it, label, keeps) {
                 Some(it) => Value::Iter(Box::new(it)),
@@ -1645,9 +1757,18 @@ impl<'a> Symbols<'a> {
                 match (at, ty) {
                     (Some(at), _) => Value::Ref(at),
                     // Something else that nobody writes to as long as this is used.
-                    (None, Some(ty @ Ty::Ref { mutable: false, .. })) => self.given(ty, label),
+                    (None, Some(ty @ Ty::Ref { mutable: false, .. })) => given(ty),
                     (None, _) => Value::Unknown,
                 }
+            }
+            // The type of a closure says which it is, and that is the type that this has. What a
+            // reference in it leads to has to stay the same.
+            Value::Closure(name, held) if !whole && ty.is_some_and(|ty| ty_label(ty) == **name) => {
+                let held = held.iter().map(|v| match self.force(v) {
+                    v @ Value::Ref(_) => v,
+                    v => self.havoc(&v, None, label, keeps),
+                });
+                Value::Closure(name.clone(), held.collect())
             }
             // A pointer or a function that a loop replaces could be any of them, which
             // is more than this can say.
@@ -1703,9 +1824,29 @@ type Read = RefCell<BTreeMap<(*const Contents, Index, Option<u64>), Value>>;
 
 /// True when the writes name every index below `len`.
 pub(super) fn covers(writes: &[(Index, Value)], len: Option<u64>) -> bool {
-    len.is_some_and(|n| {
-        n <= writes.len() as u64 && (0..n).all(|k| writes.iter().any(|(i, _)| *i == Index::At(k)))
-    })
+    let Some(n) = len.filter(|n| *n <= writes.len() as u64) else { return false };
+    let at = |(i, _): &(Index, Value)| match i {
+        Index::At(k) => Some(*k).filter(|k| *k < n),
+        Index::Sym(_) => None,
+    };
+    writes.iter().filter_map(at).collect::<BTreeSet<u64>>().len() as u64 == n
+}
+
+/// Take what was written first, by the places in the order that they have, if that is so much that
+/// it pays. The last that was written is the first.
+fn table(writes: &mut Vec<(Index, Value)>) -> Option<Vec<(u64, Value)>> {
+    let is_sure = |(i, _): &&(Index, Value)| matches!(i, Index::At(_));
+    let first = writes.iter().rev().take_while(is_sure).count();
+    if first < LEAST_TABLE {
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    for (i, v) in writes.split_off(writes.len() - first) {
+        if let Index::At(k) = i {
+            out.entry(k).or_insert(v);
+        }
+    }
+    Some(out.into_iter().collect())
 }
 
 /// Whether a type is that of a function or of what is behind a `dyn Tr`: code, and not only a

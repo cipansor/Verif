@@ -207,8 +207,8 @@ pub fn doubled(s: &[u32]) -> Vec<u32> {
 }
 ```
 
-A loop over a list or down a tree ends because there is less of it in each round, and what is written
-through the `&mut` that it moves is written to one of the places where that was led to:
+A loop over a list or down a tree ends because there is less of it in each round, and what is
+written through the `&mut` that it moves is written to one of the places where that was led to:
 
 ```rust
 pub struct Node {
@@ -240,8 +240,9 @@ pub fn both_ways(a: &[u32], b: &[u32]) {
 }
 ```
 
-Where that is not enough the loop is run, up to nine times, and then given up. That is a proof
-where the precondition limits how often it runs, and `unwind: 40` raises the limit:
+Where that is not enough the loop is run, up to nine times, or to the end of an iterator that has at
+most 32 items more, and then given up. That is a proof where the precondition limits how often it
+runs, and `unwind: 40` raises the limit:
 
 ```rust
 /// requires: n <= 12
@@ -398,6 +399,34 @@ pub fn two_words(text: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let first = rest.by_ref().take_while(|x| *x != b' ').collect();
     let second = rest.take_while(|x| *x != b' ').collect();
     (first, second)
+}
+```
+
+That holds for an iterator of the crate as well. Its `next` is run, and so is what the library does
+with it, as the loop that it is. What the closures leave from one item to the next is found like in
+any other loop:
+
+```rust
+pub struct Fields<'a>(&'a [u8]);
+
+impl<'a> Iterator for Fields<'a> {
+    type Item = &'a [u8];
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let (n, rest) = self.0.split_first()?;
+        let (field, rest) = rest.split_at_checked(*n as usize)?;
+        self.0 = rest;
+        Some(field)
+    }
+}
+
+/// ensures: ret.len() <= bytes.len()
+pub fn firsts(bytes: &[u8]) -> Vec<u8> {
+    Fields(bytes).filter(|field| field.len() > 1).map(|field| field[0]).collect()
+}
+
+/// ensures: ret.is_none_or(|n| n <= 1000)
+pub fn total(bytes: &[u8]) -> Option<usize> {
+    Fields(bytes).try_fold(0, |all, field| Some(all + field.len()).filter(|n| *n <= 1000))
 }
 ```
 
@@ -1251,14 +1280,18 @@ included. A call to one that is not on this list is `incomplete`.
   `array::from_fn`; and `From`, `TryFrom`, `AsRef` and `Borrow` between all of these and a `Box` of
   one, as in `s[4..8].try_into()`.
 - **Iterators** over ranges and sequences: `for` loops, `next`, `next_back`, `rev`, `enumerate`,
-  `zip`, `chain`, `skip`, `take`, `step_by`, `skip_while`, `take_while`, `map`, `filter`,
-  `filter_map`, `copied`, `cloned`; `all`, `any`, `find`, `position`, `count`, `sum`, `min`, `max`,
-  `min_by_key`, `max_by_key`, `last`, `collect` into a `Vec`; and where there are few items `nth`,
-  `product`, `fold`, `min_by`, `max_by`, `for_each`, the `sum` of floating point numbers, and
-  closures that write something. An `Option` is one as well, and so are `iter::once`, `iter::empty`,
-  `iter::zip` and `iter::repeat_n`. The function of an `iter::from_fn` is run for each item, and so
-  is the `next` of a type of the crate. These two can be gone over and asked for the next one. What
-  `next` or a search leaves is still there, through `by_ref` or `for x in &mut it` too. `len`,
+  `zip`, `chain`, `skip`, `take`, `step_by`, `skip_while`, `take_while`, `map_while`, `map`,
+  `filter`, `filter_map`, `flat_map`, `flatten`, `scan`, `inspect`, `peekable`, `fuse`, `cycle`,
+  `copied`, `cloned`; `all`, `any`, `find`, `find_map`, `rfind`, `position`, `nth`, `count`, `last`,
+  `sum`, `product`, `min`, `max` and those `_by` and `_by_key`, `reduce`, `fold`, `rfold`,
+  `for_each`, `try_fold` and `try_for_each` for whatever `?` works on, `partition`, `unzip`, `eq`,
+  `is_sorted`; and `collect` into a `Vec`, a `String`, or an `Option` or a `Result` of a `Vec`. The
+  `sum` of floating point numbers is known of a few. An `Option` is an iterator as well, and so are
+  `a..`, `iter::once`, `iter::empty`, `iter::zip`, `iter::repeat`, `iter::repeat_n`,
+  `iter::repeat_with`, `iter::successors` and `iter::from_fn`. One of the crate can be anywhere
+  among them. Where it has a `fold`, a `find` or a `size_hint` of its own, a method that may or may
+  not ask for that is refused, since the library does not say what it asks. What `next` or a search
+  leaves is still there, through `by_ref` or `for x in &mut it` too. `len`,
   `size_hint`, `as_slice`, `Chars::as_str`, `CharIndices::offset` and the `remainder` of
   `chunks_exact` say what is left. A clause can ask for the last four.
 - **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,

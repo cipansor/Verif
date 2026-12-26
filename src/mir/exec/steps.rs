@@ -10,13 +10,13 @@
 //! a bound.
 
 use crate::mir::contract::Measure;
-use crate::mir::exec::infer::{Limit, Number};
+use crate::mir::exec::infer::{Limit, Number, Of};
 use crate::mir::exec::loops::LoopContract;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::trees::Pile;
-use crate::mir::exec::value::{Loc, constant};
+use crate::mir::exec::value::{Loc, Step, Value, constant};
 use crate::mir::parse::Ty;
 use crate::smt::{self, Pred, Var};
 
@@ -24,6 +24,16 @@ const MOST: u128 = u64::MAX as u128;
 
 /// What is tried for the most steps of a round, for each that the measure goes down.
 const ENOUGH: [u64; 14] = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 32, 64, 256, 4096];
+
+/// The most numbers of which one after the other can get less, and how deep they are looked for.
+const MAX_WITHIN: usize = 16;
+const MAX_DEEP: u32 = 6;
+
+/// How much more one of them is tried to count than the next one: as many as there are of the
+/// next one for each of it, and one more.
+const COUNTS_FOR: [u64; 9] = [2, 3, 5, 9, 17, 33, 65, 129, 257];
+/// The most that are tried of those that get less together.
+const MAX_EACH: usize = 3;
 
 pub(crate) fn number(n: u64) -> Var {
     smt::word(n.into(), 64)
@@ -127,7 +137,7 @@ impl<'a> Machine<'_, 'a> {
         let line = self.trace.last().map_or(0, |at| at.line);
         let rounds = self.rounds(frame, contract, (before, head), changed, measure, back)?;
         if rounds.is_empty() {
-            let ends = self.ends_in_order(before, head, changed, back)
+            let ends = self.goes_in_order(before, head, changed, back).is_some()
                 || self.goes_into_a_tree(frame, &head.mem, changed, back);
             // A function that never comes back leaves nothing behind that it could have broken.
             if !ends && !self.mode.keeps {
@@ -274,32 +284,136 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
         }
+        // All items of a few lists: each list counts for more than there are items in one.
+        if all.is_empty() {
+            let order = self.goes_in_order(before, head, changed, back).unwrap_or_default();
+            if let [first, second] = &order[..] {
+                let pairs = first.iter().flat_map(|a| second.iter().map(move |b| (a, b)));
+                all.extend(pairs.take(MAX_EACH * MAX_EACH).find_map(|(a, b)| {
+                    let by = |weight: u64| {
+                        by_any(&|st: &State| {
+                            let (a, b) =
+                                (self.left_of(st, &a.0, a.1)?, self.left_of(st, &b.0, b.1)?);
+                            Some(smt::add(smt::mul(a, smt::word(weight.into(), 128)), b))
+                        })
+                    };
+                    by(*COUNTS_FOR.last()?)?;
+                    COUNTS_FOR.into_iter().find_map(by)
+                }));
+            }
+        }
         if let Some(rounds) = self.rounds_by_variant(frame, contract, before, measure, back)? {
             all.push(rounds);
         }
         Ok(all)
     }
 
-    /// Whether each round moves one number on, or leaves it and moves another one on, as where a
-    /// search begins again one place further. Neither can do that for ever: there are only so
-    /// many numbers. How many rounds there are is another question.
-    fn ends_in_order(&self, before: &State, head: &State, changed: &[Loc], back: &[State]) -> bool {
-        let mine = self.numbers_of(before, changed);
-        let ways: Vec<_> =
-            mine.iter().flat_map(|n| [(n.clone(), false), (n.clone(), true)]).collect();
-        let left = |st: &State, one: &(Number, bool)| self.left(st, std::slice::from_ref(one));
-        let steady: Vec<_> = ways.iter().filter(|x| self.goes_on(before, head, back, x)).collect();
-        steady.iter().any(|x| {
-            let others = ways.iter().filter(|y| y.0 != x.0 && left(before, y).is_some());
-            others.into_iter().any(|y| {
-                let (Some(x0), Some(y0)) = (left(head, x), left(head, y)) else { return false };
-                back.iter().all(|st| {
-                    let (Some(x), Some(y)) = (left(st, x), left(st, y)) else { return false };
-                    let on = smt::or(smt::ult(x, x0), smt::and(smt::eq(x, x0), smt::ult(y, y0)));
-                    self.always(st.path, on)
-                })
-            })
-        })
+    /// Whether each round moves one number on, or leaves it and moves another one on, or leaves
+    /// that as well and moves a third one on: as where a search begins again one place further, or
+    /// the next item is in the next list. None can do that for ever: there are only so many
+    /// numbers. How many rounds there are is another question. Those that move on first, those
+    /// that do while the first ones stay, and so on, with the way that they go.
+    fn goes_in_order(
+        &self,
+        before: &State,
+        head: &State,
+        changed: &[Loc],
+        back: &[State],
+    ) -> Option<Vec<Vec<(Number, bool)>>> {
+        let numbers = self.numbers_within(before, head, changed);
+        let mut ways: Vec<_> = numbers.iter().flat_map(|n| [(n, false), (n, true)]).collect();
+        // The rounds that left those as they are that were found so far.
+        let mut stays: Vec<(&State, Pred)> = back.iter().map(|st| (st, st.path)).collect();
+        let mut order = Vec::new();
+        while !stays.is_empty() {
+            let mut moved = Vec::new();
+            let mut same = Vec::new();
+            ways.retain(|(n, up)| {
+                let Some(now) = self.left_of(head, n, *up) else { return false };
+                let each = stays.iter().map(|(st, path)| {
+                    let after = self.left_of(st, n, *up)?;
+                    self.always(*path, smt::ule(after, now)).then(|| smt::eq(after, now))
+                });
+                let on = each.collect::<Option<Vec<Pred>>>();
+                let Some(on) = on else { return true };
+                let is_still = |same: &Pred| smt::truth_of(*same) == Some(true);
+                if moved.len() < MAX_EACH && !on.iter().all(is_still) {
+                    moved.push(((*n).clone(), *up));
+                }
+                same.push(on);
+                false
+            });
+            if same.is_empty() {
+                return None;
+            }
+            order.push(moved);
+            for (i, (_, path)) in stays.iter_mut().enumerate() {
+                *path = same.iter().fold(*path, |path, same| smt::and(path, same[i]));
+            }
+            stays.retain(|(_, path)| !self.never(*path));
+        }
+        Some(order)
+    }
+
+    /// The numbers in what a loop changes, in the variants of an enum too, and which variants
+    /// these are.
+    pub(super) fn numbers_within(
+        &self,
+        before: &State,
+        head: &State,
+        changed: &[Loc],
+    ) -> Vec<Number> {
+        let mut out: Vec<Number> = self.numbers_of(before, changed);
+        let mut open: Vec<(Loc, u32)> = changed.iter().map(|l| (l.clone(), 0)).collect();
+        while let Some((at, depth)) = open.pop() {
+            if out.len() >= MAX_WITHIN {
+                break;
+            }
+            if let Some(n) = self.number_at(head, &at) {
+                if !out.contains(&n) {
+                    out.push(n);
+                }
+                continue;
+            }
+            if depth > MAX_DEEP {
+                continue;
+            }
+            match self.cx.force(&head.mem.read(self.cx, &at)) {
+                Value::Record(_, parts) => {
+                    let part = |i| (at.step(Step::Field(i as u32)), depth + 1);
+                    open.extend((0..parts.len()).map(part));
+                }
+                Value::Enum(e) => {
+                    for (k, parts) in &e.payload {
+                        let at = at.step(Step::Payload(*k));
+                        let part = |i| (at.step(Step::Field(i as u32)), depth + 1);
+                        open.extend((0..parts.len()).map(part));
+                    }
+                    out.push(Number { at, of: Of::Tag });
+                }
+                _ => {}
+            }
+        }
+        let known = |n: &Number| self.left_of(before, n, true).is_some();
+        out.retain(known);
+        out
+    }
+
+    /// How far a number can still go, up or down. One in a variant that is not there cannot.
+    pub(super) fn left_of(&self, st: &State, n: &Number, up: bool) -> Option<Var> {
+        let mut there = smt::truth(true);
+        for (i, step) in n.at.path.iter().enumerate() {
+            let Step::Payload(variant) = step else { continue };
+            let of = self.cx.force(&st.mem.read(self.cx, &n.at.before(i)));
+            let Value::Enum(e) = of else { return None };
+            there = smt::and(there, e.is(*variant)?);
+            if smt::truth_of(there) == Some(false) {
+                return Some(smt::word(0, 128));
+            }
+        }
+        let left = self.left(st, &[(n.clone(), up)])?;
+        let one = smt::word(1, 128);
+        Some(smt::ite(there, smt::add(left, one), smt::word(0, 128)))
     }
 
     fn pile_of<'m>(&self, mem: &'m Memory, of: &[(&Loc, Ty)]) -> Pile<'m> {
