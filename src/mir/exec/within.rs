@@ -214,7 +214,18 @@ impl<'a> Machine<'_, 'a> {
             let by = path.generics.first()?;
             run.push((by, self.parts_run(by, ("Hasher", "write"), 0)));
         }
-        let most = run.iter().map(|(_, runs)| *runs).max()?;
+        let mut most = run.iter().map(|(_, runs)| *runs).max()?;
+        if let (Runs::Nothing, "fmt") = (most, of.1) {
+            if let Some(to) = self.sink_of(st, c.args.get(1)?) {
+                // What `#[derive]` made says what it writes, where that is still to be known.
+                let is_asked = to.1.plain && to.1.wrote.is_some();
+                if is_asked && self.prints_by_a_body(ty.referent(), tr) {
+                    most = Runs::Something;
+                } else {
+                    return Some(self.library_to(st.clone(), c, tr, to));
+                }
+            }
+        }
         if let (Runs::Something, "fmt" | "hash", Ty::Ref { to, .. }) = (most, of.1, ty) {
             // A reference does as what it points at.
             let Value::Ref(at) = self.cx.force(c.args.first()?) else { return None };
@@ -243,7 +254,9 @@ impl<'a> Machine<'_, 'a> {
                 let tr = if Some(*ty) == path.generics.first() { "Hasher" } else { tr };
                 let name = format!("the `{tr}` of `{}`", ty_label(ty));
                 let visit = Visit { name: &name, label, args: &c.args, tys: &c.tys, ret: &c.ret };
-                Some(self.visit(st.clone(), &visit))
+                let done = self.visit(st.clone(), &visit);
+                self.notes_what_is_not_printed(&path, &done);
+                Some(done)
             }
         }
     }

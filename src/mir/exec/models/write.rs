@@ -11,7 +11,7 @@ use crate::mir::exec::machine::Stuck;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::GUESSED;
-use crate::mir::exec::value::{Index, Printed, Value, constant};
+use crate::mir::exec::value::{Index, Piece, Printed, Value, constant};
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{std_path, tail, type_head};
 
@@ -45,8 +45,15 @@ impl Machine<'_, '_> {
         }
         let of_a_part =
             matches!(name, "DebugStruct" | "DebugTuple" | "DebugList" | "DebugSet" | "DebugMap");
+        if name != "Formatter" && !of_a_part {
+            return None;
+        }
+        if let Some(to) = self.sink_of(&st, &c.arg(0)) {
+            if let Some(done) = self.formatter_of_a_text(st.clone(), c, to) {
+                return Some(done);
+            }
+        }
         let runs = match c.method() {
-            _ if name != "Formatter" && !of_a_part => return None,
             "write_str" | "write_char" | "pad" | "pad_integral" if !of_a_part => Vec::new(),
             "write_fmt" if !of_a_part => match self.printed(&st, c) {
                 Ok(runs) => runs,
@@ -148,6 +155,15 @@ impl Machine<'_, '_> {
         c: &StdCall<'_>,
         methods: &[Call],
     ) -> Result<Returns, Stuck> {
+        if let Value::Message(m) = self.follow(&st, &c.arg(1)) {
+            // A literal and nothing else is written at once.
+            if let Some([Piece::Text(literal)]) = m.pieces.as_deref() {
+                if matches!(literal, Value::Seq(s) if constant(s.len) != Some(0)) {
+                    let args = vec![c.arg(0), self.literal(literal.clone())];
+                    return self.dispatch(st, &Call { args, ..methods[0].clone() });
+                }
+            }
+        }
         let runs = self.printed(&st, c)?;
         let by = format!("`{}`", c.name());
         let mut out = Vec::new();
@@ -165,7 +181,7 @@ impl Machine<'_, '_> {
     }
 
     /// What is given as a `&dyn Debug`, or in a `&[&dyn Debug]`.
-    fn shown(&self, st: &State, c: &StdCall<'_>) -> Result<Vec<Printed>, Stuck> {
+    pub(super) fn shown(&self, st: &State, c: &StdCall<'_>) -> Result<Vec<Printed>, Stuck> {
         let is_shown = |ty: &Ty| {
             let Ty::Ref { to, .. } = ty else { return false };
             matches!(&**to, Ty::Other(name) if tail(name) == "Debug" && name.starts_with("dyn "))

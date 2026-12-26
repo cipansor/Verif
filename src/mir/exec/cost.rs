@@ -15,7 +15,7 @@ use crate::mir::exec::models::vector::is_vector_function;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::{narrow, number, plus, times};
-use crate::mir::exec::value::{Iter, Target, Value, constant};
+use crate::mir::exec::value::{Iter, Piece, Target, Value, constant};
 use crate::mir::parse::path::{std_path, tail, type_args};
 use crate::mir::parse::{Callee, Len, MirFn, Place, Rvalue, Stmt, Term, Ty};
 use crate::smt::{self, Var};
@@ -154,8 +154,14 @@ impl<'a> Machine<'_, 'a> {
             }
             ("fmt" | "", "format") => {
                 let Value::Message(m) = self.follow(st, &c.arg(0)) else { return None };
-                let parts = m.parts.as_ref().filter(|_| m.is_plain())?;
-                return self.written_takes(st, parts, 0).map(Work::Is);
+                // The library prints all of it, also what `#[derive]` made a `fmt` for.
+                let pieces = m.pieces.as_ref().filter(|_| m.is_plain())?;
+                let value = |piece: &Piece| match piece {
+                    Piece::Text(v) => v.clone(),
+                    Piece::Run(p) => p.at.clone(),
+                };
+                let all: Vec<Value> = pieces.iter().map(value).collect();
+                return self.written_takes(st, &all, 0).map(Work::Is);
             }
             _ => {}
         }

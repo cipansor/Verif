@@ -84,6 +84,8 @@ pub(crate) struct Machine<'m, 'a> {
     /// When a result came out that the library says nothing of, or a number of steps that is
     /// only the most there can be, and which.
     pub(crate) unsaid: Vec<(Pred, Stuck)>,
+    /// When a `fmt` that came with a type gave an error, and the type.
+    pub(crate) not_printed: Vec<(Pred, String)>,
     /// Each `static` that is made of atomics, by where it is.
     pub(crate) statics: BTreeMap<Slot, String>,
     /// Whether these still have what they were given at the start, if nobody else writes there.
@@ -152,6 +154,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             active: Vec::new(),
             first_call: cx.calls_made(),
             unsaid: Vec::new(),
+            not_printed: Vec::new(),
             statics: BTreeMap::new(),
             at_start: true,
             layout: None,

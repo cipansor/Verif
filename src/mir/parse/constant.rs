@@ -133,10 +133,10 @@ pub fn join_format_pieces(pieces: &[String], args: usize) -> String {
 /// What a format string asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Template {
-    /// The literals: one in front of each argument, and one behind the last.
+    /// The literals: one in front of each placeholder, and one behind the last.
     pub pieces: Vec<String>,
-    /// Whether each placeholder is for the next argument.
-    pub in_order: bool,
+    /// Which argument each placeholder is for.
+    pub order: Vec<usize>,
     /// Whether none of them asks for anything but the argument.
     pub is_plain: bool,
 }
@@ -156,7 +156,8 @@ pub struct Template {
 /// panic rather than as a wrong message.
 ///
 pub fn decode_format_template(bytes: &[u8]) -> Option<Template> {
-    let (mut in_order, mut is_plain) = (true, true);
+    let mut is_plain = true;
+    let (mut order, mut next) = (Vec::new(), 0);
     let mut pieces = Vec::new();
     let mut lit = String::new();
     let mut i = 0usize;
@@ -170,7 +171,7 @@ pub fn decode_format_template(bytes: &[u8]) -> Option<Template> {
         i += 1;
         if n == 0 {
             pieces.push(lit);
-            return Some(Template { pieces, in_order, is_plain });
+            return Some(Template { pieces, order, is_plain });
         } else if n < 0x80 {
             let end = i + n as usize;
             let s = bytes.get(i..end)?;
@@ -183,9 +184,11 @@ pub fn decode_format_template(bytes: &[u8]) -> Option<Template> {
             i = end;
         } else if n == 0xC0 {
             pieces.push(std::mem::take(&mut lit));
+            order.push(next);
+            next += 1;
         } else {
             // Custom options: the low bits say which words follow, in order.
-            is_plain = false;
+            is_plain &= n == 0xC8;
             if n & 1 != 0 {
                 i += 4;
             }
@@ -197,9 +200,10 @@ pub fn decode_format_template(bytes: &[u8]) -> Option<Template> {
             }
             if n & 8 != 0 {
                 // Which argument it is, where that is not the next one.
-                in_order = false;
-                i += 2;
+                next = read_u16(&mut i)?.into();
             }
+            order.push(next);
+            next += 1;
             if i > bytes.len() {
                 return None;
             }

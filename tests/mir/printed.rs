@@ -288,11 +288,11 @@ pub fn too_much(x: u32) { let _ = write!(Sum(0), "{x}"); }
 /// ensures: ret == 0
 pub fn is_left(x: u32) -> usize { let mut s = Sum(0); let _ = write!(s, "{x}"); s.0 }
 /// ensures: *b == old(*b)
-pub fn the_other_one(a: &mut u8, b: &mut u8) { let _ = write!(Two { a, b }, "{}", 1); }
+pub fn the_other_one(a: &mut u8, b: &mut u8, x: u8) { let _ = write!(Two { a, b }, "{x}"); }
 /// ensures: *a == old(*a)
-pub fn behind_it(a: &mut u8) { let _ = write!(One { a }, "{}", 1); }
+pub fn behind_it(a: &mut u8, x: u8) { let _ = write!(One { a }, "{x}"); }
 /// ensures: ret.is_ok()
-pub fn that_it_worked(a: &mut u8) -> fmt::Result { write!(One { a }, "{}", 1) }
+pub fn that_it_worked(a: &mut u8, x: u8) -> fmt::Result { write!(One { a }, "{x}") }
 "#,
     );
 }
@@ -355,4 +355,297 @@ pub fn has_a_text(x: Arguments<'_>) -> Option<&'static str> { x.as_str() }
         let o = pick(&outcomes, name);
         assert!(!matches!(o, FnOutcome::Verified { .. }), "`{name}`: {o}");
     }
+}
+
+/// `format!` and `to_string` run the `fmt` of a type, and what they give is what that writes.
+#[test]
+fn the_text_of_a_type_is_what_its_fmt_writes() {
+    told_apart(
+        r#"
+use std::fmt::{self, Debug, Display, Formatter, Write};
+#[derive(Clone, Copy)]
+pub enum Color { Red, Green }
+impl Display for Color {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self { Color::Red => f.write_str("red"), Color::Green => write!(f, "green") }
+    }
+}
+/// ensures: match c { Color::Red => ret == "red", Color::Green => ret == "green" }
+pub fn either(c: Color) -> String { c.to_string() }
+/// ensures: ret.len() == 3
+pub fn either_cannot_prove_this(c: Color) -> String { c.to_string() }
+/// ensures: ret == "a red b green c"
+pub fn between() -> String { format!("a {} b {} c", Color::Red, Color::Green) }
+/// ensures: ret == "a green b red c"
+pub fn between_cannot_prove_this() -> String { format!("a {} b {} c", Color::Red, Color::Green) }
+/// ensures: ret == "redredgreen"
+pub fn twice() -> String { format!("{0}{0}{1}", Color::Red, Color::Green) }
+/// ensures: ret == "redgreen"
+pub fn twice_cannot_prove_this() -> String { format!("{0}{0}{1}", Color::Red, Color::Green) }
+pub struct Pair { x: u8, c: Color }
+impl Display for Pair {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_char('<')?;
+        Display::fmt(&self.x, f)?;
+        f.write_str(":")?;
+        self.c.fmt(f)?;
+        write!(f, "{}>", self.x)
+    }
+}
+/// ensures: ret == "<7:red7>"
+pub fn in_another() -> String { Pair { x: 7, c: Color::Red }.to_string() }
+/// ensures: ret == "<7:red8>"
+pub fn in_another_cannot_prove_this() -> String { Pair { x: 7, c: Color::Red }.to_string() }
+/// ensures: ret.len() >= 8 && ret.len() <= 14
+pub fn any(p: &Pair) -> String { p.to_string() }
+/// ensures: ret.len() == 8
+pub fn any_cannot_prove_this(p: &Pair) -> String { p.to_string() }
+pub struct Wrap<T>(T);
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "[{}]", self.0) }
+}
+/// ensures: ret == "[red]"
+pub fn generic() -> String { Wrap(Color::Red).to_string() }
+/// ensures: ret == "[green]"
+pub fn generic_cannot_prove_this() -> String { Wrap(Color::Red).to_string() }
+pub struct Padded(&'static str);
+impl Display for Padded { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { f.pad(self.0) } }
+/// ensures: ret == "xy"
+pub fn padded() -> String { format!("{}", Padded("xy")) }
+pub struct Alternate;
+impl Display for Alternate {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if f.alternate() { f.write_str("yes") } else { f.write_str("no") }
+    }
+}
+/// ensures: ret == "no"
+pub fn asked() -> String { format!("{}", Alternate) }
+/// ensures: ret == "xnono"
+pub fn behind() -> String {
+    let mut s = String::from("x");
+    write!(s, "{0}{0}", Alternate).unwrap();
+    s
+}
+/// ensures: ret == "xno"
+pub fn behind_cannot_prove_this() -> String {
+    let mut s = String::from("x");
+    write!(s, "{0}{0}", Alternate).unwrap();
+    s
+}
+"#,
+    );
+    // What a width or a `#` makes of it is not described.
+    none_is_proved(
+        r##"
+use std::fmt::{self, Display, Formatter};
+pub struct Padded(&'static str);
+impl Display for Padded { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { f.pad(self.0) } }
+/// ensures: ret == "xy"
+pub fn padded_cannot_prove_this() -> String { format!("{:4}", Padded("xy")) }
+pub struct Alternate;
+impl Display for Alternate {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if f.alternate() { f.write_str("yes") } else { f.write_str("no") }
+    }
+}
+/// ensures: ret == "no"
+pub fn alternate_cannot_prove_this() -> String { format!("{:#}", Alternate) }
+pub struct Hex<'a>(&'a [u8]);
+impl Display for Hex<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        for b in self.0 { write!(f, "{:02x}", b)?; }
+        Ok(())
+    }
+}
+/// ensures: ret.is_empty()
+pub fn in_a_loop_cannot_prove_this(d: &[u8]) -> String { Hex(d).to_string() }
+"##,
+    );
+}
+
+#[test]
+fn a_derived_debug_writes_the_names_and_the_fields() {
+    told_apart(
+        r#"
+#[derive(Debug, Clone, Copy)]
+pub enum Kind { Unit, Tuple(u8, bool), Named { a: u8, b: i16 }, One(u8) }
+#[derive(Debug)] pub struct Outer { x: u8, r#type: Kind }
+#[derive(Debug)] pub struct Nothing;
+#[derive(Debug)] pub struct Seven { a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8 }
+/// ensures: ret == "Unit"
+pub fn unit() -> String { format!("{:?}", Kind::Unit) }
+/// ensures: ret == "Tuple(3, true)"
+pub fn tuple() -> String { format!("{:?}", Kind::Tuple(3, true)) }
+/// ensures: ret == "Tuple(3, false)"
+pub fn tuple_cannot_prove_this() -> String { format!("{:?}", Kind::Tuple(3, true)) }
+/// ensures: ret == "Named { a: 1, b: -2 }"
+pub fn named() -> String { format!("{:?}", Kind::Named { a: 1, b: -2 }) }
+/// ensures: ret == "Named { a: 1, b: 2 }"
+pub fn named_cannot_prove_this() -> String { format!("{:?}", Kind::Named { a: 1, b: -2 }) }
+/// ensures: ret == "Outer { x: 7, type: One(5) }"
+pub fn nested() -> String { format!("{:?}", Outer { x: 7, r#type: Kind::One(5) }) }
+/// ensures: ret == "Nothing-Nothing"
+pub fn empty() -> String { format!("{:?}-{0:?}", Nothing) }
+/// ensures: ret == "Seven { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }"
+pub fn many() -> String {
+    format!("{:?}", Seven { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 })
+}
+/// ensures: ret.len() >= 6 && ret.len() <= 8
+pub fn any(x: u8) -> String { format!("{:?}", Kind::One(x)) }
+/// ensures: ret.len() == 6
+pub fn any_cannot_prove_this(x: u8) -> String { format!("{:?}", Kind::One(x)) }
+"#,
+    );
+    none_is_proved(
+        r#"
+#[derive(Debug)] pub struct Text(&'static str);
+#[derive(Debug)] pub struct Number { a: u8 }
+/// ensures: ret == "Text(a)"
+pub fn quotes_cannot_prove_this() -> String { format!("{:?}", Text("a")) }
+/// ensures: ret == "Number { a: 1 }"
+pub fn lines_cannot_prove_this() -> String { format!("{:#?}", Number { a: 1 }) }
+/// ensures: ret == "Number { a: 10 }"
+pub fn hex_cannot_prove_this() -> String { format!("{:02x?}", Number { a: 10 }) }
+"#,
+    );
+}
+
+/// A `String` takes all that is written to it, so an error can only be one that a `fmt` makes up.
+#[test]
+fn a_fmt_that_gives_an_error_makes_format_panic() {
+    told_apart(
+        r#"
+use std::fmt::{self, Debug, Display, Formatter, Write};
+pub struct Never;
+impl Display for Never {
+    fn fmt(&self, _: &mut Formatter<'_>) -> fmt::Result { Err(fmt::Error) }
+}
+impl Debug for Never {
+    fn fmt(&self, _: &mut Formatter<'_>) -> fmt::Result { Err(fmt::Error) }
+}
+/// ensures: true
+pub fn to_string_cannot_prove_this() -> String { Never.to_string() }
+/// ensures: true
+pub fn format_cannot_prove_this() -> String { format!("{}", Never) }
+/// ensures: true
+pub fn printed_cannot_prove_this() { println!("{}", Never) }
+/// ensures: ret.is_err()
+pub fn written(s: &mut String) -> fmt::Result { write!(s, "{}", Never) }
+/// ensures: ret.is_ok()
+pub fn written_cannot_prove_this(s: &mut String) -> fmt::Result { write!(s, "{}", Never) }
+#[derive(Debug)] pub struct Derived { n: Never }
+/// ensures: true
+pub fn derived_cannot_prove_this(d: &Derived) -> String { format!("{:?}", d) }
+pub struct Built;
+impl Debug for Built {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Built").field("n", &Never).finish()
+    }
+}
+/// ensures: true
+pub fn built_cannot_prove_this() -> String { format!("{:?}", Built) }
+pub struct Perhaps(Option<u8>);
+impl Display for Perhaps {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.0 { None => Err(fmt::Error), Some(x) => write!(f, "{x}") }
+    }
+}
+/// ensures: ret.is_ok() == p.0.is_some()
+pub fn some(p: &Perhaps) -> fmt::Result { let mut s = String::new(); write!(s, "a{}b", p) }
+/// ensures: s.len() == 1 || p.0.is_some()
+pub fn until_then(p: &Perhaps, s: &mut String) { s.clear(); let _ = write!(s, "a{}b", p); }
+/// ensures: s.len() == 2 || p.0.is_some()
+pub fn until_then_cannot_prove_this(p: &Perhaps, s: &mut String) {
+    s.clear();
+    let _ = write!(s, "a{}b", p);
+}
+/// ensures: true
+pub fn a_function_cannot_prove_this(f: fn(&mut Formatter<'_>) -> fmt::Result) -> String {
+    pub struct By(fn(&mut Formatter<'_>) -> fmt::Result);
+    impl Display for By { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { (self.0)(f) } }
+    By(f).to_string()
+}
+"#,
+    );
+}
+
+/// `format!` panics where the `Display` of a `T` gives an error, and `write!` gives that error.
+#[test]
+fn what_prints_a_type_parameter_can_give_an_error() {
+    let source = r#"
+use std::fmt::{self, Display, Formatter, Write};
+/// ensures: ret.is_ok()
+pub fn written_cannot_prove_this<T: Display>(t: &T, s: &mut String) -> fmt::Result {
+    write!(s, "{}", t)
+}
+/// ensures: ret.is_ok()
+pub fn to_a_new_one_cannot_prove_this<T: Display>(t: &T) -> fmt::Result {
+    let mut s = String::new();
+    write!(s, "a{}", t)
+}
+pub struct Loud<T>(T);
+impl<T: Display> Display for Loud<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.fmt(f).is_err() { panic!("no") }
+        Ok(())
+    }
+}
+/// ensures: true
+pub fn told_cannot_prove_this<T: Display>(t: T) -> String { Loud(t).to_string() }
+"#;
+    none_is_proved(source);
+    let all = r#"
+use std::fmt::{self, Display, Formatter};
+pub struct Wrap<T>(T);
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "[{}]", self.0) }
+}
+/// ensures: true
+pub fn wrapped<T: Display>(t: T) -> String { Wrap(t).to_string() }
+"#;
+    if let Some(all) = verify_all_src(all) {
+        let said = pick(&all, "wrapped").to_string();
+        assert!(said.contains("the printing of a `T`"), "{said}");
+    }
+}
+
+#[test]
+fn printing_to_the_standard_output_runs_the_fmt() {
+    told_apart(
+        r#"
+use std::fmt::{self, Display, Formatter};
+pub struct Picky(u8);
+impl Display for Picky {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { assert!(self.0 != 3); f.write_str("x") }
+}
+/// requires: d != 3
+/// ensures: true
+pub fn all(d: u8) { println!("a {}", Picky(d)); eprint!("{:?}", Some(d)); }
+/// ensures: true
+pub fn all_cannot_prove_this(d: u8) { println!("a {}", Picky(d)); }
+/// ensures: true
+pub fn each(d: &[u8]) { for x in d { print!("{x} "); } println!(); }
+"#,
+    );
+}
+
+/// `{:1$}` goes by the number of an argument that is not printed itself.
+#[test]
+fn a_width_that_is_given_is_not_printed() {
+    told_apart(
+        r#"
+/// requires: n <= 65535
+/// ensures: true
+pub fn small(n: usize, x: u8) -> String { format!("{:>1$}{:<w$.3}", x, n, w = 4) }
+/// ensures: true
+pub fn narrow(n: u16, x: u8) -> String { format!("{:>1$}", x, n as usize) }
+/// ensures: ret == "2-1=2/1"
+pub fn by_number() -> String { let (a, b) = (1u8, 2u8); format!("{0}-{1}={}/{}", b, a) }
+/// ensures: ret == "2-1=1/2"
+pub fn by_number_cannot_prove_this() -> String {
+    let (a, b) = (1u8, 2u8);
+    format!("{0}-{1}={}/{}", b, a)
+}
+"#,
+    );
 }

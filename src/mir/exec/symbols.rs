@@ -14,7 +14,7 @@ use crate::mir::exec::sums::Sums;
 use crate::mir::exec::text::{Byte, is_char};
 use crate::mir::exec::value::{
     Chars, Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Owner, Pieces,
-    Place, Rest, Seq, Slot, Step, Target, Text, Value, Written, constant,
+    Place, Rest, Seq, Sink, Slot, Step, Target, Text, Value, Written, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
@@ -1265,6 +1265,16 @@ impl<'a> Symbols<'a> {
                 Some(it) => Value::Iter(Box::new(it)),
                 None => Value::Unknown,
             },
+            (Value::Sink(x), Value::Sink(y)) => {
+                let wrote = x.wrote.clone().zip(y.wrote.clone()).and_then(|(x, y)| {
+                    match self.select(c, &Value::Seq(x), &Value::Seq(y)) {
+                        Value::Seq(s) => Some(s),
+                        _ => None,
+                    }
+                });
+                let failed = x.failed.filter(|_| x.failed == y.failed);
+                Value::Sink(Rc::new(Sink { wrote, plain: x.plain && y.plain, failed }))
+            }
             (x, y) if x == y => x,
             _ => Value::Unknown,
         }
@@ -1522,6 +1532,10 @@ impl<'a> Symbols<'a> {
                 Some(it) => Value::Iter(Box::new(it)),
                 None => Value::Unknown,
             },
+            // Any text, and it still is one.
+            Value::Sink(s) => {
+                Value::Sink(Rc::new(Sink { wrote: None, plain: s.plain, failed: None }))
+            }
             // Somewhere in the same sequence.
             Value::Ptr(at) if !whole => match at.moved_to(|| self.hidden(USIZE_WIDTH)) {
                 Some(at) => Value::Ptr(at),

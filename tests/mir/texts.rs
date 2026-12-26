@@ -426,3 +426,36 @@ pub fn one_too_many(buf: &mut [MaybeUninit<u8>; 4]) -> &str {
 pub fn all(buf: &[MaybeUninit<u8>]) -> &str { unsafe { text(buf) } }
 "));
 }
+
+#[test]
+fn a_character_is_written_into_a_buffer() {
+    told_apart(
+        r#"
+/// ensures: ret == c.len_utf8()
+pub fn a(c: char) -> usize { let mut b = [0u8; 4]; c.encode_utf8(&mut b).len() }
+/// ensures: ret == 1
+pub fn a_cannot_prove_this(c: char) -> usize { let mut b = [0u8; 4]; c.encode_utf8(&mut b).len() }
+/// requires: b.len() >= 4
+/// ensures: c >= '\u{80}' || b[0] == c as u8 && b[1] == old(b[1])
+pub fn b(c: char, b: &mut [u8]) { c.encode_utf8(b); }
+/// requires: b.len() >= 4
+/// ensures: b[1] == old(b[1])
+pub fn b_cannot_prove_this(c: char, b: &mut [u8]) { c.encode_utf8(b); }
+/// ensures: true
+pub fn c_cannot_prove_this(c: char, b: &mut [u8; 3]) { c.encode_utf8(b); }
+/// requires: c < '\u{10000}'
+/// ensures: b[3] == old(b[3])
+pub fn d(c: char, b: &mut [u8; 4]) { c.encode_utf8(b); }
+/// ensures: ret == Some(c)
+pub fn e(c: char) -> Option<char> { let mut b = [0u8; 4]; c.encode_utf8(&mut b).chars().next() }
+/// ensures: ret == Some('a')
+pub fn e_cannot_prove_this(c: char) -> Option<char> { let mut b = [0u8; 4]; c.encode_utf8(&mut b).chars().next() }
+/// ensures: ret == c.len_utf8()
+pub fn f(c: char) -> usize { let mut b = [0; 4]; let s: &str = c.encode_utf8(&mut b); s.as_bytes().len() }
+/// ensures: ret[4] == 7 && ret[0] == 7
+pub fn g(c: char) -> [u8; 6] { let mut b = [7; 6]; if c < '\u{800}' { c.encode_utf8(&mut b[1..4]); } b }
+/// ensures: ret[2] == 7
+pub fn g_cannot_prove_this(c: char) -> [u8; 6] { let mut b = [7; 6]; if c < '\u{800}' { c.encode_utf8(&mut b[1..4]); } b }
+"#,
+    );
+}

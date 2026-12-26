@@ -20,6 +20,7 @@ mod ptr;
 mod range;
 mod search;
 mod seq;
+mod sink;
 mod slices;
 mod sort;
 mod text;

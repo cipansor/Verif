@@ -160,6 +160,20 @@ impl EnumDef {
         Self::new("std::sync::atomic::Ordering", &[], &variants)
     }
 
+    /// Where older compilers say that something is to be printed, as `{:>5}` does.
+    fn alignment() -> Rc<EnumDef> {
+        let names = ["Left", "Right", "Center", "Unknown"];
+        let variants: Vec<_> = (0..).zip(names).map(|(i, name)| (name, i, vec![])).collect();
+        Self::new("std::fmt::rt::Alignment", &[], &variants)
+    }
+
+    /// And how wide.
+    fn count() -> Rc<EnumDef> {
+        let n = vec![Ty::Usize];
+        let variants = [("Is", 0, n.clone()), ("Param", 1, n), ("Implied", 2, vec![])];
+        Self::new("std::fmt::rt::Count", &[], &variants)
+    }
+
     /// What an `ops::Bound` is called here.
     pub(crate) const BOUND: &'static str = "std::ops::Bound";
 
@@ -1218,6 +1232,8 @@ impl<'a> Layouts<'a> {
                 let cont = rest.first().cloned().unwrap_or(Ty::Unit);
                 Shape::Enum(EnumDef::control_flow(b.clone(), cont))
             }
+            ("fmt::rt::Alignment", []) => Shape::Enum(EnumDef::alignment()),
+            ("fmt::rt::Count", []) => Shape::Enum(EnumDef::count()),
             ("ops::Bound" | "Bound" | "collections::Bound", [t]) => {
                 Shape::Enum(EnumDef::bound(t.clone()))
             }

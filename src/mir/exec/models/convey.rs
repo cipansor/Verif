@@ -10,7 +10,9 @@ use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::text::encoded;
-use crate::mir::exec::value::{Contents, EnumValue, Iter, Seq, Step, Target, Value, constant};
+use crate::mir::exec::value::{
+    Contents, EnumValue, Iter, Printed, Seq, Step, Target, Value, constant,
+};
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{Int, Ty};
 use crate::smt::{self, Pred, Var};
@@ -49,6 +51,7 @@ impl Machine<'_, '_> {
         let gives = |m: &Self| m.cx.layouts.shape(&c.call.ret);
         match (module, c.method()) {
             ("fmt" | "", "format") if gives(self) == Shape::String => self.written_as_text(st, c),
+            ("io" | "", "_print" | "_eprint") if c.call.ret == Ty::Unit => self.printed_out(st, c),
             // What `format!` gives goes through this.
             (_, "must_use") if c.call.args.len() == 1 && gives(self) == Shape::String => {
                 Some(one(st, c.arg(0)))
@@ -254,56 +257,133 @@ impl Machine<'_, '_> {
     }
 
     /// `x.to_string()` and `format!(..)`.
-    pub(super) fn written_as_text(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
-        let text = match self.text_of(&mut st, c, 0) {
-            Ok(text) => text,
-            Err(why) => return Some(Err(why)),
-        };
-        let Some(text) = text else {
-            return Some(self.some_text(&st, c).map(|v| vec![(st, v)]));
-        };
-        let Value::Seq(none) = self.empty_text() else { return None };
-        let written = Seq { room: none.room, growable: none.growable, ..text };
-        Some(one(st, self.cx.vec(written)))
+    pub(super) fn written_as_text(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        Some(self.text_of(st, c, 0).and_then(|all| {
+            let mut out = Vec::new();
+            for (st, failed, text) in all {
+                if failed {
+                    let what = match c.method() {
+                        "to_string" => "a Display implementation returned an error unexpectedly",
+                        _ => "a formatting trait implementation returned an error when the underlying \
+                              stream did not",
+                    };
+                    self.not_printed(st, what);
+                    continue;
+                }
+                let Some(text) = text else {
+                    let v = self.some_text(&st, c)?;
+                    out.push((st, v));
+                    continue;
+                };
+                let Value::Seq(none) = self.empty_text() else { unreachable!("a sequence") };
+                let written = Seq { room: none.room, growable: none.growable, ..text };
+                out.push((st, self.cx.vec(written)));
+            }
+            Ok(out)
+        }))
     }
 
-    /// What an argument is as text, or `None` where that is not described here.
-    fn text_of(&mut self, st: &mut State, c: &StdCall<'_>, i: usize) -> Result<Option<Seq>, Stuck> {
-        let v = self.follow(st, &c.arg(i));
+    /// `println!` and `eprintln!`. They panic where nothing can be written to the standard output,
+    /// which the proof says, and where a `fmt` gives an error of its own.
+    fn printed_out(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let (stream, short) = match c.method() {
+            "_print" => ("the standard output", "stdout"),
+            _ => ("the standard error", "stderr"),
+        };
+        self.report.brought.insert(format!("writing to {stream}"));
+        Some(self.text_of(st, c, 0).map(|all| {
+            let mut out = Vec::new();
+            for (st, failed, _) in all {
+                if failed {
+                    let what = format!("failed printing to {short}: formatter error");
+                    self.not_printed(st, &what);
+                } else {
+                    out.push((st, Value::unit()));
+                }
+            }
+            out
+        }))
+    }
+
+    /// What an argument is as text in each way that its printing can end, with whether that was
+    /// an error. The text is `None` where it is not described here.
+    fn text_of(
+        &mut self,
+        mut st: State,
+        c: &StdCall<'_>,
+        i: usize,
+    ) -> Result<Vec<(State, bool, Option<Seq>)>, Stuck> {
+        let v = self.follow(&st, &c.arg(i));
         let text = match &v {
             Value::Word(..) | Value::Bool(_) | Value::Float(_) => self.written(&v),
-            Value::Message(m) if m.is_plain() => self.written(&v),
+            Value::Message(m) if m.is_plain() && (m.pieces.is_none() || m.parts().is_some()) => {
+                self.written(&v)
+            }
+            // Nobody asks what it was.
+            Value::Message(m) if m.is_plain() && c.call.ret == Ty::Unit => None,
             Value::Brought(label) => {
                 self.prints_brought(label);
                 None
             }
-            // What was written by the crate's own `fmt` may have done anything.
-            _ => return Err(c.refuse("of values whose `fmt` would have to be run")),
+            v => {
+                let to = self.new_sink();
+                let ends = match (v, &c.path.self_ty, c.method()) {
+                    (Value::Message(m), ..) => self.message_to(st, m, &to, c.call)?,
+                    (_, Some(ty), "to_string") => {
+                        let one = Printed {
+                            with: "Display".into(),
+                            ty: ty.clone(),
+                            at: c.arg(i),
+                            after_text: false,
+                        };
+                        self.value_to(st, &one, &to, c.call)?
+                    }
+                    _ => return Err(c.refuse("of values whose `fmt` would have to be run")),
+                };
+                let done = |(mut st, failed): (State, bool)| {
+                    st.absorb(self.cx);
+                    let text = self.wrote(&st, &to)?;
+                    Ok((st, failed, text))
+                };
+                return ends.into_iter().map(done).collect();
+            }
         };
         st.absorb(self.cx);
-        Ok(text)
+        Ok(vec![(st, false, text)])
     }
 
     /// `write!(s, ..)` of a `String`, which always has room.
-    pub(super) fn written_behind(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+    pub(super) fn written_behind(&mut self, st: State, c: &StdCall<'_>) -> Model {
         let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-        let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
-        let more = match self.text_of(&mut st, c, 1) {
-            Ok(Some(text)) => text,
-            Ok(None) => {
-                match self.any_of(&st, c, &Ty::Other("std::string::String".into()), NOT_SAID) {
-                    Ok(v) => match self.cx.force(&v) {
-                        Value::Seq(text) => text,
-                        _ => return None,
-                    },
-                    Err(why) => return Some(Err(why)),
-                }
-            }
+        let all = match self.text_of(st, c, 1) {
+            Ok(all) => all,
             Err(why) => return Some(Err(why)),
         };
-        let done = self.construct("Ok", vec![Value::unit()], Some(&c.call.ret))?;
-        let all = self.pushed_text(st, c, at, s, more)?;
-        Some(all.map(|all| all.into_iter().map(|(st, _)| (st, done.clone())).collect()))
+        let mut out = Vec::new();
+        for (st, failed, text) in all {
+            let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
+            let more = match text.map_or_else(|| self.any_text(&st, c), Ok) {
+                Ok(text) => text,
+                Err(why) => return Some(Err(why)),
+            };
+            let done = match self.ended(c, vec![(st.clone(), failed)]) {
+                Ok(done) => done.into_iter().map(|(_, v)| v).next()?,
+                Err(why) => return Some(Err(why)),
+            };
+            match self.pushed_text(st, c, at.clone(), s, more)? {
+                Ok(all) => out.extend(all.into_iter().map(|(st, _)| (st, done.clone()))),
+                Err(why) => return Some(Err(why)),
+            }
+        }
+        Some(Ok(out))
+    }
+
+    fn any_text(&mut self, st: &State, c: &StdCall<'_>) -> Result<Seq, Stuck> {
+        let v = self.any_of(st, c, &Ty::Other("std::string::String".into()), NOT_SAID)?;
+        match self.cx.force(&v) {
+            Value::Seq(text) => Ok(text),
+            _ => Err(c.refuse(NOT_SAID)),
+        }
     }
 
     /// `s + t` and `s += t` of a `String` and a `&str`.

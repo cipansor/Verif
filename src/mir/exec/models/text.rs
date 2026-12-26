@@ -754,6 +754,19 @@ impl Machine<'_, '_> {
         let from = |a: u128, b: u128| smt::and(smt::uge_const(v, a), smt::ule_const(v, b));
         Some(Ok(match c.method() {
             "len_utf8" => Value::usize(width_of(v)),
+            "encode_utf8" => {
+                let Value::Ref(at) = self.cx.force(&c.arg(1)) else { return None };
+                let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
+                let text = encoded(v);
+                let short = smt::ult(self.cx.settled(s.len), text.len);
+                self.panic_if(st, short, "encode_utf8: the buffer is too short for the character");
+                let at = at.step(Step::cut(usize_word(0), text.len));
+                let all = Seq { len: text.len, contents: text.contents, text: Text::No, ..s };
+                if st.mem.refill(self.cx, &at, all).is_err() {
+                    return Some(Err(c.refuse("of a place that could not be followed")));
+                }
+                Value::Ref(at)
+            }
             "len_utf16" => {
                 let is_long = smt::uge_const(v, 0x1_0000);
                 Value::usize(smt::ite(is_long, usize_word(2), usize_word(1)))

@@ -20,12 +20,13 @@ use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::{GUESSED, Kind, Show};
-use crate::mir::exec::value::{Elements, Iter, Maker, Target, Value};
+use crate::mir::exec::value::{Elements, Iter, Maker, Sink, Target, Value};
 use crate::mir::parse::path::{split_as, split_last, tail, type_args, type_head};
 use crate::mir::parse::{Int, Real, Ty};
 use crate::smt;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// How many references and boxes deep what such code is given is looked at.
 const MAX_DEPTH: u32 = 6;
@@ -111,7 +112,9 @@ impl<'a> Machine<'_, 'a> {
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
         let name = format!("`{}`", c.name);
         let visit = Visit { name: &name, label, args: &c.args, tys: &c.tys, ret: &c.ret };
-        Some(self.visit(st.clone(), &visit))
+        let done = self.visit(st.clone(), &visit);
+        self.notes_what_is_not_printed(&path, &done);
+        Some(done)
     }
 
     /// Call a function of another crate, of which nothing is said but that it is safe to call.
@@ -239,6 +242,8 @@ impl<'a> Machine<'_, 'a> {
                 // There is nothing known to begin with.
                 Value::Brought(_) => continue,
                 Value::Unknown if self.is_brought(&ty) => continue,
+                // It is still the text that it was.
+                Value::Sink(s) => Value::Sink(Rc::new(Sink { wrote: None, ..(*s).clone() })),
                 // It can write its elements, and not how many there are.
                 Value::Seq(s) if !s.growable => {
                     let kind = if s.is_text() { Kind::Str } else { Kind::Fixed };
@@ -335,6 +340,7 @@ impl<'a> Machine<'_, 'a> {
             (_, Value::Brought(_)) => Ok(()),
             (_, Value::Fn(_) | Value::Closure(..)) => Err("a function of the crate"),
             (_, Value::Message(m)) if m.is_plain() => Ok(()),
+            (_, Value::Sink(_)) => Ok(()),
             (_, Value::Ptr(_) | Value::Owned(..)) => Err(RAW),
             (Shape::Pointer { raw: true, .. }, _) => Err(RAW),
             (Shape::Pointer { to, mutable, .. }, Value::Ref(at)) => {

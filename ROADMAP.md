@@ -50,10 +50,10 @@ everything is decided. The gap is in what can be read and not in what can be pro
    needs arithmetic with more than that, the path that leads to it is still read from the start,
    and a loop brings many of those: 64 loops in a row take 0.4 seconds, and 128 of them 1.5. *Done
    when* twice as many take twice as long.
-5. **More of texts.** What a format with a width or `{:?}` writes, `write!`, `to_uppercase`, a
-   `split` by a text that is not a constant, `collect` of characters into a `String`, and that a
-   number of more than 8 bits comes back from its text: `x.to_string().parse() == Ok(x)`. *Done
-   when* `percent-encoding` and `semver` are decided.
+5. **More of texts.** What a format with a width writes, and `{:?}` of a text or a list,
+   `to_uppercase`, a `split` by a text that is not a constant, `collect` of characters into a
+   `String`, and that a number of more than 8 bits comes back from its text: `x.to_string().parse()
+   == Ok(x)`. *Done when* `percent-encoding` and `semver` are decided.
 6. **What a cell has**: `Cell`, `RefCell` and an atomic that a function made itself. A write goes to
    what is behind a `&` then, and a loop, a call and `old(…)` have to know of it.
 7. **Sorting any number of elements**: the result is in order and has the same elements. Today
@@ -81,11 +81,11 @@ everything is decided. The gap is in what can be read and not in what can be pro
     iterators, those are open that go over a `zip` or a `skip`
     of a `filter` whose closure can be noticed, that take a `map` with such a closure from behind,
     and that go in steps and divide by the step.
-14. **The rest of what a macro can make**: a `$p:pat` or `$s:stmt`, a macro that is called by a path,
-    and one that is defined in a body. A contract on one of those is reported as not checked, and so
-    is one over a loop of a macro that names a variable of which there are two. Closures that a
-    repetition in a macro writes into one function print alike in the MIR, and a function that calls
-    one is `incomplete`.
+14. **The rest of what a macro can make**: a `$p:pat` or `$s:stmt`, a macro that is called by a
+    path, and one that is defined in a body. A contract on one of those is reported as not checked,
+    and so is one over a loop of a macro that names a variable of which there are two. Closures that
+    a repetition in a macro writes into one function print alike in the MIR, and a function that
+    calls one is `incomplete`.
 15. **Vectors of floating point, of 512 bits and of other processors.** AVX2 and what is below it
     are there for whole numbers. `_mm_add_ps` and the like are the operations of a `f32` four times,
     and the ones for NEON are those for x86 with other names. *Done when* the searches of `memchr`

@@ -1136,8 +1136,8 @@ included. A call to one that is not on this list is `incomplete`.
   theirs, `+`, `-`, `*` and `/`, their `checked_` and `saturating_` forms, `abs_diff`, and its
   comparisons.
 - **`bool`, `u8` and `char`**: `to_digit`, `is_digit` and `from_digit` with a radix that is a
-  constant, `len_utf8`, `then`, `then_some`, and the `is_ascii_…` and `to_ascii_…`
-  methods.
+  constant, `len_utf8`, `encode_utf8`, `then`, `then_some`, and the `is_ascii_…` and
+  `to_ascii_…` methods.
 - **`Ordering`**: `is_lt` and its like, `reverse`, `then`, `then_with`.
 - **`Option` and `Result`**: `?`, `unwrap` and `expect` with their variants, `is_some` and the
   like, `map`, `map_err`, `map_or`, `and_then`, `or`, `or_else`, `xor`, `filter`, `ok`, `err`,
@@ -1152,9 +1152,18 @@ included. A call to one that is not on this list is `incomplete`.
   `split_inclusive`, `split_terminator`, `lines`, `split_whitespace` and `split_ascii_whitespace`,
   piece by piece; `is_char_boundary`, `is_ascii`, `make_ascii_lowercase` and what is like it;
   `push`, `push_str`, `insert`, `insert_str`, `pop`, `remove`, `truncate`, `+` and `+=`;
-  `from_utf8`, `parse` of an integer, a `bool` or a `char`; and `to_string` and
-  `format!` of texts, characters, `bool`s and integers with nothing but `{}` or `{name}`. For
-  `from_utf8_unchecked` it has to be shown that the bytes are UTF-8.
+  `from_utf8`, `parse` of an integer, a `bool` or a `char`. For `from_utf8_unchecked` it has to be
+  shown that the bytes are UTF-8.
+- **`format!`, `to_string` and `write!` to a `String`**, with `{}`, `{name}` and `{0}`: the text of
+  texts, characters, `bool`s and integers, and what the `Display` of a type of the crate writes. So
+  too for `{:?}` of integers, `bool`s, and types with a `Debug` that somebody wrote or that is
+  derived. What a width, a `#`, or `{:?}` of a text or a list makes of it can be any text. A
+  `String` takes all that is written to it. So a `fmt` that gives an error makes one up, and then
+  `format!`, `to_string` and `println!` panic, and `write!` gives that error. A width or a precision
+  that is given as a number, as in `{:1$}`, panics for more than 65535. Versions of Rust that may do
+  something else there leave it undecided.
+- **`print!`, `println!`, `eprint!` and `eprintln!`** run the `fmt` of what they print. That the
+  output can be written to is said in the verdict, because they panic where it cannot.
 - **Slices, arrays, `&str`, `Vec`, `String`**: `len`, `is_empty`, indexing with a number or a range,
   `get`, `first`, `last`, `split_at`, `split_first`, `split_last`, `swap`, `fill`,
   `split_at_checked`, `first_chunk`, `last_chunk`, `split_first_chunk`, `split_last_chunk`,
@@ -1181,9 +1190,9 @@ included. A call to one that is not on this list is `incomplete`.
   `chunks_exact` say what is left. A clause can ask for the last four.
 - **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,
   `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked
-  to print. The `Display`, `Debug` and so on of each value of the crate is run. What was written is
-  not known, nor whether that worked, and after an error the rest is not printed. `write!` to a
-  `String` puts there what `format!` gives.
+  to print. The `Display`, `Debug` and so on of each value of the crate is run. For a `fmt` that is
+  checked by itself it is not known what was written before, nor whether a write works, and after an
+  error the rest is not printed.
 - **A `fmt::Write` of the crate**: `write!` calls its `write_str` and `write_char` any number of
   times and with anything. Each is run once on what the calls before can have left, which is any
   value that has [what is always true of it](#what-is-always-true-of-a-struct). What goes wrong for
@@ -1224,8 +1233,8 @@ A function in the crate with one of these names is run, and is not taken for the
 What a raw pointer leads to that a function is given, as long as no [`valid(p,
 n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`,
 atomics that nobody else has, threads that a function starts, `async`, `HashMap` and the other
-collections, `Rc`, `Cell`, `RefCell`, files and time, the text that a width, `{:?}` or somebody's
-`Display` gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
+collections, `Rc`, `Cell`, `RefCell`, files and time, the text that a width or `{:?}` of a text
+gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
 
 A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,
 is not checked: the MIR has one name for both.

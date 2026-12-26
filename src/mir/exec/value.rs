@@ -50,6 +50,8 @@ pub(crate) enum Value {
     Iter(Box<Iter>),
     /// A `core::fmt::Arguments`, or one of the arguments in it.
     Message(Rc<Message>),
+    /// A `core::fmt::Formatter` that writes to a `String`.
+    Sink(Rc<Sink>),
     /// A function, or a value behind a `dyn Tr`, that whoever calls the function gave it, by
     /// the name of the argument. Unlike of an unknown one it is certain that no function of the
     /// crate got lost here.
@@ -1175,12 +1177,42 @@ pub(crate) struct Message {
     /// known.
     pub(crate) runs: Option<Vec<Printed>>,
     /// What it is made of from the first to the last, where all of that is known.
-    pub(crate) parts: Option<Vec<Value>>,
+    pub(crate) pieces: Option<Vec<Piece>>,
+}
+
+/// A piece of what is printed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Piece {
+    /// What the library writes for a value.
+    Text(Value),
+    /// What the `fmt` of a type of the crate writes, asked for no more than `{}` or `{:?}`.
+    Run(Printed),
+}
+
+/// What there is of a text that a `fmt` writes to.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Sink {
+    /// The text so far, where it is known.
+    pub(crate) wrote: Option<Seq>,
+    /// Whether nothing was asked for but the value: no width and no `#`.
+    pub(crate) plain: bool,
+    /// Whether something that a `debug_struct` or the like printed gave an error. `None` where
+    /// that is not known.
+    pub(crate) failed: Option<bool>,
 }
 
 impl Message {
     pub(crate) fn text(text: impl Into<String>) -> Value {
-        Value::Message(Rc::new(Message { text: text.into(), runs: Some(Vec::new()), parts: None }))
+        Value::Message(Rc::new(Message { text: text.into(), runs: Some(Vec::new()), pieces: None }))
+    }
+
+    /// What it is made of, where only the library prints that.
+    pub(crate) fn parts(&self) -> Option<Vec<&Value>> {
+        let texts = self.pieces.as_ref()?.iter().map(|piece| match piece {
+            Piece::Text(v) => Some(v),
+            Piece::Run(_) => None,
+        });
+        texts.collect()
     }
 
     /// Whether printing it runs only the library.

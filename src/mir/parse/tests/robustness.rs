@@ -117,12 +117,12 @@ fn a_byte_string_literal_decodes_to_raw_bytes() {
 #[test]
 fn the_byte_template_decodes_to_the_same_pieces_as_new_v1() {
     // `panic!("bad {}", x)`, as stable prints it.
-    let of = |pieces: &[&str], in_order, is_plain| {
+    let of = |pieces: &[&str], order: &[usize], is_plain| {
         let pieces = pieces.iter().map(|p| p.to_string()).collect();
-        Some(Template { pieces, in_order, is_plain })
+        Some(Template { pieces, order: order.to_vec(), is_plain })
     };
     let one = decode_format_template(&[0x04, b'b', b'a', b'd', b' ', 0xC0, 0x00]);
-    assert_eq!(one, of(&["bad ", ""], true, true));
+    assert_eq!(one, of(&["bad ", ""], &[0], true));
     // `panic!("fmt {} and {}", x, y)`.
     let mut t = vec![0x04];
     t.extend_from_slice(b"fmt ");
@@ -131,13 +131,13 @@ fn the_byte_template_decodes_to_the_same_pieces_as_new_v1() {
     t.extend_from_slice(b" and ");
     t.push(0xC0);
     t.push(0x00);
-    assert_eq!(decode_format_template(&t), of(&["fmt ", " and ", ""], true, true));
+    assert_eq!(decode_format_template(&t), of(&["fmt ", " and ", ""], &[0, 1], true));
     // One with a width is not just what the argument is.
     let wide = decode_format_template(&[0xC2, 0x03, 0x00, 0x00]);
-    assert_eq!(wide, of(&["", ""], true, false));
-    // `{1}` is not for the next argument.
-    let other = decode_format_template(&[0xC8, 0x01, 0x00, 0x00]);
-    assert_eq!(other, of(&["", ""], false, false));
+    assert_eq!(wide, of(&["", ""], &[0], false));
+    // `{1}{}`: the one behind it is for the argument after that.
+    let other = decode_format_template(&[0xC8, 0x01, 0x00, 0xC0, 0x00]);
+    assert_eq!(other, of(&["", "", ""], &[1, 2], true));
     // A template that never terminates is refused.
     assert_eq!(decode_format_template(&[0x04, b'a']), None);
 }

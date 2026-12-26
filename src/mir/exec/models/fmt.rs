@@ -9,14 +9,16 @@ use crate::mir::exec::models::write::PRINTS;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::text::encoded;
-use crate::mir::exec::value::{Contents, Index, Message, Printed, Seq, Text, Value, constant};
+use crate::mir::exec::value::{
+    Contents, Index, Message, Piece, Printed, Seq, Text, Value, constant,
+};
 use crate::mir::parse::path::type_args;
 use crate::mir::parse::{Int, Operand, Template, Ty, decode_format_template, join_format_pieces};
 use crate::smt::{self, Var};
 use std::rc::Rc;
 
 /// A literal as a text.
-fn written_out(literal: &str) -> Seq {
+pub(super) fn written_out(literal: &str) -> Seq {
     let Value::Seq(s) = Value::bytes(literal.as_bytes(), Some(literal)) else {
         unreachable!("a sequence")
     };
@@ -51,13 +53,12 @@ impl<'a> Machine<'_, 'a> {
             // The message keeps a `{}` where the argument goes. All that is kept of the
             // argument is what it is, and what has to be run to write it.
             let with = PRINTS.iter().find(|(method, _)| *method == c.method()).map(|(_, tr)| *tr);
-            let runs = c.path.generics.first().zip(with).map(|(ty, with)| {
+            let run = c.path.generics.first().zip(with).map(|(ty, with)| {
                 let is_known = self.parts_run(ty, (with, "fmt"), 0) == Runs::Nothing;
                 let (with, ty, at) = (with.into(), ty.clone(), c.arg(0));
-                let one = || Printed { with, ty, at, after_text: false };
-                (!is_known).then(one).into_iter().collect::<Vec<_>>()
+                (is_known, Printed { with, ty, at, after_text: false })
             });
-            let plain = runs.as_ref().is_some_and(Vec::is_empty);
+            let plain = run.as_ref().is_some_and(|(is_known, _)| *is_known);
             let v = self.follow(st, &c.arg(0));
             // A text is written with its quotes and escapes for `{:?}`.
             let has_quotes = matches!(v, Value::Seq(_) | Value::Word(_, Int::Char));
@@ -66,9 +67,33 @@ impl<'a> Machine<'_, 'a> {
                 "new_debug" => plain && !has_quotes,
                 _ => false,
             };
-            let parts = is_itself.then(|| vec![v]);
-            let one = Message { text: String::new(), runs, parts };
+            let pieces = match &run {
+                // What `#[derive]` made can only say what it writes.
+                Some((is_known, run))
+                    if !is_known || self.prints_by_a_body(run.ty.referent(), &run.with) =>
+                {
+                    Some(vec![Piece::Run(run.clone())])
+                }
+                _ => is_itself.then(|| vec![Piece::Text(v)]),
+            };
+            let runs = run.map(|(is_known, run)| if is_known { Vec::new() } else { vec![run] });
+            let one = Message { text: String::new(), runs, pieces };
             return Some(Ok(Value::Message(Rc::new(one))));
+        }
+        if ret.contains("fmt::rt::Placeholder") && c.method() == "new" && c.call.args.len() == 6 {
+            // A position, a filler, an alignment, flags, a precision and a width.
+            let is = |i: usize, name: &str| match self.cx.force(&c.arg(i)) {
+                Value::Enum(e) => e.def.position(name).and_then(|k| e.is(k)),
+                _ => None,
+            };
+            let no_flags = c.arg(3).word().and_then(constant) == Some(0);
+            let none = [is(2, "Unknown"), is(4, "Implied"), is(5, "Implied")];
+            let is_plain = no_flags && none.iter().all(|p| *p == Some(smt::truth(true)));
+            let asked = vec![c.arg(0), Value::Bool(smt::truth(is_plain))];
+            return Some(Ok(Value::tuple(asked)));
+        }
+        if ret.contains("fmt::rt::UnsafeArg") {
+            return Some(Ok(Value::unit()));
         }
         if !ret.contains("fmt::Arguments") {
             return None;
@@ -81,14 +106,23 @@ impl<'a> Machine<'_, 'a> {
                 _ => None,
             }
         };
-        let as_it_is = |pieces: Vec<String>| Template { pieces, in_order: true, is_plain: true };
-        let (template, count) = match c.method() {
+        let as_it_is = |pieces: Vec<String>, n: usize| Template {
+            pieces,
+            order: (0..n).collect(),
+            is_plain: true,
+        };
+        let pieces = || self.pieces(st, &c.arg(0));
+        let template = match c.method() {
             "from_str" | "from_str_nonconst" => {
-                (self.text(st, &c.arg(0)).map(|t| as_it_is(vec![t])), Some(0))
+                self.text(st, &c.arg(0)).map(|t| as_it_is(vec![t], 0))
             }
-            "new_const" => (self.pieces(st, &c.arg(0)).map(as_it_is), Some(0)),
-            "new_v1" => (self.pieces(st, &c.arg(0)).map(as_it_is), count(1)),
-            "new" => (self.bytes(st, &c.arg(0)).and_then(|b| decode_format_template(&b)), count(1)),
+            "new_const" => pieces().map(|p| as_it_is(p, 0)),
+            "new_v1" => pieces().zip(count(1)).map(|(p, n)| as_it_is(p, n)),
+            "new_v1_formatted" => {
+                let asked = pieces().zip(self.placeholders(st, &c.arg(2)));
+                asked.map(|(pieces, (order, is_plain))| Template { pieces, order, is_plain })
+            }
+            "new" => self.bytes(st, &c.arg(0)).and_then(|b| decode_format_template(&b)),
             _ => return None,
         };
         // The last argument is the list of what is written.
@@ -105,18 +139,16 @@ impl<'a> Machine<'_, 'a> {
             _ if c.call.args.len() > 1 => vec![None],
             _ => Vec::new(),
         };
-        let Some((template, count)) = template.zip(count) else {
+        let Some(Template { pieces, order, is_plain }) = template else {
             return Some(Ok(Value::Unknown));
         };
-        let Template { pieces, in_order, is_plain } = template;
-        let one_by_one =
-            in_order && written.len() == count && (count..=count + 1).contains(&pieces.len());
-        let is_whole = one_by_one
-            && is_plain
-            && written.iter().all(|m| m.as_ref().is_some_and(|m| m.parts.is_some()));
+        let count = order.len();
+        let fits = (count..=count + 1).contains(&pieces.len());
+        let written = order.iter().map(|&k| written.get(k)?.clone());
+        let written: Option<Vec<Rc<Message>>> = written.collect();
         // Which has to be printed when, for those that are more than text.
-        let runs = written.iter().map(|m| m.as_ref()?.runs.clone());
-        let runs = runs.collect::<Option<Vec<_>>>().and_then(|all| {
+        let runs = written.as_ref().and_then(|all| {
+            let all = all.iter().map(|m| m.runs.clone()).collect::<Option<Vec<_>>>()?;
             let mut out: Vec<Printed> = Vec::new();
             let mut after_text = false;
             for (k, runs) in all.into_iter().enumerate() {
@@ -126,27 +158,29 @@ impl<'a> Machine<'_, 'a> {
                     after_text = false;
                 }
             }
-            Some(out).filter(|out| one_by_one || out.is_empty())
+            Some(out).filter(|out| fits || out.is_empty())
         });
         // A literal and an argument, one after the other.
-        let parts = is_whole.then(|| {
-            let mut parts = Vec::new();
-            let mut arguments = written.iter().filter_map(|m| m.as_ref()?.parts.as_ref());
+        let all = written.filter(|_| fits && is_plain).and_then(|written| {
+            let mut all = Vec::new();
+            let mut arguments = written.iter();
             for literal in &pieces {
-                parts.push(Value::Seq(written_out(literal)));
-                parts.extend(arguments.next().into_iter().flatten().cloned());
+                all.push(Piece::Text(Value::Seq(written_out(literal))));
+                if let Some(m) = arguments.next() {
+                    all.extend(m.pieces.clone()?);
+                }
             }
-            parts
+            Some(all)
         });
         let text = join_format_pieces(&pieces, count);
-        Some(Ok(Value::Message(Rc::new(Message { text, runs, parts }))))
+        Some(Ok(Value::Message(Rc::new(Message { text, runs, pieces: all }))))
     }
 
     /// What a value is as a text, or all that a message is made of.
     pub(super) fn written(&self, v: &Value) -> Option<Seq> {
         let Value::Message(m) = v else { return self.as_text(v) };
         let mut all = written_out("");
-        for part in m.parts.as_ref().filter(|_| m.is_plain())? {
+        for part in m.parts()? {
             let part = self.as_text(part)?;
             if constant(part.len) != Some(0) {
                 all = if constant(all.len) == Some(0) { part } else { behind(all, part, self.cx) };
@@ -156,7 +190,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// What `Display` of the library writes for a value, where that is described.
-    fn as_text(&self, v: &Value) -> Option<Seq> {
+    pub(super) fn as_text(&self, v: &Value) -> Option<Seq> {
         match self.cx.force(v) {
             Value::Seq(s) if s.is_text() => Some(s),
             Value::Word(c, Int::Char) => Some(encoded(c)),
@@ -243,6 +277,19 @@ impl<'a> Machine<'_, 'a> {
         let Value::Seq(s) = self.follow(st, v) else { return None };
         let n = constant(s.len)?;
         (0..n).map(|k| self.text(st, &self.cx.element(&s, Index::At(k)))).collect()
+    }
+
+    /// Which argument each `fmt::rt::Placeholder` is for, and whether none asks for more.
+    fn placeholders(&self, st: &State, v: &Value) -> Option<(Vec<usize>, bool)> {
+        let Value::Seq(s) = self.follow(st, v) else { return None };
+        let (mut order, mut is_plain) = (Vec::new(), true);
+        for k in 0..constant(s.len)? {
+            let one = self.cx.element(&s, Index::At(k));
+            let Value::Record(_, parts) = self.follow(st, &one) else { return None };
+            order.push(constant(parts.first()?.word()?)?.try_into().ok()?);
+            is_plain &= matches!(parts.get(1), Some(Value::Bool(p)) if *p == smt::truth(true));
+        }
+        Some((order, is_plain))
     }
 
     fn bytes(&self, st: &State, v: &Value) -> Option<Vec<u8>> {
