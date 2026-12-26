@@ -238,6 +238,46 @@ pub fn over_it_and_again_cannot_prove_this(ys: &[u8]) {
     );
 }
 
+/// `chain` does not ask its first part again after that gave nothing, so what `take_while` runs for
+/// the item that it ends at is run once.
+#[test]
+fn what_is_run_for_the_end_of_a_part_is_run_once() {
+    told_apart(
+        r#"
+/// requires: xs.len() == 4 && xs[0] == 7 && xs[1] == 7 && xs[2] == 5 && ys.len() == 2
+/// ensures: ret == 3
+pub fn asked(xs: &[u8], ys: &[u8]) -> u32 {
+    let mut n = 0;
+    for _ in xs.iter().take_while(|x| { n += 1; **x != 5 }).chain(ys) {}
+    n
+}
+/// requires: xs.len() == 4 && xs[0] == 7 && xs[1] == 7 && xs[2] == 5 && ys.len() == 1
+/// ensures: ret == 4
+pub fn asked_cannot_prove_this(xs: &[u8], ys: &[u8]) -> u32 {
+    let mut n = 0;
+    xs.iter().take_while(|x| { n += 1; **x != 5 }).chain(ys).count();
+    n
+}
+/// requires: xs.len() < 4 && ys.len() < 4
+/// ensures: ret <= xs.len()
+pub fn no_more_than_there_are(xs: &[u8], ys: &[u8]) -> usize {
+    let mut n = 0;
+    for _ in xs.iter().take_while(|x| { n += 1; **x != 5 }).chain(ys) {}
+    n
+}
+/// requires: xs.len() < 4 && ys.len() < 4
+/// ensures: ret == xs.len() + ys.len()
+pub fn from_behind(xs: &[u8], ys: &[u8]) -> usize {
+    let (mut n, mut m) = (0, 0);
+    let mut it = xs.iter().map(|x| { n += 1; *x }).chain(ys.iter().map(|y| { m += 1; *y }));
+    while let Some(_) = it.next_back() {}
+    drop(it);
+    n + m
+}
+"#,
+    );
+}
+
 /// What is left of an iterator that a function is given is any slice.
 #[test]
 fn an_iterator_can_be_an_input() {

@@ -11,7 +11,8 @@ use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::later::{is_full, is_plain, less};
 use crate::mir::exec::layout::{EnumDef, FROM_FN, Field, RecordDef, Shape};
-use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::machine::{Machine, Mark, Stuck};
+use crate::mir::exec::memory::Memory;
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::seq::needs_length;
 use crate::mir::exec::models::{Model, StdCall};
@@ -973,14 +974,13 @@ impl<'a> Machine<'_, 'a> {
             }
             // The second is asked only when the first had none left.
             Iter::Chain(a, b) => {
-                let mut next = a.clone();
+                let (mut next, mark, before) = (a.clone(), self.mark(), st.mem.clone());
                 let p = self.pull(st, &mut next, depth, name)?;
                 if p.settled() == Some(true) {
                     *a = next;
                     return Ok(p);
                 }
-                // It is not asked again once it had none.
-                **a = self.moved(p.some, *next, a);
+                **a = self.once_asked(st, a, *next, p.some, (&mark, &before));
                 let q = self.pull_where(st, smt::not(p.some), b, depth, name)?;
                 let item = self.replaced(q.some, p.some, p.item, &q.item);
                 Pulled::new(smt::or(p.some, q.some), item)
@@ -1136,6 +1136,24 @@ impl<'a> Machine<'_, 'a> {
         Ok(Pulled::new(smt::and(when, p.some), p.item))
     }
 
+    /// What the part of a `chain` that is asked first is after that. The library never asks it
+    /// again once it had none, and here it says so again. One that had none can stay as it was for
+    /// that, unless a closure in it was run that can be noticed: `take_while` runs its closure for
+    /// the item that it ends at, and would do so once more.
+    fn once_asked(
+        &self,
+        st: &State,
+        was: &Iter,
+        next: Iter,
+        some: Pred,
+        (mark, before): (&Mark, &Memory),
+    ) -> Iter {
+        match self.is_noticed(mark, before, st) {
+            true => next,
+            false => self.moved(some, next, was),
+        }
+    }
+
     /// An iterator that went on where the condition holds, and stayed where it does not.
     fn moved(&self, when: Pred, next: Iter, stayed: &Iter) -> Iter {
         let boxed = |it: Iter| Value::Iter(Box::new(it));
@@ -1225,13 +1243,13 @@ impl<'a> Machine<'_, 'a> {
             }
             // The first is asked only when the second had none left.
             Iter::Chain(a, b) => {
-                let mut next = b.clone();
+                let (mut next, mark, before) = (b.clone(), self.mark(), st.mem.clone());
                 let p = self.pull_back(st, &mut next, depth, name)?;
                 if p.settled() == Some(true) {
                     *b = next;
                     return Ok(p);
                 }
-                **b = self.moved(p.some, *next, b);
+                **b = self.once_asked(st, b, *next, p.some, (&mark, &before));
                 let mut behind = Iter::Rev(a.clone());
                 let q = self.pull_where(st, smt::not(p.some), &mut behind, depth, name)?;
                 **a = match behind {
