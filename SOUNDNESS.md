@@ -204,10 +204,11 @@ programs that were wrong for one reason.
 | 162 | a call of a function with `#[target_feature]` from any other function was verified, with no word about the machine that it needs: on another one the call is undefined | false proof | `what_a_machine_has_to_have_is_said` (`tests/mir/vectors.rs`) | `9c41564` | 2026-12-25 |
 | 163 | a loop that filled half of a `MaybeUninit<[u8; 16]>`, or that emptied one again, left it as good as written, and `assume_init` was right | false proof | `a_loop_can_leave_nothing` (`tests/mir/unwritten.rs`) | `74bb3b2` | 2026-12-25 |
 | 164 | what nobody wrote was put in the place of a `u32` through a `*mut u32` that was cast to a `*mut MaybeUninit<u32>`, or by a copy of bytes, and was read as a number | false proof | `a_value_is_not_emptied_through_a_pointer` (`tests/mir/unwritten.rs`) | `74bb3b2` | 2026-12-25 |
+| 165 | the contract of another rule of a macro, where an expression, a type or an empty turn ended for `rustc` before it did here | false proof | `an_expression_ends_where_it_does_for_the_compiler` (`tests/mir/macros.rs`) | `0422a7b` | 2026-12-26 |
 
 ## What this says about a proof
 
-The last row is of 2026-12-25, and there were rows in every week before it in which somebody
+The last row is of 2026-12-26, and there were rows in every week before it in which somebody
 looked. So a `verified` is good evidence, and it is not certain. What makes it better evidence
 than the length of this list suggests:
 
