@@ -207,6 +207,8 @@ programs that were wrong for one reason.
 | 165 | the contract of another rule of a macro, where an expression, a type or an empty turn ended for `rustc` before it did here | false proof | `an_expression_ends_where_it_does_for_the_compiler` (`tests/mir/macros.rs`) | `0422a7b` | 2026-12-26 |
 | 166 | a struct with an invariant whose fields a generic function of the crate filled in through a raw pointer to its type parameter, or that a macro of another crate had made one of plain bytes: neither function was checked, and what relied on the invariant was verified | false proof | `what_makes_one_of_any_type_does_not_go_unseen` (`tests/mir/invariants.rs`) | `0a1457e` | 2026-12-26 |
 | 167 | a closure that takes two parts of one variable by value was run without the one that `rustc` does not print, and a `Drop` of it that panics was "ruled out" | false proof | `a_part_that_is_not_printed_is_not_forgotten` (`tests/mir/closures.rs`) | `5a4a70c` | 2026-12-26 |
+| 168 | a function that drops a value whose destructor can panic was `verified`, where the trait or the type of its `impl Drop` was not certain: after a glob import of another crate or two of the library, or in a macro of another crate | false proof | `a_destructor_is_found_whatever_is_imported` (`tests/mir/drops.rs`) | `616b60d` | 2026-12-26 |
+| 169 | a method of a trait of the crate that is called `Drop` was run when a value went, in place of its destructor, and did not have to keep an `invariant:` | false proof | `another_trait_of_that_name_is_no_destructor` (`tests/mir/drops.rs`) | `616b60d` | 2026-12-26 |
 
 ## What this says about a proof
 
