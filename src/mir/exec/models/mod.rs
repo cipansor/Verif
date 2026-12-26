@@ -17,6 +17,7 @@ mod open;
 mod ops;
 mod pieces;
 mod ptr;
+mod range;
 mod search;
 mod seq;
 mod slices;
@@ -28,12 +29,13 @@ mod write;
 use crate::mir::exec::call::{Call, Passed, Returns};
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::destructor::FREED;
-use crate::mir::exec::layout::Shape;
+use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::models::numeric::enum_def;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
+use crate::mir::exec::symbols::GUESSED;
 use crate::mir::exec::text::is_char;
 use crate::mir::exec::value::{Seq, Value};
 use crate::mir::parse::path::std_path;
@@ -60,6 +62,11 @@ impl StdCall<'_> {
 
     pub(crate) fn arg(&self, i: usize) -> Value {
         self.call.args.get(i).cloned().unwrap_or(Value::Unknown)
+    }
+
+    /// The type whose function it is, for a message.
+    pub(crate) fn of(&self) -> String {
+        self.path.self_ty.as_ref().map_or(String::new(), |ty| ty_label(ty.referent()))
     }
 
     /// What the model does not cover, said of this call.
@@ -121,6 +128,7 @@ impl<'a> Machine<'_, 'a> {
                 self.limited_method(st, &c, &def)
             }
             Shape::Record(def) if def.is_std() => self.range_method(st, &c),
+            Shape::Opaque(name) if std_path(&name) == Some("io::Error") => self.io_error(st, &c),
             _ => self.iterator_method(&st, &c).or_else(|| self.free_function(st, &c)),
         }
     }
@@ -257,6 +265,25 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// The functions of an `io::Error`, of which it is not known here what is in it.
+    fn io_error(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let is_text =
+            |ty: &Ty| matches!(self.cx.layouts.shape(ty.referent()), Shape::Str | Shape::String);
+        let made = match c.method() {
+            "kind" | "raw_os_error" => true,
+            // Making it out of anything else can call code that does that.
+            "new" => c.call.tys.get(1).is_some_and(is_text),
+            "other" => c.call.tys.first().is_some_and(is_text),
+            _ => false,
+        };
+        if !made {
+            return None;
+        }
+        self.cx.begins_to_guess();
+        let v = self.cx.given(&c.call.ret, &format!("{GUESSED}{}(..)", c.method()));
+        Some(Ok(vec![(st, v)]))
     }
 
     /// The value behind any number of references.

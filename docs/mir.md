@@ -150,8 +150,8 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
 - **`written(xs[..n])`** says that these elements of a row of `MaybeUninit` were written:
   [below](#how-much-of-a-row-was-written).
 - **`==`** of a type of the crate is the code of its `PartialEq`: what `#[derive]` makes compares
-  the parts, and what somebody wrote is run, within an `Option`, a tuple or a sequence as well. It is
-  refused where it can panic, writes something, or has a `!=` of its own.
+  the parts, and what somebody wrote is run, within an `Option`, a tuple or a sequence as well. It
+  is refused where it can panic, writes something, or has a `!=` of its own.
 - **Orders**: `a < b`, `ret == a.cmp(&b)`, `a.cmp(&b).is_lt()`. What `#[derive]` orders goes by its
   parts, and an enum by its discriminants first. An order that somebody wrote is run for `<` and
   `cmp`, if both say the same. `max`, `sort` and `binary_search` do not take one, because nothing
@@ -321,9 +321,9 @@ pub fn partition(a: &mut [u32], p: u32) -> usize {
 }
 ```
 
-The same goes for a number that is returned. What the contract says of `n` is tried with the number of
-rounds that there were, and a second index, a sum or the length of a `Vec` is followed by how far it
-goes in each round:
+The same goes for a number that is returned. What the contract says of `n` is tried with the number
+of rounds that there were, and a second index, a sum or the length of a `Vec` is followed by how far
+it goes in each round:
 
 ```rust
 /// requires: n <= 40000
@@ -472,10 +472,9 @@ pub fn total<W: sealed::Width>(a: W, b: W) -> u32 {
 
 A contract calls the methods of the trait and names its constants as the function does: `a.wide()`
 is that of `Width`, whatever else a type has that is called so. Rust asks `&S` for a method before
-it asks `S`: where a trait has an `impl` for a reference or a `Box` too, `s.m()` is refused unless it
-is certain which of them is meant. A method that the trait provides is checked for each type that
-does not have its own. The report says for
-which type something is wrong: ``with `W` = `u16`: …``.
+it asks `S`: where a trait has an `impl` for a reference or a `Box` too, `s.m()` is refused unless
+it is certain which of them is meant. A method that the trait provides is checked for each type that
+does not have its own. The report says for which type something is wrong: ``with `W` = `u16`: …``.
 
 That needs every type to be known for certain. A trait that is `pub` all the way up, or that is
 exported again by a `pub use`, has types that nobody here has seen, and so has one with an
@@ -503,10 +502,10 @@ pub fn both<T: Clone>(xs: &mut [T], change: impl Fn(&mut [T])) -> Vec<T> {
 }
 ```
 
-An `impl<U: Copy> Tr for U` in the crate does not say what the methods of a `T: Tr` or a `dyn Tr` do:
-the type can have the trait by another `impl`, here or in a crate that uses this one. It does for a
-`T: Copy`, where nothing but the `impl` gives it the trait, and where a trait that nobody else can
-name has no other.
+An `impl<U: Copy> Tr for U` in the crate does not say what the methods of a `T: Tr` or a `dyn Tr`
+do: the type can have the trait by another `impl`, here or in a crate that uses this one. It does
+for a `T: Copy`, where nothing but the `impl` gives it the trait, and where a trait that nobody else
+can name has no other.
 
 Only that it does not panic is for whoever brings it to see to. A proof that needs it says of what:
 
@@ -768,8 +767,8 @@ What is checked is that a pointer
 `drop_in_place`, and `MaybeUninit`, `ManuallyDrop` and `NonNull` are modelled. An integer is read
 as others of another size out of the bytes that it has in memory, in the order of the target.
 
-A `#[repr(C)]` or `#[repr(transparent)]` struct whose fields are all of one type is those fields in a
-row, and a pointer to it can be cast to one to an array, to its first field, or to another struct
+A `#[repr(C)]` or `#[repr(transparent)]` struct whose fields are all of one type is those fields in
+a row, and a pointer to it can be cast to one to an array, to its first field, or to another struct
 that begins like it. A pointer to a slice of them can go to the parts, and the other way round:
 
 ```rust
@@ -850,13 +849,13 @@ self.len = 0, written(self.items[0]) = false`. A loop that fills such a row, or 
 
 ### A pointer that a function is given
 
-It is an address, which can be null, and can be compared with another one: that `NonNull::new(p)`
-is `None` just where `p.is_null()` needs nothing said about `p`. Where it leads is not known
-until a clause says so, and what reads there is `incomplete`. `valid(p, n)` in a `requires` means what
-the documentation of `slice::from_raw_parts` asks for, and for a `*mut T` or a `NonNull<T>` what
-that of `from_raw_parts_mut` does: `n` values in a row, all written, aligned, and reached by nobody
-else in a way that would change them, or that would read what may be changed here. `*p` in a
-clause is the value that is there.
+It is an address, which can be null, and can be compared with another one: that `NonNull::new(p)` is
+`None` just where `p.is_null()` needs nothing said about `p`. Where it leads is not known until a
+clause says so, and what reads there is `incomplete`. `valid(p, n)` in a `requires` means what the
+documentation of `slice::from_raw_parts` asks for, and for a `*mut T` or a `NonNull<T>` what that of
+`from_raw_parts_mut` does: `n` values in a row, all written, aligned, and reached by nobody else in
+a way that would change them, or that would read what may be changed here. `*p` in a clause is the
+value that is there.
 
 ```rust
 /// requires: valid(p, n) && n > 0
@@ -1047,8 +1046,9 @@ included. A call to one that is not on this list is `incomplete`.
 - **`NonZero`**: `new`, `new_unchecked`, `get`, its comparisons, `leading_zeros`, `trailing_zeros`,
   `is_power_of_two`, `checked_add` and what is like it, `MIN`, `MAX`, and a number divided by one.
 - **`f32` and `f64`**: what is listed [above](#floating-point).
-- **`Duration`**: `new`, `from_secs` and its like, `as_secs`, `subsec_nanos`, `as_millis` and theirs,
-  `+`, `-`, `*` and `/`, their `checked_` and `saturating_` forms, `abs_diff`, and its comparisons.
+- **`Duration`**: `new`, `from_secs` and its like, `as_secs`, `subsec_nanos`, `as_millis` and
+  theirs, `+`, `-`, `*` and `/`, their `checked_` and `saturating_` forms, `abs_diff`, and its
+  comparisons.
 - **`bool`, `u8` and `char`**: `to_digit`, `is_digit` and `from_digit` with a radix that is a
   constant, `len_utf8`, `then`, `then_some`, and the `is_ascii_…` and `to_ascii_…`
   methods.
@@ -1069,19 +1069,19 @@ included. A call to one that is not on this list is `incomplete`.
   `from_utf8`, `parse` of an integer, a `bool` or a `char`; and `to_string` and
   `format!` of texts, characters, `bool`s and integers with nothing but `{}` or `{name}`. For
   `from_utf8_unchecked` it has to be shown that the bytes are UTF-8.
-- **Slices, arrays, `&str`, `Vec`, `String`**: `len`, `is_empty`, indexing with a number or a
-  range, `get`, `first`, `last`, `split_at`, `split_first`, `split_last`, `swap`, `fill`,
+- **Slices, arrays, `&str`, `Vec`, `String`**: `len`, `is_empty`, indexing with a number or a range,
+  `get`, `first`, `last`, `split_at`, `split_first`, `split_last`, `swap`, `fill`,
   `split_at_checked`, `first_chunk`, `last_chunk`, `split_first_chunk`, `split_last_chunk`,
   `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `is_sorted`,
   `binary_search` and `partition_point` of what is known to be in order, `copy_from_slice`,
   `copy_within`, `swap_with_slice`, `reverse`, `rotate_left`, `rotate_right`, `chunks`,
-  `chunks_exact`, `windows`, `concat`, `join` and `repeat` of a few, comparisons, and `sort`, `sort_by`, `sort_by_key` and the unstable
-  ones of up to eight elements, `Reverse` in a key included; `new`,
-  `with_capacity`, `vec![…]`, `push`, `pop`, `insert`, `remove`, `swap_remove`, `retain`,
-  `truncate`, `clear`, `resize`, `append`, `split_off`, `drain`, `extend`, `extend_from_slice`,
-  `push_str`, `to_vec`, `as_bytes`, `into_bytes`; `map`, `each_ref` and `array::from_fn`; and
-  `From`, `TryFrom`, `AsRef` and `Borrow` between all of these and a `Box` of one, as in
-  `s[4..8].try_into()`.
+  `chunks_exact`, `windows`, `concat`, `join` and `repeat` of a few, comparisons, and `sort`,
+  `sort_by`, `sort_by_key` and the unstable ones of up to eight elements, `Reverse` in a key
+  included; `new`, `with_capacity`, `vec![…]`, `push`, `pop`, `insert`, `remove`, `swap_remove`,
+  `retain`, `truncate`, `clear`, `resize`, `append`, `split_off`, `drain`, `extend`,
+  `extend_from_slice`, `push_str`, `to_vec`, `as_bytes`, `into_bytes`; `map`, `each_ref` and
+  `array::from_fn`; and `From`, `TryFrom`, `AsRef` and `Borrow` between all of these and a `Box` of
+  one, as in `s[4..8].try_into()`.
 - **Iterators** over ranges and sequences: `for` loops, `next`, `next_back`, `rev`, `enumerate`,
   `zip`, `chain`, `skip`, `take`, `step_by`, `skip_while`, `take_while`, `map`, `filter`,
   `filter_map`, `copied`, `cloned`; `all`, `any`, `find`, `position`, `count`, `sum`, `min`,
@@ -1093,19 +1093,21 @@ included. A call to one that is not on this list is `incomplete`.
   `CharIndices::offset` and the `remainder` of `chunks_exact` say what is left. A clause can ask
   for the last four.
 - **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,
-  `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked to
-  print. The `Display`, `Debug` and so on of each value of the crate is run. What was written is not
-  known, nor whether that worked, and after an error the rest is not printed.
+  `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked
+  to print. The `Display`, `Debug` and so on of each value of the crate is run. What was written is
+  not known, nor whether that worked, and after an error the rest is not printed.
 - **What goes over the parts of a value**: `==`, `<`, `cmp`, `hash` and `{:?}` of an `Option`, a
-  tuple, a sequence and the like. Where nothing but the library is in it, it does not panic, and with
-  a type parameter in it it does what [such code](#code-that-the-caller-brings) does. With a type
-  of the crate that has a `PartialEq` or a `Debug` that somebody wrote, it is refused in there.
+  tuple, a sequence and the like. Where nothing but the library is in it, it does not panic, and
+  with a type parameter in it it does what [such code](#code-that-the-caller-brings) does. With a
+  type of the crate that has a `PartialEq` or a `Debug` that somebody wrote, it is refused in there.
 - **The vectors of x86-64**: what `core::arch::x86_64` has for an `__m128i` in SSE2, SSE3, SSSE3,
   SSE4.1, SSE4.2 and PCLMULQDQ, and for an `__m256i` in AVX and AVX2. That is loads and stores,
   arithmetic, comparisons, shifts, shuffles, blends and conversions, up to `_mm256_movemask_epi8`.
   A vector is its bits. Of floating point in vectors there are the casts and the bitwise functions,
   and AVX-512, `gather`, the string comparisons of SSE4.2 and NEON are not there. What a processor
   need not have is [in the verdict](#reading-a-report).
+- **`Bound` and the ranges**: `start_bound`, `end_bound` and `contains` of `RangeBounds`, for each
+  type of range and for two `Bound`s, and `as_ref`, `map`, `cloned` and `copied` of a `Bound`.
 - **`Box`**, and `mem::swap`, `mem::replace`, `mem::take`, `mem::drop`, `mem::forget`,
   `mem::size_of` and `mem::align_of` of any type, `cmp::min`, `cmp::max`, `Default`, `Clone`,
   `PhantomData`, and the arguments of a `panic!`. Where rustc lays a type out as it likes, only
@@ -1127,17 +1129,20 @@ A function in the crate with one of these names is run, and is not taken for the
 
 ## What is not modelled
 
-What a raw pointer leads to that a function is given, as long as no
-[`valid(p, n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, atomics that nobody
-else has, threads that a function starts, `async`, `HashMap` and the other collections, `Rc`,
-`Cell`, `RefCell`, files and time, the text that a width, `{:?}` or somebody's `Display` gives,
-`to_uppercase` and `to_lowercase`, a `static mut`,
-and inline assembly.
+What a raw pointer leads to that a function is given, as long as no [`valid(p,
+n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`,
+atomics that nobody else has, threads that a function starts, `async`, `HashMap` and the other
+collections, `Rc`, `Cell`, `RefCell`, files and time, the text that a width, `{:?}` or somebody's
+`Display` gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
 
 A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,
 is not checked: the MIR has one name for both.
 
-A function that never looks at such a value can still be checked.
+A function that never looks at such a value can still be checked. It can also drop one, as long as
+nothing in it has a destructor that somebody wrote: that a `HashMap<u8, Vec<u8>>`, an `Rc<str>` or a
+`Mutex<u32>` goes only frees it. And it can compare two values of `Path`, `IpAddr`, `ErrorKind` and
+what is like them, and ask which variant one is: then both ways are gone, and what goes wrong in one
+of them alone is `incomplete` and not a counterexample.
 
 References are assumed to be valid and apart from each other, as Rust demands. `unsafe` code
 that makes two of them to one place is not found out.

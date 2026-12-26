@@ -13978,13 +13978,10 @@ spec! {
     requires: true,
     ensures: ret == 1,
 }
-/// An `Rc<T>` local: its destructor decrements a refcount and may free the
-/// allocation, which this tool cannot represent, so the `drop` is *refused* --
-/// never assumed to be a no-op. Assuming it were a no-op would be a false proof
-/// whenever the destructor's effect is observable, which is the one outcome this
-/// crate must never produce. (A `Box<u8>` and a `String` are glue-free and are
-/// modelled; `Rc` has no modelled field set.)
-pub fn rc_drop_is_refused(r: std::rc::Rc<u8>) -> u8 {
+/// The last `Rc` drops what it is of, and whether this is the last is not known, so
+/// the `drop` is *refused* -- never assumed to be a no-op. (One of a `u8` only frees
+/// it.)
+pub fn rc_of_one_with_a_destructor_is_refused(r: std::rc::Rc<PanicGuard>) -> u8 {
     let _owned = r;
     1
 }

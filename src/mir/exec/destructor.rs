@@ -66,6 +66,62 @@ const TRANSPARENT: [&str; 41] = [
     "convert::Infallible",
 ];
 
+/// More of them, that hold any number of what they are of or share it.
+const HOLDERS: [&str; 18] = [
+    "collections::BTreeMap",
+    "collections::BTreeSet",
+    "collections::BinaryHeap",
+    "collections::HashMap",
+    "collections::HashSet",
+    "collections::LinkedList",
+    "collections::VecDeque",
+    "borrow::Cow",
+    "cell::Cell",
+    "cell::OnceCell",
+    "cell::RefCell",
+    "cell::UnsafeCell",
+    "rc::Rc",
+    "rc::Weak",
+    "sync::Arc",
+    "sync::Mutex",
+    "sync::RwLock",
+    "sync::Weak",
+];
+
+/// Those of the library that have no arguments and are nothing but what they are made of: two
+/// are the same where that is, and one that is dropped only frees it.
+const PLAIN: [&str; 17] = [
+    "alloc::Layout",
+    "any::TypeId",
+    "ffi::CStr",
+    "ffi::CString",
+    "ffi::OsStr",
+    "ffi::OsString",
+    "io::ErrorKind",
+    "net::IpAddr",
+    "net::Ipv4Addr",
+    "net::Ipv6Addr",
+    "net::SocketAddr",
+    "net::SocketAddrV4",
+    "net::SocketAddrV6",
+    "path::Path",
+    "path::PathBuf",
+    "thread::ThreadId",
+    "time::Instant",
+];
+
+/// Whether a type that the crate does not declare is one of [`PLAIN`].
+pub(super) fn is_plain(ty: &Ty) -> bool {
+    matches!(ty, Ty::Other(name) if is_among(&PLAIN, name))
+}
+
+/// Whether a path is that of one of these. The dump leaves the module out when nothing shares
+/// the name.
+fn is_among(these: &[&str], path: &str) -> bool {
+    let path = std_path(path).unwrap_or(path);
+    these.iter().any(|t| *t == path || t.rsplit("::").next() == Some(path))
+}
+
 /// How the type of a closure prints.
 const CLOSURE: &str = "{closure@";
 
@@ -137,6 +193,8 @@ impl<'a> Machine<'_, 'a> {
             }
             // A function, or a pointer to one.
             Shape::Opaque(name) if is_function(&name) => Ok(Runs::Nothing),
+            // `<S<T> as Tr>::Item` where that is `T`.
+            Shape::Opaque(name) if self.is_brought(&Ty::Other(name.clone())) => Ok(Runs::Brought),
             // The value has to say what is there. An `impl Tr` is an argument's type or that of
             // what a function of the crate returned.
             Shape::Opaque(name) if name.starts_with("dyn ") || name.starts_with("impl ") => {
@@ -144,7 +202,10 @@ impl<'a> Machine<'_, 'a> {
             }
             Shape::Opaque(name) => match self.owned_by_std(ty) {
                 Some(args) => any(args, seen),
-                None => Err(format!("drop of `{name}` is not modelled")),
+                None => match self.outside(&name) {
+                    Some(args) if any(args.clone(), seen)? != Runs::Something => Ok(Runs::Brought),
+                    _ => Err(format!("drop of `{name}` is not modelled")),
+                },
             },
         }
     }
@@ -159,9 +220,8 @@ impl<'a> Machine<'_, 'a> {
                     return None;
                 }
                 let path = std_path(head).unwrap_or(head);
-                // The dump leaves the module out when nothing shares the name.
-                let known = |t: &str| t == path || t.rsplit("::").next() == Some(path);
-                TRANSPARENT.iter().any(|t| known(t)).then(|| {
+                let known = [&TRANSPARENT[..], &HOLDERS, &PLAIN].iter().any(|t| is_among(t, path));
+                known.then(|| {
                     let mut args = type_args(name);
                     // `array::IntoIter<u8, 2>`: the length is not a type.
                     if path == "array::IntoIter" || path == "IntoIter" {
@@ -172,6 +232,12 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// The arguments of a type of another crate that borrows nothing, as far as it says. Dropping
+    /// one can only do what is known to that crate, or to who made the value.
+    fn outside(&self, name: &str) -> Option<Vec<Ty>> {
+        self.is_loose(name, false, 0).then(|| type_args(name))
     }
 
     fn destructor(&self, ty: &Ty) -> Result<Option<(usize, Bindings)>, Stuck> {

@@ -51,6 +51,9 @@ impl<'a> Machine<'_, 'a> {
         if def.name == EnumDef::ordering().name {
             return self.ordering_method(st, c);
         }
+        if def.name == EnumDef::BOUND {
+            return self.bound_method(st, c);
+        }
         let sides = Sides::of(&def)?;
         self.sided(st, c, &sides, ty).transpose()
     }

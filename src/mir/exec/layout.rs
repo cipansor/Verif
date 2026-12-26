@@ -160,6 +160,16 @@ impl EnumDef {
         Self::new("std::sync::atomic::Ordering", &[], &variants)
     }
 
+    /// What an `ops::Bound` is called here.
+    pub(crate) const BOUND: &'static str = "std::ops::Bound";
+
+    fn bound(of: Ty) -> Rc<EnumDef> {
+        let held = vec![of.clone()];
+        let variants =
+            [("Included", 0, held.clone()), ("Excluded", 1, held), ("Unbounded", 2, vec![])];
+        Self::new(Self::BOUND, &[of], &variants)
+    }
+
     pub(crate) fn control_flow(brk: Ty, cont: Ty) -> Rc<EnumDef> {
         let variants = [("Continue", 0, vec![cont.clone()]), ("Break", 1, vec![brk.clone()])];
         Self::new("std::ops::ControlFlow", &[brk, cont], &variants)
@@ -1144,6 +1154,9 @@ impl<'a> Layouts<'a> {
             ("ops::ControlFlow" | "ControlFlow", [b, rest @ ..]) => {
                 let cont = rest.first().cloned().unwrap_or(Ty::Unit);
                 Shape::Enum(EnumDef::control_flow(b.clone(), cont))
+            }
+            ("ops::Bound" | "Bound" | "collections::Bound", [t]) => {
+                Shape::Enum(EnumDef::bound(t.clone()))
             }
             ("vec::Vec" | "Vec", [t]) => Shape::Vec(t.clone()),
             ("string::String" | "String", []) => Shape::String,

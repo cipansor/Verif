@@ -233,6 +233,8 @@ impl<'m, 'a> Machine<'m, 'a> {
                 open.push(why.clone());
             }
         }
+        let hung_on = self.cx.hung_on.take().filter(|_| verdict == Verdict::Unknown);
+        open.extend(hung_on.map(|what| format!("{what} is not known here")));
         if verdict == Verdict::Unknown && open.is_empty() {
             let methods = self.report.brought.iter().filter(|name| name.starts_with("`<"));
             open.extend(methods.take(3).map(|name| {
@@ -696,9 +698,17 @@ impl<'m, 'a> Machine<'m, 'a> {
                     rest = smt::and(rest, smt::not(is));
                     arms.push((*target, arm));
                 }
-                flow.state.path = rest;
-                flow.unchecked = true;
-                arms.push((*otherwise, flow));
+                // rustc puts nothing there where it has an arm for each variant that there is.
+                let is_tag = matches!(d, Value::Word(v, _)
+                    if smt::is_var(v) && self.cx.tags.borrow().contains(&smt::index(v)));
+                let is_never = |b: &Block| {
+                    b.id == *otherwise && b.stmts.is_empty() && b.term == Term::Unreachable
+                };
+                if !(is_tag && frame.f.blocks.iter().any(is_never)) {
+                    flow.state.path = rest;
+                    flow.unchecked = true;
+                    arms.push((*otherwise, flow));
+                }
                 // The last one goes on first. A panic is over soon, and may say it all.
                 arms.sort_by_key(|(target, _)| frame.cfg.is_doomed(*target));
                 for (target, arm) in arms {

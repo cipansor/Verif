@@ -123,61 +123,6 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
-    /// `RangeInclusive::new(a, b)` and the accessors of the range types.
-    pub(crate) fn range_method(&mut self, st: State, c: &StdCall<'_>) -> Model {
-        let Shape::Record(def) = self.cx.layouts.shape(c.path.self_ty.as_ref()?) else {
-            return None;
-        };
-        let inclusive = def.name == "std::ops::RangeInclusive";
-        match c.method() {
-            "new" if inclusive => {
-                let parts = vec![c.arg(0), c.arg(1), Value::Bool(smt::truth(false))];
-                Some(one(st, Value::Record(def, parts)))
-            }
-            "start" | "end" if inclusive => {
-                let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
-                let i = u32::from(c.method() == "end");
-                Some(one(st, Value::Ref(at.step(Step::Field(i)))))
-            }
-            "contains" => {
-                let Value::Record(_, ends) = self.follow(&st, &c.arg(0)) else { return None };
-                let item = c.arg(1);
-                let end = |k: usize| ends.get(k).cloned().unwrap_or(Value::Unknown);
-                let from = |m: &Self, v: &Value| m.order(&st, v, &item, BinOp::Le);
-                let p = match def.name.as_str() {
-                    "std::ops::Range" => {
-                        smt::and(from(self, &end(0))?, self.order(&st, &item, &end(1), BinOp::Lt)?)
-                    }
-                    "std::ops::RangeInclusive" => {
-                        // `contains` ignores that iteration may have used it up only
-                        // while it has not.
-                        let Value::Bool(done) = self.cx.force(&end(2)) else { return None };
-                        if smt::truth_of(done) != Some(false) {
-                            return None;
-                        }
-                        smt::and(from(self, &end(0))?, self.order(&st, &item, &end(1), BinOp::Le)?)
-                    }
-                    "std::ops::RangeFrom" => from(self, &end(0))?,
-                    "std::ops::RangeTo" => self.order(&st, &item, &end(0), BinOp::Lt)?,
-                    "std::ops::RangeToInclusive" => self.order(&st, &item, &end(0), BinOp::Le)?,
-                    _ => return None,
-                };
-                Some(one(st, Value::Bool(p)))
-            }
-            "is_empty" => {
-                let Value::Record(_, ends) = self.follow(&st, &c.arg(0)) else { return None };
-                let op = if inclusive { BinOp::Le } else { BinOp::Lt };
-                let mut some = self.order(&st, ends.first()?, ends.get(1)?, op)?;
-                if inclusive {
-                    let Value::Bool(done) = self.cx.force(ends.get(2)?) else { return None };
-                    some = smt::and(some, smt::not(done));
-                }
-                Some(one(st, Value::Bool(smt::not(some))))
-            }
-            _ => None,
-        }
-    }
-
     /// A method that one kind of iterator has besides those of its traits.
     pub(super) fn iterator_method(&self, st: &State, c: &StdCall<'_>) -> Model {
         let Value::Iter(it) = self.follow(st, &c.arg(0)) else { return None };

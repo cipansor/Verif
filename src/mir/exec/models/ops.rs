@@ -2,6 +2,7 @@
 
 use crate::mir::exec::call::{Call, Passed};
 use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::destructor::is_plain;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::Machine;
@@ -21,6 +22,10 @@ impl<'a> Machine<'_, 'a> {
             return None;
         }
         match (name.as_str(), c.method()) {
+            ("PartialEq", "eq" | "ne") if self.are_plain(c) => {
+                let what = format!("whether two values of `{}` are the same", c.of());
+                Some(one(st, Value::Bool(self.cx.left_open(1, what).eq_val(1))))
+            }
             ("Ord" | "PartialOrd" | "PartialEq", _)
                 if matches!(c.path.self_ty, Some(Ty::Ref { .. })) =>
             {
@@ -98,6 +103,7 @@ impl<'a> Machine<'_, 'a> {
             ("IntoIterator" | "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator", _) => {
                 self.iterator(st, c)
             }
+            ("RangeBounds", _) => self.range_bounds(st, c),
             ("Drop", "drop") => None,
             ("Write", _) => self.formatter(st, c),
             ("Neg", "neg") => {
@@ -323,6 +329,14 @@ impl<'a> Machine<'_, 'a> {
         };
         let tys = c.call.tys.iter().map(less).collect();
         Some(self.dispatch(st, &Call { name, args, tys, ..c.call.clone() }))
+    }
+
+    /// Whether two values of a type of the library are compared of which nothing is known here,
+    /// and which is no more than what it is made of.
+    fn are_plain(&self, c: &StdCall<'_>) -> bool {
+        let Some(ty) = c.path.self_ty.as_ref().map(Ty::referent) else { return false };
+        let same = c.path.trait_args.first().is_none_or(|t| t.referent() == ty);
+        same && self.is_from_outside(ty) && is_plain(ty)
     }
 
     /// `a < b` and `a != b` on a type of the crate, which the traits define by its

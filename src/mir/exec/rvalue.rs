@@ -2,7 +2,7 @@
 
 use crate::mir::exec::arith::{binary, overflow_pred};
 use crate::mir::exec::float::{self, Float};
-use crate::mir::exec::layout::{EnumDef, RecordDef, Shape};
+use crate::mir::exec::layout::{EnumDef, RecordDef, Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::pointer::NOWHERE;
 use crate::mir::exec::state::{Frame, State};
@@ -538,6 +538,7 @@ impl<'a> Machine<'_, 'a> {
                 self.follow_raw(frame, st, p, false);
                 match self.read_place(frame, st, p) {
                     Value::Enum(EnumValue { def, tag: Some(tag), .. }) => Value::Tag(def, tag),
+                    Value::Unknown => self.any_variant(frame, p, dest),
                     _ => Value::Unknown,
                 }
             }
@@ -549,6 +550,25 @@ impl<'a> Machine<'_, 'a> {
             }
             Rvalue::Unknown(text) => return Err(format!("unmodelled operation: {text}")),
         })
+    }
+
+    /// Which variant a value is of an enum of another crate that is not modelled: any there is.
+    fn any_variant(&self, frame: &Frame<'a>, p: &Place, dest: &Place) -> Value {
+        let ty = self.place_ty(frame, p);
+        let int = self.place_ty(frame, dest).and_then(|ty| Int::of(&ty));
+        let (Some(ty), Some(int)) = (ty.filter(|ty| self.is_from_outside(ty)), int) else {
+            return Value::Unknown;
+        };
+        let what = format!("which variant of `{}` there is", ty_label(&ty));
+        let tag = self.cx.left_open(int.width(), what);
+        self.cx.tags.borrow_mut().insert(smt::index(tag));
+        Value::Word(tag, int)
+    }
+
+    /// Whether a type is one of another crate, of which nothing is known here.
+    pub(crate) fn is_from_outside(&self, ty: &Ty) -> bool {
+        matches!(self.cx.layouts.shape(ty), Shape::Opaque(name) if self.is_loose(&name, true, 0)
+            && !self.is_brought(&Ty::Other(name.clone())))
     }
 
     /// Build a struct, a variant or a closure from its printed path and its fields.

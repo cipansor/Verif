@@ -1,7 +1,8 @@
 //! Functions of the standard library, each with a contract that says what it does and with
 //! one that it does not keep.
 
-use crate::support::{none_is_proved, told_apart};
+use crate::support::{none_is_proved, told_apart, verify_all_src};
+use verif::mir::verify::FnOutcome;
 
 /// `Vec` operations that move elements: each says where every element went.
 #[test]
@@ -643,4 +644,131 @@ pub fn own_cannot_prove_this(t: &Instant, f: &mut fmt::Formatter) -> fmt::Result
 }
 "#,
     );
+}
+
+/// The bounds of a range, by which the methods of the library that take one go: `a..=b` that was
+/// gone through is without its end.
+#[test]
+fn a_range_says_where_it_begins_and_ends() {
+    told_apart(
+        r#"
+use std::ops::{
+    Bound, Range, RangeBounds, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive,
+};
+fn ends<R: RangeBounds<usize>>(r: R, len: usize) -> (usize, usize) {
+    let from = match r.start_bound() {
+        Bound::Included(&n) => n,
+        Bound::Excluded(&n) => n + 1,
+        Bound::Unbounded => 0,
+    };
+    let to = match r.end_bound() {
+        Bound::Included(n) => *n + 1,
+        Bound::Excluded(n) => *n,
+        Bound::Unbounded => len,
+    };
+    (from, to)
+}
+spec! { requires: true, ensures: ret == (r.start, r.end) }
+pub fn half_open(r: Range<usize>) -> (usize, usize) { ends(r, 7) }
+spec! { requires: true, ensures: ret == (r.start, r.end + 1) }
+pub fn half_open_cannot_prove_this(r: Range<usize>) -> (usize, usize) { ends(r, 7) }
+spec! { requires: b < 100, ensures: ret == (a, b + 1) }
+pub fn closed(a: usize, b: usize) -> (usize, usize) { ends(a..=b, 7) }
+spec! { requires: b < 100, ensures: ret == (a, b) }
+pub fn closed_cannot_prove_this(a: usize, b: usize) -> (usize, usize) { ends(a..=b, 7) }
+spec! { requires: a <= b && b < 100, ensures: ret == (a, b + 1) }
+pub fn gone_through_cannot_prove_this(a: usize, b: usize) -> (usize, usize) {
+    let mut r = a..=b;
+    for _ in r.by_ref().take(200) {}
+    ends(r, 7)
+}
+spec! { requires: true, ensures: ret == (r.start, 7) }
+pub fn from(r: RangeFrom<usize>) -> (usize, usize) { ends(r, 7) }
+spec! { requires: true, ensures: ret == (0, r.end) }
+pub fn to(r: RangeTo<usize>) -> (usize, usize) { ends(r, 7) }
+spec! { requires: r.end < 9, ensures: ret == (0, r.end + 1) }
+pub fn up_to(r: RangeToInclusive<usize>) -> (usize, usize) { ends(r, 7) }
+spec! { requires: true, ensures: ret == (0, 7) }
+pub fn full(r: RangeFull) -> (usize, usize) { ends(r, 7) }
+spec! { requires: a < 9, ensures: ret == (a + 1, b) }
+pub fn two(a: usize, b: usize) -> (usize, usize) { ends((Bound::Excluded(a), Bound::Excluded(b)), 7) }
+spec! { requires: a < 9, ensures: ret == (a, b) }
+pub fn two_cannot_prove_this(a: usize, b: usize) -> (usize, usize) { ends((Bound::Excluded(a), Bound::Excluded(b)), 7) }
+spec! { requires: true, ensures: ret == (r.start <= x && x < r.end) }
+pub fn holds(r: Range<u8>, x: u8) -> bool { RangeBounds::contains(&r, &x) }
+spec! { requires: true, ensures: ret == (a <= x && x <= b) }
+pub fn holds_too(a: u8, b: u8, x: u8) -> bool { RangeBounds::contains(&(a..=b), &x) }
+spec! { requires: true, ensures: ret == (a <= x && x < b) }
+pub fn holds_cannot_prove_this(a: u8, b: u8, x: u8) -> bool { RangeBounds::contains(&(a..=b), &x) }
+spec! { requires: x < 10, ensures: ret == 2 * x }
+pub fn mapped(x: u8) -> u8 {
+    match Bound::Included(x).map(|x| x * 2) { Bound::Included(y) => y, _ => 0 }
+}
+spec! { requires: true, ensures: ret == x }
+pub fn copied(x: u8) -> u8 {
+    match Bound::Excluded(&x).cloned() { Bound::Excluded(y) => y, _ => unreachable!() }
+}
+spec! { requires: x < 10, ensures: ret == x }
+pub fn mapped_cannot_prove_this(x: u8) -> u8 {
+    match Bound::Included(x).map(|x| x * 2) { Bound::Included(y) => y, _ => 0 }
+}
+spec! { requires: true, ensures: ret == match b { Bound::Included(x) => x, _ => 0 } }
+pub fn seen(b: Bound<u8>) -> u8 {
+    match b.as_ref() { Bound::Included(x) => *x, _ => 0 }
+}
+spec! { requires: true, ensures: ret == n }
+pub fn inner(n: &usize, r: Range<&usize>) -> usize {
+    match RangeBounds::<usize>::end_bound(&r) { Bound::Excluded(e) if e == n => *e, _ => *n }
+}
+"#,
+    );
+}
+
+/// What is in a value of a type that is not modelled is left open. It can still be compared, asked
+/// which variant it is, and dropped, and nothing is refuted or proved that hangs on what comes of it.
+#[test]
+fn what_is_not_known_of_a_type_of_the_library_is_left_open() {
+    let source = r#"
+        use std::io::{self, ErrorKind};
+        use std::net::IpAddr;
+        use std::path::Path;
+        /// ensures: ret <= 2
+        pub fn kind(e: &io::Error) -> u8 {
+            match e.kind() { ErrorKind::NotFound => 0, ErrorKind::Interrupted => 1, _ => 2 }
+        }
+        /// ensures: ret != 0
+        pub fn kind_is_open(e: &io::Error) -> u8 {
+            match e.kind() { ErrorKind::NotFound => 0, ErrorKind::Interrupted => 1, _ => 2 }
+        }
+        /// ensures: true
+        pub fn made(x: u8) -> io::Error {
+            if x > 3 { io::Error::new(ErrorKind::Other, "no") } else { io::Error::other(String::new()) }
+        }
+        /// ensures: true
+        pub fn same(a: &Path, b: &Path) -> bool { a == b }
+        /// ensures: true
+        pub fn same_twice_is_open(k: ErrorKind) {
+            if k == ErrorKind::NotFound && k != ErrorKind::NotFound { panic!() }
+        }
+        /// ensures: true
+        pub fn which(a: IpAddr) -> bool { matches!(a, IpAddr::V4(_)) }
+        /// ensures: ret
+        pub fn which_is_open(a: IpAddr) -> bool { matches!(a, IpAddr::V4(_)) }
+        #[derive(Debug)]
+        pub struct Odd;
+        impl std::fmt::Display for Odd {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { panic!() }
+        }
+        impl std::error::Error for Odd {}
+        /// ensures: true
+        pub fn made_of_ours_is_open(o: Odd) -> io::Error { io::Error::other(o) }
+    "#;
+    let Some(all) = verify_all_src(source) else { return };
+    for (name, o) in &all {
+        match name.ends_with("_is_open") {
+            true => assert!(matches!(o, FnOutcome::Incomplete { .. }), "{name}: {o}"),
+            false => assert!(o.is_verified(), "{name}: {o}"),
+        }
+    }
+    assert_eq!(all.len(), 8);
 }

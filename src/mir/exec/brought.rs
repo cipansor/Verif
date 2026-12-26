@@ -309,7 +309,7 @@ impl<'a> Machine<'_, 'a> {
     /// Whether a type is one of the library that borrows nothing, as far as its name says, and
     /// neither do its arguments. What is in one that is not modelled is never known: not in a
     /// `HashMap`, and not in a cell.
-    fn is_loose(&self, name: &str, shared: bool, depth: u32) -> bool {
+    pub(super) fn is_loose(&self, name: &str, shared: bool, depth: u32) -> bool {
         let head = type_head(name);
         // `_` stands for one that is not known.
         let is_path = head.starts_with(char::is_alphabetic)

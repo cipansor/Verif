@@ -135,6 +135,12 @@ pub(crate) struct Symbols<'a> {
     /// What the addresses of raw pointers are made of that come from outside, and of which
     /// nothing says where they lead.
     pub(super) unsaid: RefCell<BTreeSet<u32>>,
+    /// The variables that say which variant a value is of an enum that is not known here.
+    pub(super) tags: RefCell<BTreeSet<u32>>,
+    /// What is not known here, by the variable that stands for it, and which of these the last
+    /// question hung on.
+    made_up: RefCell<BTreeMap<u32, String>>,
+    pub(super) hung_on: RefCell<Option<String>>,
     /// The places that others may read as well, so that nobody may write there.
     pub(super) frozen: RefCell<BTreeSet<Slot>>,
     /// Whether something was written to one of these.
@@ -264,6 +270,9 @@ impl<'a> Symbols<'a> {
             drains: Cell::new(false),
             nowheres: RefCell::default(),
             unsaid: RefCell::default(),
+            tags: RefCell::default(),
+            made_up: RefCell::default(),
+            hung_on: RefCell::default(),
             sights: RefCell::default(),
             bases: RefCell::default(),
             adrift: RefCell::default(),
@@ -702,11 +711,27 @@ impl<'a> Symbols<'a> {
         }
     }
 
+    /// A word for something that is not known here, with what that is. What is only wrong because
+    /// of it is not known to be wrong.
+    pub(super) fn left_open(&self, width: u8, what: String) -> Var {
+        let v = self.hidden(width);
+        self.made_up.borrow_mut().insert(smt::index(v), what);
+        v
+    }
+
     /// Whether a condition may be about something that was made up like that, or about how far
     /// two places are from each other in one value, which Rust leaves open.
     pub(super) fn is_about_a_guess(&self, p: Pred) -> bool {
         if self.compares_adrift(p) {
             return true;
+        }
+        if !self.made_up.borrow().is_empty() {
+            let made_up = self.made_up.borrow();
+            let what = smt::variables(&[p.0]).iter().find_map(|v| made_up.get(v).cloned());
+            if what.is_some() {
+                *self.hung_on.borrow_mut() = what;
+                return true;
+            }
         }
         let Some(from) = self.guessed_from.get() else { return false };
         let names = self.names.borrow();

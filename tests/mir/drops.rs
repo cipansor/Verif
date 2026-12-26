@@ -369,36 +369,46 @@ pub fn guarded(x: u8) -> u8 {
     assert!(g.is_verified(), "the guarded destructor cannot panic, got: {g}");
 }
 
-/// C1: a container whose destructor the tool cannot represent is *refused*.
-///
-/// An `Rc<T>` local's destructor decrements a refcount and may free the
-/// allocation, which is not a bit-vector fact. Assuming the `drop` were a no-op
-/// would be a false proof whenever the destructor's effect is observable, so the
-/// honest answer is a refusal -- not a verdict. This is the case the dump cannot
-/// tell apart from a struct holding a user-`Drop` field (both print
-/// `drop(_x) -> [return: …]`), which is why the no-op is not taken here.
-/// (A `String` and a `Box<u8>` *are* glue-free, so they are no longer this
-/// example; an `Rc` has no modelled field set.)
+/// A container of the library that shares what it is of, or has any number of them, frees it and
+/// runs nothing else than their destructors. How often it does that is not known, so one of
+/// something with a destructor is refused.
 #[test]
 fn an_unmodelled_drop_is_refused_not_assumed_away() {
-    let src = r#"macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
-
-spec! {
-    requires: true,
-    ensures: ret == 1,
-}
-pub fn owns_rc(r: std::rc::Rc<u8>) -> u8 {
-    let _owned = r;
-    1
-}
-"#;
-    let Some(o) = verify_src("owns_rc", src) else { return };
-    match o {
-        FnOutcome::Incomplete { .. } | FnOutcome::Skipped { .. } => {}
-        other => panic!(
-            "an `Rc` drop is not representable and must be refused, got: {other} -- \
-             a verdict here would be a false proof"
-        ),
+    let of = |ty: &str| {
+        let source = format!(
+            "#[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone)]
+             pub struct Bomb(pub u8);
+             impl Drop for Bomb {{ fn drop(&mut self) {{ assert!(self.0 != 3); }} }}
+             /// ensures: ret == 1
+             pub fn owns(r: {ty}) -> u8 {{ let _owned = r; 1 }}"
+        );
+        verify_src("owns", &source)
+    };
+    for ty in [
+        "std::rc::Rc<#>",
+        "std::sync::Arc<#>",
+        "std::rc::Weak<#>",
+        "std::cell::RefCell<#>",
+        "std::cell::Cell<#>",
+        "std::sync::Mutex<#>",
+        "std::sync::RwLock<Vec<#>>",
+        "std::borrow::Cow<'_, #>",
+        "std::collections::HashMap<u8, #>",
+        "std::collections::BTreeMap<#, u8>",
+        "std::collections::VecDeque<Option<#>>",
+        "std::rc::Rc<std::cell::RefCell<Vec<#>>>",
+    ] {
+        let Some(free) = of(&ty.replace('#', "u8")) else { return };
+        assert!(free.is_verified(), "{ty}: {free}");
+        let bomb = of(&ty.replace('#', "Bomb")).unwrap();
+        assert!(matches!(bomb, FnOutcome::Incomplete { .. }), "{ty}: {bomb}");
+    }
+    // What is behind a `dyn` can be anything, and what these do when they go is more.
+    for ty in
+        ["std::rc::Rc<dyn Fn()>", "std::sync::MutexGuard<'_, u8>", "std::cell::RefMut<'_, u8>"]
+    {
+        let o = of(ty).unwrap();
+        assert!(matches!(o, FnOutcome::Incomplete { .. }), "{ty}: {o}");
     }
 }
 
@@ -417,7 +427,7 @@ fn the_drop_fixtures_decide_and_the_false_ones_are_refuted() {
         "destructor_panic_guarded",
         "guard_misguarded_cannot_prove_this",
         "destructor_panic_cannot_prove_this",
-        "rc_drop_is_refused",
+        "rc_of_one_with_a_destructor_is_refused",
     ];
     let Some(report) = verify_realistic(&names) else { return };
 
@@ -438,8 +448,8 @@ fn the_drop_fixtures_decide_and_the_false_ones_are_refuted() {
             ),
         }
     }
-    // A container drop is a refusal, not a verdict.
-    match outcome(&report, "rc_drop_is_refused") {
+    // How often what it is of is dropped is not known.
+    match outcome(&report, "rc_of_one_with_a_destructor_is_refused") {
         FnOutcome::Incomplete { .. } | FnOutcome::Skipped { .. } => {}
         other => panic!("an `Rc` drop must be refused, got: {other}"),
     }
