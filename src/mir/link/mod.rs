@@ -10,6 +10,7 @@
 //! body is reported.
 
 mod instances;
+pub(crate) mod nested;
 mod pairing;
 #[cfg(test)]
 mod tests;
@@ -527,12 +528,16 @@ impl<'a> Linked<'a> {
     /// printed there by its whole path: `m::f::<u8>`, where the dump has `f`.
     pub(crate) fn name_of_path(&self, name: &str) -> Option<String> {
         let path = type_head(name);
+        let own = &self.at(self.body_at(path)?).name;
+        (self.printed(own).len() == 1).then(|| format!("{own}{}", &name[path.len()..]))
+    }
+
+    /// The body of the function, which is no method, that the source has at a path.
+    pub(crate) fn body_at(&self, path: &str) -> Option<usize> {
         let krate = &self.specs.krate;
         let is = |i: &usize| krate.fns[*i].path == path && krate.fns[*i].owner == Owner::Free;
         let mut all = krate.fns_named(tail(path)).iter().copied().filter(is);
-        let body = self.body(all.next().filter(|_| all.next().is_none())?)?;
-        let own = &self.at(body).name;
-        (self.printed(own).len() == 1).then(|| format!("{own}{}", &name[path.len()..]))
+        self.body(all.next().filter(|_| all.next().is_none())?)
     }
 
     /// Whether a path is that of a tuple struct or a variant, which is a function as well.
@@ -552,7 +557,10 @@ impl<'a> Linked<'a> {
     pub(crate) fn in_block(&self, block: usize, name: &str) -> impl Iterator<Item = usize> {
         let all = self.in_block.get(&block).into_iter().flatten().copied();
         // A closure or a function inside the method has a longer name.
-        all.filter(move |&i| split_last(&self.prog.fns[i].name).1 == name)
+        all.filter(move |&i| {
+            let (within, last) = split_last(&self.prog.fns[i].name);
+            last == name && within.ends_with('>')
+        })
     }
 
     /// The functions whose first argument is of a type of this name, or leads to one.

@@ -1534,7 +1534,7 @@ impl<'s> Items<'_, '_, 's> {
         let ty = type_text(t, ty_at, stop);
         let id = self.r.krate.impls.len();
         let within = self.r.krate.scopes[scope].path.clone();
-        let inner = join(&within, &format!("<impl#{id}>"));
+        let inner = join(&within, &format!("impl#{id}"));
         let inner = self.r.scope(scope, inner, params.clone(), Owner::Impl(id));
         self.r.krate.impls.push(ImplDef {
             at: self.place(start),
@@ -1610,6 +1610,7 @@ impl<'s> Items<'_, '_, 's> {
         let eq = t.find(at, after, "=");
         if t.text(k) == "static" {
             self.declare(scope, name, Item::Static, presence, sight);
+            self.r.krate.statics.push(path.clone());
         } else {
             self.declare(scope, name, Item::Const(self.r.krate.consts.len()), presence, sight);
             let init = eq.map(|e| t.source(e + 1, after - 1));

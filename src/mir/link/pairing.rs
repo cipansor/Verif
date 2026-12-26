@@ -1,5 +1,6 @@
 //! Which item of the source each name of the dump is.
 
+use crate::mir::link::nested::IMPL;
 use crate::mir::parse::path::{is_path_suffix, tail};
 use crate::mir::spec::Specs;
 use crate::mir::spec::krate::Owner;
@@ -95,14 +96,14 @@ impl<'a> Places<'a> {
             let agree = with.len() == named.len()
                 && with.iter().zip(&named).all(|(&i, &n)| {
                     let before = names[n].find("<impl at ").map_or("", |at| &names[n][..at]);
-                    let outer = self.specs.krate.impls[i].within.split("<impl#").next();
+                    let outer = self.specs.krate.impls[i].within.split(IMPL).next();
                     let (before, outer) =
                         (before.trim_end_matches("::"), outer.unwrap_or("").trim_end_matches("::"));
                     before == outer || (!before.is_empty() && is_path_suffix(outer, before))
                 });
             for (&n, &i) in named.iter().zip(&with).filter(|_| agree) {
                 let within = &self.specs.krate.impls[i].within;
-                let own = format!("<impl#{i}>{item}");
+                let own = format!("{IMPL}{i}{item}");
                 let path = if within.is_empty() { own } else { format!("{within}::{own}") };
                 let path = (!path.contains(['{', '['])).then_some(path);
                 out[n] = Printed { path, block: Some(i) };
@@ -136,7 +137,7 @@ impl<'a> Places<'a> {
             let Some(id) = self.block(&rest[i + 9..i + end], &path) else {
                 return Printed { path: None, block: None };
             };
-            path.push_str(&format!("<impl#{id}>"));
+            path.push_str(&format!("{IMPL}{id}"));
             block = Some(id);
             rest = &rest[i + end + 1..];
         }

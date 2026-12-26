@@ -2,7 +2,7 @@
 
 /// The byte after the string, byte or character literal that starts at `at`, or `None` if
 /// none does. A `'` that does not close starts a lifetime.
-fn literal_end(s: &str, at: usize) -> Option<usize> {
+pub(crate) fn literal_end(s: &str, at: usize) -> Option<usize> {
     let mut rest = s[at..].char_indices();
     let (_, quote) = rest.next()?;
     let escaped = match quote {

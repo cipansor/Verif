@@ -75,10 +75,10 @@ fn a_path_says_where_a_function_is() {
         ("mod r#match { /// ensures: true\n fn r#fn() {} }", &["match::fn"]),
         ("fn outer() { /// ensures: true\n fn f() {} }", &["outer::f"]),
         ("fn outer() { { if a { /// ensures: true\n fn f() {} } } }", &["outer::f"]),
-        ("struct S; impl S { /// ensures: true\n fn f(&self) {} }", &["<impl#0>::f"]),
+        ("struct S; impl S { /// ensures: true\n fn f(&self) {} }", &["impl#0::f"]),
         (
             "mod m { impl S { fn g() {} } impl T for S { /// ensures: true\n fn f() {} } }",
-            &["m::<impl#1>::f"],
+            &["m::impl#1::f"],
         ),
         ("trait T { /// ensures: true\n fn f(&self); }", &["T::f"]),
         ("mod m { trait T { /// ensures: true\n fn f(&self) {} } }", &["m::T::f"]),

@@ -803,9 +803,10 @@ impl MirProgram {
     /// is only one of. So another one can be printed under an end of this path only where that
     /// name is of a function as well as of a module.
     pub(crate) fn static_with_path(&self, path: &str) -> Option<&ConstDef> {
-        // An `impl` is printed by where it is in the source.
-        if path.contains("{impl#") {
-            return None;
+        // An `impl` is printed by where it is in the source, or it has been given its number.
+        if path.contains("impl#") {
+            let mut same = self.statics.iter().filter(|s| s.name == path);
+            return same.next().filter(|_| same.next().is_none());
         }
         let is = |s: &&ConstDef| s.name == path || is_path_suffix(path, &s.name);
         let hits: Vec<_> = self.statics.iter().filter(is).collect();

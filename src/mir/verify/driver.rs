@@ -3,6 +3,7 @@
 use crate::mir::cache::{Cached, Entries, Known, Store};
 use crate::mir::exec;
 use crate::mir::link::Linked;
+use crate::mir::link::nested::by_declaration;
 use crate::mir::parse;
 use crate::mir::spec::Specs;
 use crate::mir::verify::dump::Dump;
@@ -37,7 +38,7 @@ pub fn verify_file(
 /// Check the functions of a dump against contracts read from a text, for a 64-bit build
 /// with its overflow checks on.
 pub fn verify_mir(mir: &str, specs: &Specs, only: &[String], opts: &MirOptions) -> FileReport {
-    let prog = parse::parse_program(mir);
+    let prog = parse::parse_program(&by_declaration(mir, specs));
     let env = Linked::new(&prog, specs);
     run(&env, only, opts, true, &mut Entries::new())
 }
@@ -51,7 +52,7 @@ impl Dump {
         opts: &MirOptions,
     ) -> Result<FileReport, String> {
         self.supported()?;
-        let prog = parse::parse_program(&self.mir);
+        let prog = parse::parse_program(&by_declaration(&self.mir, specs));
         let env = Linked::new(&prog, specs);
         // Everything a verdict depends on, and the engine itself.
         let store = opts.cache.as_deref().map(|dir| {

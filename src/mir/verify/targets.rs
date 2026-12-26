@@ -2,6 +2,7 @@
 
 use crate::mir::exec::invariant::unreadable;
 use crate::mir::link::Linked;
+use crate::mir::link::nested::shown;
 use crate::mir::parse;
 use crate::mir::parse::path::{is_path_suffix, readable, split_last, tail};
 use crate::mir::parse::{MirFn, Ty};
@@ -171,7 +172,7 @@ impl Targets {
         }
         for (t, names) in self.found.iter_mut().zip(&all) {
             let own = names.iter().find(|n| used[n.as_str()] == 1);
-            t.label = readable(own.or(names.last()).map_or("", String::as_str));
+            t.label = shown(own.or(names.last()).map_or("", String::as_str), &env.specs.krate);
         }
     }
 
@@ -274,8 +275,11 @@ fn names(env: &Linked<'_>, body: usize) -> Vec<String> {
             None => vec![printed],
         };
     };
-    let Owner::Impl(i) = f.owner else { return vec![f.path.clone()] };
-    let b = &env.specs.krate.impls[i];
+    let krate = &env.specs.krate;
+    let Owner::Impl(i) = f.owner else {
+        return vec![shown(&f.path, krate), env.at(body).name.clone()];
+    };
+    let b = &krate.impls[i];
     let mut out = vec![f.name.clone(), format!("{}::{}", b.label, f.name)];
     // With the type as it is written, and the trait with its arguments: one impl of a trait
     // for `Vec<u8>` and another for `Vec<u16>`, or of `From<u8>` and `From<u16>`. Then with the
@@ -288,10 +292,10 @@ fn names(env: &Linked<'_>, body: usize) -> Vec<String> {
         let args: Vec<String> = of.args.iter().map(Ty::label).collect();
         let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
         for path in [&of.path, whole].into_iter().take(1 + usize::from(whole != of.path)) {
-            out.push(format!("<{} as {path}{args}>::{}", b.ty.label(), f.name));
+            out.push(format!("<{} as {path}{args}>::{}", shown(&b.ty.label(), krate), f.name));
         }
     } else {
-        out.push(format!("<{}>::{}", b.ty.label(), f.name));
+        out.push(format!("<{}>::{}", shown(&b.ty.label(), krate), f.name));
     }
     out.push(env.at(body).name.clone());
     out

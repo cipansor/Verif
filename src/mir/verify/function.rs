@@ -2,8 +2,8 @@
 
 use crate::mir::exec::{self, Subject};
 use crate::mir::link::Linked;
+use crate::mir::link::nested::shown;
 use crate::mir::parse::At;
-use crate::mir::parse::path::readable;
 use crate::mir::verify::report::{FnOutcome, Reason, Site};
 #[cfg(test)]
 use crate::mir::{parse, spec::Specs};
@@ -154,7 +154,7 @@ fn outcome(env: &Linked<'_>, report: &exec::MirReport) -> FnOutcome {
     // result.
     if let Some(ob) = report.first_failure() {
         return FnOutcome::Failed {
-            kind: readable(&ob.kind.to_string()),
+            kind: shown(&ob.kind.to_string(), &env.specs.krate),
             detail: ob.failure_detail(),
             clause: ob.clause.clone(),
             at: sites(env, &ob.at),
@@ -167,7 +167,7 @@ fn outcome(env: &Linked<'_>, report: &exec::MirReport) -> FnOutcome {
     FnOutcome::Verified {
         obligations: report.obligations.len(),
         panics_ruled_out: report.panics_ruled_out(),
-        as_long_as: report.brought.iter().map(|name| readable(name)).collect(),
+        as_long_as: report.brought.iter().map(|name| shown(name, &env.specs.krate)).collect(),
         given: report.relied.iter().filter(|s| env.specs.krate.is_found(s)).cloned().collect(),
         processor: report.processor.iter().cloned().collect(),
     }
@@ -188,7 +188,7 @@ pub(super) fn reasons(env: &Linked<'_>, report: &exec::MirReport) -> Vec<Reason>
     });
     let unexplored = report.unknown_paths.iter().map(|u| (u.why.clone(), &u.at));
     for (why, at) in unexplored.chain(undecided) {
-        let reason = Reason { why: readable(&why), at: sites(env, at) };
+        let reason = Reason { why: shown(&why, &env.specs.krate), at: sites(env, at) };
         // Paths that part and stop at one place have one reason.
         if !reasons.contains(&reason) {
             reasons.push(reason);

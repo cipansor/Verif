@@ -98,6 +98,13 @@ is what `rustc` prints, and the `impl`s by their trait and by the kind of their 
 a name is a first choice, and is compared in full. `src/mir/link/` does the same for the bodies of
 the dump.
 
+**What a method declares in its body gets the path of its declaration.** rustc prints a constant in
+there as `V::<T>::f::K`, with the arguments that the type has around `f`, and one in a method of a
+trait as `<V<T> as Tr>::f::K`. Read by its two ends, the one is the `K` of `V`. So before the dump
+is read `src/mir/link/nested.rs` puts `impl#3::f::K` there, as the source reader calls it. What
+could be the item of two of them, or was made by a macro that nobody read, gets a path that no item
+has.
+
 **A raw pointer is a place and how far it was moved from there.** It counts in elements, or in the
 bytes of them after a cast. What it was made to reach goes with it, so that one from `split_at_mut`
 does not lead into the other half. Its address is a number of which only what Rust promises is

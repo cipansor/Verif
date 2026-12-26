@@ -1,5 +1,6 @@
 //! Which body goes with which source, on names as rustc prints them.
 
+use crate::mir::link::nested::{by_declaration, shown};
 use crate::mir::link::{Bindings, Linked};
 use crate::mir::parse::{MirProgram, Ty, parse_program};
 use crate::mir::spec::{Specs, extract};
@@ -40,11 +41,11 @@ fn a_printed_name_is_the_one_function_it_can_be() {
         ("fn o() { { fn f() {} } { fn f() {} } }", &[("o::f() -> ()", "-"), ("o::f() -> ()", "-")]),
         (
             "struct S; impl S { fn f() {} }",
-            &[("<impl at s.rs:1:11: 1:17>::f() -> ()", "<impl#0>::f")],
+            &[("<impl at s.rs:1:11: 1:17>::f() -> ()", "impl#0::f")],
         ),
         (
             "struct S; impl S { fn f() {} } fn f() {}",
-            &[("f() -> ()", "f"), ("<impl at s.rs:1:11: 1:17>::f() -> ()", "<impl#0>::f")],
+            &[("f() -> ()", "f"), ("<impl at s.rs:1:11: 1:17>::f() -> ()", "impl#0::f")],
         ),
         // What is in an `impl` or a trait is never printed without that.
         ("mod m { fn f() {} struct S; impl S { fn f() {} } }", &[("f() -> ()", "m::f")]),
@@ -129,4 +130,54 @@ fn a_parameter_named_like_a_constant_has_no_value() {
     assert!(shown("fn f<const N: usize>() -> usize { N }").contains("UInt(4"));
     let both = shown("const N: usize = 9; fn f<const N: usize>() -> usize { N }");
     assert!(both.contains("?N"), "{both}");
+}
+
+/// What is in front of an item in a method is put as the source has it, and nothing else is.
+#[test]
+fn an_item_in_a_method_is_printed_with_the_path_of_its_declaration() {
+    let specs = extract(
+        "mod m { pub struct V<T>(T); } use m::V; trait Tr<A> { fn t(); }\n\
+         impl<T> V<T> { fn f() { fn g() {} struct S<A>(A); static K: u8 = 0; } }\n\
+         impl<T> Tr<u8> for V<T> { fn t() { fn g() {} } }\n\
+         impl<T> Tr<u16> for V<T> { fn t() { fn g() {} } }\n\
+         impl<T> Tr<u8> for [T] { fn t() { enum E { A } } }",
+    );
+    for (dump, want) in [
+        ("_1 = m::V::<T>::f::g() -> bb1;", "_1 = impl#0::f::g() -> bb1;"),
+        ("let _1: &V<T>::f::S<V<T>::f::S<u8>>;", "let _1: &impl#0::f::S<impl#0::f::S<u8>>;"),
+        ("V::<T>::f::S::<u8> { 0: _1 }", "impl#0::f::S::<u8> { 0: _1 }"),
+        ("V::<T>::f::{closure#0}::g()", "impl#0::f::g()"),
+        ("m::<impl m::V<T>>::f::g()", "nobody#::f::g()"),
+        ("<impl m::V<T>>::f::g()", "impl#0::f::g()"),
+        // Which `impl` it is shows in the arguments of the trait, or not at all.
+        ("<V<T> as Tr<u16>>::t::g()", "impl#2::t::g()"),
+        ("<V<T> as Tr<u32>>::t::g()", "nobody#::t::g()"),
+        ("<[T] as Tr<u8>>::t::E::A", "impl#3::t::E::A"),
+        ("<[T; 2] as Tr<u8>>::t::E::A", "nobody#::t::E::A"),
+        // Nothing of the source, and nothing of the type either.
+        ("V::<T>::f::h()", "nobody#::f::h()"),
+        ("const V::<T>::h::K", "const nobody#::h::K"),
+        // These are of the type itself, or made by the compiler.
+        ("V::<T>::f()", "V::<T>::f()"),
+        ("std::option::Option::<V<T>>::Some(_1)", "std::option::Option::<V<T>>::Some(_1)"),
+        ("const V::<T>::f::promoted[0]", "const V::<T>::f::promoted[0]"),
+        ("core::num::<impl u8>::pow(_1)", "core::num::<impl u8>::pow(_1)"),
+        // No code, or none that a path is in.
+        ("const \"V::<T>::f::g\"", "const \"V::<T>::f::g\""),
+        ("const b\"\\\"V::<T>::f::g\"", "const b\"\\\"V::<T>::f::g\""),
+        ("_1 = f(const '\"', V::<T>::f::g)", "_1 = f(const '\"', impl#0::f::g)"),
+        ("    0x00 │ 56 3a 3a │ V::<T>::f::g", "    0x00 │ 56 3a 3a │ V::<T>::f::g"),
+        ("_1 = f(const \"│\", V::<T>::f::g)", "_1 = f(const \"│\", impl#0::f::g)"),
+        ("return; // V::<T>::f::g", "return; // V::<T>::f::g"),
+        ("&'a V<T>::f::S<&'a u8>", "&'a impl#0::f::S<&'a u8>"),
+        // The body itself says where it is, but for a `static`, of which that is all there is.
+        ("fn <impl at s.rs:2:1: 2:13>::f::g() {", "fn <impl at s.rs:2:1: 2:13>::f::g() {"),
+        ("static <impl at s.rs:2:1: 2:13>::f::K: u8 = {", "static impl#0::f::K: u8 = {"),
+        ("alloc1 (static: V::<T>::f::K, size: 1)", "alloc1 (static: impl#0::f::K, size: 1)"),
+    ] {
+        assert_eq!(by_declaration(dump, &specs), want);
+    }
+    let shown = |text: &str| shown(text, &specs.krate);
+    assert_eq!(shown("drop of `impl#0::f::S<u8>`"), "drop of `V::f::S<u8>`");
+    assert_eq!(shown("`m::impl#1::t::g`, `nobody#::f::h`"), "`m::<V as Tr>::t::g`, `f::h`");
 }

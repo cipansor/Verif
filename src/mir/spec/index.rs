@@ -219,6 +219,12 @@ impl Crate {
         }
     }
 
+    /// Whether two types are of one kind, and it is known of which.
+    pub(crate) fn is_one_kind(&self, a: &Ty, b: &Ty) -> bool {
+        let kind = self.kind(a);
+        kind != "?" && kind == self.kind(b)
+    }
+
     /// The declaration of a type that `path` names: `Ok(None)` when it fits none, `Err` when it
     /// fits more than one.
     ///

@@ -8,9 +8,11 @@
 
 use crate::mir::exec::closed::through;
 use crate::mir::exec::layout::Layouts;
+use crate::mir::link::nested::is_in_an_impl;
 use crate::mir::link::{Bindings, Definition, Linked};
 use crate::mir::parse::path::{
     impl_types, is_path_suffix, split_as, split_impl, split_last, tail, type_args, type_head,
+    without_arguments,
 };
 use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::index::ImplOf;
@@ -152,6 +154,13 @@ impl<'a> Linked<'a> {
             return found;
         }
         let call = CalleeName::parse(name);
+        // A function in a method is printed there by its whole path.
+        if is_in_an_impl(name) {
+            if let Some(body) = self.body_at(&without_arguments(name)) {
+                let bound = self.generics(layouts, body, &call.generics);
+                return bound.map_or_else(Resolved::Unsure, |b| Resolved::Body(body, b));
+            }
+        }
         let elsewhere = || match self.is_of_another(&call) {
             true => Resolved::Unsure("is of another crate, whatever the standard library has"),
             false => Resolved::Elsewhere,

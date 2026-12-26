@@ -335,7 +335,8 @@ pub(crate) fn told_apart(source: &str) {
 }
 
 /// Check all functions of a source, contract or not. Those called `…_cannot_prove_this` have to
-/// fail, those called `…_is_not_known` have to be left open, and the rest have to hold.
+/// fail, those called `…_is_not_known` have to be left open, and the rest have to hold. What is
+/// in a function goes by its own name, and what is of a type by the name of that too.
 #[track_caller]
 pub(crate) fn sorted(source: &str) {
     if rustc().is_none() {
@@ -345,10 +346,16 @@ pub(crate) fn sorted(source: &str) {
     let report = files.verify("f.rs", &MirOptions { all_functions: true, jobs: 4, ..probe_opts() });
     assert!(report.outcomes.len() > 1, "{report}");
     for (name, o) in &report.outcomes {
+        let (of, own) = name.rsplit_once("::").unwrap_or(("", name));
+        let is_type = |n: &&str| n.trim_start_matches('<').starts_with(char::is_uppercase);
+        let mut parts = of.split("::").filter(is_type).chain([own]);
         let is_right = match o {
-            FnOutcome::Failed { .. } => name.contains("_cannot_prove_this"),
-            FnOutcome::Incomplete { .. } => name.ends_with("_is_not_known"),
-            _ => o.is_verified() && !name.contains("_prove_this") && !name.contains("_not_known"),
+            FnOutcome::Failed { .. } => parts.any(|n| n.contains("_cannot_prove_this")),
+            FnOutcome::Incomplete { .. } => own.ends_with("_is_not_known"),
+            _ => {
+                let says = |n: &str| n.contains("_prove_this") || n.contains("_not_known");
+                o.is_verified() && !parts.any(says)
+            }
         };
         assert!(is_right, "{name}: {o}\n{report}");
     }

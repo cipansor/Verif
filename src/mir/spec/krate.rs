@@ -14,7 +14,7 @@ pub(crate) type ScopeId = usize;
 /// A crate's items.
 ///
 /// A path here is the one the item is written at: `m::f`, `outer::inner`, `Trait::m`, and
-/// `m::<impl#3>::f` for a function in the crate's fourth `impl`. rustc prints the same
+/// `m::impl#3::f` for a function in the crate's fourth `impl`. rustc prints the same
 /// path, or the end of it that is unique, with the place of the `impl` for its number.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Crate {
@@ -28,6 +28,8 @@ pub(crate) struct Crate {
     pub(crate) impls: Vec<ImplDef>,
     pub(crate) aliases: Vec<AliasDef>,
     pub(crate) consts: Vec<ConstDef>,
+    /// The path of each `static`.
+    pub(crate) statics: Vec<String>,
     /// The files read, in order. The first is the root, and has no path when only its
     /// text was given.
     pub(crate) files: Vec<Option<PathBuf>>,
