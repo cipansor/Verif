@@ -106,6 +106,43 @@ fn numbers_behind_each_other_are_an_expression_each() {
 }
 
 /// Which macro a name is depends on where it is said.
+/// `rustc` takes the tokens up to where an expression ends, and then the next rule if this one goes
+/// on with something else.
+#[test]
+fn an_expression_ends_where_it_does_for_the_compiler() {
+    told_apart(
+        r#"macro_rules! pick {
+             ($e:expr => $f:ident) => { /// ensures: ret == 1 || ret == 3
+                 pub fn $f() -> u8 { 1 } };
+             ($($t:tt)*) => { last! { $($t)* } };
+         }
+         macro_rules! last {
+             ($a:tt => $f:ident) => { /// ensures: ret == 2
+                 pub fn $f() -> u8 { 3 } };
+             ($a:tt $($b:tt)*) => { last! { $($b)* } };
+         }
+         pick! { 1 + 2 * 3 => a }
+         pick! { [1, 2][0] => b }
+         pick! { S { x: 1 }.x => c }
+         pick! { f(1)? + g::<u8>(2) => d }
+         pick! { x as u8 + 1 => e }
+         pick! { &raw const x => f }
+         pick! { S::<u8> { x: 1 } => g }
+         pick! { a.b.c[1..2] => h }
+         pick! { [a] { 3 } => block_cannot_prove_this }
+         pick! { a b => names_cannot_prove_this }
+         pick! { a : b => colon_cannot_prove_this }
+         pick! { S { x: 1 } 2 => literal_cannot_prove_this }
+         pick! { a.b { } => field_cannot_prove_this }
+         pick! { f(1) g => call_cannot_prove_this }
+         pick! { f(1)? { } => question_cannot_prove_this }
+         pick! { x as u8 { } => cast_cannot_prove_this }
+         pick! { f::<u8> g => arguments_cannot_prove_this }
+         pick! { raw x => raw_cannot_prove_this }
+         pick! { a # b => sign_cannot_prove_this }"#,
+    );
+}
+
 #[test]
 fn a_macro_is_the_last_of_its_name_in_scope() {
     told_apart(
@@ -428,6 +465,200 @@ fn random_macros_expand_to_what_rustc_says() {
 
 /// rustc names the type of a closure by where it is written, which for those of a macro is one
 /// place for all of them. The numbers differ, so to take one for another is to be wrong.
+/// The same for a type, for a token, and for a turn of a repetition that takes nothing.
+#[test]
+fn a_rule_is_taken_when_it_is_for_the_compiler() {
+    told_apart(
+        r#"macro_rules! ty {
+             ($f:ident $t:ty) => { /// ensures: ret == 1 || ret == 3
+                 pub fn $f() -> u8 { 1 } };
+             ($f:ident $($t:tt)*) => { /// ensures: ret == 2
+                 pub fn $f() -> u8 { 3 } };
+         }
+         macro_rules! turns {
+             ($f:ident $($($a:literal)*);*) => { /// ensures: ret == 2
+                 pub fn $f() -> u8 { 3 } };
+             ($f:ident $($t:tt)*) => { /// ensures: ret == 3
+                 pub fn $f() -> u8 { 1 } };
+         }
+         macro_rules! one {
+             ($f:ident $a:tt) => { /// ensures: ret == 2
+                 pub fn $f() -> u8 { 3 } };
+             ($f:ident $a:tt $b:tt) => { /// ensures: ret == 3
+                 pub fn $f() -> u8 { 1 } };
+         }
+         macro_rules! name {
+             ($f:ident $a:ident $($t:tt)*) => { /// ensures: ret == 2
+                 pub fn $f() -> u8 { 3 } };
+             ($f:ident $($t:tt)*) => { /// ensures: ret == 3
+                 pub fn $f() -> u8 { 1 } };
+         }
+         macro_rules! hand { ($f:ident) => { name! { $f $crate::x } } }
+         ty! { a Foo(u8) }
+         ty! { b a::b<u8>::C }
+         ty! { true_cannot_prove_this true }
+         ty! { return_cannot_prove_this return }
+         turns! { between_cannot_prove_this ; 1 }
+         turns! { two_of_nothing_cannot_prove_this 1 ; ; 2 }
+         one! { arrow_cannot_prove_this <- }
+         hand! { crate_cannot_prove_this }"#,
+    );
+}
+
+/// What an operand can be, what can be between two, and what can be behind one.
+const OPERANDS: [&str; 42] = [
+    "x",
+    "x",
+    "1",
+    "2.0",
+    "-1",
+    "true",
+    "self",
+    "a::b",
+    "::a::b",
+    "(1, 2)",
+    "[1]",
+    "{ 1 }",
+    "f(1)",
+    "S { x: 1 }",
+    "a::S { }",
+    "f::<u8>(1)",
+    "<u8>::MAX",
+    "m!(1)",
+    "m! { }",
+    "'a'",
+    "\"s\"",
+    "&x",
+    "&mut x",
+    "&&x",
+    "*x",
+    "!x",
+    "&raw const x",
+    "raw",
+    "r#if",
+    "if a { } else { }",
+    "if a { }",
+    "match x { }",
+    "unsafe { 1 }",
+    "loop { }",
+    "x as u8",
+    "x as &'a [u8]",
+    "x as Vec<u8>",
+    "_",
+    "return",
+    "Fn(u8) -> u8",
+    "Vec<u8>",
+    "&'a u8",
+];
+const BETWEEN: [&str; 34] = [
+    "+", "+", "-", "*", "/", "&&", "||", "|", "&", "==", "!=", "<", "<=", ">", ">=", "<<", ">>",
+    "..", "..", "..=", "=", "+=", "<<=", "<-", "->", "::", ":", "!", ".", "as", "in", "else", "#",
+    "@",
+];
+const BEHIND: [&str; 12] =
+    ["?", ".x", ".0", ".f()", ".f::<u8>()", "[0]", "(1)", "{ }", "{ x: 1 }", ".await", "::X", "!"];
+
+/// Rules for one kind of fragment, given tokens that may hold one and something else besides.
+#[test]
+fn random_fragments_end_where_they_do_for_rustc() {
+    let Some(rustc) = rustc() else { return };
+    let (seed, cases, mut dice) = sweep(400);
+    let kinds = ["expr", "expr", "expr", "ty", "path", "literal", "ident", "tt", "block", "vis"];
+    let mut text = format!(
+        "{SPEC}macro_rules! hand {{ ($m:ident $n:tt $e:expr) => {{ $m! {{ $n $e }} }}; \
+         ($($t:tt)*) => {{ }}; }}\n"
+    );
+    for k in &kinds[2..] {
+        writeln!(text, "macro_rules! of_{k} {{").unwrap();
+        for (n, then) in ["", ", $($t:tt)*", "=> $($t:tt)*"].iter().enumerate() {
+            if n < 2 || *k != "vis" {
+                writeln!(text, "    ($n:tt $x:{k} {then}) => {{ rule! {{ $n {n} }} }};").unwrap();
+            }
+        }
+        text += "    ($n:tt $($t:tt)*) => { rule! { $n 3 } };\n}\n";
+    }
+    text += "macro_rules! rule { ($n:tt $r:tt) => { spec! { ensures: [ $n, $r ] } fn f() {}
+        const F: &str = stringify!($n $r); }; }\n";
+    let mut calls: Vec<Option<String>> = (0..cases)
+        .map(|n| {
+            let mut soup = String::new();
+            if dice.roll(12) == 0 {
+                soup += dice.pick(&["..", "..=", "-", "#[a]", "pub", "const"]);
+            }
+            for part in 0..1 + dice.roll(3) {
+                if part > 0 && dice.roll(5) > 0 {
+                    write!(soup, " {}", dice.pick(&BETWEEN)).unwrap();
+                }
+                write!(soup, " {}", dice.pick(&OPERANDS)).unwrap();
+                while dice.roll(5) == 0 {
+                    soup += dice.pick(&BEHIND);
+                }
+            }
+            soup += dice.pick(&["", "", "", ", 1", " => 1", " x", " .."]);
+            let of = dice.pick(&kinds);
+            Some(match dice.roll(6) {
+                // An error in what is handed on is said to be where that is done.
+                0 if matches!(of, "expr" | "ty" | "tt" | "ident") => {
+                    format!("mod m{n} {{ hand! {{ of_{of} {n} {soup} }} }}")
+                }
+                _ => format!("mod m{n} {{ of_{of}! {{ {n} {soup} }} }}"),
+            })
+        })
+        .collect();
+    let lines = text.lines().count();
+    // What does not parse is an error, in which case none of it is printed. Those are left out.
+    let (source, printed) = loop {
+        let mut source = text.clone();
+        for c in &calls {
+            writeln!(source, "{}", c.as_deref().unwrap_or("")).unwrap();
+        }
+        let files = Files::new(&[("m.rs", &source)]);
+        let out = Command::new(&rustc)
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args(["--edition", "2021", "--crate-type", "lib", "-Zunpretty=expanded"])
+            .args(["--error-format", "short", "-Zmacro-backtrace"])
+            .arg(files.path("m.rs"))
+            .output()
+            .unwrap();
+        if out.status.success() {
+            break (source, String::from_utf8(out.stdout).unwrap());
+        }
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let mut left_out = 0;
+        for at in said.split("m.rs:").skip(1).filter_map(|s| s.split(':').next()) {
+            let line: usize = at.parse().unwrap();
+            if let Some(c) = line.checked_sub(lines + 1).and_then(|n| calls.get_mut(n)) {
+                left_out += usize::from(c.take().is_some());
+            }
+        }
+        assert!(left_out > 0, "seed {seed}: {}", said.lines().take(9).collect::<String>());
+    };
+    let want: std::collections::BTreeMap<&str, &str> = printed
+        .split("const F: &str = \"")
+        .skip(1)
+        .filter_map(|s| s.split('"').next().and_then(|s| s.split_once(' ')))
+        .collect();
+    let specs = spec::extract(&source);
+    let (mut read, mut wrong) = (0, Vec::new());
+    for (_, c) in specs.contracts() {
+        let have = c.ensures.first().map_or("", String::as_str);
+        let words: Vec<&str> = have
+            .trim_matches(['[', ']', ' '])
+            .split([' ', ','])
+            .filter(|w| !w.is_empty())
+            .collect();
+        let [n, rule] = words[..] else { panic!("{have}") };
+        read += 1;
+        if want.get(n) != Some(&rule) {
+            let call = calls[n.parse::<usize>().unwrap()].as_deref().unwrap_or("");
+            wrong.push(format!("{call}\n  rustc: {:?}, here: {rule}", want.get(n)));
+        }
+    }
+    assert!(wrong.is_empty(), "seed {seed}: {} of {read}\n{}", wrong.len(), wrong.join("\n"));
+    eprintln!("seed {seed}: {read} read of {} that compile, of {cases}", want.len());
+    assert!(want.len() * 5 > cases as usize && read * 3 > want.len() * 2, "{read}");
+}
+
 #[test]
 fn closures_that_a_macro_writes_are_told_apart() {
     let src = r#"

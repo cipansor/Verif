@@ -9,6 +9,7 @@
 //! what a fragment takes is what it can take and no more. Where that is not certain, a
 //! pattern or half of a statement say, the macro is not expanded, and the reader says so.
 
+use crate::mir::spec::fragment::{self, Unsure, joint};
 use crate::mir::spec::token::{Fragment, Kind, Part, Token, Tokens};
 use std::collections::BTreeSet;
 
@@ -76,10 +77,6 @@ struct Repeat {
     names: Vec<String>,
 }
 
-/// Why a macro is not expanded.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Unsure;
-
 /// What was matched, in the order of the input.
 #[derive(Clone, Debug)]
 enum Event<'p> {
@@ -98,46 +95,6 @@ enum Bound {
 }
 
 type Names = Vec<(String, Bound)>;
-
-/// The several characters that `rustc` reads as one token.
-const JOINT: [&str; 20] = [
-    "<<=", ">>=", "...", "..=", "&&", "||", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=",
-    "^=", "&=", "|=", "<<", ">>",
-];
-
-/// The words that neither a type nor an expression starts with.
-const RESERVED: [&str; 16] = [
-    "as", "else", "enum", "extern", "fn", "in", "let", "mod", "mut", "pub", "ref", "struct",
-    "trait", "type", "use", "where",
-];
-
-/// How many tokens from `i` on are one of `rustc`'s.
-fn joint(t: &Tokens<'_>, i: usize) -> usize {
-    if t.kind(i) != Some(Kind::Punct) {
-        return 1;
-    }
-    let mut n = 1;
-    let mut text = t.text(i).to_string();
-    let all = || JOINT.iter().chain(&[".."]);
-    while n < 3
-        && t.kind(i + n) == Some(Kind::Punct)
-        && t.list[i + n].start == t.list[i].end() + n - 1
-    {
-        text.push_str(t.text(i + n));
-        if !all().any(|j| j.starts_with(&text)) {
-            break;
-        }
-        n += 1;
-    }
-    while n > 1 {
-        let text: String = (i..i + n).map(|j| t.text(j)).collect();
-        if all().any(|j| **j == text) {
-            return n;
-        }
-        n -= 1;
-    }
-    1
-}
 
 impl Macro {
     /// Read the rules in the brackets at `open`. `sure` is false for a macro that may not be
@@ -335,8 +292,11 @@ impl<'t> Matching<'t> {
             return match *then {
                 Then::End => Ok(i == self.t.list.len()),
                 Then::Leave(close, rest, then) => Ok(i == close && self.run(rest, i + 1, then)?),
+                // Of nothing there is one turn between two separators, and without one there is
+                // no end to them, so `rustc` does not take such a rule.
                 Then::Again(r, from, rest, then) => {
-                    Ok(i > from && self.turn(r, true, i, rest, then)?)
+                    let is_one = i > from || r.separator.is_some();
+                    Ok(is_one && self.turn(r, true, i, rest, then)?)
                 }
             };
         };
@@ -351,7 +311,7 @@ impl<'t> Matching<'t> {
                 Ok(is && self.run(inner, i + 1, &Then::Leave(self.t.close(i), rest, then))?)
             }
             Pattern::Var(name, kind) => {
-                let Some(next) = self.fragment(*kind, i)? else { return Ok(false) };
+                let Some(next) = fragment::end(self.t, *kind, i)? else { return Ok(false) };
                 self.events.push(Event::Bound(name, *kind, i, next));
                 Ok(self.run(rest, next, then)? || self.back(1))
             }
@@ -408,272 +368,6 @@ impl<'t> Matching<'t> {
         let here: String = (i..i + n).map(|j| t.text(j)).collect();
         Ok((here == text).then_some(i + n))
     }
-
-    /// The index after the fragment at `i`. `None` when there is none, and `Err` when how far
-    /// it goes is not certain.
-    fn fragment(&self, kind: Fragment, i: usize) -> Result<Option<usize>, Unsure> {
-        let t = self.t;
-        let len = t.list.len();
-        let there = i < len && t.kind(i) != Some(Kind::Close);
-        if !there {
-            return Ok(None);
-        }
-        if let Some(part) = t.list[i].part {
-            let end = (i..len).find(|&j| t.list[j].part != Some(part)).unwrap_or(len);
-            let ends = end == len
-                || t.kind(end) == Some(Kind::Close)
-                || matches!(t.text(end), "," | ";" | "=>");
-            return match kind {
-                Fragment::Tt => Ok(Some(end)),
-                k if k == part.kind && (k != Fragment::Expr || ends) => Ok(Some(end)),
-                Fragment::Expr if ends && part.kind == Fragment::Literal => Ok(Some(end)),
-                _ => Err(Unsure),
-            };
-        }
-        let group = t.kind(i) == Some(Kind::Open);
-        let word = t.ident(i).filter(|w| !w.is_empty());
-        let next = match kind {
-            Fragment::Ident => word.filter(|w| !matches!(*w, "_" | "$crate")).map(|_| i + 1),
-            Fragment::Lifetime => (t.kind(i) == Some(Kind::Lifetime)).then_some(i + 1),
-            Fragment::Literal => match (t.kind(i), t.text(i)) {
-                (Some(Kind::Literal), _) | (_, "true" | "false") => Some(i + 1),
-                (_, "-") if t.kind(i + 1) == Some(Kind::Literal) => Some(i + 2),
-                _ => None,
-            },
-            Fragment::Tt if group => Some(t.after(i)),
-            Fragment::Tt => Some(i + joint(t, i)),
-            Fragment::Block => (t.text(i) == "{").then(|| t.after(i)),
-            Fragment::Ty => {
-                return match self.whole(self.ty(i)?)? {
-                    Some(end) if matches!(t.text(end), "+" | "!") => Err(Unsure),
-                    end => Ok(end),
-                };
-            }
-            Fragment::Path => match word.is_some() || t.text(i) == "::" {
-                true => self.path(i)?,
-                false => None,
-            },
-            Fragment::Vis => match t.text(i) {
-                "pub" => {
-                    let limited = t.text(i + 1) == "("
-                        && matches!(t.text(i + 2), "crate" | "self" | "super" | "in")
-                        && (t.text(i + 2) == "in" || t.close(i + 1) == i + 3);
-                    Some(if limited { t.after(i + 1) } else { i + 1 })
-                }
-                "crate" => return Err(Unsure),
-                "," | "(" | "[" | "!" | "*" | "&" | "?" | "<" | "::" => Some(i),
-                _ if word.is_some() || t.kind(i) == Some(Kind::Lifetime) => Some(i),
-                _ => None,
-            },
-            Fragment::Meta => {
-                let Some(end) = self.path(i)?.filter(|_| word.is_some()) else { return Ok(None) };
-                match t.text(end) {
-                    "(" | "[" | "{" => Some(t.after(end)),
-                    "=" => match t.kind(end + 1) {
-                        Some(Kind::Literal) => Some(end + 2),
-                        _ => return Err(Unsure),
-                    },
-                    _ => Some(end),
-                }
-            }
-            Fragment::Expr => return self.expression(i),
-            Fragment::Item => return self.item(i),
-            Fragment::Other => return Err(Unsure),
-        };
-        self.whole(next)
-    }
-
-    /// Something that ends inside of what is one part does not end there.
-    fn whole(&self, end: Option<usize>) -> Result<Option<usize>, Unsure> {
-        let part = |i: usize| self.t.list.get(i).and_then(|t| t.part);
-        match end {
-            Some(e) if e > 0 && part(e).is_some() && part(e) == part(e - 1) => Err(Unsure),
-            _ => Ok(end),
-        }
-    }
-
-    /// The index after a path, with the arguments of its types.
-    fn path(&self, mut i: usize) -> Result<Option<usize>, Unsure> {
-        let t = self.t;
-        if t.text(i) == "::" {
-            i += 1;
-        }
-        loop {
-            if t.ident(i).is_none() {
-                return Ok(None);
-            }
-            i += 1;
-            if t.text(i) == "::" && t.text(i + 1) == "<" {
-                i += 1;
-            }
-            match t.text(i) {
-                "<" => i = self.angles(i)?,
-                // `Fn(u8) -> u8`
-                "(" if matches!(t.ident(i - 1), Some("Fn" | "FnMut" | "FnOnce")) => {
-                    i = t.after(i);
-                    if t.text(i) == "->" {
-                        let Some(end) = self.ty(i + 1)? else { return Ok(None) };
-                        i = end;
-                    }
-                }
-                _ => {}
-            }
-            if t.text(i) != "::" {
-                return Ok(Some(i));
-            }
-            i += 1;
-        }
-    }
-
-    /// The index after the type at `i`.
-    fn ty(&self, i: usize) -> Result<Option<usize>, Unsure> {
-        let t = self.t;
-        if t.list.get(i).is_some_and(|t| t.part.is_some_and(|p| p.kind != Fragment::Ty)) {
-            return Err(Unsure);
-        }
-        if let Some(part) = t.list.get(i).and_then(|t| t.part) {
-            let len = t.list.len();
-            return Ok((i..=len).find(|&j| j == len || t.list[j].part != Some(part)));
-        }
-        match t.text(i) {
-            "&" => {
-                let mut i = i + 1;
-                while t.kind(i) == Some(Kind::Lifetime) || t.text(i) == "mut" {
-                    i += 1;
-                }
-                self.ty(i)
-            }
-            "*" if matches!(t.text(i + 1), "const" | "mut") => self.ty(i + 2),
-            "(" | "[" => Ok(Some(t.after(i))),
-            "!" | "_" => Ok(Some(i + 1)),
-            // `<T as Tr>::Out`
-            "<" => {
-                let i = self.angles(i)?;
-                if t.text(i) == "::" { self.path(i + 1) } else { Ok(None) }
-            }
-            "dyn" | "impl" | "fn" | "unsafe" | "extern" | "for" => Err(Unsure),
-            "::" => self.path(i),
-            word if t.ident(i).is_some() && !RESERVED.contains(&word) => self.path(i),
-            _ => Ok(None),
-        }
-    }
-
-    /// The index after the `<…>` at `i`.
-    fn angles(&self, i: usize) -> Result<usize, Unsure> {
-        let mut depth = 0usize;
-        let mut j = i;
-        loop {
-            match (self.t.kind(j), self.t.text(j)) {
-                (None | Some(Kind::Close), _) => return Err(Unsure),
-                (_, "<") => depth += 1,
-                (_, ">") => depth -= 1,
-                _ => {}
-            }
-            j = self.t.after(j);
-            if depth == 0 {
-                return Ok(j);
-            }
-        }
-    }
-
-    /// The index after the expression at `i`, which only `,`, `;` and `=>` can follow.
-    fn expression(&self, i: usize) -> Result<Option<usize>, Unsure> {
-        let t = self.t;
-        let len = t.list.len();
-        let starts = match t.kind(i) {
-            Some(Kind::Punct) => {
-                matches!(t.text(i), "&" | "*" | "-" | "!" | "|" | "." | "<" | "::")
-            }
-            Some(Kind::Ident) => {
-                !RESERVED.contains(&t.text(i)) && !matches!(t.text(i), "_" | "impl")
-            }
-            Some(kind) => kind != Kind::Close,
-            None => false,
-        };
-        if !starts {
-            return Ok(None);
-        }
-        // `$($n:expr)+` takes `1 2 3` for three of them.
-        let end = i + usize::from(t.text(i) == "-") + 1;
-        if (end - 1..=end).all(|j| t.kind(j) == Some(Kind::Literal)) {
-            return self.whole(Some(end));
-        }
-        let mut j = i;
-        while j < len && t.kind(j) != Some(Kind::Close) && !matches!(t.text(j), "," | ";" | "=>") {
-            // An operator before it: what comes is the start of an operand.
-            let first = j == i
-                || (t.kind(j - 1) == Some(Kind::Punct) && !matches!(t.text(j - 1), ">" | "?"))
-                || matches!(t.ident(j - 1), Some("move" | "return" | "break" | "in" | "async"));
-            match t.text(j) {
-                "|" if first => return Err(Unsure),
-                "<" if first && !matches!(t.text(j.saturating_sub(1)), "<" | "::") => {
-                    j = self.angles(j)?;
-                }
-                "::" if t.text(j + 1) == "<" => j = self.angles(j + 1)?,
-                "as" => match self.ty(j + 1)? {
-                    Some(end) => j = end,
-                    None => return Err(Unsure),
-                },
-                _ => j = t.after(j),
-            }
-        }
-        self.whole(Some(j))
-    }
-
-    /// The index after the item at `i`.
-    fn item(&self, i: usize) -> Result<Option<usize>, Unsure> {
-        let t = self.t;
-        let len = t.list.len();
-        let mut k = i;
-        while t.text(k) == "#" && t.text(k + 1) == "[" {
-            k = t.after(k + 1);
-        }
-        if t.text(k) == "pub" {
-            k = self.fragment(Fragment::Vis, k)?.unwrap_or(k + 1);
-        }
-        if (i..k + 1).any(|j| t.list.get(j).is_some_and(|t| t.part.is_some())) {
-            return Err(Unsure);
-        }
-        let first = match t.text(k) {
-            "struct" | "enum" | "trait" | "mod" | "use" | "type" | "impl" | "fn" | "const"
-            | "static" | "unsafe" | "async" | "extern" => true,
-            "macro_rules" => t.text(k + 1) == "!",
-            _ => false,
-        };
-        if !first {
-            // A call of a macro is an item too, and `union` can be a name.
-            return if k == i && !matches!(t.text(k + 1), "!" | "::") && t.ident(k + 1).is_none() {
-                Ok(None)
-            } else {
-                Err(Unsure)
-            };
-        }
-        self.whole(Some(item_end(t, k, len)))
-    }
-}
-
-/// The index after an item that starts at `k`: after its body, or after its `;`.
-pub(super) fn item_end(t: &Tokens<'_>, k: usize, end: usize) -> usize {
-    // Only these end at a brace; the brace in `const X: T = { … };` is a value's.
-    let value = match t.text(k) {
-        "const" => !matches!(t.text(k + 1), "fn" | "unsafe" | "async" | "extern"),
-        word => matches!(word, "static" | "type" | "use"),
-    };
-    let mut i = k;
-    let mut angles = 0usize;
-    while i < end {
-        match t.text(i) {
-            ";" => return i + 1,
-            // The braces of `Ring<{ N }>` are not a body.
-            "{" if !value && angles == 0 => return t.after(i),
-            "<" if !value => angles += 1,
-            ">" => angles = angles.saturating_sub(1),
-            _ => {}
-        }
-        // `name!(…);` and `struct S(…);` go on to the semicolon.
-        i = t.after(i);
-    }
-    end
 }
 
 /// The names that some events bind, up to the end of the turn that they are in.

@@ -40,6 +40,7 @@ pub(crate) mod bounds;
 mod cfg;
 mod clause;
 mod contract;
+mod fragment;
 pub(crate) mod index;
 pub(crate) mod krate;
 mod macros;

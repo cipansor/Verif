@@ -55,7 +55,9 @@ something undefined, nor one of `owners.rs` that reads a box which the allocator
 what was wrong lately was found this way.
 
 **The compiler says what a macro expands to.** `tests/mir/macros.rs` makes macros at random and
-compares, token for token, what is read of them with what `rustc` prints.
+compares, token for token, what is read of them with what `rustc` prints. It also hands rules for an
+expression, a type, a path and so on tokens that may hold one and then something else, and compares
+which rule is taken: that is where a contract that is another function's would come from.
 
 The rest of `tests/mir/` has sources with contracts that are known to hold or not, and a
 counterexample is written as a `#[test]` and has to fail when it is run.

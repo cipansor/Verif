@@ -25,8 +25,10 @@ ends, or a read through a raw pointer whose value is not used. That read can be 
 **The source has the rest**: contracts, the names and order of fields, the numbers of variants,
 which trait an `impl` is of. `src/mir/spec/` reads it with Rust's own tokens, follows the
 modules of the crate, leaves out what a `#[cfg]` leaves out, and expands the `macro_rules!`
-macros of the crate wherever an item can be. A type that cannot be read for certain is one about
-which nothing is known. The dump prints what is in the `impl`s that a macro makes under one
+macros of the crate wherever an item can be. Which rule of a macro is taken depends on where the
+compiler's parser says that an expression or a type ends, so `src/mir/spec/fragment.rs` follows that
+parser, and a macro is not expanded where it would need more of it than is there. A type that cannot
+be read for certain is one about which nothing is known. The dump prints what is in the `impl`s that a macro makes under one
 name, for they are all in one place. It goes through the crate in the order that the reader
 does, so where both have as many of them, the first is the first.
 
