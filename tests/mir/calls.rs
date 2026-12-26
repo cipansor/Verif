@@ -1,8 +1,8 @@
 //! Calls: inlining, contracts, induction, and method resolution.
 
 use crate::support::{
-    outcome, pick, told_apart, verify_all, verify_all_outcomes, verify_all_src, verify_realistic,
-    verify_src,
+    none_is_proved, outcome, pick, told_apart, verify_all, verify_all_outcomes, verify_all_src,
+    verify_realistic, verify_src,
 };
 use verif::mir::verify::FnOutcome;
 
@@ -898,6 +898,44 @@ spec! { ensures: ret == x }
 pub fn of_the_library(x: u8) -> u8 { let f = Reverse; f(x).0 }
 spec! { ensures: ret == x.count_ones() }
 pub fn of_a_number(x: u8) -> u32 { let f = u8::count_ones; f(x) }
+"#,
+    );
+}
+
+/// Calls that lead further down are followed, and only a function in its own is run a few times.
+#[test]
+fn calls_are_followed_as_far_down_as_they_go() {
+    let steps: String = (0..20)
+        .map(|n| format!("fn a{n}(x: u16) -> u16 {{ a{}(x) + 1 }}\n", n + 1))
+        .chain([String::from("fn a20(x: u16) -> u16 { x }\n")])
+        .collect();
+    told_apart(&format!(
+        "{steps}{}",
+        r#"
+/// requires: x < 100
+/// ensures: ret == x + 20
+pub fn far(x: u16) -> u16 { a0(x) }
+/// requires: x < 100
+/// ensures: ret == x + 19
+pub fn far_cannot_prove_this(x: u16) -> u16 { a0(x) }
+fn down(n: u8) -> u8 { if n == 0 { 0 } else { down(n - 1) + 1 } }
+/// requires: n < 8
+/// ensures: ret == n
+pub fn within(n: u8) -> u8 { down(n) }
+/// requires: n < 8
+/// ensures: ret < 7
+pub fn within_cannot_prove_this(n: u8) -> u8 { down(n) }
+"#
+    ));
+    none_is_proved(
+        r#"
+fn down(n: u8) -> u8 { if n == 0 { 0 } else { down(n - 1) + 1 } }
+fn left(n: u8) -> u8 { if n == 0 { 0 } else { right(n - 1) } }
+fn right(n: u8) -> u8 { if n == 0 { 1 } else { left(n - 1) } }
+/// ensures: ret < 200
+pub fn too_deep(n: u8) -> u8 { down(n) }
+/// ensures: ret == 0
+pub fn in_turn(n: u8) -> u8 { left(n & 0xfe | 1) }
 "#,
     );
 }

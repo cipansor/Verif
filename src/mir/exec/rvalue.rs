@@ -677,6 +677,16 @@ impl<'a> Machine<'_, 'a> {
                 self.cx.stands_behind(&at.uncast(), from);
             }
         }
+        // The address of a function, as a pointer to anything and back again.
+        if let Value::Fn(name) = &v {
+            let to_raw = matches!(ty, Ty::Ptr { .. });
+            match kind {
+                "FnPtrToPtr" | "PtrToPtr" if to_raw => return v,
+                "Transmute" if self.env.is_held_as(name, ty) => return v,
+                "Transmute" => return Value::Unknown,
+                _ => {}
+            }
+        }
         let is_address =
             matches!(v, Value::Ref(_) | Value::Ptr(_)) && Int::of(ty) == Some(Int::Usize);
         let to_raw = matches!(self.cx.layouts.shape(ty), Shape::Pointer { raw: true, .. });

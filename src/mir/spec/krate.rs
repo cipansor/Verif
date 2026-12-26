@@ -289,6 +289,21 @@ pub(crate) struct Param {
     pub(crate) ty: Ty,
 }
 
+/// What an `impl` says that a type of its trait is: `type Out<T> = [T; 2];`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TypeDef {
+    pub(crate) params: Vec<Generic>,
+    pub(crate) ty: Ty,
+}
+
+impl TypeDef {
+    /// The type that it is for these arguments. What the parameters of the `impl` are is open.
+    pub(crate) fn with(&self, args: &[Ty]) -> Option<Ty> {
+        let arg = |n: &str| Some(args[self.params.iter().position(|p| p.name == n)?].clone());
+        (args.len() == self.params.len()).then(|| self.ty.substitute(&arg))
+    }
+}
+
 /// The fields of a struct or an enum's variant, in the order written.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Fields {
@@ -386,6 +401,8 @@ pub(crate) struct TraitDef {
     pub(crate) supers: Vec<TraitRef>,
     /// What its `where` asks of others than its parameters and `Self`.
     pub(crate) wheres: Vec<Where>,
+    /// The names of the types that are certainly declared in it.
+    pub(crate) types: Vec<String>,
 }
 
 /// An `impl` block, or the one a `#[derive]` stands for.
@@ -408,7 +425,7 @@ pub(crate) struct ImplDef {
     pub(crate) derived: bool,
     pub(crate) is_unsafe: bool,
     /// `type Name = T;`
-    pub(crate) types: BTreeMap<String, Ty>,
+    pub(crate) types: BTreeMap<String, TypeDef>,
 }
 
 /// `where Vec<T>: Tr`

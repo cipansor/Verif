@@ -79,7 +79,9 @@ impl Machine<'_, '_> {
             v = match st.mem.read_target(self.cx, &at) {
                 Value::Seq(s) => {
                     let same = match self.cx.layouts.shape(to) {
-                        Shape::Slice(elem) | Shape::Vec(elem) => elem == s.elem,
+                        Shape::Slice(elem) | Shape::Vec(elem) => {
+                            self.cx.layouts.is_one(&elem, &s.elem)
+                        }
                         Shape::Str | Shape::String => s.elem == Ty::U8,
                         _ => false,
                     };
@@ -278,7 +280,7 @@ impl Machine<'_, '_> {
                 parts.push(part);
             }
         }
-        if !self.copies(&elem) || parts.iter().any(|p| p.elem != elem) {
+        if !self.copies(&elem) || parts.iter().any(|p| !self.cx.layouts.is_one(&p.elem, &elem)) {
             return None;
         }
         let Value::Seq(mut all) = self.empty(elem.clone()) else { return None };
@@ -314,7 +316,7 @@ impl Machine<'_, '_> {
         let def = enum_def(self, &c.call.ret)?;
         // A `[char]` is not a text, but any of the characters in it.
         let Value::Seq(part) = self.follow(&st, &c.arg(1)) else { return None };
-        if part.elem != s.elem {
+        if !self.cx.layouts.is_one(&part.elem, &s.elem) {
             return None;
         }
         // Behind a text that it begins with, or in front of one that it ends with, there is

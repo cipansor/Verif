@@ -1230,18 +1230,20 @@ impl<'a> Symbols<'a> {
                 }
                 Value::Enum(EnumValue { def: x.def, tag, payload })
             }
-            (Value::Seq(x), Value::Seq(y)) if x.elem == y.elem => Value::Seq(Seq {
-                len: if x.len == y.len { x.len } else { smt::ite(c, x.len, y.len) },
-                room: x.room.zip(y.room).map(|(a, b)| smt::ite(c, a, b)),
-                growable: x.growable && y.growable,
-                text: if x.is_text() && y.is_text() { Text::Utf8 } else { Text::No },
-                contents: if x.contents == y.contents {
-                    x.contents.clone()
-                } else {
-                    Rc::new(Contents::Either(c, x.contents.clone(), y.contents.clone()))
-                },
-                elem: x.elem,
-            }),
+            (Value::Seq(x), Value::Seq(y)) if self.layouts.is_one(&x.elem, &y.elem) => {
+                Value::Seq(Seq {
+                    len: if x.len == y.len { x.len } else { smt::ite(c, x.len, y.len) },
+                    room: x.room.zip(y.room).map(|(a, b)| smt::ite(c, a, b)),
+                    growable: x.growable && y.growable,
+                    text: if x.is_text() && y.is_text() { Text::Utf8 } else { Text::No },
+                    contents: if x.contents == y.contents {
+                        x.contents.clone()
+                    } else {
+                        Rc::new(Contents::Either(c, x.contents.clone(), y.contents.clone()))
+                    },
+                    elem: x.elem,
+                })
+            }
             (Value::Ref(x), Value::Ref(y)) => Value::Ref(Target::which(c, x, y)),
             (Value::Ptr(x), Value::Ptr(y)) => Value::Ptr(Target::either(c, x, y)),
             (Value::Boxed(x), Value::Boxed(y)) => Value::Boxed(Box::new(self.select(c, &x, &y))),

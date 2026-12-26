@@ -25,6 +25,9 @@ pub(crate) struct Mode {
     /// The size of the inputs, where it is only asked what happens to a few. Their loops are
     /// run round by round, and not by what is written over them.
     pub(crate) size: Option<Size>,
+    /// Whether it ends at the first loop that goes round more often than it is followed, as no
+    /// proof comes of it any more.
+    pub(crate) yields: bool,
     /// What there need not be more of than one.
     pub(crate) seeks: Seeks,
     /// Whether it is only asked which clauses of a guessed invariant the function keeps when it
@@ -32,6 +35,9 @@ pub(crate) struct Mode {
     pub(crate) keeps: bool,
     /// Whether its caller sees to it that nothing undefined happens, as for an `unsafe fn`.
     pub(crate) trusted: bool,
+    /// The `static`, by its number, of which it is only asked what the function stores there. A
+    /// path ends where that is known.
+    pub(crate) watches: Option<usize>,
 }
 
 /// What an attempt comes to an end with. Whatever else there is to find beside it, no proof
@@ -186,17 +192,21 @@ impl Attempts<'_, '_> {
                 return Ok(done);
             }
         }
-        let report = self.attempt(Mode::default(), self.options)?;
+        let mut report = self.attempt(Mode { yields: !bare, ..Mode::default() }, self.options)?;
         if self.is_settled(&report) {
             return Ok(report);
         }
-        let is_unfinished = stopped(&report, TOO_MANY_ROUNDS) || stopped(&report, TOO_MANY_PATHS);
-        if is_unfinished && report.went_round && !bare {
-            // A loop of a function that it calls. What is left to try but that is only of use where
-            // there were too many paths.
-            let part = if stopped(&report, TOO_MANY_PATHS) { 2 } else { 1 };
-            if let Some(done) = self.guessed(part).filter(|r| self.is_proved(r)) {
+        let is_endless = stopped(&report, TOO_MANY_ROUNDS);
+        if !bare && report.went_round && (is_endless || stopped(&report, TOO_MANY_PATHS)) {
+            // A loop of a function that it calls.
+            if let Some(done) = self.guessed(2).filter(|r| self.is_proved(r)) {
                 return Ok(done);
+            }
+            if is_endless {
+                report = self.attempt(Mode::default(), self.options)?;
+                if self.is_settled(&report) {
+                    return Ok(report);
+                }
             }
         }
         if stopped(&report, TOO_MANY_PATHS) {

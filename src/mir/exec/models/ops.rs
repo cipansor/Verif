@@ -52,6 +52,10 @@ impl<'a> Machine<'_, 'a> {
             ("Borrow" | "BorrowMut", _) if c.path.trait_args.first() == c.path.self_ty.as_ref() => {
                 Some(one(st, c.arg(0)))
             }
+            ("AsRef" | "AsMut", _) if self.is_of_what_is_behind(c) => {
+                let to = c.path.trait_args.first()?.label();
+                self.redirected(st, c, &format!("<{to}>"))
+            }
             ("AsRef" | "AsMut" | "Borrow" | "BorrowMut", _) => self.as_sequence(st, c),
             ("Extend", "extend") => self.extend(st, c),
             ("Default", "default") => {
@@ -316,7 +320,25 @@ impl<'a> Machine<'_, 'a> {
             none if none.is_empty() => none,
             args => format!("<{args}>"),
         };
-        let (ty, tr) = (behind(c.path.self_ty.as_ref()?)?, c.path.trait_path.as_ref()?);
+        self.redirected(st, c, &args)
+    }
+
+    /// Whether this is what the library does for a reference to a type of the crate, or to one
+    /// that came with the caller: the same as for what is behind it.
+    fn is_of_what_is_behind(&self, c: &StdCall<'_>) -> bool {
+        let Some(Ty::Ref { to, .. }) = &c.path.self_ty else { return false };
+        match self.cx.layouts.shape(to.referent()) {
+            Shape::Record(def) => !def.is_std() && !def.name.is_empty(),
+            Shape::Enum(def) => !def.is_std(),
+            Shape::Opaque(name) => self.is_brought(&Ty::Other(name)),
+            _ => false,
+        }
+    }
+
+    /// The same method for what each of these references is to.
+    fn redirected(&mut self, st: State, c: &StdCall<'_>, args: &str) -> Model {
+        let Some(Ty::Ref { to, .. }) = &c.path.self_ty else { return None };
+        let (ty, tr) = (ty_label(to), c.path.trait_path.as_ref()?);
         let name = format!("<{ty} as {tr}{args}>::{}", c.method());
         let one_less = |v: &Value| match self.cx.force(v) {
             Value::Ref(at) => Some(st.mem.read_target(self.cx, &at)),

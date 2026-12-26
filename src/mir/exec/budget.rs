@@ -5,10 +5,7 @@
 /// the interesting safety cases, and small enough to stay fast.
 pub const DEFAULT_UNWIND: u32 = 9;
 
-/// How deep same-dump calls are inlined.
-///
-/// On 22 published crates, eight decides what four did in the same time; where it stops,
-/// it is more often at what stood in the way than at the limit.
+/// In how many calls of itself a function without `decreases` is run.
 pub const DEFAULT_INLINE_DEPTH: u32 = 8;
 
 /// How many blocks one function may run before the search is abandoned.

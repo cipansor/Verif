@@ -469,6 +469,7 @@ impl<'s> Items<'_, '_, 's> {
                             others.into_iter().for_each(|(from, to)| self.body(scope, from, to));
                             self.presence = was;
                         }
+                        None if self.expands(scope, i) => {}
                         None => self.not_expanded(i - 1, i + 1),
                     }
                     (self.t.after(i + 1), self.t.text(i + 1) == "{")
@@ -477,6 +478,24 @@ impl<'s> Items<'_, '_, 's> {
             };
         }
         self.abandon(front, "at the end of its block, with no function after it", end);
+    }
+
+    /// Read the items among the statements that the crate's own macro makes which the call to the
+    /// `!` at `bang` names, if it is certain which one that is and what it makes.
+    fn expands(&mut self, scope: ScopeId, bang: usize) -> bool {
+        let t = self.t;
+        let by_path = bang > 1 && t.text(bang - 2) == "::";
+        let of = self.macro_named(bang - 1, bang).filter(|_| !by_path);
+        let Some(n) = of.filter(|_| self.r.depth < MAX_EXPANSIONS) else { return false };
+        let m = Rc::clone(&self.r.macros[n].0);
+        let Ok(made) = m.expand(t, bang + 1, &mut self.r.parts) else { return false };
+        self.r.expanded.insert(n);
+        self.r.depth += 1;
+        let (end, src) = (made.list.len(), self.src.clone());
+        let (inline, presence) = (self.inline, self.presence);
+        Items { r: self.r, t: &made, src, inline, presence }.within_body(scope, 0, end);
+        self.r.depth -= 1;
+        true
     }
 
     /// The brace that closes the loop at `i`, when there is one.
@@ -930,6 +949,8 @@ impl<'s> Items<'_, '_, 's> {
                 let id = self.r.krate.unions.len();
                 self.declare(scope, name, Item::Union(id), presence, sight);
                 self.r.krate.unions.push(path);
+                let (params, _) = self.generics(k + 2, body);
+                self.derives(scope, name, &params, &attrs);
             }
             "enum" => self.enumeration(scope, k, body, name, presence, sight, &attrs),
             "trait" if t.text(body) == "}" => {
@@ -946,7 +967,8 @@ impl<'s> Items<'_, '_, 's> {
                 supers.extend(of_self);
                 self.declare(scope, name, Item::Trait(id), presence, sight);
                 let inner = self.r.scope(scope, path.clone(), params.clone(), Owner::Trait(id));
-                let def = TraitDef { path, params, scope: inner, supers, wheres };
+                let def =
+                    TraitDef { path, params, scope: inner, supers, wheres, types: Vec::new() };
                 self.r.krate.traits.push(def);
                 self.items(inner, open + 1, body, Owner::Trait(id));
             }
@@ -1551,6 +1573,12 @@ impl<'s> Items<'_, '_, 's> {
     ) {
         let t = self.t;
         let (params, i) = self.generics(k + 2, after);
+        match owner {
+            Owner::Trait(id) if presence == Presence::Yes => {
+                self.r.krate.traits[id].types.push(name.to_string());
+            }
+            _ => {}
+        }
         let Some(eq) = t.find(i, after, "=") else { return };
         let ty = self.ty(eq + 1, t.find(eq, after, "where").unwrap_or(after - 1));
         match owner {
@@ -1558,9 +1586,9 @@ impl<'s> Items<'_, '_, 's> {
                 self.declare(scope, name, Item::Alias(self.r.krate.aliases.len()), presence, sight);
                 self.r.krate.aliases.push(AliasDef { scope, params, ty });
             }
-            // One that depends on a `cfg` stays unknown, and so does a generic one.
-            Owner::Impl(id) if presence == Presence::Yes && params.is_empty() => {
-                self.r.krate.impls[id].types.insert(name.to_string(), ty);
+            // One that depends on a `cfg` stays unknown.
+            Owner::Impl(id) if presence == Presence::Yes => {
+                self.r.krate.impls[id].types.insert(name.to_string(), TypeDef { params, ty });
             }
             _ => {}
         }

@@ -8,11 +8,13 @@
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does.
 
 use crate::support::{
-    Dice, Files, SPEC, probe_opts, rustc, sweep, told_apart, verdict, verify_src,
+    Dice, Files, SPEC, none_is_proved, pick, probe_opts, rustc, sweep, told_apart, verdict,
+    verify_all_src, verify_src,
 };
 use std::fmt::Write;
 use std::process::Command;
 use verif::mir::spec;
+use verif::mir::verify::FnOutcome;
 
 #[test]
 fn a_contract_in_a_macro_is_one_for_every_function_it_makes() {
@@ -89,6 +91,52 @@ fn a_loop_in_a_macro_has_its_invariant_each_time() {
 }
 
 /// `1 2 3` are three expressions, since no expression goes on with a number.
+/// One in a body is where the macro is, and there again for each call. A variable that the macro
+/// is given can have the name of one of its own, and then the contract does not say which.
+#[test]
+fn a_loop_that_a_macro_makes_in_a_body_has_its_invariant() {
+    let up = r#"
+macro_rules! up { ($i:ident, $n:expr) => { {
+    spec! { invariant: $i <= $n }
+    while $i < $n { $i += 1; }
+} } }
+"#;
+    told_apart(&format!(
+        "{up}{}",
+        r#"
+/// ensures: ret == 200
+pub fn twice() -> u8 { let mut i = 0; up!(i, 100); up!(i, 200); i }
+/// ensures: ret == 100
+pub fn twice_cannot_prove_this() -> u8 { let mut i = 0; up!(i, 100); up!(i, 200); i }
+pub struct S;
+impl S {
+    /// ensures: ret == n
+    pub fn of(&self, n: u8) -> u8 {
+        let mut k = 0;
+        spec! { invariant: k <= n }
+        while k < n { up!(k, n); }
+        k
+    }
+}
+"#
+    ));
+    none_is_proved(&format!(
+        "{up}{}",
+        r#"
+macro_rules! own { ($i:ident) => { {
+    let mut i = 0u8;
+    spec! { invariant: $i <= 5 }
+    while $i < 5 { $i += 1; i += 2; }
+    i
+} } }
+/// ensures: ret == 1
+pub fn stolen() -> u8 { let mut i = 3; own!(i) + i }
+/// ensures: ret == n
+pub fn closed(n: u8) -> u8 { let f = |n: u8| { let mut j = 0; up!(j, n); j + 1 }; f(n) }
+"#
+    ));
+}
+
 #[test]
 fn numbers_behind_each_other_are_an_expression_each() {
     told_apart(
@@ -142,6 +190,77 @@ fn an_expression_ends_where_it_does_for_the_compiler() {
          pick! { f::<u8> g => arguments_cannot_prove_this }
          pick! { raw x => raw_cannot_prove_this }
          pick! { a # b => sign_cannot_prove_this }"#,
+    );
+}
+
+/// A body has the items too that a macro makes among its statements, or as its value.
+#[test]
+fn a_macro_makes_items_in_a_body() {
+    told_apart(
+        r#"
+macro_rules! with { ($name:ident, $fnty:ty, $x:expr) => {{
+    /// ensures: ret == n / 2
+    fn $name(n: u8) -> u8 { n / 2 }
+    struct Own(u8);
+    impl Own { fn get(&self) -> u8 { self.0 } }
+    impl From<u8> for Own { fn from(n: u8) -> Own { Own(n | 1) } }
+    let f: $fnty = $name;
+    Own::from(f($x)).get()
+}} }
+macro_rules! says { ($($t:tt)*) => { $($t)* } }
+mod own { #[derive(Clone, Copy)] pub struct Own(pub u8); }
+/// ensures: ret == x / 2 | 1
+pub fn last(x: u8) -> u8 { with!(half, fn(u8) -> u8, x) }
+/// ensures: ret == x / 2
+pub fn last_cannot_prove_this(x: u8) -> u8 { with!(half, for<'a> fn(u8) -> u8, x) }
+/// ensures: ret == (x / 2 | 1)
+pub fn inside(x: u8) -> u8 {
+    let y = with!(half, fn(u8) -> u8, x);
+    y
+}
+/// ensures: ret == x as u16 + 1
+pub fn within(x: u8) -> u16 {
+    says! { fn more(x: u8) -> u16 { x as u16 + 1 } }
+    more(x)
+}
+/// ensures: ret == x as u16
+pub fn within_cannot_prove_this(x: u8) -> u16 {
+    says! { fn more(x: u8) -> u16 { x as u16 + 1 } }
+    more(x)
+}
+"#,
+    );
+    // A contract that a macro has for a function in a body is checked with it.
+    let src = &format!(
+        "{SPEC}{}",
+        r#"
+macro_rules! with { ($by:literal) => { spec! { ensures: ret == n / $by } fn part(n: u8) -> u8 { n / 2 } } }
+pub fn right(x: u8) -> u8 { with! { 2 } part(x) }
+pub fn wrong_cannot_prove_this(x: u8) -> u8 { with! { 3 } part(x) }
+"#
+    );
+    let Some(outcomes) = verify_all_src(src) else { return };
+    assert!(pick(&outcomes, "right::part").is_verified(), "{outcomes:?}");
+    let wrong = pick(&outcomes, "wrong_cannot_prove_this::part");
+    assert!(matches!(wrong, FnOutcome::Failed { .. }), "{wrong}");
+}
+
+/// The type of a function ends where it does for the compiler.
+#[test]
+fn a_macro_can_be_given_the_type_of_a_function() {
+    told_apart(
+        r#"
+macro_rules! of { ($name:ident $t:ty, $r:expr) => {
+    spec! { ensures: ret == $r } pub fn $name(f: $t, x: u8) -> u8 { let _ = f; x } }; }
+of! { a fn(u8), x }
+of! { a_cannot_prove_this fn(u8), x ^ 1 }
+of! { b fn(u8) -> u8, x }
+of! { c unsafe extern "C" fn(u8) -> *const u8, x }
+of! { d for<'a> fn(&'a u8, n: u8) -> Option<&'a u8>, x }
+of! { d_cannot_prove_this for<'a> fn(&'a u8, n: u8) -> Option<&'a u8>, x ^ 1 }
+of! { e unsafe fn() -> fn(u8) -> (u8, u8), x }
+of! { f extern fn(), x }
+"#,
     );
 }
 
@@ -314,9 +433,9 @@ fn what_is_not_expanded_is_reported() {
     if rustc().is_none() {
         return;
     }
-    let source = "macro_rules! f { ($n:ident) => { /// ensures: ret == 1
+    let source = "macro_rules! f { ($p:pat => $n:ident) => { /// ensures: ret == 1
              fn $n() -> u8 { 2 } } }
-         pub fn outer() -> u8 { f!(inner); inner() }";
+         pub fn outer() -> u8 { f!(_ => inner); inner() }";
     let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
     let report = files.verify("f.rs", &probe_opts());
     assert!(!report.is_clean(), "{report}");
@@ -596,7 +715,7 @@ fn a_rule_is_taken_when_it_is_for_the_compiler() {
 }
 
 /// What an operand can be, what can be between two, and what can be behind one.
-const OPERANDS: [&str; 42] = [
+const OPERANDS: [&str; 45] = [
     "x",
     "x",
     "1",
@@ -639,6 +758,9 @@ const OPERANDS: [&str; 42] = [
     "Fn(u8) -> u8",
     "Vec<u8>",
     "&'a u8",
+    "fn(u8) -> u8",
+    "for<'a> unsafe extern \"C\" fn(&'a u8)",
+    "for<'a> Tr<'a>",
 ];
 const BETWEEN: [&str; 34] = [
     "+", "+", "-", "*", "/", "&&", "||", "|", "&", "==", "!=", "<", "<=", ">", ">=", "<<", ">>",

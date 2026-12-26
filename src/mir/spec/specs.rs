@@ -1,6 +1,7 @@
 //! The crate's source, read and resolved.
 
 use crate::mir::parse::path::is_path_suffix;
+use crate::mir::parse::path::std_path;
 use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::cfg::{CfgSet, Presence};
 use crate::mir::spec::contract::FnContract;
@@ -144,13 +145,20 @@ impl Crate {
         let mut impls = self.impls.clone();
         for i in &mut impls {
             i.ty = self.ty(&i.ty, i.scope, &i.params);
-            for ty in i.types.values_mut() {
-                *ty = self.ty(ty, i.scope, &i.params);
+            for it in i.types.values_mut() {
+                let params: Vec<Generic> = i.params.iter().chain(&it.params).cloned().collect();
+                it.ty = self.ty(&it.ty, i.scope, &params);
             }
             let derived = !matches!(self.scopes[i.scope].owner, Owner::Impl(_));
             if let Some(of) = &mut i.of {
-                of.args = of.args.iter().map(|a| self.ty(a, i.scope, &i.params)).collect();
+                let own = |n: &str| (n == "Self").then(|| i.ty.clone());
+                let args = of.args.iter().map(|a| self.ty(a, i.scope, &i.params).substitute(&own));
+                of.args = args.collect();
                 of.id = self.trait_named(&of.path, i.scope, derived);
+                // `impl Add<S> for S` is `impl Add for S`, and that is what rustc prints.
+                if of.args == [i.ty.clone()] && self.is_of_itself(&of.id) {
+                    of.args.clear();
+                }
             }
         }
         let mut fns = self.fns.clone();
@@ -190,6 +198,21 @@ impl Crate {
         }
         for (e, params) in self.enums.iter_mut().zip(enums) {
             e.params = params;
+        }
+    }
+
+    /// Whether a trait with one parameter is of the type itself where nothing is said of it.
+    fn is_of_itself(&self, of: &TraitId) -> bool {
+        match of {
+            TraitId::Local(t) => {
+                let default = self.traits[*t].params.first().and_then(|p| p.default.as_ref());
+                default.is_some_and(|ty| *ty == Ty::Other("Self".into()))
+            }
+            // All of these that have a parameter which can be left out.
+            TraitId::External(path) => std_path(path).is_some_and(|p| {
+                p.starts_with("ops::") || p == "cmp::PartialEq" || p == "cmp::PartialOrd"
+            }),
+            TraitId::Unknown => false,
         }
     }
 

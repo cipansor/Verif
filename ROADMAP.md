@@ -81,10 +81,11 @@ everything is decided. The gap is in what can be read and not in what can be pro
     iterators, those are open that go over a `zip` or a `skip`
     of a `filter` whose closure can be noticed, that take a `map` with such a closure from behind,
     and that go in steps and divide by the step.
-14. **The rest of what a macro can make**: a function inside the body of another one, a `$p:pat` or
-    `$s:stmt`, and a macro that is called by a path. A contract on one of those is reported as not
-    checked. Closures that a repetition in a macro writes into one function print alike in the MIR,
-    and a function that calls one is `incomplete`.
+14. **The rest of what a macro can make**: a `$p:pat` or `$s:stmt`, a macro that is called by a path,
+    and one that is defined in a body. A contract on one of those is reported as not checked, and so
+    is one over a loop of a macro that names a variable of which there are two. Closures that a
+    repetition in a macro writes into one function print alike in the MIR, and a function that calls
+    one is `incomplete`.
 15. **Vectors of floating point, of 512 bits and of other processors.** AVX2 and what is below it
     are there for whole numbers. `_mm_add_ps` and the like are the operations of a `f32` four times,
     and the ones for NEON are those for x86 with other names. *Done when* the searches of `memchr`

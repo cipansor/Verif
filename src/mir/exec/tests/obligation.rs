@@ -180,6 +180,7 @@ fn the_two_witnessless_failures_are_told_apart() {
 fn a_report_with_an_unknown_path_is_never_proved() {
     let report = MirReport {
         went_round: false,
+        stored: Vec::new(),
         function: "f".into(),
         obligations: vec![ob(ObligationKind::Postcondition, Verdict::Valid)],
         unknown_paths: vec![Unexplored { why: "loop budget exhausted".into(), at: Vec::new() }],
@@ -199,6 +200,7 @@ fn a_decided_failure_outranks_an_undecided_obligation() {
     let cex = counterexample();
     let report = MirReport {
         went_round: false,
+        stored: Vec::new(),
         function: "f".into(),
         obligations: vec![
             ob(ObligationKind::Postcondition, Verdict::Unknown),
@@ -230,6 +232,7 @@ fn panics_ruled_out_counts_only_discharged_panics() {
     let cex = counterexample();
     let report = MirReport {
         went_round: false,
+        stored: Vec::new(),
         function: "f".into(),
         obligations: vec![
             ob(panic_kind(), Verdict::Unsat),
@@ -252,6 +255,7 @@ fn panics_ruled_out_counts_only_discharged_panics() {
 fn a_vacuous_precondition_is_a_finding_not_a_pass() {
     let report = MirReport {
         went_round: false,
+        stored: Vec::new(),
         function: "f".into(),
         obligations: vec![ob(ObligationKind::VacuousPrecondition, Verdict::Unsat)],
         unknown_paths: vec![],

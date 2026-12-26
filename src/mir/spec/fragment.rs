@@ -288,12 +288,37 @@ impl Reader<'_> {
                 _ => Err(Unsure),
             },
             "::" => self.path(i, Of::Type).map(Some),
-            "impl" | "fn" | "unsafe" | "extern" | "for" | "typeof" | "*" | "?" => Err(Unsure),
+            "fn" | "unsafe" | "extern" | "for" => self.function(i),
+            "impl" | "typeof" | "*" | "?" => Err(Unsure),
             word if OF_AN_EDITION.contains(&word) => Err(Unsure),
             word if RESERVED.contains(&word) || OF_EXPRESSIONS.contains(&word) => Ok(None),
             _ if t.kind(i) == Some(Kind::Lifetime) => Err(Unsure),
             _ if t.ident(i).is_some() => self.path(i, Of::Type).map(Some),
             _ => Ok(None),
+        }
+    }
+
+    /// The index after the type of a function: `for<'a> unsafe extern "C" fn(&'a u8) -> u8`.
+    fn function(&self, i: usize) -> Result<Option<usize>, Unsure> {
+        let t = self.t;
+        let mut i = match t.text(i) {
+            "for" => self.angles(i + 1)?,
+            _ => i,
+        };
+        if t.text(i) == "unsafe" {
+            i += 1;
+        }
+        if t.text(i) == "extern" {
+            i += 1 + usize::from(t.kind(i + 1) == Some(Kind::Literal));
+        }
+        // `for<'a> Tr<'a>`, a function itself, or half of one of these.
+        if t.text(i) != "fn" || t.text(i + 1) != "(" {
+            return Err(Unsure);
+        }
+        let next = t.after(i + 1);
+        match t.text(next) {
+            "->" => self.ty(next + 1)?.map(Some).ok_or(Unsure),
+            _ => Ok(Some(next)),
         }
     }
 

@@ -9,6 +9,7 @@ use crate::mir::parse::{Int, Ty, split_top_level};
 use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::krate::*;
 use crate::mir::spec::token::Tokens;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Res {
@@ -457,13 +458,25 @@ impl Crate {
             // one the type has.
             return match self.scopes[scope].owner {
                 Owner::Impl(i) => match self.impls[i].types.get(rest) {
-                    Some(t) if self.settled => t.clone(),
-                    Some(t) => self.ty_at(t, self.impls[i].scope, params, depth + 1),
+                    Some(t) if self.settled => t.with(&args).unwrap_or_else(unknown),
+                    Some(t) => {
+                        let known: Vec<Generic> = params.iter().chain(&t.params).cloned().collect();
+                        let ty = self.ty_at(&t.ty, self.impls[i].scope, &known, depth + 1);
+                        TypeDef { ty, ..t.clone() }.with(&args).unwrap_or_else(unknown)
+                    }
                     None => unknown(),
                 },
                 Owner::Trait(i) => Ty::Other(format!("<Self as {}>::{rest}", self.traits[i].path)),
                 Owner::Free => unknown(),
             };
+        }
+        // `P::Out` of a type parameter.
+        let of = head.split_once("::").and_then(|(p, rest)| {
+            let of = self.trait_with(p, rest, scope, params)?;
+            Some(with(&format!("<{p} as {of}>::{rest}"), &args))
+        });
+        if let Some(of) = of {
+            return of;
         }
         match self.resolve(scope, head, Space::Types) {
             Res::Param => Ty::Other(name.to_string()),
@@ -489,6 +502,36 @@ impl Crate {
             Res::Owner(Owner::Trait(_)) => Ty::Other(name.to_string()),
             _ => unknown(),
         }
+    }
+
+    /// The trait that says what `P::Name` is of a type parameter `P`, as far as one of the crate
+    /// without arguments does. rustc takes no program where two of them could.
+    fn trait_with(
+        &self,
+        param: &str,
+        name: &str,
+        scope: ScopeId,
+        params: &[Generic],
+    ) -> Option<&str> {
+        let declared = || self.generics(scope).into_iter().find(|p| p.name == param);
+        let of = params.iter().find(|p| p.name == param).or_else(declared)?;
+        let named = |b: &TraitRef, scope: ScopeId| match self.resolve(scope, &b.path, Space::Types)
+        {
+            Res::Item(Item::Trait(t)) if b.args.is_empty() => Some(t),
+            _ => None,
+        };
+        let mut left: Vec<usize> = of.bounds.iter().filter_map(|b| named(b, scope)).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(t) = left.pop() {
+            let def = &self.traits[t];
+            if def.types.iter().any(|n| n == name) {
+                return def.params.is_empty().then_some(&def.path);
+            }
+            if seen.insert(t) {
+                left.extend(def.supers.iter().filter_map(|b| named(b, def.scope)));
+            }
+        }
+        None
     }
 
     /// The value of a constant expression, when it is made of numbers, other constants

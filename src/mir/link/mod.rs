@@ -49,6 +49,16 @@ pub(crate) struct Definition<'a> {
     pub(crate) consts: Vec<(&'a str, &'a Ty)>,
 }
 
+/// A function that a pointer in a `static` can lead to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) f: String,
+    /// What a pointer to it is made as.
+    pub(crate) ty: Ty,
+    /// What the processor has wherever it is there, of all that the function asks for.
+    pub(crate) has: Vec<String>,
+}
+
 /// A dump, the source behind it, and which item of one is which of the other.
 #[derive(Debug)]
 pub(crate) struct Linked<'a> {
@@ -100,6 +110,9 @@ pub(crate) struct Pairs<'a> {
     closed: OnceLock<BTreeSet<usize>>,
     /// The methods called `drop`, by the paths of the types that they are of.
     drops: OnceLock<BTreeMap<String, Vec<usize>>>,
+    /// The functions that each `static` with a pointer can lead to, by its name. The first is
+    /// the one that it begins with.
+    pub(crate) held: OnceLock<BTreeMap<String, Vec<Held>>>,
 }
 
 impl<'a> Pairs<'a> {
@@ -189,6 +202,7 @@ impl<'a> Pairs<'a> {
             instances: Instances::new(prog.fns.len()),
             closed: OnceLock::new(),
             drops: OnceLock::new(),
+            held: OnceLock::new(),
             minds_buffers: prog.fns.iter().any(MirFn::minds_buffers)
                 || krate.fns.iter().any(|f| {
                     let of_loops = f.loops.iter().map(|l| &l.contract);
@@ -257,6 +271,17 @@ impl<'a> Linked<'a> {
         own
     }
 
+    /// Whether a loop of a function is written in a macro that is somewhere else.
+    pub(crate) fn is_of_a_macro(f: &SourceFn, l: &LoopDef) -> bool {
+        l.at.file != f.at.file || !(f.at.pos..=f.end).contains(&l.at.pos)
+    }
+
+    /// Whether a place of the dump is that of a loop itself, which is where it goes round again.
+    pub(crate) fn is_at(&self, at: At, l: &LoopDef) -> bool {
+        let known = self.files.get(at.file as usize).is_some_and(|fs| fs.contains(&l.at.file));
+        known && (at.line as usize, at.col as usize) == (l.at.pos.line, l.at.pos.col)
+    }
+
     /// Whether a place of the dump is in a loop of the source.
     pub(crate) fn within(&self, at: At, l: &LoopDef) -> bool {
         let known = self.files.get(at.file as usize).is_some_and(|fs| fs.contains(&l.at.file));
@@ -299,6 +324,19 @@ impl<'a> Linked<'a> {
             ConstItem::Body(f) => Some(f),
             ConstItem::Value(_) => None,
         }
+    }
+
+    /// The number that the body of a `static` has among all of them.
+    pub(crate) fn number_of_static(&self, n: usize) -> usize {
+        self.prog.fns.len() + self.prog.consts.len() + n
+    }
+
+    /// Whether a function that a pointer in a `static` leads to can be called as one of this
+    /// type.
+    pub(crate) fn is_held_as(&self, name: &str, ty: &Ty) -> bool {
+        let safe = |ty: &Ty| ty.label().trim_start_matches("unsafe ").to_string();
+        let mut all = self.held.get().into_iter().flat_map(BTreeMap::values).flatten();
+        all.any(|h| h.f == name && safe(&h.ty) == safe(ty))
     }
 
     /// Whether a body is that of a constant or a static.
@@ -474,6 +512,18 @@ impl<'a> Linked<'a> {
     /// The functions the dump prints under exactly this name.
     pub(crate) fn printed(&self, name: &str) -> &[usize] {
         self.by_name.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The name over the body of a free function, for one that a pointer is made of. That is
+    /// printed there by its whole path: `m::f::<u8>`, where the dump has `f`.
+    pub(crate) fn name_of_path(&self, name: &str) -> Option<String> {
+        let path = type_head(name);
+        let krate = &self.specs.krate;
+        let is = |i: &usize| krate.fns[*i].path == path && krate.fns[*i].owner == Owner::Free;
+        let mut all = krate.fns_named(tail(path)).iter().copied().filter(is);
+        let body = self.body(all.next().filter(|_| all.next().is_none())?)?;
+        let own = &self.at(body).name;
+        (self.printed(own).len() == 1).then(|| format!("{own}{}", &name[path.len()..]))
     }
 
     /// Whether a path is that of a tuple struct or a variant, which is a function as well.

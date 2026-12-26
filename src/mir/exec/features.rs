@@ -5,6 +5,7 @@
 //! the function that is verified asks for itself is there. The rest is there where the program
 //! found out that it is, with `is_x86_feature_detected!`. Any other is named in the verdict.
 
+use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::obligation::MirReport;
 use crate::mir::exec::state::State;
@@ -14,6 +15,7 @@ use crate::mir::parse::MirFn;
 use crate::mir::parse::path::split_last;
 use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Pred};
+use std::collections::BTreeSet;
 
 /// What each of them has with it, one step down: `avx2` has `avx`, and all that has.
 const WITH: [(&str, &[&str]); 23] = [
@@ -90,6 +92,16 @@ impl Machine<'_, '_> {
         let found = self.cx.detected.borrow();
         let found = found.iter().filter(|(of, _)| has(of, name));
         found.fold(smt::truth(false), |any, (_, there)| smt::or(any, *there))
+    }
+
+    /// What the processor certainly has here of all that a function says it is for.
+    pub(crate) fn has_for(&self, st: &State, name: &str) -> BTreeSet<String> {
+        let source = match self.env.resolve(&self.cx.layouts, name) {
+            Resolved::Body(i, _) => self.env.source(i),
+            _ => None,
+        };
+        let all = source.into_iter().flat_map(|f| &f.needs).map(|n| n.name.clone());
+        all.filter(|n| self.never(smt::and(st.path, smt::not(self.is_there(n))))).collect()
     }
 
     /// Run code that is only for a processor which has this.

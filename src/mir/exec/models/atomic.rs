@@ -27,7 +27,9 @@ impl Machine<'_, '_> {
             let def = Rc::new(RecordDef::tuple(vec![of]));
             return Some(one(st, Value::Record(def, vec![c.arg(0)])));
         }
-        if !matches!(self.cx.layouts.shape(&of), Shape::Int(_) | Shape::Bool) {
+        let leads = matches!(self.cx.layouts.shape(&of), Shape::Pointer { raw: true, .. })
+            && matches!(c.method(), "load" | "store");
+        if !leads && !matches!(self.cx.layouts.shape(&of), Shape::Int(_) | Shape::Bool) {
             return None;
         }
         // What each ordering is of: a load cannot release, and a store cannot acquire.
@@ -49,6 +51,9 @@ impl Machine<'_, '_> {
         }
         let bad = self.is_one_of(&c.arg(order), wrong)?;
         self.panic_if(&mut st, bad, format!("`{}` with an ordering it cannot have", c.name()));
+        if leads {
+            return Some(self.held_pointer(st, c, &at));
+        }
         let now = self.cx.given(&of, &format!("what `{}` read", c.method()));
         let mut of_static = None;
         at.each(&mut |loc| of_static = of_static.take().or(self.statics.get(&loc.slot).cloned()));

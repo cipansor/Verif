@@ -22,6 +22,7 @@ use crate::mir::exec::root::{Names, Promises, Whose};
 use crate::mir::exec::span::Keeps;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
+use crate::mir::link::Linked;
 use crate::mir::parse::Ty;
 use crate::mir::parse::{At, Int, LocalIdx, MirFn, Operand, Stmt, Term};
 use crate::mir::spec::FnContract;
@@ -36,8 +37,9 @@ const MAX_ROUNDS: usize = 16;
 /// The same for one whose invariant is guessed.
 const MAX_TRIES: usize = 40;
 
-/// What each variable in sight stands for: `None` when that is nothing known here.
-type Visible = BTreeMap<String, Option<Operand>>;
+/// What each name in sight stands for: `None` when that is nothing known here. It is more than
+/// one thing where which of them is meant is not certain.
+type Visible = BTreeMap<String, Vec<Option<Operand>>>;
 
 /// What the source says of one loop.
 #[derive(Debug, Default)]
@@ -117,11 +119,26 @@ impl<'a> Machine<'_, 'a> {
             if let Some((line, text)) = l.contract.unknown.first() {
                 return Err(format!("line {line}: {text}"));
             }
-            let mut hits = headers.iter().filter(|h| {
-                let blocks = frame.cfg.body(**h).filter_map(|b| frame.f.block(b));
-                self.env.make_up(blocks.flat_map(|b| b.at.iter().copied()), s, l)
-            });
-            let (Some(&header), None) = (hits.next(), hits.next()) else {
+            let blocks = |h: usize| frame.cfg.body(h).filter_map(|b| frame.f.block(b));
+            let goes_back = |h: usize| {
+                let mut back = blocks(h).filter(|b| matches!(b.term, Term::Goto(to) if to == h));
+                back.any(|b| b.at.last().is_some_and(|at| self.env.is_at(*at, l)))
+            };
+            let mut hits = headers.to_vec();
+            // What a macro was given is where it is called, and what it adds to that can be said to
+            // be anywhere between the two.
+            if !Linked::is_of_a_macro(s, l) {
+                let at = |h: usize| blocks(h).flat_map(|b| b.at.iter().copied());
+                hits.retain(|h| self.env.make_up(at(*h), s, l));
+            }
+            if hits.len() > 1 || Linked::is_of_a_macro(s, l) {
+                hits.retain(|h| goes_back(*h));
+            }
+            // A macro that the function calls again has its loop there again, one after the other
+            // in the body too.
+            let alike = s.loops.iter().filter(|o| (o.at, o.end) == (l.at, l.end));
+            let nth = alike.clone().position(|o| std::ptr::eq(o, l));
+            let Some(header) = nth.filter(|_| hits.len() == alike.count()).map(|n| hits[n]) else {
                 return Err(refused(
                     "the compiled function has no loop that is certainly this one (it may never \
                      repeat, be in a closure, or come from a macro)",
@@ -204,6 +221,9 @@ impl<'a> Machine<'_, 'a> {
         });
         let Some(around) = common else { return (None, None) };
         let inside = |at: At| written.is_some_and(|l| self.env.within(at, l));
+        // A variable of a macro does not hide one of the same name that the macro was given.
+        let source = self.env.origin(f).and_then(|i| self.env.source(i));
+        let hides = !written.zip(source).is_some_and(|(l, s)| Linked::is_of_a_macro(s, l));
         let mut names = Visible::new();
         let (mut iter, mut last) = (None, None);
         // From the outermost in, so that a name hides what it hides in the source.
@@ -218,7 +238,11 @@ impl<'a> Machine<'_, 'a> {
             if written.is_none() {
                 last = local.filter(|_| b.name == "iter").or(last);
             }
-            names.insert(b.name.clone(), b.value.clone());
+            let known = names.entry(b.name.clone()).or_default();
+            if hides {
+                known.clear();
+            }
+            known.push(b.value.clone());
         }
         let counter = written.and_then(|l| l.counter.clone()).zip(iter);
         // Where the loop is not known it can be the one of the loop around it, which is as it
@@ -639,7 +663,10 @@ impl<'a> Machine<'_, 'a> {
         // Without scopes, every name of the body is as good as another.
         let all = || f.debug_bindings.iter().map(|b| (b.name.clone(), b.value.clone())).collect();
         let named: Vec<(String, Option<Operand>)> = match &contract.names {
-            Some(names) => names.iter().map(|(n, v)| (n.clone(), v.clone())).collect(),
+            Some(names) => {
+                let each = names.iter().flat_map(|(n, of)| of.iter().map(move |v| (n, v)));
+                each.map(|(n, v)| (n.clone(), v.clone())).collect()
+            }
             None => all(),
         };
         let mut seen: BTreeMap<String, Option<Operand>> = BTreeMap::new();

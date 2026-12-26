@@ -109,6 +109,10 @@ impl<'a> Machine<'_, 'a> {
         }
         match self.env.resolve(&self.cx.layouts, name) {
             Resolved::Unsure(_) if !self.env.is_constructor(name) => Value::Unknown,
+            Resolved::Elsewhere => {
+                let own = self.env.name_of_path(name);
+                Value::Fn(own.map_or_else(|| name.into(), |own| own.as_str().into()))
+            }
             // A function by its path. A constant this dump does not define ends here
             // too, and a function value has no number to read.
             _ => Value::Fn(name.into()),
@@ -213,7 +217,7 @@ impl<'a> Machine<'_, 'a> {
     /// Evaluate a constant's body, and say when it has a value. rustc has worked out one that
     /// depends on nothing, so that has one way through and no panic on it. One that depends on
     /// a size can have more, and can panic for some.
-    fn run_constant(&mut self, f: &'a MirFn) -> Option<(Value, Pred)> {
+    pub(crate) fn run_constant(&mut self, f: &'a MirFn) -> Option<(Value, Pred)> {
         let entry = f.blocks.first()?.id;
         let frame = self.frame(f, 0);
         let run = |m: &mut Self| {

@@ -159,3 +159,33 @@ pub fn others<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool { a == b }
 "#,
     );
 }
+
+/// A `union` can only be cloned as it is copied where that is derived, and what somebody wrote is
+/// run.
+#[test]
+fn a_union_is_cloned_as_its_impl_says() {
+    told_apart(
+        r#"
+#[derive(Clone, Copy)] pub union Same { pub none: (), pub byte: u8 }
+#[derive(Clone)] pub struct Holds { pub same: Same, pub n: u8 }
+/// ensures: ret.n == h.n
+pub fn held(h: &Holds) -> Holds { h.clone() }
+/// ensures: ret.n != h.n
+pub fn held_cannot_prove_this(h: &Holds) -> Holds { h.clone() }
+"#,
+    );
+    none_is_proved(
+        r#"
+#[derive(Clone, Copy)] pub union Same { pub none: (), pub byte: u8 }
+pub union Own { pub none: (), pub byte: u8 }
+impl Copy for Own {}
+impl Clone for Own { fn clone(&self) -> Self { Own { byte: 1 } } }
+/// ensures: ret == 1
+pub fn same() -> u8 { let a = Same { byte: 7 }; let b = a.clone(); unsafe { b.byte } }
+/// ensures: ret == 7
+pub fn own() -> u8 { let a = Own { byte: 7 }; let b = a.clone(); unsafe { b.byte } }
+/// ensures: ret == 7
+pub fn held() -> u8 { match Some(Own { byte: 7 }).clone() { Some(b) => unsafe { b.byte }, None => 0 } }
+"#,
+    );
+}

@@ -352,6 +352,7 @@ impl<'a> Layouts<'a> {
         match (own.strip_prefix("Atomic")?, type_args(name).as_slice()) {
             ("", [of]) => Some(of.clone()),
             ("Bool", []) => Some(Ty::Bool),
+            ("Ptr", [of]) => Some(Ty::Ptr { to: Box::new(of.clone()), mutable: true }),
             (of, []) => {
                 let of = Ty::parse(&of.to_lowercase());
                 Int::of(&of).map(|_| of)
@@ -738,8 +739,14 @@ impl<'a> Layouts<'a> {
             (Ty::Ptr { to: x, .. }, Ty::Ptr { to: y, .. }) => self.alike(x, y),
             (Ty::Slice(x), Ty::Slice(y)) => self.alike(x, y),
             (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.alike(x, y),
-            (x, y) => x == y,
+            (x, y) => self.is_one(x, y),
         }
+    }
+
+    /// Whether two types are certainly one. The dump prints `Option<T>` for what a field of the
+    /// source is, by its whole path.
+    pub(crate) fn is_one(&self, a: &Ty, b: &Ty) -> bool {
+        a == b || self.unify(a, &[], b, &mut Bindings::new())
     }
 
     /// Whether a pointer to this type is certainly nothing but an address.
@@ -1159,8 +1166,14 @@ impl<'a> Layouts<'a> {
         path.trait_path.as_ref()?;
         match self.blocks(&path).as_slice() {
             [(i, bindings)] => {
-                let ty = self.krate.impls[*i].types.get(&path.method)?;
-                Some(ty.substitute(&|n| bindings.get(n).cloned()))
+                let of = self.krate.impls[*i].types.get(&path.method)?;
+                // What is given to it is of the function that names it, and not of the `impl`.
+                let own = |n: &str| of.params.iter().position(|p| p.name == n);
+                let arg = |n: &str| match own(n) {
+                    Some(k) => path.generics.get(k).cloned(),
+                    None => bindings.get(n).cloned(),
+                };
+                (of.params.len() == path.generics.len()).then(|| of.ty.substitute(&arg))
             }
             _ => None,
         }

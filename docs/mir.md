@@ -79,8 +79,9 @@ capped!(Reading, u16, 4095);
 ```
 
 This checks `Percent::new` and `Reading::new`. It has to be a `spec!` block, as Rust replaces no
-`$max` in documentation. A macro of another crate, or one that is called among the statements of
-a function, is not expanded, and a contract that is in there is reported as not checked.
+`$max` in documentation. The same goes for a macro that is called in the body of a function, with
+the functions and the loops that it makes there. A macro of another crate is not expanded, and a
+contract that is in there is reported as not checked.
 `cfg_if::cfg_if!` and `cfg_select!` are known: what is in the arm that this build has is read like
 the rest of the crate.
 
@@ -542,8 +543,8 @@ pub fn gcd(a: u32, b: u32) -> u32 {
 }
 ```
 
-Without the clause the calls are run, as deep as eight. Two functions that call each other are
-not proved by induction.
+Without the clause the calls are run, and a function can be in eight of its own. Two functions that
+call each other are not proved by induction.
 
 ## What is always true of a struct
 
@@ -1052,6 +1053,13 @@ pub fn days(month: usize) -> u8 {
 goes wrong only for another value than the one it starts with is `incomplete`, and not a
 counterexample. An atomic that a function made itself, or has by `&mut`, is not modelled, and
 neither is a `static mut` or a cell.
+
+Code that looks at the processor once keeps what it found as a pointer to a function: `static FN:
+AtomicPtr<()> = AtomicPtr::new(detect as *mut ())`. What such a pointer leads to is known as long as
+nobody outside the crate can name the `static`, and all that the crate does with it is to `load` it
+and to `store` functions there. It is one of these, or the one that it began with, and a contract
+has to hold with each. One that needs a feature of the processor is there on others too, if nothing
+asked for the feature before it was stored.
 
 ## Reading a report
 

@@ -395,7 +395,7 @@ pub struct MirFn {
 
 impl Rvalue {
     /// The operands it reads.
-    fn operands(&self) -> Vec<&Operand> {
+    pub(crate) fn operands(&self) -> Vec<&Operand> {
         match self {
             Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, ..) | Rvalue::Repeat(a, _) => {
                 vec![a]

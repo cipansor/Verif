@@ -25,7 +25,7 @@ ends, or a read through a raw pointer whose value is not used. That read can be 
 **The source has the rest**: contracts, the names and order of fields, the numbers of variants,
 which trait an `impl` is of. `src/mir/spec/` reads it with Rust's own tokens, follows the modules of
 the crate, leaves out what a `#[cfg]` leaves out, and expands the `macro_rules!` macros of the crate
-wherever an item can be. Which rule of a macro is taken depends on where the compiler's parser says
+wherever an item can be, among statements too. Which rule of a macro is taken depends on where the compiler's parser says
 that an expression or a type ends, so `src/mir/spec/fragment.rs` follows that parser, and a macro is
 not expanded where it would need more of it than is there. Of the macros of other crates it knows
 `cfg_if!` and `cfg_select!`, whose arms it reads as if a `#[cfg]` stood over them. It does that only
@@ -147,6 +147,13 @@ and each `fetch_add` a value that nothing is known of. That is right for a proof
 writes there. A counterexample could need a value that nobody writes, and for an atomic in a
 `static` that can be told from the one it starts with: a failure that needs another one, or that
 comes after a write, is reported as undecided.
+
+**What a pointer in a `static` leads to is found out before any function is checked.** Each body of
+the dump that names the `static` may only have it as what `load` and `store` are called on, and each
+that has a `store` is run by itself, for all that it can be given, until it gets there
+(`src/mir/exec/held.rs`). What it has then is a function by its name, and the features of the
+processor that were asked for on the way are those of every later `load` that finds this one. The
+address of the `static` must not be anywhere else: not returned, in no constant and in no closure.
 
 **Each buffer has one owner.** A `Vec` or a `Box` that is copied by `ptr::read` or moved out under
 a raw pointer is another owner of the same buffer, and the first one is none any more. Reading it

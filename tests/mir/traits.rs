@@ -1569,3 +1569,140 @@ pub fn by_default() -> Rgba<u8> { Rgba::default() }
 "#,
     );
 }
+
+/// `S::Buffer<T>` is what the `impl` for the type that `S` is says, with its own parameters filled
+/// in, and nothing is known of it where `S` can be any type.
+#[test]
+fn an_associated_type_can_have_parameters() {
+    told_apart(
+        r#"
+use std::borrow::{Borrow, BorrowMut};
+pub trait Storage {
+    type Buffer<T>: ?Sized + Borrow<[T]> + BorrowMut<[T]>;
+    fn room<T>(this: *const Self::Buffer<T>) -> usize;
+}
+pub struct Owned<const N: usize>;
+pub struct View;
+impl<const N: usize> Storage for Owned<N> {
+    type Buffer<T> = [T; N];
+    fn room<T>(_: *const Self::Buffer<T>) -> usize { N }
+}
+impl Storage for View {
+    type Buffer<T> = [T];
+    fn room<T>(this: *const Self::Buffer<T>) -> usize { this.len() }
+}
+pub struct Queue<T, S: Storage + ?Sized> { pub head: usize, pub buffer: S::Buffer<Option<T>> }
+impl<const N: usize> Queue<u8, Owned<N>> {
+    /// requires: self.head < N
+    /// ensures: self.head == old(self.head)
+    pub fn clear(&mut self) { let all: &mut [Option<u8>] = self.buffer.borrow_mut(); all[self.head] = None; }
+    /// requires: self.head <= N
+    pub fn clear_cannot_prove_this(&mut self) { let all: &mut [Option<u8>] = self.buffer.borrow_mut(); all[self.head] = None; }
+}
+/// ensures: ret == q.buffer.len()
+pub fn view(q: &Queue<u8, View>) -> usize { View::room(&q.buffer as *const _) }
+/// ensures: ret == 3
+pub fn view_cannot_prove_this(q: &Queue<u8, View>) -> usize { q.buffer.len() }
+/// ensures: ret == 4
+pub fn owned(q: &Queue<u8, Owned<4>>) -> usize { let all: &[Option<u8>] = q.buffer.borrow(); all.len() }
+/// ensures: ret == 3
+pub fn owned_cannot_prove_this(q: &Queue<u8, Owned<4>>) -> usize {
+    let all: &[Option<u8>] = q.buffer.borrow();
+    all.len()
+}
+/// ensures: ret == N
+pub fn any<T, const N: usize>(q: &Queue<T, Owned<N>>) -> usize {
+    let all: &[Option<T>] = q.buffer.borrow();
+    all.len()
+}
+/// ensures: ret > 0
+pub fn any_cannot_prove_this<T, const N: usize>(q: &Queue<T, Owned<N>>) -> usize {
+    let all: &[Option<T>] = q.buffer.borrow();
+    all.len()
+}
+
+pub struct Pair;
+pub struct Loud(pub u8);
+impl Drop for Loud { fn drop(&mut self) { assert!(self.0 != 1); } }
+pub trait Makes { type Two<A>; fn make() -> Self::Two<u8>; }
+impl Makes for Pair { type Two<A> = (A, Loud); fn make() -> Self::Two<u8> { (3, Loud(2)) } }
+/// ensures: ret == 3
+pub fn made() -> u8 { <Pair as Makes>::make().0 }
+/// ensures: ret == 2
+pub fn made_cannot_prove_this() -> u8 { <Pair as Makes>::make().0 }
+/// requires: x.1.0 != 1
+/// ensures: true
+pub fn gone(x: <Pair as Makes>::Two<u32>) { let _ = x; }
+/// ensures: true
+pub fn gone_cannot_prove_this(x: <Pair as Makes>::Two<u32>) { let _ = x; }
+pub struct Row;
+impl Makes for Row { type Two<A> = [A; 2]; fn make() -> [u8; 2] { [5, 6] } }
+/// ensures: ret == 8
+pub fn wide() -> usize { std::mem::size_of::<<Row as Makes>::Two<u32>>() }
+/// ensures: ret == 2
+pub fn wide_cannot_prove_this() -> usize { std::mem::size_of::<<Row as Makes>::Two<u32>>() }
+"#,
+    );
+    // Any `impl` can be the one, and one of another crate as well.
+    none_is_proved(
+        r#"
+pub trait Has { type Of<T>; const N: usize; fn get(&self) -> Self::Of<u8>; }
+pub struct One;
+impl Has for One { type Of<T> = [T; 3]; const N: usize = 3; fn get(&self) -> [u8; 3] { [1; 3] } }
+/// ensures: ret == 3
+pub fn size<H: Has>(h: &H) -> usize { std::mem::size_of_val(&h.get()) }
+"#,
+    );
+}
+
+/// `impl AddAssign<Self> for X` is the one that `a += b` calls.
+#[test]
+fn a_trait_can_be_given_the_type_itself() {
+    told_apart(
+        r#"
+use std::ops::AddAssign;
+#[derive(Clone, Copy)]
+pub struct Lanes(pub [u32; 4]);
+impl AddAssign<Self> for Lanes { fn add_assign(&mut self, o: Self) { self.0[0] ^= o.0[0]; } }
+impl AddAssign<u32> for Lanes { fn add_assign(&mut self, o: u32) { self.0[0] |= o; } }
+/// ensures: ret.0[0] == a.0[0] ^ b.0[0]
+pub fn add(a: Lanes, b: Lanes) -> Lanes { let mut a = a; a += b; a }
+/// ensures: ret.0[0] == a.0[0]
+pub fn add_cannot_prove_this(a: Lanes, b: Lanes) -> Lanes { let mut a = a; a += b; a }
+/// ensures: ret.0[0] == a.0[0] | b
+pub fn number(a: Lanes, b: u32) -> Lanes { let mut a = a; a += b; a }
+/// ensures: ret.0[0] == a.0[0] ^ b
+pub fn number_cannot_prove_this(a: Lanes, b: u32) -> Lanes { let mut a = a; a += b; a }
+"#,
+    );
+}
+
+/// `as_ref` of a reference is that of what it leads to, however many there are.
+#[test]
+fn a_reference_is_borrowed_as_what_is_behind_it() {
+    told_apart(
+        r#"
+pub struct Rest<'a> { pub all: &'a [u8], pub at: usize }
+impl AsRef<[u8]> for Rest<'_> {
+    fn as_ref(&self) -> &[u8] { if self.at < self.all.len() { &self.all[self.at..] } else { &[] } }
+}
+pub struct Own([u8; 4]);
+impl AsRef<[u8]> for Own { fn as_ref(&self) -> &[u8] { &self.0[1..] } }
+impl AsMut<[u8]> for Own { fn as_mut(&mut self) -> &mut [u8] { &mut self.0[2..] } }
+fn len<T: AsRef<[u8]>>(x: T) -> usize { x.as_ref().len() }
+fn len_mut<T: AsMut<[u8]>>(mut x: T) -> usize { x.as_mut().len() }
+/// ensures: ret <= b.all.len()
+pub fn rest(b: &mut Rest<'_>) -> usize { len(b) }
+/// ensures: ret < b.all.len()
+pub fn rest_cannot_prove_this(b: &mut Rest<'_>) -> usize { len(b) }
+/// ensures: ret == 3
+pub fn own(b: &&mut Own) -> usize { len(b) }
+/// ensures: ret == 4
+pub fn own_cannot_prove_this(b: &&mut Own) -> usize { len(b) }
+/// ensures: ret == 2
+pub fn own_mut(b: &mut Own) -> usize { len_mut(b) }
+/// ensures: ret == 3
+pub fn own_mut_cannot_prove_this(b: &mut Own) -> usize { len_mut(b) }
+"#,
+    );
+}

@@ -19,7 +19,7 @@ use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How deep calls are run with an input of a known size.
+/// How deep calls are run, and in how many of its own a function is with an input of a known size.
 const MAX_CALLS: u32 = 32;
 
 /// How many references and boxes there can be around a function that is called.
@@ -180,8 +180,10 @@ impl<'a> Machine<'_, 'a> {
         st: State,
         depth: u32,
     ) -> Result<Returns, Stuck> {
+        let is_it = |n: &&u32| self.frames.get(n).is_some_and(|g| std::ptr::eq(*g, f));
+        let around = self.active.iter().filter(is_it).count();
         let most = if self.mode.size.is_some() { MAX_CALLS } else { DEFAULT_INLINE_DEPTH };
-        if depth >= most {
+        if depth >= MAX_CALLS || around >= most as usize {
             return Err(format!("call depth limit reached at `{}`", f.name));
         }
         let mut st = st;

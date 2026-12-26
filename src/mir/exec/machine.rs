@@ -827,6 +827,7 @@ impl<'m, 'a> Machine<'m, 'a> {
              `invariant:` or `unwind:` to decide it",
             frame.f.name
         ));
+        self.halted |= self.mode.yields;
     }
 
     /// The condition that a switch takes the arm printed as `k`.

@@ -96,6 +96,7 @@ mod sights;
 mod sofar;
 mod spans;
 mod steps;
+mod stored;
 mod support;
 mod texts;
 mod tied;
