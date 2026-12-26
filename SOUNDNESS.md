@@ -210,6 +210,7 @@ programs that were wrong for one reason.
 | 168 | a function that drops a value whose destructor can panic was `verified`, where the trait or the type of its `impl Drop` was not certain: after a glob import of another crate or two of the library, or in a macro of another crate | false proof | `a_destructor_is_found_whatever_is_imported` (`tests/mir/drops.rs`) | `616b60d` | 2026-12-26 |
 | 169 | a method of a trait of the crate that is called `Drop` was run when a value went, in place of its destructor, and did not have to keep an `invariant:` | false proof | `another_trait_of_that_name_is_no_destructor` (`tests/mir/drops.rs`) | `616b60d` | 2026-12-26 |
 | 170 | a function that a method of a trait gave was called, and what it returned was held against the function that is verified: `(t.pick())(x)` was refuted with an arbitrary number, though the trait may promise something of the function | false refutation | `a_function_that_a_method_gives_can_have_a_promise` (`tests/mir/brought.rs`) | `7e52b7b` | 2026-12-26 |
+| 171 | `format!("{:?}", d)` was counted as no time where `d` is a struct, a tuple or an enum: `steps: 20` was `verified` with a `Vec` of any length in it | false proof | `what_is_in_a_value_that_is_printed_takes_time` (`tests/mir/steps.rs`) | `e6a46e9` | 2026-12-26 |
 
 ## What this says about a proof
 
