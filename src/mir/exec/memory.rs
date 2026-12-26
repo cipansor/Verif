@@ -731,7 +731,9 @@ impl Memory {
             (Slot::Local { call: x, .. }, Slot::Local { call: y, .. }) => x == y,
             _ => true,
         };
-        a != b && there(a) && there(b) && one_frame && (cx.is_alone(a) || cx.is_alone(b))
+        let anywhere = |s: &Slot| cx.anywhere.borrow().contains(s);
+        let is_alone = cx.is_alone(a) || cx.is_alone(b);
+        a != b && there(a) && there(b) && one_frame && is_alone && !anywhere(&a) && !anywhere(&b)
     }
 
     /// How many steps were taken by now, where they are counted.

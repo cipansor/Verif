@@ -87,6 +87,64 @@ pub fn of_the_recursive_call_cannot_prove_this(x: &mut u8, n: u8) -> &mut u8 {
 }
 
 #[test]
+fn a_reference_from_an_earlier_round_can_lead_to_a_variable() {
+    told_apart(
+        r#"
+spec! { ensures: !ret }
+pub fn two_variables() -> bool { let (a, z) = (1u32, 1u32); std::ptr::eq(&a, &z) }
+spec! { ensures: !ret }
+pub fn in_an_option_cannot_prove_this(n: u32) -> bool {
+    let (a, z) = (1u32, 1u32);
+    let (mut at, mut i) = (Some(&z), 0);
+    while i < n { at = Some(&a); i += 1; }
+    at.is_some_and(|at| std::ptr::eq(at, &a))
+}
+spec! { ensures: !ret }
+pub fn of_an_argument_cannot_prove_this(n: u32, a: &mut u32, z: &u32) -> bool {
+    let (mut at, mut i) = (Some(z), 0);
+    while i < n { at = Some(&*a); i += 1; }
+    at.is_some_and(|at| std::ptr::eq(at, a))
+}
+spec! { ensures: !ret }
+pub fn in_a_vec_cannot_prove_this(n: u32) -> bool {
+    let a = 1u32;
+    let (mut all, mut i) = (Vec::new(), 0);
+    while i < n { all.push(&a); i += 1; }
+    all.first().is_some_and(|at| std::ptr::eq(*at, &a))
+}
+spec! { ensures: !ret }
+pub fn of_a_slice_cannot_prove_this(n: u32) -> bool {
+    let (a, z) = ([1u8, 2], [3u8]);
+    let (mut at, mut i) = (Some(&z[..]), 0);
+    while i < n { at = Some(&a[..]); i += 1; }
+    at.is_some_and(|at| at.as_ptr() == a.as_ptr())
+}
+spec! { ensures: !ret }
+pub fn of_an_iterator_cannot_prove_this(n: u32) -> bool {
+    let (a, z) = ([1u8, 2], [3u8]);
+    let (mut at, mut i) = (Some(z.iter()), 0);
+    while i < n { at = Some(a.iter()); i += 1; }
+    at.is_some_and(|at| at.as_slice().as_ptr() == a.as_ptr())
+}
+"#,
+    );
+    // The same where a function gives it.
+    told_apart(
+        r#"
+spec! { decreases: n, ensures: true }
+pub fn one_of<'a>(a: &'a u32, z: &'a u32, n: u32) -> &'a u32 {
+    if n == 0 { a } else { one_of(z, a, n - 1) }
+}
+spec! { ensures: !ret }
+pub fn returned_cannot_prove_this(z: &u32, n: u32) -> bool {
+    let a = 1u32;
+    std::ptr::eq(one_of(&a, z, n), &a)
+}
+"#,
+    );
+}
+
+#[test]
 fn a_callee_writes_through_an_iterator_that_it_is_given() {
     none_is_proved(
         r#"

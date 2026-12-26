@@ -129,6 +129,9 @@ pub(crate) struct Symbols<'a> {
     /// The places that are no other one: what a `&mut` that was given points at, and what a
     /// value owns that nothing else does.
     pub(super) alone: RefCell<BTreeSet<Slot>>,
+    /// Those that a reference from an earlier round of a loop or from a callee leads to. Each can
+    /// be any other place, a variable as well.
+    pub(super) anywhere: RefCell<BTreeSet<Slot>>,
     /// The places of the raw pointers that the function was given and that a clause says
     /// something of.
     pub(super) given: RefCell<BTreeSet<Slot>>,
@@ -280,6 +283,7 @@ impl<'a> Symbols<'a> {
             shown: RefCell::default(),
             exposed: RefCell::default(),
             alone: RefCell::default(),
+            anywhere: RefCell::default(),
             given: RefCell::default(),
             frozen: RefCell::default(),
             thawed: Cell::new(false),
@@ -493,6 +497,15 @@ impl<'a> Symbols<'a> {
         Slot::Outside(outside.len() as u32 - 1)
     }
 
+    /// The same, of what a reference leads to that `by` made.
+    fn lent_by(&self, by: Maker, value: Value) -> Slot {
+        let slot = self.outside(value);
+        if !by.alone {
+            self.anywhere.borrow_mut().insert(slot);
+        }
+        slot
+    }
+
     /// The same, where nobody may write.
     pub(crate) fn fixed(&self, value: Value) -> Slot {
         let slot = self.outside(value);
@@ -674,9 +687,10 @@ impl<'a> Symbols<'a> {
                 // An element that another index names is then no longer the same.
                 let place = at("*").filter(|_| !mutable);
                 let value = self.any_at(&to, label, place, by);
-                let slot = if mutable { self.outside(value) } else { self.fixed(value) };
-                if mutable {
-                    self.alone.borrow_mut().insert(slot);
+                let slot = self.lent_by(by, value);
+                match mutable {
+                    true => drop(self.alone.borrow_mut().insert(slot)),
+                    false => drop(self.frozen.borrow_mut().insert(slot)),
                 }
                 Value::Ref(Target::At(Loc::slot(slot)))
             }
@@ -686,14 +700,14 @@ impl<'a> Symbols<'a> {
                 let rest = self.sized(elem, Kind::Fixed, label, None, by);
                 let Value::Seq(Seq { len, .. }) = &rest else { return Value::Unknown };
                 let (len, zero) = (*len, smt::word(0, USIZE_WIDTH));
-                let of = Elements::Borrowed(Target::At(Loc::slot(self.outside(rest))));
+                let of = Elements::Borrowed(Target::At(Loc::slot(self.lent_by(by, rest))));
                 Value::Iter(Box::new(Iter::Elements { of, len, front: zero, back: zero }))
             }
             // What is left of a text is a text.
             Shape::Chars => {
                 let rest = self.sized(Ty::U8, Kind::Str, label, None, by);
                 let Value::Seq(of) = rest.clone() else { return Value::Unknown };
-                let at = Target::At(Loc::slot(self.outside(rest)));
+                let at = Target::At(Loc::slot(self.lent_by(by, rest)));
                 let (front, back) = (smt::word(0, USIZE_WIDTH), smt::word(0, USIZE_WIDTH));
                 Value::Iter(Box::new(Iter::Chars(Chars { at, of, front, back, placed: false })))
             }
@@ -1003,7 +1017,7 @@ impl<'a> Symbols<'a> {
             None => Place { shape: format!("{origin}[]").into(), at: Vec::new() },
         };
         place.at.push(at);
-        let by = Maker { alone: true, ..o.by }.when(smt::ult(at.word(), o.len));
+        let by = o.by.when(smt::ult(at.word(), o.len));
         let value = self.any_at(&o.elem, &label, Some(place), by);
         o.read.push((at, value.clone()));
         value
