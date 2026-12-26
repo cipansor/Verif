@@ -698,7 +698,10 @@ impl<'a> Symbols<'a> {
                 Value::Iter(Box::new(Iter::Chars(Chars { at, of, front, back, placed: false })))
             }
             Shape::Opaque(name) if by.outside && is_code(&name) => {
-                Value::Brought(plain(label).into())
+                // What a method gave can be a function too, and the trait may promise something
+                // of that as well.
+                let guessed = if label.contains(GUESSED) { GUESSED.to_string() } else { "".into() };
+                Value::Brought((guessed + &plain(label)).into())
             }
             Shape::Opaque(_) => Value::Unknown,
         }

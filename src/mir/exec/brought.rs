@@ -147,7 +147,8 @@ impl<'a> Machine<'_, 'a> {
         ret: &Ty,
     ) -> Result<Returns, Stuck> {
         let label = format!("{name}(..)");
-        self.visit(st, &Visit { name: &format!("`{name}`"), label, args, tys, ret })
+        let name = format!("`{}`", name.replace(GUESSED, ""));
+        self.visit(st, &Visit { name: &name, label, args, tys, ret })
     }
 
     /// What a report calls a function that is a value of a type parameter: the name of the only

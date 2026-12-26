@@ -500,3 +500,36 @@ pub fn one_that_does_not(v: &mut V) -> u8 {
         }
     }
 }
+
+/// What a method gives can be a function, and its trait may say what comes of calling that. Of one
+/// that the caller gave by itself nobody said anything.
+#[test]
+fn a_function_that_a_method_gives_can_have_a_promise() {
+    let src = r#"
+pub struct Held { pub f: fn(u8) -> u8 }
+/// Each gives back a function that gives back at most what it is given.
+pub trait Tr {
+    fn pick(&self) -> fn(u8) -> u8;
+    fn boxed(&self) -> Box<dyn Fn(u8) -> u8>;
+    fn held(&self) -> Held;
+}
+/// ensures: ret <= x
+pub fn picked<T: Tr>(t: &T, x: u8) -> u8 { (t.pick())(x) }
+/// ensures: ret <= x
+pub fn boxed<T: Tr>(t: &T, x: u8) -> u8 { (t.boxed())(x) }
+/// ensures: ret <= x
+pub fn held<T: Tr>(t: &T, x: u8) -> u8 { (t.held().f)(x) }
+/// ensures: ret <= x
+pub fn given(f: fn(u8) -> u8, x: u8) -> u8 { f(x) }
+/// ensures: ret == x
+pub fn unused<T: Tr>(t: &T, x: u8) -> u8 { (t.pick())(x); x }
+"#;
+    let Some(outcomes) = verify_all_src(src) else { return };
+    for name in ["picked", "boxed", "held"] {
+        let o = pick(&outcomes, name);
+        let FnOutcome::Incomplete { reasons } = o else { panic!("`{name}`: {o}") };
+        assert!(reasons[0].why.contains("it hangs on what `<T as Tr>::"), "`{name}`: {o}");
+    }
+    assert!(matches!(pick(&outcomes, "given"), FnOutcome::Failed { .. }));
+    assert!(matches!(pick(&outcomes, "unused"), FnOutcome::Verified { .. }));
+}
