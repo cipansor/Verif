@@ -2,7 +2,7 @@
 
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::types::declared;
-use crate::mir::contract::eval::{Eval, Known, Term, USIZE, show};
+use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show};
 use crate::mir::exec::{Meant, Target, Value};
 use crate::mir::parse::{Int, MirFn, Ty};
 use crate::smt::{self, Pred};
@@ -13,6 +13,7 @@ impl<'a> Eval<'_, 'a> {
         let f = match self.s.words.consts.get(&format!("{path}()")) {
             Some(Value::Fn(name)) => self.s.cx.function(name, Meant::Path),
             None if path == "valid" => return self.valid(args),
+            None if path == "written" => return self.is_written(args),
             _ => return Err(format!("a contract cannot call `{path}`")),
         }?;
         self.run(f, path, None, args)
@@ -36,6 +37,21 @@ impl<'a> Eval<'_, 'a> {
             format!("a `requires` has to say `valid({p}, ..)` of what the function is given")
         })?;
         Ok(Known { given: smt::and(of.given, many.given), ..Known::plain(Value::Bool(there)) })
+    }
+
+    /// `written(x)`
+    fn is_written(&self, args: &[Expr]) -> Result<Known, String> {
+        let [x] = args else {
+            return Err("`written` takes a `MaybeUninit`, or a row of them".into());
+        };
+        let of = self.known(x, None)?;
+        let written = self.s.cx.says_written(&self.settled(&of)).ok_or_else(|| {
+            let x = show(x);
+            format!("`{x}` has parts that need not have been written: say it of each of them")
+        })?;
+        let whole = written.yes == smt::not(written.no);
+        let known = Known::truth(Truth { yes: written.yes, no: written.no, whole });
+        Ok(Known { given: smt::and(of.given, known.given), ..known })
     }
 
     /// `*p` of a raw pointer.
@@ -146,6 +162,10 @@ impl<'a> Eval<'_, 'a> {
         for (panics, message) in answer.panics {
             let what = format!("`{name}(..)` not to panic ({message})");
             self.need(smt::not(panics), what, !computed);
+        }
+        for (when, why) in answer.unclear {
+            let what = format!("that `{name}(..)` does nothing undefined ({why})");
+            self.need(smt::not(when), what, !computed);
         }
         Ok(Known { given, ..Known::plain(answer.value) })
     }

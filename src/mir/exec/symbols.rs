@@ -14,7 +14,7 @@ use crate::mir::exec::sums::Sums;
 use crate::mir::exec::text::{Byte, is_char};
 use crate::mir::exec::value::{
     Chars, Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Owner, Pieces,
-    Place, Rest, Seq, Slot, Step, Target, Text, Value, constant,
+    Place, Rest, Seq, Slot, Step, Target, Text, Value, Written, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
@@ -58,6 +58,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) learnt: RefCell<Learnt>,
     /// Whether it was left to the inputs to tell which of them have to be equal.
     pub(super) put_off: Cell<bool>,
+    /// Whether what holds for every number is just asked for one of them.
+    pub(super) is_asking: Cell<bool>,
     /// Those of them that are bytes of a text.
     pub(super) bytes: RefCell<BTreeMap<u32, Byte>>,
     /// Whether what is read is only near something that is read for itself.
@@ -234,6 +236,7 @@ impl<'a> Symbols<'a> {
             placed: RefCell::default(),
             learnt: RefCell::default(),
             put_off: Cell::default(),
+            is_asking: Cell::default(),
             bytes: RefCell::default(),
             aside: Cell::new(false),
             numbered: RefCell::default(),
@@ -593,6 +596,12 @@ impl<'a> Symbols<'a> {
     /// An arbitrary value of a type, made now one level deep.
     fn make(&self, ty: &Ty, label: &str, place: Option<&Place>, by: Maker) -> Value {
         let at = |step: &str| place.map(|p| p.then(step));
+        if let Some(held) = self.layouts.wrapped(ty).filter(|_| self.layouts.is_uninit(ty)) {
+            let written = self.var(1, &format!("written({label})"), Show::Bool);
+            let written = self.place(written, at("?")).eq_val(1);
+            let v = self.any_at(&held, label, place.cloned(), by.when(written));
+            return self.held(Written::of(written), v);
+        }
         match self.layouts.shape(ty) {
             Shape::Int(int) => {
                 self.word(self.place(self.var(int.width(), label, Show::Int(int)), at("")), int)
@@ -871,6 +880,13 @@ impl<'a> Symbols<'a> {
 
     /// The value itself, once an input nothing had read is made.
     pub(crate) fn force(&self, v: &Value) -> Value {
+        if let Value::Held(written, of) = v {
+            return match (&**of, self.force(of)) {
+                // That much says that there is something in it.
+                (Value::Lazy(_), Value::Unknown) => v.clone(),
+                (_, made) => self.held(*written, made),
+            };
+        }
         let Value::Lazy(lazy) = v else { return v.clone() };
         if lazy.cell.get().is_none() {
             self.settle(lazy, || {
@@ -883,7 +899,10 @@ impl<'a> Symbols<'a> {
         }
         let (made, facts) = lazy.cell.get().expect("just made");
         self.facts.borrow_mut().extend(facts.iter().copied());
-        made.clone()
+        match made {
+            Value::Held(..) => self.force(made),
+            _ => made.clone(),
+        }
     }
 
     /// One element of an origin. The same index is the same element on every path, and what
@@ -996,6 +1015,7 @@ impl<'a> Symbols<'a> {
             Contents::Back(last, inner) => {
                 self.content(elem, inner, Index::of(smt::sub(*last, at.word())), len)
             }
+            Contents::Sure(inner) => self.sure(&self.content(elem, inner, at, len)),
             Contents::Splice { from, len: n, inner, outer } => {
                 // No sequence is long enough for an index in front of it to be small here.
                 let at_inner = at.minus(*from);
@@ -1093,7 +1113,9 @@ impl<'a> Symbols<'a> {
                 ..s
             }),
             (Value::Boxed(v), Step::Unbox) => *v,
+            (v, Step::Written) => self.sure(&v),
             (v, Step::Cursor(c)) => self.at_cursor(&v, &c),
+            (Value::Held(written, v), step) => self.held(written, self.part(&v, step)),
             (v, Step::Seen(n)) => self.seen_in(&v, &self.sight(n)),
             _ => Value::Unknown,
         }
@@ -1181,6 +1203,7 @@ impl<'a> Symbols<'a> {
                 Value::Owned(Target::Either(c, Rc::new(self.owned(*x)), Rc::new(y)), Owner::Box)
             }
             (Value::Tag(d, x), Value::Tag(e, y)) if d == e => Value::Tag(d, smt::ite(c, x, y)),
+            (Value::Held(..), _) | (_, Value::Held(..)) => self.either_held(c, a, b),
             (Value::Iter(x), Value::Iter(y)) => match self.select_iter(c, &x, &y) {
                 Some(it) => Value::Iter(Box::new(it)),
                 None => Value::Unknown,
@@ -1228,13 +1251,30 @@ impl<'a> Symbols<'a> {
             (Iter::Enumerate(x, n), Iter::Enumerate(y, m)) => {
                 Iter::Enumerate(inner(x, y)?, word(*n, *m))
             }
-            (Iter::Zip(x, z), Iter::Zip(y, w)) => Iter::Zip(inner(x, y)?, inner(z, w)?),
+            (Iter::Zip(x, z, e), Iter::Zip(y, w, f)) => {
+                Iter::Zip(inner(x, y)?, inner(z, w)?, *e && *f)
+            }
             (Iter::Chain(x, z), Iter::Chain(y, w)) => Iter::Chain(inner(x, y)?, inner(z, w)?),
             (Iter::Map(x, f), Iter::Map(y, g)) if f == g => Iter::Map(inner(x, y)?, f.clone()),
+            (Iter::Filter(x, f), Iter::Filter(y, g)) if f == g => {
+                Iter::Filter(inner(x, y)?, f.clone())
+            }
+            (Iter::FilterMap(x, f), Iter::FilterMap(y, g)) if f == g => {
+                Iter::FilterMap(inner(x, y)?, f.clone())
+            }
+            (Iter::TakeWhile(x, f, p), Iter::TakeWhile(y, g, q)) if f == g => {
+                let ended = smt::or(smt::and(c, *p), smt::and(smt::not(c), *q));
+                Iter::TakeWhile(inner(x, y)?, f.clone(), ended)
+            }
+            (Iter::SkipWhile(x, f, p), Iter::SkipWhile(y, g, q)) if f == g => {
+                let begun = smt::or(smt::and(c, *p), smt::and(smt::not(c), *q));
+                Iter::SkipWhile(inner(x, y)?, f.clone(), begun)
+            }
             (Iter::Skip(x, n), Iter::Skip(y, m)) => Iter::Skip(inner(x, y)?, word(*n, *m)),
             (Iter::Take(x, n), Iter::Take(y, m)) => Iter::Take(inner(x, y)?, word(*n, *m)),
-            (Iter::StepBy(x, n, first), Iter::StepBy(y, m, again)) if (n, first) == (m, again) => {
-                Iter::StepBy(inner(x, y)?, *n, *first)
+            (Iter::StepBy(x, n, first), Iter::StepBy(y, m, again)) if n == m => {
+                let first = smt::or(smt::and(c, *first), smt::and(smt::not(c), *again));
+                Iter::StepBy(inner(x, y)?, *n, first)
             }
             _ => return None,
         })
@@ -1283,6 +1323,19 @@ impl<'a> Symbols<'a> {
                 Iter::Enumerate(inner(x)?, count)
             }
             Iter::Map(x, f) => Iter::Map(inner(x)?, f.clone()),
+            Iter::Filter(x, f) => Iter::Filter(inner(x)?, f.clone()),
+            Iter::FilterMap(x, f) => Iter::FilterMap(inner(x)?, f.clone()),
+            Iter::TakeWhile(x, f, _) => {
+                Iter::TakeWhile(inner(x)?, f.clone(), self.hidden(1).eq_val(1))
+            }
+            Iter::SkipWhile(x, f, _) => {
+                Iter::SkipWhile(inner(x)?, f.clone(), self.hidden(1).eq_val(1))
+            }
+            Iter::Zip(x, y, _) => Iter::Zip(inner(x)?, inner(y)?, false),
+            Iter::Chain(x, y) => Iter::Chain(inner(x)?, inner(y)?),
+            Iter::Skip(x, _) => Iter::Skip(inner(x)?, self.hidden(USIZE_WIDTH)),
+            Iter::Take(x, _) => Iter::Take(inner(x)?, self.hidden(USIZE_WIDTH)),
+            Iter::StepBy(x, by, _) => Iter::StepBy(inner(x)?, *by, self.hidden(1).eq_val(1)),
             _ => return None,
         })
     }
@@ -1302,6 +1355,8 @@ impl<'a> Symbols<'a> {
                 any.len() == now.len() && any.iter().zip(&now).all(|(a, n)| self.stands_for(a, n))
             }
             (Value::Record(_, any), _) => any.iter().all(|a| self.stands_for(a, &Value::Unknown)),
+            (Value::Held(_, any), Value::Held(_, now)) => self.stands_for(any, &now),
+            (Value::Held(_, any), now) => self.stands_for(any, &now),
             (Value::Boxed(any), Value::Boxed(now)) => self.stands_for(any, &now),
             (Value::Boxed(any), _) => self.stands_for(any, &Value::Unknown),
             (Value::Seq(any), now) if any.growable => {
@@ -1340,8 +1395,20 @@ impl<'a> Symbols<'a> {
             (Iter::Copied(x), Iter::Copied(y)) | (Iter::Rev(x), Iter::Rev(y)) => {
                 self.moved_from(x, y)
             }
-            (Iter::Enumerate(x, _), Iter::Enumerate(y, _)) => self.moved_from(x, y),
-            (Iter::Map(x, f), Iter::Map(y, g)) => f == g && self.moved_from(x, y),
+            (Iter::Enumerate(x, _), Iter::Enumerate(y, _))
+            | (Iter::Skip(x, _), Iter::Skip(y, _))
+            | (Iter::Take(x, _), Iter::Take(y, _)) => self.moved_from(x, y),
+            (Iter::Map(x, f), Iter::Map(y, g))
+            | (Iter::Filter(x, f), Iter::Filter(y, g))
+            | (Iter::FilterMap(x, f), Iter::FilterMap(y, g))
+            | (Iter::TakeWhile(x, f, _), Iter::TakeWhile(y, g, _))
+            | (Iter::SkipWhile(x, f, _), Iter::SkipWhile(y, g, _)) => {
+                f == g && self.moved_from(x, y)
+            }
+            (Iter::Zip(x, z, _), Iter::Zip(y, w, _)) | (Iter::Chain(x, z), Iter::Chain(y, w)) => {
+                self.moved_from(x, y) && self.moved_from(z, w)
+            }
+            (Iter::StepBy(x, n, _), Iter::StepBy(y, m, _)) => n == m && self.moved_from(x, y),
             _ => false,
         }
     }
@@ -1386,6 +1453,14 @@ impl<'a> Symbols<'a> {
                 self.sequence(s.elem.clone(), s.len, kind, label, None, Maker::ANYWHERE)
             }
             Value::Boxed(v) => Value::Boxed(Box::new(self.havoc(v, None, label, keeps))),
+            Value::Held(_, v) => {
+                let ty = ty.and_then(|ty| self.layouts.wrapped(ty));
+                let v = match (&**v, &ty) {
+                    (Value::Unknown, Some(ty)) => self.given(ty, label),
+                    _ => self.havoc(v, ty.as_ref(), label, keeps),
+                };
+                self.held(self.maybe_written(label), v)
+            }
             Value::Lazy(l) => self.given(&l.ty, label),
             Value::Iter(_) if whole => Value::Unknown,
             Value::Iter(it) => match self.havoc_iter(it, label, keeps) {
@@ -1415,6 +1490,17 @@ impl<'a> Symbols<'a> {
             | Value::Message(..)
             | Value::Brought(_)
             | Value::Unknown => Value::Unknown,
+        }
+    }
+
+    /// Any number of elements where those of a `Vec` are, as many as there is room for.
+    pub(crate) fn any_within(&self, s: &Seq, room: Var, label: &str) -> Value {
+        match self.sized(s.elem.clone(), Kind::Vec, label, None, Maker::ANYWHERE) {
+            Value::Seq(s) => {
+                self.assume(smt::ule(s.len, room));
+                Value::Seq(Seq { growable: false, room: None, ..s })
+            }
+            other => other,
         }
     }
 

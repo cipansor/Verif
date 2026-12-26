@@ -64,12 +64,13 @@ impl<'a> Machine<'_, 'a> {
         let layouts = &self.cx.layouts;
         if let Some(was) = was.filter(|was| layouts.alike(was, ty)) {
             if self.cx.layouts.drops_uninit(was, ty) {
-                match (&v, self.cx.layouts.bare(ty)) {
-                    (Value::Ref(at), Ty::Ref { to, .. }) => self.need_written(st, at, &to),
-                    _ if self.is_whole(&v, ty) => {}
-                    _ => self.unknown("a value is made where nothing may have been written"),
+                if let (Value::Ref(at), Ty::Ref { to, .. }) = (&v, self.cx.layouts.bare(ty)) {
+                    return Value::Ref(self.need_written(st, at, &to));
                 }
-            } else if self.cx.layouts.drops_uninit(ty, was) {
+                self.need_whole(st, &v, ty);
+                return self.cx.sure(&v);
+            }
+            if self.cx.layouts.drops_uninit(ty, was) {
                 match (&v, self.cx.layouts.bare(ty)) {
                     (Value::Ref(at), Ty::Ref { to, .. }) => self.lends_open(&st.mem, at, &to),
                     _ if !self.cx.layouts.can_write_through(ty) => {}

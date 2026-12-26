@@ -12,10 +12,11 @@
 //! one that can panic, where it depends on another iterator which items it is run on.
 
 use crate::mir::exec::arith::compare;
+use crate::mir::exec::later::{is_full, less};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::models::StdCall;
-use crate::mir::exec::models::iter::less;
+use crate::mir::exec::models::iter::Pulled;
 use crate::mir::exec::models::numeric::enum_def;
 use crate::mir::exec::quantifier::Range;
 use crate::mir::exec::rvalue::convert;
@@ -67,25 +68,10 @@ fn number(k: u64) -> Var {
     smt::word(k.into(), 64)
 }
 
-/// Whether an iterator gives an item for each of its positions.
-fn is_full(it: &Iter) -> bool {
-    match it {
-        Iter::Elements { .. } | Iter::Range(_) | Iter::Kept(..) => true,
-        Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => is_full(i),
-        Iter::Skip(i, _) | Iter::Take(i, _) | Iter::StepBy(i, ..) => is_full(i),
-        Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => is_full(i),
-        Iter::Front(i, _) | Iter::Past(i, _) => is_full(i),
-        Iter::Zip(a, b) | Iter::Chain(a, b) => is_full(a) && is_full(b),
-        // It is asked at each byte, and gives one for the first of each character.
-        Iter::Chars(_) | Iter::Filter(..) | Iter::FilterMap(..) => false,
-        Iter::Pieces(_) | Iter::At(_) | Iter::Queue(_) | Iter::Lost => false,
-    }
-}
-
 impl Symbols<'_> {
     /// How many positions an iterator has, a dropped item included. Where its end is still
     /// to be found, it has at most that many.
-    pub(super) fn positions(&self, it: &Iter, mem: &Memory) -> Option<Var> {
+    pub(crate) fn positions(&self, it: &Iter, mem: &Memory) -> Option<Var> {
         Some(match it {
             Iter::Elements { len, front, back, .. } => less(*len, smt::add(*front, *back)),
             Iter::Range(v) => {
@@ -110,7 +96,7 @@ impl Symbols<'_> {
                 self.positions(i, mem)?
             }
             Iter::Filter(i, _) | Iter::FilterMap(i, _) => self.positions(i, mem)?,
-            Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => self.positions(i, mem)?,
+            Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, ..) => self.positions(i, mem)?,
             // As many as there are is at least as many as are left.
             Iter::Skip(i, _) | Iter::Take(i, _) | Iter::StepBy(i, ..) if !is_full(i) => {
                 self.positions(i, mem)?
@@ -119,29 +105,32 @@ impl Symbols<'_> {
             Iter::Kept(i, _) => self.kept_before(i, self.positions(i, mem)?, mem).ok()?,
             Iter::Skip(i, n) | Iter::Past(i, n) => less(self.positions(i, mem)?, *n),
             Iter::Take(i, n) => {
-                let all = self.positions(i, mem)?;
+                let all = self.positions(i, mem).or_else(|| self.saturated(i))?;
                 smt::ite(smt::ult(all, *n), all, *n)
-            }
-            Iter::Zip(a, b) if !is_full(it) => {
-                let (a, b) = (self.positions(a, mem)?, self.positions(b, mem)?);
-                smt::ite(smt::ult(a, b), a, b)
             }
             Iter::StepBy(i, step, first) => {
                 let all = self.positions(i, mem)?;
                 let whole = smt::divmod(all, number(*step)).0;
-                match first {
-                    // The first of each group, and the last group may be short.
-                    true => {
+                // The first of each group, and the last group may be short.
+                match smt::truth_of(*first) {
+                    Some(false) => whole,
+                    _ => {
                         let part = smt::divmod(all, number(*step)).1;
-                        let more = smt::ite(smt::eq_const(part, 0), number(0), number(1));
-                        smt::add(whole, more)
+                        let short = smt::and(*first, smt::not(smt::eq_const(part, 0)));
+                        smt::add(whole, smt::ite(short, number(1), number(0)))
                     }
-                    false => whole,
                 }
             }
-            Iter::Zip(a, b) => {
-                let (a, b) = (self.positions(a, mem)?, self.positions(b, mem)?);
-                smt::ite(smt::ult(a, b), a, b)
+            Iter::Zip(a, _, true) => self.positions(a, mem)?,
+            Iter::Zip(a, b, _) => {
+                let (n, m) = match (self.positions(a, mem), self.positions(b, mem)) {
+                    (Some(n), Some(m)) => (n, m),
+                    // The other one ends in time.
+                    (Some(n), None) => (n, self.saturated(b)?),
+                    (None, Some(m)) => (self.saturated(a)?, m),
+                    (None, None) => return None,
+                };
+                smt::ite(smt::ult(n, m), n, m)
             }
             Iter::Chain(a, b) if self.most(it) <= u128::from(u64::MAX) => {
                 smt::add(self.positions(a, mem)?, self.positions(b, mem)?)
@@ -209,10 +198,10 @@ impl Symbols<'_> {
             Iter::Range(_) => u128::MAX >> 8,
             Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) => self.most(i),
             Iter::Map(i, _) | Iter::Filter(i, _) | Iter::FilterMap(i, _) => self.most(i),
-            Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => self.most(i),
+            Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, ..) => self.most(i),
             Iter::Front(i, _) | Iter::Past(i, _) | Iter::Kept(i, _) => self.most(i),
             Iter::Skip(i, _) | Iter::Take(i, _) | Iter::StepBy(i, ..) => self.most(i),
-            Iter::Zip(a, b) => self.most(a).min(self.most(b)),
+            Iter::Zip(a, b, _) => self.most(a).min(self.most(b)),
             Iter::Chain(a, b) => self.most(a) + self.most(b),
         }
     }
@@ -278,10 +267,10 @@ impl Symbols<'_> {
             Iter::Take(i, _) | Iter::Front(i, _) => self.item(i, at, mem)?,
             Iter::StepBy(i, step, first) => {
                 let from = smt::mul(at, number(*step));
-                let from = if *first { from } else { smt::add(from, number(*step - 1)) };
+                let from = smt::ite(*first, from, smt::add(from, number(*step - 1)));
                 self.item(i, from, mem)?
             }
-            Iter::Zip(a, b) => {
+            Iter::Zip(a, b, _) => {
                 let (a, b) = (self.item(a, at, mem)?, self.item(b, at, mem)?);
                 let value = Value::tuple(vec![a.value, b.value]);
                 Item { value, panics: [a.panics, b.panics].concat(), ..a }
@@ -354,7 +343,7 @@ impl Symbols<'_> {
             Iter::Map(i, f) => Iter::Map(inner(i)?, f.clone()),
             Iter::Filter(i, f) => Iter::Filter(inner(i)?, f.clone()),
             Iter::FilterMap(i, f) => Iter::FilterMap(inner(i)?, f.clone()),
-            Iter::Zip(a, b) if is_full(it) => Iter::Zip(inner(a)?, inner(b)?),
+            it if is_full(it) => self.past_items(it, n, mem)?,
             _ => return None,
         })
     }
@@ -547,6 +536,40 @@ impl Machine<'_, '_> {
         Ok(Some((value, left.unwrap_or(Iter::Lost))))
     }
 
+    /// The next of the items that a filter leaves of any number of them. `None` where that is
+    /// not known.
+    pub(super) fn next_kept(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        name: &str,
+    ) -> Option<Pulled> {
+        let (mut after, asked) = (st.clone(), &*it);
+        let found = self.attempt(|m| {
+            let o = m.open(&mut after, asked, name, false)?;
+            let kept = o.kept();
+            m.runs_through(&mut after, o.n, &kept, true)?;
+            let some = smt::not(m.none(within(o.n), &kept)?);
+            let at = m.cx.hidden(64);
+            let before = m.none(within(at), &kept)?;
+            let here = smt::and(smt::ult(at, o.n), (kept)(m.cx, at)?.ends);
+            after.assume(smt::implies(some, smt::and(here, before)));
+            let past = smt::ite(some, smt::add(at, number(1)), o.n);
+            let left = match (asked, &o.items) {
+                (Iter::SkipWhile(_, f, _), Iter::Past(i, skipped)) => {
+                    let left = m.cx.behind(i, smt::add(*skipped, past), &after.mem);
+                    left.map(|i| Iter::SkipWhile(Box::new(i), f.clone(), smt::truth(true)))
+                }
+                (_, items) => m.cx.behind(items, past, &after.mem),
+            };
+            let left = left.ok_or("what is left of the iterator is not known")?;
+            Ok((Pulled::new(some, m.cx.item(&o.items, at, &o.mem)?.value), left))
+        });
+        let (p, left) = found.ok()?;
+        (*st, *it) = (after, left);
+        Some(p)
+    }
+
     /// A `Vec` of any number of items, or `None` as for a consumer.
     pub(crate) fn collect_open(
         &mut self,
@@ -679,14 +702,14 @@ impl Machine<'_, '_> {
                 self.quiet(st, o.n, &o.kept())?;
                 Iter::StepBy(kept(self, st, o)?, *step, *first)
             }
-            Iter::Zip(a, b) => {
+            Iter::Zip(a, b, even) => {
                 let (a, b) = (inner(self, st, a, false)?, inner(self, st, b, false)?);
                 // The first is asked once more than the second has items.
                 self.quiet(st, a.n, &a.kept())?;
                 if back {
                     self.quiet(st, b.n, &b.kept())?;
                 }
-                Iter::Zip(kept(self, st, a)?, kept(self, st, b)?)
+                Iter::Zip(kept(self, st, a)?, kept(self, st, b)?, *even)
             }
             Iter::Chain(a, b) => {
                 let (a, b) = (inner(self, st, a, whole)?, inner(self, st, b, whole)?);
@@ -709,7 +732,10 @@ impl Machine<'_, '_> {
                 let at = self.first_not(st, &o, f, whole)?;
                 Iter::Front(boxed(o), at)
             }
-            Iter::SkipWhile(i, f) => {
+            Iter::SkipWhile(i, _, begun) if smt::truth_of(*begun) == Some(true) => {
+                return self.placed(st, i, mem, asked);
+            }
+            Iter::SkipWhile(i, f, begun) if smt::truth_of(*begun) == Some(false) => {
                 let o = inner(self, st, i, whole)?;
                 let at = self.first_not(st, &o, f, whole)?;
                 Iter::Past(boxed(o), at)

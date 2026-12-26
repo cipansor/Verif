@@ -26,9 +26,11 @@ everything is decided. The gap is in what can be read and not in what can be pro
 ## Reach
 
 1. **What an `invariant` over a struct can say**: where a raw pointer in it leads, which `valid(p, n)`
-   says of one function now, and which elements of a `[MaybeUninit<T>; CAP]` were written. *Done when* `httparse`'s cursor, `fixedbitset`'s blocks
-   and the `push`, `pop` and `insert` of `arrayvec` are decided. Behind that: `valid` of a pointer
-   that is found behind another one, and of one that is passed to a function without a body.
+   says of one function now. *Done when* `httparse`'s cursor and `fixedbitset`'s blocks are decided.
+   Behind that: `valid` of a pointer that is found behind another one, and of one that is passed to a
+   function without a body. And an invariant that nobody wrote: that `len <= CAP` and
+   `written(xs[..len])` is what every function of `arrayvec` and `heapless` leaves as it is could be
+   guessed of the private fields, and proved over all of them.
 2. **What the traits of the library promise of a type parameter**: that `cmp` is an order and `eq`
    goes with it, that `next` of an `ExactSizeIterator` comes as often as `len` says. Today a method
    of [code that the caller brings](docs/mir.md#code-that-the-caller-brings) can give anything, and a
@@ -64,7 +66,10 @@ everything is decided. The gap is in what can be read and not in what can be pro
     *Done when* `--linear` finds one for a `&[Vec<u8>]`, and `steps: 2 * s.len().ilog2()` is
     decided for a binary search.
 13. **An invariant with a sum or a quantifier, guessed**: that `t` is the sum of what was read, or
-    that everything before `i` was looked at.
+    that everything before `i` was looked at. And one with an `or`: that nothing changed yet or `x`
+    is one of the elements. Of loops over iterators, those are open that go over a `zip` or a `skip`
+    of a `filter` whose closure can be noticed, that take a `map` with such a closure from behind,
+    and that go in steps and divide by the step.
 14. **The rest of what a macro can make**: a function inside the body of another one, a `$p:pat` or
     `$s:stmt`, and a macro that is called by a path. A contract on one of those is reported as not
     checked. Closures that a repetition in a macro writes into one function print alike in the MIR,

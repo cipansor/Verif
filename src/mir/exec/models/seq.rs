@@ -632,11 +632,13 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn box_method(&mut self, st: State, c: &StdCall<'_>) -> Model {
         match c.method() {
             "new" => Some(one(st, Value::Boxed(Box::new(c.arg(0))))),
-            "new_uninit" => Some(one(st, Value::Boxed(Box::new(Value::Unknown)))),
-            _ => {
+            m => {
                 let Shape::Box(held) = self.cx.layouts.shape(c.path.self_ty.as_ref()?) else {
                     return None;
                 };
+                if m == "new_uninit" {
+                    return Some(one(st, Value::Boxed(Box::new(self.cx.empty(&held)))));
+                }
                 self.box_and_raw(st, c, &held)
             }
         }

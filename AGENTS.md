@@ -37,12 +37,13 @@ cargo run --release --features std --bin cargo-verif -- verif probe.rs --edition
 - What the MIR looks like depends on the compiler, so a change to `src/mir/` needs the tests on
   1.85, on stable and on nightly.
 - `VERIF_RANDOM_SEED=7 VERIF_RANDOM_CASES=500` sweeps the random programs (`random::`), numbers
-  (`numbers::`), floating point (`floats::`), chains of iterators (`chains::`), moves of
-  elements (`arrays::`, `vecs::`), heaps (`heaps::`), who frees a box (`owners::`),
-  raw pointers (`cursors::`), running time (`rounds::`), structs with an invariant (`keepers::`),
-  generic functions (`kinds::`), comparisons (`orders::`), texts (`words::`), slices that a loop
-  shortens (`spans::`), times (`limits::`) and the vectors of x86-64 (`vectors::`) further than the suite does. Do that
-  after a change to `src/mir/exec/` or `src/mir/contract/`; it has found more than any review.
+  (`numbers::`), floating point (`floats::`), chains of iterators (`chains::`), loops over them
+  (`laps::`), moves of elements (`arrays::`, `vecs::`), heaps (`heaps::`), who frees a box
+  (`owners::`), raw pointers (`cursors::`), running time (`rounds::`), structs with an invariant
+  (`keepers::`), generic functions (`kinds::`), comparisons (`orders::`), texts (`words::`), slices
+  that a loop shortens (`spans::`), times (`limits::`) and the vectors of x86-64 (`vectors::`)
+  further than the suite does. Do that after a change to `src/mir/exec/` or `src/mir/contract/`; it
+  has found more than any review.
 - `VERIF_TIME_BUDGET_MS=0` takes the time limit away.
 
 ## Where a change goes

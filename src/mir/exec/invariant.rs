@@ -519,6 +519,14 @@ impl<'a> Machine<'_, 'a> {
             return missing(w);
         }
         let v = w.st.mem.opened(self.cx, self.cx.force(v));
+        // What was not written is no value that could have one.
+        if let (true, Some(held)) = (layouts.is_uninit(ty), layouts.wrapped(ty)) {
+            let (written, v) = match v {
+                Value::Held(written, v) => (smt::not(written.no), *v),
+                v => (smt::truth(true), v),
+            };
+            return self.look_at(w, &v, &held, Way { when: smt::and(way.when, written), ..way });
+        }
         match (layouts.shape(ty), v) {
             (Shape::Pointer { raw: true, .. }, Value::Unknown) if !may_have => {}
             (Shape::Pointer { to, raw: true, .. }, Value::Ptr(at)) => {

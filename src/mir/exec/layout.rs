@@ -609,6 +609,12 @@ impl<'a> Layouts<'a> {
         is
     }
 
+    /// The `MaybeUninit` of a type.
+    pub(crate) fn uninit_of(&self, ty: &Ty) -> Ty {
+        self.uninit.set(true);
+        Ty::Other(format!("std::mem::MaybeUninit<{}>", ty_label(ty)))
+    }
+
     /// Whether the program was seen to have something that need not have been written.
     pub(crate) fn has_uninit(&self) -> bool {
         self.uninit.get()

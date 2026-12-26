@@ -7,7 +7,7 @@
 
 use crate::mir::exec::arith::compare;
 use crate::mir::exec::layout::{Aligned, Shape};
-use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::machine::{Machine, Stuck, UNDEFINED};
 use crate::mir::exec::memory::{Freed, Memory, set_element};
 use crate::mir::exec::obligation::ObligationKind;
 use crate::mir::exec::rvalue::usize_word;
@@ -660,7 +660,7 @@ impl<'a> Machine<'_, 'a> {
             return;
         }
         if let Some(owed) = &mut self.owed {
-            return owed.push((reached, message.into()));
+            return owed.push((reached, format!("{UNDEFINED}{}", message.into())));
         }
         let verdict =
             self.whatever_the_layout(st.path, when, |m, path| m.find(smt::and(path, when)));
@@ -686,65 +686,39 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Show that a value which is read through a raw pointer was written, or say that this is
-    /// not known.
-    pub(crate) fn need_written(&mut self, st: &State, at: &Target, ty: &Ty) {
-        let known = st.mem.unread(self.cx, at).is_some_and(|v| self.is_whole(&v, ty))
-            || self.is_whole(&st.mem.held_target(self.cx, at), ty);
-        if !known {
-            self.unknown("a raw pointer is read where it is not known that something was written");
+    /// not known. It is the same place, of which that is known.
+    pub(crate) fn need_written(&mut self, st: &State, at: &Target, ty: &Ty) -> Target {
+        let known =
+            |v: &Value| matches!(v, Value::Lazy(l) if !self.cx.layouts.can_be_empty_in(&l.ty));
+        let unread = st.mem.unread(self.cx, at).filter(known);
+        let v = unread.unwrap_or_else(|| st.mem.held_target(self.cx, at));
+        self.need_whole(st, &v, ty);
+        let is_row = matches!(&v, Value::Seq(s) if self.cx.layouts.is_uninit(&s.elem));
+        match !self.cx.layouts.can_be_empty(ty) && (is_row || self.cx.is_held(&v, ty)) {
+            true => at.map(&mut |loc| Target::At(loc.as_written())),
+            false => at.clone(),
         }
     }
 
-    /// Whether every part of a value is known to have been written.
-    pub(crate) fn is_whole(&self, v: &Value, ty: &Ty) -> bool {
-        if self.cx.layouts.is_uninit(ty) {
-            return true;
+    /// Show that every part of a value was written.
+    pub(crate) fn need_whole(&mut self, st: &State, v: &Value, ty: &Ty) {
+        let written = self.cx.whole_when(v, ty);
+        if written.is_certain() {
+            return;
         }
-        let ty = self.cx.layouts.bare(ty);
-        match v {
-            Value::Lazy(l) => {
-                !self.cx.layouts.drops_uninit(&l.ty, &ty) || self.is_whole(&self.cx.force(v), &ty)
-            }
-            Value::Unknown => false,
-            Value::Record(def, vs) => {
-                vs.iter().zip(&def.fields).all(|(v, f)| self.is_whole(v, &f.ty))
-            }
-            Value::Enum(e) => {
-                e.tag.is_some()
-                    && e.payload.iter().all(|(k, vs)| {
-                        let fields = e.def.variants[*k as usize].payload.fields.iter();
-                        !e.admits(*k) || vs.iter().zip(fields).all(|(v, f)| self.is_whole(v, &f.ty))
-                    })
-            }
-            Value::Boxed(v) => match self.cx.layouts.shape(&ty) {
-                Shape::Box(to) => self.is_whole(v, &to),
-                _ => self.is_whole(v, &Ty::Other("_".into())),
-            },
-            Value::Seq(s) => {
-                let elem = match self.cx.layouts.shape(&ty) {
-                    Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) => t,
-                    _ => self.cx.layouts.bare(&s.elem),
-                };
-                let few = constant(self.cx.settled(s.len)).filter(|n| *n <= MAX_LOOKED);
-                match few {
-                    Some(n) => {
-                        (0..n).all(|k| self.is_whole(&self.cx.element(s, Index::At(k)), &elem))
-                    }
-                    None => {
-                        self.cx.layouts.is_uninit(&elem)
-                            || (!self.cx.layouts.drops_uninit(&s.elem, &elem)
-                                && s.contents.is_known())
-                    }
-                }
-            }
-            _ => true,
-        }
+        self.memory_if(st, written.no, "a value is read where nothing was written");
+        let unsure = smt::not(smt::or(written.yes, written.no));
+        self.unless(st, unsure, "whether something was written that is read as a value");
     }
 
     /// Say that something is not known, unless it cannot happen.
     pub(crate) fn unless(&mut self, st: &State, when: Pred, why: &str) {
-        if !self.never(smt::and(st.path, when)) {
-            self.unknown(why);
+        let when = smt::and(st.path, when);
+        if !self.never(when) {
+            match &mut self.unclear {
+                Some(all) => all.push((when, why.to_string())),
+                None => self.unknown(why),
+            }
         }
     }
 
@@ -890,6 +864,19 @@ impl<'a> Machine<'_, 'a> {
         let shown = |p: Pred| self.always(st.path, p);
         if put.iter().any(|r| shown(inside(from, to, *r))) {
             return true;
+        }
+        // One range after the other, as a loop that goes on where it was makes them.
+        let mut next = from;
+        let mut left: Vec<(Var, Var)> = put.iter().rev().take(MAX_JOINED).copied().collect();
+        while let Some(k) = left.iter().position(|(start, n)| {
+            let there = smt::sub(next, *start);
+            shown(smt::and(smt::ule(*start, next), smt::ule(there, *n)))
+        }) {
+            let (start, n) = left.swap_remove(k);
+            next = smt::add(start, n);
+            if shown(smt::ule(to, next)) {
+                return true;
+            }
         }
         let few = constant(smt::sub(to, from)).filter(|n| *n <= MAX_LOOKED);
         few.is_some_and(|n| {
@@ -1157,6 +1144,8 @@ impl<'a> Machine<'_, 'a> {
 
 /// The longest sequence whose elements are looked at one by one.
 const MAX_LOOKED: u64 = 64;
+/// How many ranges are put together when it is asked whether raw pointers filled a longer one.
+const MAX_JOINED: usize = 8;
 /// How many places are compared with each other whose addresses a program has as numbers.
 const MAX_SHOWN: usize = 16;
 /// More than rustc aligns anything to on its own.

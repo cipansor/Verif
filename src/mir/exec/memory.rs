@@ -167,6 +167,7 @@ impl Memory {
         match v {
             Value::Owned(..) => self.whole(cx, &self.opened(cx, v.clone())),
             Value::Boxed(v) => Value::Boxed(Box::new(self.whole(cx, v))),
+            Value::Held(written, v) => Value::Held(*written, Box::new(self.whole(cx, v))),
             Value::Record(def, vs) => Value::Record(def.clone(), each(vs)),
             Value::Closure(ty, vs) => Value::Closure(ty.clone(), each(vs)),
             Value::Enum(e) => {
@@ -368,6 +369,11 @@ impl Memory {
                     }
                 }
                 Value::Boxed(v) => all.push((*v, inner, when, certain)),
+                Value::Held(written, v) => {
+                    let when = smt::and(when, smt::not(written.no));
+                    let certain = certain && written.yes == smt::not(written.no);
+                    all.push((*v, ty.and_then(|ty| cx.layouts.wrapped(&ty)), when, certain));
+                }
                 Value::Record(def, vs) => parts(vs, &def.fields, when, certain),
                 Value::Closure(name, vs) => {
                     let tys = cx.captured.borrow().get(&*name).cloned().flatten();
@@ -465,6 +471,7 @@ impl Memory {
                     }
                 }
                 Value::Boxed(v) => all.push((when, *v)),
+                Value::Held(written, v) => all.push((smt::and(when, smt::not(written.no)), *v)),
                 Value::Record(_, vs) | Value::Closure(_, vs) => {
                     all.extend(vs.into_iter().map(|v| (when, v)));
                 }
@@ -659,7 +666,19 @@ impl Memory {
         self.spare.get(&slot).map_or(&[], Vec::as_slice)
     }
 
-    fn overwrite_spare(&mut self, slot: Slot) {
+    /// Where it is not known any more later that they are there.
+    pub(crate) fn spare_lost_in(&self, later: &Memory) -> Vec<Slot> {
+        if Rc::ptr_eq(&self.spare, &later.spare) {
+            return Vec::new();
+        }
+        let lost = |(slot, had): &(&Slot, &Vec<(Var, Var)>)| {
+            let has = later.spare(**slot);
+            had.iter().any(|r| !has.contains(r))
+        };
+        self.spare.iter().filter(lost).map(|(slot, _)| *slot).collect()
+    }
+
+    pub(crate) fn overwrite_spare(&mut self, slot: Slot) {
         if self.spare.contains_key(&slot) {
             Rc::make_mut(&mut self.spare).remove(&slot);
         }
@@ -843,6 +862,18 @@ impl Memory {
         out
     }
 
+    /// The `Vec`s whose elements got a place of their own since another memory was as it is, and
+    /// were changed there.
+    pub(crate) fn placed_since(&self, cx: &Symbols<'_>, before: &Memory) -> Vec<Loc> {
+        let mut all = self.changes_since(cx, before);
+        let vec_of = |v: &Value| matches!(v, Value::Seq(s) if s.growable);
+        all.retain(|at| {
+            matches!(self.held(cx, at), Value::Owned(_, Owner::Vec(_)))
+                && vec_of(&cx.force(&before.held(cx, at)))
+        });
+        all
+    }
+
     fn differences(&self, cx: &Symbols<'_>, old: &Value, now: &Value, at: Loc, out: &mut Vec<Loc>) {
         // An input that has been looked into since is still the same input, and what got a
         // place of its own since is still the same as well.
@@ -926,8 +957,12 @@ pub(crate) fn update(
         *v = new;
         return Ok(());
     };
-    if matches!(v, Value::Lazy(_)) {
+    if matches!(v, Value::Lazy(_) | Value::Held(..)) {
         *v = cx.force(v);
+    }
+    if *step == Step::Written {
+        // What is written there is, too, but not what is around it.
+        return update(cx, v, rest, new);
     }
     if let Step::Seen(n) = step {
         return cx.write_seen(v, &cx.sight(*n), rest, new).ok_or(Lost);
@@ -964,6 +999,8 @@ pub(crate) fn update(
             Ok(())
         }
         (Value::Boxed(inner), Step::Unbox) => update(cx, inner, rest, new),
+        // One that is not there is not made one by writing a part of it.
+        (Value::Held(_, inner), _) => update(cx, inner, path, new),
         // One value is a sequence of one.
         (v @ (Value::Word(..) | Value::Seq(_)), Step::Cursor(c)) if rest.is_empty() => {
             let one = !matches!(v, Value::Seq(_));
@@ -1017,6 +1054,7 @@ fn led(v: &Value, f: &mut dyn FnMut(&Loc) -> Loc) -> Value {
             Value::Enum(EnumValue { payload, ..e.clone() })
         }
         Value::Boxed(v) => Value::Boxed(Box::new(led(v, f))),
+        Value::Held(written, v) => Value::Held(*written, Box::new(led(v, f))),
         Value::Seq(s) if Num::of(&s.elem).is_none() => {
             let contents = s.contents.map(&mut |v| led(v, f));
             Value::Seq(Seq { contents, ..s.clone() })
@@ -1039,6 +1077,7 @@ pub(crate) fn set_element(c: &mut Contents, at: Index, value: Value) {
             set_element(Rc::make_mut(b), at, value);
         }
         Contents::From(by, inner) => set_element(Rc::make_mut(inner), at.plus(*by), value),
+        Contents::Sure(inner) => set_element(Rc::make_mut(inner), at, value),
         Contents::Back(last, inner) => {
             let at = Index::of(smt::sub(*last, at.word()));
             set_element(Rc::make_mut(inner), at, value);

@@ -87,8 +87,7 @@ impl<'a> Machine<'_, 'a> {
             return self.cx.given(ty, "");
         }
         self.reach(st, at, usize_word(1), false);
-        let at = at.landed();
-        self.need_written(st, &at, ty);
+        let at = self.need_written(st, &at.landed(), ty);
         self.read_out(st, &at, ty)
     }
 
@@ -107,6 +106,7 @@ impl<'a> Machine<'_, 'a> {
         self.may_write(st, at, usize_word(1));
         let at = at.landed();
         self.note_written(st, &at, usize_word(1));
+        let v = if self.cx.layouts.has_uninit() { self.cx.as_written(v) } else { v };
         st.mem.put(self.cx, &at, v).map_err(|_| lost())
     }
 
@@ -410,9 +410,7 @@ impl<'a> Machine<'_, 'a> {
         if !self.is_empty_type(ty) {
             self.reach(st, at, usize_word(1), false);
         }
-        let at = at.landed();
-        self.need_written(st, &at, ty);
-        Value::Ref(at)
+        Value::Ref(self.need_written(st, &at.landed(), ty))
     }
 
     /// How far one raw pointer is from another one, in values.
@@ -620,7 +618,7 @@ impl<'a> Machine<'_, 'a> {
                 let Some(slice) = self.slice_from(&st, &at, n, &ty) else {
                     return Some(Err(c.refuse("of what is not a sequence of these")));
                 };
-                self.need_written(&st, &slice, &Ty::Slice(Box::new(ty)));
+                let slice = self.need_written(&st, &slice, &Ty::Slice(Box::new(ty)));
                 Some(one(st, Value::Ref(slice)))
             }
             ("slice", "from_ref" | "from_mut") => {
@@ -663,9 +661,12 @@ impl<'a> Machine<'_, 'a> {
             };
         }
         match c.method() {
-            "new" => return Some(one(st, c.arg(0))),
+            "new" => {
+                let v = self.cx.as_written(c.arg(0));
+                return Some(one(st, v));
+            }
             "uninit" => {
-                let v = self.cx.unwritten(&held);
+                let v = self.cx.empty(&held);
                 return Some(one(st, v));
             }
             "zeroed" => {
@@ -674,9 +675,8 @@ impl<'a> Machine<'_, 'a> {
             }
             "assume_init" => {
                 let v = self.cx.force(&c.arg(0));
-                if !self.is_whole(&v, &held) {
-                    self.unknown("whether something was written in a `MaybeUninit`");
-                }
+                self.need_whole(&st, &v, &held);
+                let v = self.cx.sure(&v);
                 return Some(one(st, v));
             }
             _ => {}
@@ -689,12 +689,18 @@ impl<'a> Machine<'_, 'a> {
                 let v = self.pointer_of(&mut st, &at, c.method() == "as_ptr", &held);
                 Some(one(st, v))
             }
-            "write" => match st.mem.put(self.cx, &at, c.arg(1)) {
-                Ok(()) => Some(one(st, Value::Ref(at))),
-                Err(_) => refuse("of a place that could not be followed"),
-            },
+            "write" => {
+                let v = self.cx.as_written(c.arg(1));
+                match st.mem.put(self.cx, &at, v) {
+                    Ok(()) => {
+                        let at = self.need_written(&st, &at, &held);
+                        Some(one(st, Value::Ref(at)))
+                    }
+                    Err(_) => refuse("of a place that could not be followed"),
+                }
+            }
             m @ ("assume_init_ref" | "assume_init_mut" | "assume_init_read") => {
-                self.need_written(&st, &at, &held);
+                let at = self.need_written(&st, &at, &held);
                 let v = match m {
                     "assume_init_read" => self.read_out(&mut st, &at, &held),
                     _ => Value::Ref(at),
@@ -755,7 +761,7 @@ impl<'a> Machine<'_, 'a> {
                 for (case, loc) in at.cases() {
                     self.comes_from_box(&st, loc, case, held);
                 }
-                self.keeps_unwritten(&st.mem.held_target(self.cx, &at), held);
+                self.keeps_unwritten(&st, &st.mem.held_target(self.cx, &at), held);
                 Some(one(st, Value::Owned(at.uncast(), Owner::Box)))
             }
             _ => None,
@@ -764,14 +770,14 @@ impl<'a> Machine<'_, 'a> {
 
     /// Say that a row is not known to be written where it was one of `MaybeUninit`, and is to be
     /// one of values.
-    fn keeps_unwritten(&mut self, v: &Value, ty: &Ty) {
+    fn keeps_unwritten(&mut self, st: &State, v: &Value, ty: &Ty) {
         let (Value::Seq(s), layouts) = (v, &self.cx.layouts) else { return };
         let (Shape::Vec(elem) | Shape::Slice(elem) | Shape::Array(elem, _)) = layouts.shape(ty)
         else {
             return;
         };
-        if layouts.drops_uninit(&s.elem, &elem) && !self.is_whole(v, ty) {
-            self.unknown("whether something was written in a `MaybeUninit`");
+        if layouts.drops_uninit(&s.elem, &elem) {
+            self.need_whole(st, v, ty);
         }
     }
 
@@ -915,7 +921,7 @@ impl<'a> Machine<'_, 'a> {
         }
         st.mem.note_spare(of.slot, usize_word(0), s.len);
         let now = Value::Seq(Seq { len, text: Text::No, ..s });
-        self.keeps_unwritten(&now, c.path.self_ty.as_ref()?);
+        self.keeps_unwritten(&st, &now, c.path.self_ty.as_ref()?);
         if st.mem.put(self.cx, &Target::At(of.clone()), now).is_err() {
             return refuse("of a place that could not be followed");
         }

@@ -410,7 +410,7 @@ fn is_plain(it: &Iter) -> bool {
         Iter::Range(_) | Iter::Chars(_) => true,
         Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Skip(i, _) => is_plain(i),
         Iter::Take(i, _) | Iter::StepBy(i, ..) => is_plain(i),
-        Iter::Zip(a, b) | Iter::Chain(a, b) => is_plain(a) && is_plain(b),
+        Iter::Zip(a, b, _) | Iter::Chain(a, b) => is_plain(a) && is_plain(b),
         _ => false,
     }
 }

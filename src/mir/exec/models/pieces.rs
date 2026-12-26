@@ -4,9 +4,10 @@
 //! What such an iterator gives next depends on where the next match is, so the items are only
 //! pulled one by one, or counted. Each pull is a search in what is left.
 
+use crate::mir::exec::later::less;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::StdCall;
-use crate::mir::exec::models::iter::{Pulled, less};
+use crate::mir::exec::models::iter::Pulled;
 use crate::mir::exec::models::text::Hit;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;

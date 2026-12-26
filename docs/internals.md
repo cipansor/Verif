@@ -121,6 +121,13 @@ The place it leads to is remembered, and the function is undecided if something 
 may not have been written, by whichever pointer. A copy of bytes has to have been written where it
 goes to a place that is no `MaybeUninit`.
 
+Of a row of them it is known for each element whether it was written, as a sequence of bits beside
+the one with the elements, and `written(xs[..n])` is a property of the first `n` of these. A loop
+that fills the row is guessed to have written all before or all from one of its numbers on
+(`filled.rs`). What is behind a `Vec` is no element of it. It is kept with the buffer, and the guess
+is that it was written from where the loop began up to where it is. Whoever makes the buffer another
+one, or shorter, takes that with it.
+
 **What an atomic has is asked anew each time.** `src/mir/exec/models/atomic.rs` gives each `load`
 and each `fetch_add` a value that nothing is known of. That is right for a proof whoever else
 writes there. A counterexample could need a value that nobody writes, and for an atomic in a
@@ -145,21 +152,35 @@ listed, and a write through three references and a `push` is found as an assignm
 numbers that a loop changes and everything simple that could be true of them: that one only goes up,
 is less than another one or at most as much, is never the same as another one, goes as fast, gets
 what another one loses, goes by a multiple of what it is moved by, or stops at a constant that the
-function compares something with. The number
-in a `Some` is one as well, for as long as it is there, and so is the one that `enumerate` gives
-next. How many elements are in front of a raw pointer is such a number,
-so that `while p < end` stays inside of the slice. A slice has two, how long it is and how much is
-in front of it, for a loop that makes it shorter: `rest = &rest[1..]`. Where such a variable leads
-is kept as any part of the sequence that it was in, when every round leaves it in there, and
-forgotten when one does not (`span.rs`). All that are true at the start are assumed for one round,
-the ones that it breaks are dropped, and so on until it breaks none. What is left holds in every
-round, by induction, and nothing has to be believed. A guess can only save work, so little is put
-into each: one that is hard to decide, as those about a checksum are, is dropped too. And what a
-loop inside of another one broke is not tried again in the next round of the outer one, which knows
-less than the last. Without that the rounds of loops inside of each other multiply. A function with
-such a loop counts as proved only when the loop is also shown to end, since nobody said that it need
-not. A search that begins again one place further ends as well: either the place moves on, or it
-stays and what is compared there does.
+function compares something with. The number in a `Some` is one as well, for as long as it is there,
+and so is the one that `enumerate` gives next. How many elements are in front of a raw pointer is
+such a number, so that `while p < end` stays inside of the slice. A slice has two, how long it is
+and how much is in front of it, for a loop that makes it shorter: `rest = &rest[1..]`. Where such a
+variable leads is kept as any part of the sequence that it was in, when every round leaves it in
+there, and forgotten when one does not (`span.rs`). All that are true at the start are assumed for
+one round, the ones that it breaks are dropped, and so on until it breaks none. What is left holds
+in every round, by induction, and nothing has to be believed. A guess can only save work, so little
+is put into each: one that is hard to decide, as those about a checksum are, is dropped too. And
+what a loop inside of another one broke is not tried again in the next round of the outer one, which
+knows less than the last. Without that the rounds of loops inside of each other multiply. A function
+with such a loop counts as proved only when the loop is also shown to end, since nobody said that it
+need not. A search that begins again one place further ends as well: either the place moves on, or
+it stays and what is compared there does.
+
+**An iterator at the head of a loop is the one before it some items later.** A loop asks it for one
+item after the other, so all that is in it went on together: both sides of a `zip`, what an
+`enumerate` counts and what it counts it for, what a `take` has left. `src/mir/exec/later.rs` says
+what it is `k` items later, or without `k` in front and `n` behind where a loop takes from both
+ends, and that for any `k` and `n` is what there is at the head. After a round it has to be one of
+those again, by numbers that can be read off it. Where it is not, because the loop put another one
+there, nothing is known of it. A `filter` goes past more items than it gives, so there `k` is how
+far it is, and how many it gave is at most that.
+
+**The first input that something is wrong for is the result.** Whatever else there is to find, no
+proof comes of the run any more, so it ends there, and panics are looked at before the paths that go
+on, which finds the shorter input first. A run can take back what it found, where it tries one way
+and then another. So it is not remembered that something was found, but looked up in the report
+whether it is still there.
 
 **An invariant of a struct comes with the value, and not with the function.** Inputs are made when
 something looks at them, and `src/mir/exec/invariant.rs` gives each its invariant then. So one that

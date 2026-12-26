@@ -315,7 +315,9 @@ impl<'a> Symbols<'a> {
     /// Run a property, and take up what it relied on as part of the answer.
     fn ask(&self, q: &Quantifier, at: Var) -> Option<(Pred, Pred)> {
         let outer = self.take_facts();
+        let was = self.is_asking.replace(true);
         let holds = (q.property)(self, at);
+        self.is_asking.set(was);
         let relied = self.take_facts();
         outer.into_iter().for_each(|f| self.assume(f));
         Some((holds.ok()?, smt::all(&relied)))
@@ -453,6 +455,9 @@ impl<'a> Symbols<'a> {
         self.put_off.set(false);
         let mut known = smt::truth(true);
         let mut budget = MAX_INSTANCES;
+        // A property that runs a closure has questions of its own on the way. If those needed what
+        // the property is asked for, they would never end.
+        let rounds = if self.is_asking.get() { 0 } else { rounds };
         for round in 0..=rounds {
             match ask(known) {
                 Some(false) => return true,

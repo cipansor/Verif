@@ -705,7 +705,7 @@ impl<'a> Machine<'_, 'a> {
             Iter::Filter(i, _) | Iter::FilterMap(i, _) | Iter::Skip(i, _) => {
                 self.positions_left(st, i)?
             }
-            Iter::StepBy(i, ..) | Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => {
+            Iter::StepBy(i, ..) | Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, ..) => {
                 self.positions_left(st, i)?
             }
             Iter::Kept(i, _) | Iter::Front(i, _) | Iter::Past(i, _) => {
@@ -717,11 +717,12 @@ impl<'a> Machine<'_, 'a> {
                 Some(left) => less(left, wide(*n)),
                 None => wide(*n),
             },
+            Iter::Zip(a, _, true) => self.positions_left(st, a)?,
             // One of them can go over many before the other one is asked again.
-            Iter::Zip(a, b) if looks_for(st, a, self) || looks_for(st, b, self) => {
+            Iter::Zip(a, b, _) if looks_for(st, a, self) || looks_for(st, b, self) => {
                 smt::add(self.positions_left(st, a)?, self.positions_left(st, b)?)
             }
-            Iter::Zip(a, b) => match (self.positions_left(st, a), self.positions_left(st, b)) {
+            Iter::Zip(a, b, _) => match (self.positions_left(st, a), self.positions_left(st, b)) {
                 (Some(a), Some(b)) => less(a, b),
                 (a, b) => a.or(b)?,
             },
@@ -770,7 +771,7 @@ impl<'a> Machine<'_, 'a> {
             | Iter::Filter(i, f)
             | Iter::FilterMap(i, f)
             | Iter::TakeWhile(i, f, _)
-            | Iter::SkipWhile(i, f) => self.closures_take(st, i)? + self.one_call(st, f)?,
+            | Iter::SkipWhile(i, f, _) => self.closures_take(st, i)? + self.one_call(st, f)?,
             Iter::Copied(i)
             | Iter::Enumerate(i, _)
             | Iter::Rev(i)
@@ -781,7 +782,7 @@ impl<'a> Machine<'_, 'a> {
             | Iter::Past(i, _) => self.closures_take(st, i)?,
             // The closure that left some out is not here any more.
             Iter::Kept(..) => return None,
-            Iter::Zip(a, b) | Iter::Chain(a, b) => {
+            Iter::Zip(a, b, _) | Iter::Chain(a, b) => {
                 self.closures_take(st, a)? + self.closures_take(st, b)?
             }
         })
@@ -1002,7 +1003,7 @@ fn looks_for(st: &State, it: &Iter, m: &Machine<'_, '_>) -> bool {
         Iter::Take(i, _) | Iter::TakeWhile(i, ..) | Iter::Front(i, _) => looks_for(st, i, m),
         // Those between are asked for one by one, and thrown away.
         Iter::StepBy(i, ..) => looks_for(st, i, m) || !jumps(i),
-        Iter::Zip(a, b) | Iter::Chain(a, b) => looks_for(st, a, m) || looks_for(st, b, m),
+        Iter::Zip(a, b, _) | Iter::Chain(a, b) => looks_for(st, a, m) || looks_for(st, b, m),
     }
 }
 

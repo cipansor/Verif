@@ -14,6 +14,7 @@
 use crate::mir::contract::{Clause, Measure, Truth, Words};
 use crate::mir::exec::budget::path_budget;
 use crate::mir::exec::closed::Written;
+use crate::mir::exec::later::Asked;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::ObligationKind;
@@ -273,11 +274,11 @@ impl<'a> Machine<'_, 'a> {
         frame: &Frame<'a>,
         header: usize,
         contract: &LoopContract,
-        flow: Flow,
+        mut flow: Flow,
         region: &mut Region,
     ) -> Result<(), String> {
         let here = self.trace.clone();
-        let before = flow.state.clone();
+        let mut before = flow.state.clone();
         let iter = contract.counter.as_ref().map(|(_, iter)| frame.local(*iter));
         let start = iter.map(|iter| before.mem.read(self.cx, &iter));
         let start = start.as_ref();
@@ -294,9 +295,16 @@ impl<'a> Machine<'_, 'a> {
         }
         // Those that are another value afterwards, and not only the same one changed.
         let mut replaced: Vec<Loc> = Vec::new();
+        // The iterators that are not only asked for one item after the other.
+        let mut turned: Vec<(Loc, Asked)> = Vec::new();
+        let asked = |turned: &[(Loc, Asked)], loc: &Loc| {
+            turned.iter().find(|(l, _)| l == loc).map_or(Asked::InFront, |(_, asked)| *asked)
+        };
         // Those in which something need not have been written, and was before.
         let mut emptied: Vec<Loc> = Vec::new();
         let mut freed: Vec<Slot> = Vec::new();
+        // Those of a `Vec` where what is behind it may be overwritten.
+        let mut overwritten: Vec<Slot> = Vec::new();
         let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
         let mut guesses = self.guesses_at(&here, header);
         let guessed = contract.inferred || self.cx.layouts.have_invariants();
@@ -308,6 +316,7 @@ impl<'a> Machine<'_, 'a> {
             for slot in &freed {
                 head.mem.forget_heap(*slot);
             }
+            overwritten.iter().for_each(|slot| head.mem.overwrite_spare(*slot));
             for loc in &changed {
                 let now = head.mem.held(self.cx, loc);
                 let of_iter = |(_, iter): &&(String, _)| loc.slot == frame.local(*iter).slot;
@@ -327,13 +336,30 @@ impl<'a> Machine<'_, 'a> {
                     false => Keeps::Shape(&head.mem),
                 };
                 let ty = self.type_at(frame, &head.mem, loc);
+                let room = head.mem.room(loc.slot).filter(|_| loc.path.is_empty());
+                let later = match &any {
+                    Value::Iter(it) if !replaced.contains(loc) => match asked(&turned, loc) {
+                        Asked::InFront => self.cx.some_later(it, &label, &head.mem),
+                        Asked::AtBothEnds => self.cx.some_inner(it, &head.mem),
+                        Asked::Anyhow => None,
+                    },
+                    _ => None,
+                };
+                let any = match (&any, room.filter(|_| replaced.contains(loc)), later) {
+                    (_, _, Some(it)) => Value::Iter(Box::new(it)),
+                    (Value::Seq(s), Some(room), _) => self.cx.any_within(s, room, &label),
+                    _ => self.cx.havoc(&any, ty.as_ref(), &label, keeps),
+                };
                 let any = match emptied.contains(loc) {
-                    true if replaced.contains(loc) => Value::Unknown,
-                    true => self.cx.emptied(&any),
-                    false => self.cx.havoc(&any, ty.as_ref(), &label, keeps),
+                    true => self.cx.opened_up(&any, &label),
+                    false => any,
                 };
                 if head.mem.write(self.cx, loc, any, || Value::Unknown).is_err() {
-                    return Err(format!("`{label}` changes in the loop and cannot be followed"));
+                    let what = match label.is_empty() {
+                        true => "something without a name".to_string(),
+                        false => format!("`{label}`"),
+                    };
+                    return Err(format!("{what} changes in the loop and cannot be followed"));
                 }
             }
             for loc in &changed {
@@ -348,10 +374,10 @@ impl<'a> Machine<'_, 'a> {
                 head.assume(holds.yes);
             }
             if contract.inferred {
-                self.guess(&mut guesses, frame, &before, &changed);
+                self.guess(&mut guesses, frame, (&before, &head), &changed);
             }
             self.guess_invariants(&mut guesses, &before, &changed);
-            let guessed = self.guessed(&guesses, &before, &head);
+            let guessed = self.guessed(&guesses, &before, &mut head);
             head.absorb(self.cx);
             head.assume(guessed);
             // The first round is one of those that it stands for.
@@ -374,12 +400,33 @@ impl<'a> Machine<'_, 'a> {
             if self.out_of_budget() {
                 return Ok(());
             }
+            // A `Vec` to whose elements a pointer is made in the loop has them at a place of
+            // their own from then on. That it had one before is the same, and then what the loop
+            // writes there is no change of the `Vec`.
+            let placed: Vec<Loc> = inner
+                .came_back
+                .iter()
+                .flat_map(|st| st.mem.placed_since(self.cx, &head.mem))
+                .collect();
+            if !placed.is_empty() {
+                for loc in placed {
+                    flow.state.mem.pointed(self.cx, &Target::At(loc.clone()), true);
+                    changed.retain(|l| *l != loc);
+                    replaced.retain(|l| *l != loc);
+                }
+                before = flow.state.clone();
+                guesses = self.guesses_at(&here, header);
+                continue;
+            }
             let mut settled = true;
             for st in &inner.came_back {
                 let gone = |s: &Slot| st.mem.freed(*s) != head.mem.freed(*s);
                 let gone: Vec<Slot> = head.mem.heap().filter(gone).collect();
                 settled &= gone.is_empty();
                 freed.extend(gone);
+                let lost = head.mem.spare_lost_in(&st.mem);
+                settled &= lost.is_empty();
+                overwritten.extend(lost);
                 for loc in st.mem.changes_since(self.cx, &head.mem) {
                     if loc.slot == Slot::Steps && !own {
                         continue;
@@ -388,6 +435,35 @@ impl<'a> Machine<'_, 'a> {
                         add(&mut changed, whole_elements(loc));
                         settled = false;
                     }
+                }
+            }
+            for loc in &changed {
+                let Value::Iter(start) = self.cx.force(&before.mem.held(self.cx, loc)) else {
+                    continue;
+                };
+                let was = asked(&turned, loc);
+                let mut how = was;
+                while !self.is_later(&before, &start, &start, how) {
+                    how = how.or_else();
+                }
+                for st in &mut inner.came_back {
+                    let Value::Iter(now) = self.cx.force(&st.mem.held(self.cx, loc)) else {
+                        continue;
+                    };
+                    if self.is_later(st, &start, &now, how) {
+                        continue;
+                    }
+                    let now = self.cx.at_most_ended(&now);
+                    while !self.is_later(st, &start, &now, how) {
+                        how = how.or_else();
+                    }
+                    let now = Value::Iter(Box::new(now));
+                    let _ = st.mem.write(self.cx, loc, now, || Value::Unknown);
+                }
+                if how != was {
+                    turned.retain(|(l, _)| l != loc);
+                    turned.push((loc.clone(), how));
+                    settled = false;
                 }
             }
             for st in std::iter::once(&before).chain(&inner.came_back) {

@@ -23,6 +23,8 @@ use std::rc::Rc;
 pub(crate) const TOO_MANY_PATHS: &str = "path budget exhausted";
 /// And of a loop without a contract that goes round more often than it is run.
 pub(crate) const TOO_MANY_ROUNDS: &str = "loop unwound past";
+/// In front of what a closure does that is run by itself, where that is no panic.
+pub(super) const UNDEFINED: &str = "undefined behaviour: ";
 
 /// The most rounds of a loop that is run with an input of a known size.
 const MAX_ROUNDS: u32 = 200;
@@ -63,9 +65,13 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) block_budget: usize,
     /// Set once a budget ran out. What was not explored is reported, not assumed.
     halted: bool,
+    /// Where in the report the first of what is sought is.
+    failed: Option<usize>,
     /// Set for a run that a contract asked for: when it panics, and how. Nothing is to be
     /// shown there, only told.
     pub(crate) owed: Option<Vec<(Pred, String)>>,
+    /// The same for what is not known to be defined, where somebody else can show that it is.
+    pub(crate) unclear: Option<Vec<(Pred, String)>>,
     /// Where the run is in each of the bodies it is in, outermost first.
     pub(crate) trace: Vec<At>,
     /// The calls that it is in, and the number of the first one that it can have made.
@@ -97,6 +103,7 @@ pub(crate) struct Mark {
     obligations: usize,
     unknown: usize,
     owed: usize,
+    unclear: usize,
 }
 
 impl<'m, 'a> Machine<'m, 'a> {
@@ -131,7 +138,9 @@ impl<'m, 'a> Machine<'m, 'a> {
             block_budget: path_budget(root.promises.unwind),
             root,
             halted: false,
+            failed: None,
             owed: None,
+            unclear: None,
             trace: Vec::new(),
             active: Vec::new(),
             first_call: cx.calls_made(),
@@ -245,6 +254,9 @@ impl<'m, 'a> Machine<'m, 'a> {
         let (input, valueless) = input.unzip();
         let valueless = valueless.unwrap_or(false);
         let o = Obligation { kind, verdict, input, clause, valueless, open, at };
+        if self.mode.seeks.is(&o) && !self.has_failed() {
+            self.failed = Some(self.report.obligations.len());
+        }
         self.report.obligations.push(o);
     }
 
@@ -328,13 +340,19 @@ impl<'m, 'a> Machine<'m, 'a> {
     pub(crate) fn panic_if(&mut self, st: &mut State, when: Pred, message: impl Into<String>) {
         st.absorb(self.cx);
         let before = st.path;
+        let message = message.into();
+        // A closure that was run by itself did it.
+        if let Some(what) = message.strip_prefix(UNDEFINED) {
+            self.memory_if(st, when, what);
+            return st.assume(smt::not(when));
+        }
         st.assume(smt::not(when));
         if let Some(owed) = &mut self.owed {
-            return owed.push((smt::and(before, when), message.into()));
+            return owed.push((smt::and(before, when), message));
         }
         let ask = |m: &Self, path| m.find(smt::and(path, when));
         let verdict = self.whatever_the_layout(before, when, ask);
-        self.oblige(ObligationKind::Panic { message: message.into() }, verdict);
+        self.oblige(ObligationKind::Panic { message }, verdict);
     }
 
     /// A panic `core` guards with an overflow check, which a release build leaves out.
@@ -360,8 +378,10 @@ impl<'m, 'a> Machine<'m, 'a> {
         let outer = std::mem::take(&mut self.report);
         let run = std::mem::take(&mut self.blocks_run);
         let trace = self.trace.clone();
+        let failed = self.failed.take();
         let out = work(self);
         self.trace = trace;
+        self.failed = failed;
         self.blocks_run = run;
         // A budget that ran out in there was reported in there. Left set, the function's
         // own paths would stop too, with nothing in their report to say so.
@@ -381,17 +401,29 @@ impl<'m, 'a> Machine<'m, 'a> {
         work(self).map_err(|why| (why, self.forget(&mark)))
     }
 
+    /// Whether there is something in the report that says all there is to say. It is looked up
+    /// each time: what is taken out of the report again ended nothing.
+    pub(crate) fn has_failed(&self) -> bool {
+        let there = self.failed.and_then(|i| self.report.obligations.get(i));
+        there.is_some_and(|o| self.mode.seeks.is(o))
+    }
+
     /// How much there is in the report by now.
     pub(crate) fn mark(&self) -> Mark {
         let obligations = self.report.obligations.len();
         let unknown = self.report.unknown_paths.len();
-        Mark { obligations, unknown, owed: self.owed.as_ref().map_or(0, Vec::len) }
+        let all = |of: &Option<Vec<(Pred, String)>>| of.as_ref().map_or(0, Vec::len);
+        let (owed, unclear) = (all(&self.owed), all(&self.unclear));
+        Mark { obligations, unknown, owed, unclear }
     }
 
     /// Take out of the report what came after a mark.
     pub(crate) fn forget(&mut self, since: &Mark) -> Vec<Obligation> {
         if let Some(owed) = &mut self.owed {
             owed.truncate(since.owed);
+        }
+        if let Some(unclear) = &mut self.unclear {
+            unclear.truncate(since.unclear);
         }
         if !self.halted {
             self.report.unknown_paths.truncate(since.unknown);
@@ -404,6 +436,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         let owed = self.owed.iter().flat_map(|all| &all[since.owed..]);
         let mut owed = owed.map(|(reached, _)| *reached);
         self.report.unknown_paths.len() > since.unknown
+            || self.unclear.as_ref().is_some_and(|all| all.len() > since.unclear)
             || self.report.obligations[since.obligations..].iter().any(|o| !o.is_discharged())
             || owed.any(|reached| self.find(reached) != Verdict::Unsat)
             || !st.mem.changes_since(self.cx, before).is_empty()
@@ -436,6 +469,9 @@ impl<'m, 'a> Machine<'m, 'a> {
         while !region.work.is_empty() {
             for flow in self.next_to_run(frame, region) {
                 self.run_block(frame, flow, region);
+            }
+            if self.has_failed() {
+                region.work.clear();
             }
         }
     }
@@ -610,6 +646,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                 self.as_compiled(&mut flow.state);
                 flow.state.absorb(self.cx);
                 let mut rest = flow.state.path;
+                let mut arms = Vec::new();
                 for (k, target) in cases {
                     let Some(is) = self.equals_case(&d, int, *k) else {
                         return Err("unmodelled switch discriminant".into());
@@ -618,11 +655,16 @@ impl<'m, 'a> Machine<'m, 'a> {
                     arm.state.assume(is);
                     arm.unchecked = true;
                     rest = smt::and(rest, smt::not(is));
-                    self.enter(frame, block.id, *target, arm, region);
+                    arms.push((*target, arm));
                 }
                 flow.state.path = rest;
                 flow.unchecked = true;
-                self.enter(frame, block.id, *otherwise, flow, region);
+                arms.push((*otherwise, flow));
+                // The last one goes on first. A panic is over soon, and may say it all.
+                arms.sort_by_key(|(target, _)| frame.cfg.is_doomed(*target));
+                for (target, arm) in arms {
+                    self.enter(frame, block.id, target, arm, region);
+                }
             }
             Term::Drop { place, target } => {
                 if self.counting(&flow.state).is_some() {

@@ -7,9 +7,9 @@
 //! All of it is said only of what is known to be UTF-8. Bytes that somebody took for a `str`
 //! by an `unsafe` function are refused.
 
+use crate::mir::exec::later::less;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::{Machine, Stuck};
-use crate::mir::exec::models::iter::less;
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::open::{Test, Tested, when, within};
 use crate::mir::exec::models::{Model, StdCall};

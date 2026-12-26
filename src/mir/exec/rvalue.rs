@@ -186,10 +186,7 @@ impl<'a> Machine<'_, 'a> {
                 slot => self.cx.exposed.borrow().contains(&slot),
             };
         });
-        seen.then(|| {
-            self.check_written(frame, st, p, &at);
-            at
-        })
+        seen.then(|| self.check_written(frame, st, p, at))
     }
 
     /// What an operand is, for a look at it.
@@ -199,7 +196,7 @@ impl<'a> Machine<'_, 'a> {
                 self.follow_raw(frame, st, p, false);
                 match self.locate(frame, st, p) {
                     Some(at) => {
-                        self.check_written(frame, st, p, &at);
+                        let at = self.check_written(frame, st, p, at);
                         st.mem.moved(self.cx, &at)
                     }
                     None => self.read_place(frame, st, p),
@@ -222,7 +219,7 @@ impl<'a> Machine<'_, 'a> {
         }
         self.follow_raw(frame, st, p, false);
         let Some(at) = self.locate(frame, st, p) else { return self.read_place(frame, st, p) };
-        self.check_written(frame, st, p, &at);
+        let at = self.check_written(frame, st, p, at);
         let mut lost = false;
         at.each(&mut |loc| lost |= st.mem.shared(self.cx, loc).is_none());
         if lost { Value::Unknown } else { st.mem.moved(self.cx, &at) }
@@ -299,12 +296,17 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Show that what is read through a raw pointer was written, or say that this is not
-    /// known.
-    fn check_written(&mut self, frame: &Frame<'a>, st: &State, p: &Place, at: &Target) {
-        if self.is_behind_raw(frame, st, p) {
+    /// known. The same is asked again where that was shown before: `unsafe` code can have taken
+    /// away what a reference leads to.
+    fn check_written(&mut self, frame: &Frame<'a>, st: &State, p: &Place, at: Target) -> Target {
+        let mut known = false;
+        at.each(&mut |loc| known |= loc.path.contains(&Step::Written));
+        if known || self.is_behind_raw(frame, st, p) {
             let ty = self.place_ty(frame, p).unwrap_or(Ty::Other("_".into()));
-            self.need_written(st, at, &ty);
+            let at = if known { at.unsure() } else { at };
+            return self.need_written(st, &at, &ty);
         }
+        at
     }
 
     /// A pointer that rustc takes out of a box for a statement that comes right after has no
@@ -522,8 +524,7 @@ impl<'a> Machine<'_, 'a> {
                             let n = self.length(st, &at).unwrap_or(usize_word(1));
                             self.may_write(st, &at, n);
                         }
-                        self.check_written(frame, st, p, &at);
-                        Value::Ref(at)
+                        Value::Ref(self.check_written(frame, st, p, at))
                     }
                     None => Value::Unknown,
                 }

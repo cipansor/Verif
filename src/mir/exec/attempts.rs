@@ -24,6 +24,34 @@ pub(crate) struct Mode {
     /// The size of the inputs, where it is only asked what happens to a few. Their loops are
     /// run round by round, and not by what is written over them.
     pub(crate) size: Option<Size>,
+    /// What there need not be more of than one.
+    pub(crate) seeks: Seeks,
+}
+
+/// What an attempt comes to an end with. Whatever else there is to find beside it, no proof
+/// comes of it any more, and what is reported of the function is the first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Seeks {
+    /// Any input that something is wrong for.
+    #[default]
+    Wrong,
+    /// One for which something other than the time is. Of what is said about the time one thing
+    /// is enough.
+    WrongButForTime,
+    /// One that takes too long.
+    TooLong,
+}
+
+impl Seeks {
+    /// Whether this is what is sought.
+    pub(crate) fn is(self, o: &Obligation) -> bool {
+        matches!(o.verdict, Verdict::Counterexample(_))
+            && match self {
+                Seeks::Wrong => true,
+                Seeks::WrongButForTime => !o.is_about_steps(),
+                Seeks::TooLong => o.is_about_steps(),
+            }
+    }
 }
 
 /// Inputs of one size.
@@ -162,7 +190,10 @@ impl Attempts<'_, '_> {
         Ok(guessed.filter(|r| r.obligations.iter().all(open)).unwrap_or(report))
     }
 
-    fn attempt(&self, mode: Mode, options: RunOptions) -> Result<MirReport, String> {
+    fn attempt(&self, mut mode: Mode, options: RunOptions) -> Result<MirReport, String> {
+        if !self.any_of.is_empty() {
+            mode.seeks = Seeks::WrongButForTime;
+        }
         // Nothing of an earlier run is asked about any more.
         smt::reset();
         run_fn(self.env, self.of, self.claim, options, mode)
@@ -198,7 +229,7 @@ impl Attempts<'_, '_> {
             return None;
         }
         SIZES.iter().find_map(|size| {
-            let mode = Mode { joins: true, cuts: false, size: Some(*size) };
+            let mode = Mode { joins: true, cuts: false, size: Some(*size), seeks: Seeks::TooLong };
             let mut report = self.attempt(mode, self.options).ok()?;
             let failed = |o: &Obligation| {
                 !o.is_discharged() && o.verdict != Verdict::Unknown && o.is_about_steps()

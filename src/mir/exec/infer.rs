@@ -6,6 +6,7 @@
 //! that it does not keep are left out, until it keeps all that are left. They hold in every
 //! round then, like an invariant that was written.
 
+use crate::mir::exec::filled::Part;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::state::{Frame, State};
@@ -31,16 +32,17 @@ const MAX_GUESSES: usize = 96;
 /// A number that a state has, by the place where it is.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Number {
-    at: Loc,
-    of: Of,
+    pub(super) at: Loc,
+    pub(super) of: Of,
 }
 
 /// What it is there. A slice has two of them, and so has an iterator.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Of {
+pub(super) enum Of {
     /// A word, how many elements there are, or how many are in front of a raw pointer.
     Value(Int),
-    /// How many elements there are in front of a slice, and not how many it has.
+    /// How many elements there are in front of a slice, and not how many it has. And in front
+    /// of the one that an iterator comes to next.
     Front,
     /// What an iterator went over already. Only another one can be compared with it.
     Gone,
@@ -51,7 +53,7 @@ enum Of {
 
 impl Number {
     /// The type that it has, if it has one.
-    fn int(&self) -> Option<Int> {
+    pub(super) fn int(&self) -> Option<Int> {
         match self.of {
             Of::Value(int) => Some(int),
             Of::Front | Of::Next => Some(Int::Usize),
@@ -79,7 +81,7 @@ impl Limit {
 
 /// Something about the numbers of one state, and of the one that the loop was reached in.
 #[derive(Clone, Debug, PartialEq)]
-enum Fact {
+pub(super) enum Fact {
     /// The first is less than the second, or at most as much.
     Below(Number, Number),
     AtMost(Number, Number),
@@ -101,6 +103,11 @@ enum Fact {
     DownTo(Number, Limit),
     /// The value there has the invariant of its type.
     Holds(Loc),
+    /// This part of the row there was written.
+    Written(Loc, Part),
+    /// What there is behind a `Vec` was written, from this place and where the number was at first
+    /// up to where it is now. That is in the memory and no condition on numbers.
+    Spare(Slot, Var, Number),
     /// That is so if the enum there is that variant.
     When(Loc, u32, Box<Fact>),
 }
@@ -134,6 +141,15 @@ impl Fact {
             Fact::UpTo(x, l) => Fact::UpTo(n(x), limit(l)),
             Fact::DownTo(x, l) => Fact::DownTo(n(x), limit(l)),
             Fact::Holds(at) => Fact::Holds(loc(at)),
+            Fact::Written(at, part) => Fact::Written(
+                loc(at),
+                match part {
+                    Part::All => Part::All,
+                    Part::Before(x) => Part::Before(n(x)),
+                    Part::From(x) => Part::From(n(x)),
+                },
+            ),
+            Fact::Spare(slot, base, x) => Fact::Spare(*slot, *base, n(x)),
             Fact::When(at, v, fact) => Fact::When(loc(at), *v, Box::new(fact.in_calls(calls))),
         }
     }
@@ -246,6 +262,9 @@ impl<'a> Machine<'_, 'a> {
                 let none = smt::eq_const(self.positions_left(st, &it)?, 0);
                 Some(smt::ite(none, smt::word(1 << 66, 128), next))
             }
+            (Value::Iter(it), Of::Front) => {
+                Some(smt::truncate(self.place_of(st, &it, false)?, 128))
+            }
             (v, Of::Gone) => {
                 let it = self.as_iter(v).filter(|it| !matches!(it, Iter::At(_)))?;
                 let left = self.positions_left(st, &it)?;
@@ -357,10 +376,13 @@ impl<'a> Machine<'_, 'a> {
         &self,
         guesses: &mut Guesses,
         frame: &Frame<'a>,
-        before: &State,
+        (before, head): (&State, &State),
         changed: &[Loc],
     ) {
         let mut mine = self.numbers_of(before, changed);
+        let filled = self.guess_filled(head, changed, &mine);
+        self.take_up(guesses, before, filled);
+        self.take_up(guesses, before, self.guess_spare(before, changed, &mine));
         // Where a range begins says as much as how many numbers of it are gone.
         let start = |n: &Number| n.at.step(Step::Field(0));
         let is_said = |n: &Number| n.of == Of::Gone && mine.iter().any(|m| m.at == start(n));
@@ -506,6 +528,8 @@ impl<'a> Machine<'_, 'a> {
         let two = |n: &Number| Some((self.number_in(first, n)?, self.number_in(now, n)?));
         Some(match fact {
             Fact::Holds(at) => self.cx.keeps_its_own(&now.mem, at)?,
+            Fact::Written(at, part) => self.is_filled_to(now, at, part)?,
+            Fact::Spare(..) => return None,
             Fact::When(at, variant, fact) => {
                 let Value::Enum(e) = self.cx.force(&now.mem.read(self.cx, at)) else { return None };
                 let is = e.is(*variant)?;
@@ -568,6 +592,9 @@ impl<'a> Machine<'_, 'a> {
     }
 
     fn keeps(&self, fact: &Fact, first: &State, now: &State) -> bool {
+        if let Fact::Spare(slot, base, n) = fact {
+            return self.is_spare_filled((first, now), (*slot, *base, n));
+        }
         self.says(fact, first, now).is_some_and(|p| match smt::truth_of(p) {
             Some(b) => b,
             None => self.clearly_never(smt::and(smt::and(now.path, self.cx.known()), smt::not(p))),
@@ -575,7 +602,8 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// What is left of the guesses, for the head of the loop.
-    pub(crate) fn guessed(&self, guesses: &Guesses, first: &State, head: &State) -> Pred {
+    pub(crate) fn guessed(&self, guesses: &Guesses, first: &State, head: &mut State) -> Pred {
+        self.fill_spare(&guesses.facts, first, head);
         let known = guesses.facts.iter().filter_map(|f| self.says(f, first, head));
         known.fold(smt::truth(true), smt::and)
     }
@@ -657,8 +685,8 @@ fn next_number(it: &Iter) -> Option<Var> {
         | Iter::Filter(it, _)
         | Iter::FilterMap(it, _)
         | Iter::TakeWhile(it, ..)
-        | Iter::SkipWhile(it, _)
-        | Iter::Zip(it, _) => next_number(it),
+        | Iter::SkipWhile(it, ..)
+        | Iter::Zip(it, ..) => next_number(it),
         _ => None,
     }
 }

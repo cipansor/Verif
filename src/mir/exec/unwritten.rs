@@ -6,17 +6,19 @@
 //! `MaybeUninit`: what is not written can then get into a place of which everybody else thinks
 //! that there is a value.
 
-use crate::mir::exec::layout::{Layouts, Shape};
+use crate::mir::exec::layout::{Field, Layouts, RecordDef, Shape};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
+use crate::mir::exec::quantifier::Property;
 use crate::mir::exec::state::State;
-use crate::mir::exec::symbols::{Symbols, covers};
+use crate::mir::exec::symbols::{Kind, Show, Symbols, covers};
 use crate::mir::exec::value::{
-    Contents, EnumValue, Grant, Loc, Rest, Seq, Slot, Step, Target, Text, Value, constant,
+    Contents, EnumValue, Grant, Index, Loc, Maker, Rest, Seq, Slot, Step, Target, Text, Value,
+    Written, constant,
 };
 use crate::mir::parse::Ty;
-use crate::smt::{self, Var};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::smt::{self, Pred, Var};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 impl Layouts<'_> {
@@ -45,7 +47,266 @@ impl Layouts<'_> {
     }
 }
 
-impl Symbols<'_> {
+/// The longest sequence of which each element is asked by itself whether it was written.
+const MAX_LOOKED: u64 = 64;
+
+impl<'a> Symbols<'a> {
+    /// What is in a `MaybeUninit`. A struct and an array are their parts, and each is as far
+    /// written as the whole is.
+    pub(crate) fn held(&self, written: Written, v: Value) -> Value {
+        match v {
+            Value::Held(also, v) => Value::Held(written.and(also), v),
+            Value::Record(def, vs) => {
+                Value::Record(def, vs.into_iter().map(|v| self.held(written, v)).collect())
+            }
+            Value::Seq(s) if !s.growable => match written.is_certain() {
+                true => Value::Seq(s),
+                false => {
+                    let empty =
+                        Value::Held(Written::of(smt::truth(false)), Box::new(Value::Unknown));
+                    let none = Rc::new(Contents::Base {
+                        rest: Rest::Fill(Box::new(empty)),
+                        writes: Vec::new(),
+                    });
+                    let lost = Rc::new(Contents::Base { rest: Rest::Unknown, writes: Vec::new() });
+                    let other = Rc::new(Contents::Either(written.no, none, lost));
+                    let contents = Rc::new(Contents::Either(written.yes, s.contents, other));
+                    Value::Seq(Seq { contents, text: Text::No, ..s })
+                }
+            },
+            v if written.is_certain() && v != Value::Unknown => v,
+            v => Value::Held(written, Box::new(v)),
+        }
+    }
+
+    /// Something that is written now, although it may not be known what it is.
+    pub(crate) fn as_written(&self, v: Value) -> Value {
+        match self.force(&v) {
+            // So much is known of it, whatever it is.
+            Value::Unknown => Value::Held(Written::of(smt::truth(true)), Box::new(v)),
+            _ => v,
+        }
+    }
+
+    /// What was written there, by a bit that nobody knows.
+    pub(super) fn maybe_written(&self, label: &str) -> Written {
+        Written::of(self.var(1, &format!("written({label})"), Show::Bool).eq_val(1))
+    }
+
+    /// What is in a `MaybeUninit::uninit()`.
+    pub(crate) fn empty(&self, ty: &Ty) -> Value {
+        let ty = self.layouts.bare(ty);
+        match self.layouts.shape(&ty) {
+            Shape::Record(def) => {
+                let parts = def.fields.iter().map(|f| self.empty(&f.ty)).collect();
+                Value::Record(def, parts)
+            }
+            Shape::Array(elem, n) => match self.array_len(&n) {
+                Some(n) => {
+                    let one = self.empty(&elem);
+                    Value::Seq(Seq::filled(elem, n, one))
+                }
+                None => Value::Unknown,
+            },
+            _ => Value::Held(Written::of(smt::truth(false)), Box::new(Value::Unknown)),
+        }
+    }
+
+    /// The first where the condition holds and the second where it does not, one of which need
+    /// not have been written.
+    pub(super) fn either_held(&self, c: Pred, a: &Value, b: &Value) -> Value {
+        let parts = |v: &Value| match self.force(v) {
+            Value::Held(written, v) => (written, *v),
+            Value::Unknown if *v == Value::Unknown => (Written::unsure(), Value::Unknown),
+            _ => (Written::of(smt::truth(true)), v.clone()),
+        };
+        let ((x, a), (y, b)) = (parts(a), parts(b));
+        let v = match (x.never(), y.never()) {
+            (true, _) => b,
+            (_, true) => a,
+            _ => self.select(c, &a, &b),
+        };
+        self.held(Written::either(c, x, y), v)
+    }
+
+    /// A value that is there, of a place that was shown to be written.
+    pub(crate) fn sure(&self, v: &Value) -> Value {
+        // One of any other type is there.
+        if matches!(v, Value::Lazy(l) if !self.layouts.can_be_empty_in(&l.ty)) {
+            return v.clone();
+        }
+        let part = |ty: &Ty, v: &Value| match self.layouts.can_be_empty(ty) {
+            true => v.clone(),
+            false => self.sure(v),
+        };
+        match self.force(v) {
+            Value::Held(_, v) => *v,
+            Value::Record(def, vs) => {
+                let vs = vs.iter().zip(&def.fields).map(|(v, f)| part(&f.ty, v)).collect();
+                Value::Record(def, vs)
+            }
+            Value::Enum(mut e) => {
+                for (k, vs) in &mut e.payload {
+                    let fields = &e.def.variants[*k as usize].payload.fields;
+                    vs.iter_mut().zip(fields).for_each(|(v, f)| *v = part(&f.ty, v));
+                }
+                Value::Enum(e)
+            }
+            Value::Boxed(v) => Value::Boxed(Box::new(self.sure(&v))),
+            Value::Seq(s) if !s.growable => {
+                let elem = match self.layouts.is_uninit(&s.elem) {
+                    true => self.layouts.wrapped(&s.elem).unwrap_or(s.elem),
+                    false => s.elem,
+                };
+                let contents = match &*s.contents {
+                    Contents::Sure(_) => s.contents,
+                    _ => Rc::new(Contents::Sure(s.contents)),
+                };
+                Value::Seq(Seq { elem, contents, ..s })
+            }
+            v => v,
+        }
+    }
+
+    /// When every part of a value of this type was written.
+    pub(crate) fn whole_when(&self, v: &Value, ty: &Ty) -> Written {
+        let always = Written::of(smt::truth(true));
+        if self.layouts.can_be_empty(ty) {
+            return always;
+        }
+        let ty = self.layouts.bare(ty);
+        let all = |vs: &[Value], of: &[Field]| {
+            let each = vs.iter().zip(of).map(|(v, f)| self.whole_when(v, &f.ty));
+            each.fold(always, Written::and)
+        };
+        match v {
+            Value::Lazy(l) if !self.layouts.can_be_empty_in(&l.ty) => always,
+            Value::Lazy(_) => self.whole_when(&self.force(v), &ty),
+            Value::Unknown => Written::unsure(),
+            Value::Held(written, v) => match **v {
+                Value::Unknown => *written,
+                _ => written.and(self.whole_when(v, &ty)),
+            },
+            Value::Record(def, vs) => all(vs, &def.fields),
+            Value::Enum(e) if e.tag.is_none() => Written::unsure(),
+            Value::Enum(e) => {
+                let each = e.payload.iter().map(|(k, vs)| {
+                    let is = e.is(*k).unwrap_or(smt::truth(true));
+                    all(vs, &e.def.variants[*k as usize].payload.fields).when(is)
+                });
+                each.fold(always, Written::and)
+            }
+            Value::Boxed(v) => match self.layouts.shape(&ty) {
+                Shape::Box(to) => self.whole_when(v, &to),
+                _ => self.whole_when(v, &Ty::Other("_".into())),
+            },
+            Value::Seq(s) => {
+                let elem = match self.layouts.shape(&ty) {
+                    Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) => t,
+                    _ => self.layouts.bare(&s.elem),
+                };
+                self.all_written(s, &elem)
+            }
+            _ => always,
+        }
+    }
+
+    /// Whether what is in a `MaybeUninit` was written, or in each of a row of them. `None` for
+    /// something else that has a `MaybeUninit` in it.
+    pub(crate) fn says_written(&self, v: &Value) -> Option<Written> {
+        let any = Ty::Other("_".into());
+        let of_parts =
+            |def: &RecordDef| def.fields.iter().any(|f| self.layouts.can_be_empty_in(&f.ty));
+        match v {
+            Value::Record(def, _) if of_parts(def) => None,
+            Value::Seq(s) => match self.layouts.wrapped(&s.elem) {
+                Some(elem) => Some(self.all_written(s, &elem)),
+                None => Some(self.all_written(s, &s.elem)),
+            },
+            v => Some(self.whole_when(v, &any)),
+        }
+    }
+
+    /// When every element of a sequence was written, as one of a type.
+    fn all_written(&self, s: &Seq, elem: &Ty) -> Written {
+        let always = Written::of(smt::truth(true));
+        if self.layouts.can_be_empty(elem) || matches!(&*s.contents, Contents::Sure(_)) {
+            return always;
+        }
+        let len = self.settled(s.len);
+        if let Some(n) = constant(len).filter(|n| *n <= MAX_LOOKED) {
+            let one = |k| self.whole_when(&self.element(s, Index::At(k)), elem);
+            return (0..n).map(one).fold(always, Written::and);
+        }
+        let is_plain = !self.layouts.drops_uninit(&s.elem, elem);
+        if is_plain && s.contents.is_known() && !self.has_gap_in(s, Some(elem)) {
+            return always;
+        }
+        let ask = |of: fn(Written) -> Pred| {
+            let (s, elem) = (s.clone(), elem.clone());
+            let one: Property =
+                Rc::new(move |cx, i| Ok(of(cx.whole_when(&cx.element(&s, Index::of(i)), &elem))));
+            self.throughout(0, len, one).ok()
+        };
+        match (ask(|w| w.yes), ask(|w| smt::not(w.no))) {
+            (Some(yes), Some(may)) => Written { yes, no: smt::not(may) },
+            _ => Written::unsure(),
+        }
+    }
+
+    /// Whether some element of a row need not have been written, whatever its type says.
+    pub(super) fn need_not_be_full(&self, s: &Seq) -> bool {
+        let elem = self.layouts.wrapped(&s.elem).unwrap_or_else(|| s.elem.clone());
+        !s.growable && !self.layouts.can_be_empty(&elem) && self.has_gap_in(s, Some(&elem))
+    }
+
+    /// An arbitrary value where nothing need have been written.
+    pub(super) fn opened_up(&self, v: &Value, label: &str) -> Value {
+        match v {
+            Value::Held(..) => v.clone(),
+            Value::Record(def, vs) => {
+                let parts = vs.iter().zip(&def.fields).enumerate().map(|(i, (v, f))| {
+                    let name = f.name.clone().unwrap_or_else(|| i.to_string());
+                    self.opened_up(v, &format!("{label}.{name}"))
+                });
+                Value::Record(def.clone(), parts.collect())
+            }
+            Value::Seq(s) if s.growable || self.layouts.can_be_empty(&s.elem) => v.clone(),
+            Value::Seq(s) => {
+                let elem = self.layouts.uninit_of(&s.elem);
+                let any = self.sequence(elem, s.len, Kind::Fixed, label, None, Maker::ANYWHERE);
+                match any {
+                    Value::Seq(any) => Value::Seq(Seq { elem: s.elem.clone(), ..any }),
+                    any => any,
+                }
+            }
+            v => self.held(self.maybe_written(label), v.clone()),
+        }
+    }
+
+    /// Whether something in a value need not have been written, by what is there and not by its
+    /// type.
+    pub(crate) fn is_held(&self, v: &Value, ty: &Ty) -> bool {
+        let any = |vs: &[Value], of: &[Field]| {
+            let mut parts = vs.iter().zip(of);
+            parts.any(|(v, f)| !self.layouts.can_be_empty(&f.ty) && self.is_held(v, &f.ty))
+        };
+        match v {
+            Value::Held(..) => true,
+            Value::Record(def, vs) => any(vs, &def.fields),
+            Value::Enum(e) => {
+                let of = |k: u32| &e.def.variants[k as usize].payload.fields;
+                e.payload.iter().any(|(k, vs)| any(vs, of(*k)))
+            }
+            Value::Boxed(v) => match self.layouts.shape(&self.layouts.bare(ty)) {
+                Shape::Box(to) => self.is_held(v, &to),
+                _ => false,
+            },
+            Value::Seq(s) => !s.growable && self.has_gap_in(s, Some(&s.elem)),
+            _ => false,
+        }
+    }
+
     /// Whether a part of a value may never have been written, where its type says nothing about
     /// that. Without a type every such part counts.
     fn has_gap(&self, v: &Value, ty: Option<&Ty>) -> bool {
@@ -72,6 +333,7 @@ impl Symbols<'_> {
                 let all = 0..e.def.variants.len() as u32;
                 e.tag.is_none() || all.filter(|k| e.admits(*k)).any(|k| in_payload(e, k))
             }
+            Value::Held(written, _) => !written.is_certain(),
             Value::Boxed(v) => self.has_gap(v, ty.and_then(|t| self.layouts.leads_to(t)).as_ref()),
             Value::Seq(s) => {
                 let elem = ty.and_then(|ty| match self.layouts.shape(ty) {
@@ -112,6 +374,7 @@ impl Symbols<'_> {
             }
             Contents::Either(_, a, b) => again(a) || again(b),
             Contents::From(_, c) | Contents::Back(_, c) => again(c),
+            Contents::Sure(_) => false,
             Contents::Splice { inner, outer, .. } => again(inner) || again(outer),
         }
     }
@@ -123,7 +386,8 @@ impl Symbols<'_> {
             xs.iter().zip(ys).any(|(any, now)| self.is_emptier(any, now))
         };
         match (self.force(any), self.force(now)) {
-            (Value::Unknown, _) => false,
+            (Value::Unknown | Value::Held(..), _) => false,
+            (_, Value::Held(written, _)) => !written.is_certain(),
             (Value::Record(_, any), Value::Record(_, now)) if any.len() == now.len() => {
                 each(&any, &now)
             }
@@ -165,24 +429,6 @@ impl Symbols<'_> {
         }
     }
 
-    /// The same value with nothing written in it.
-    pub(super) fn emptied(&self, v: &Value) -> Value {
-        match self.force(v) {
-            Value::Record(def, vs) => {
-                Value::Record(def, vs.iter().map(|v| self.emptied(v)).collect())
-            }
-            Value::Boxed(v) => Value::Boxed(Box::new(self.emptied(&v))),
-            Value::Enum(e) => {
-                Value::Enum(EnumValue { def: e.def, tag: None, payload: BTreeMap::new() })
-            }
-            Value::Seq(s) if !s.growable => {
-                let contents = Rc::new(Contents::Base { rest: Rest::Unknown, writes: Vec::new() });
-                Value::Seq(Seq { contents, text: Text::No, ..s })
-            }
-            _ => Value::Unknown,
-        }
-    }
-
     /// Note that something is put in a place. Where a pointer to a `MaybeUninit` was made that
     /// leads to a value of another type, it has to be a value.
     pub(super) fn notes_gaps(&self, slot: Slot, v: &Value) {
@@ -194,6 +440,10 @@ impl Symbols<'_> {
     /// Whether the type of a place says that nothing need have been written there. It is known
     /// from where the place is in others, so `of` is the type of what is in no other one.
     fn is_open_place(&self, mem: &Memory, loc: &Loc, of: Option<&Ty>) -> bool {
+        // Somebody has a reference to a value there.
+        if loc.path.contains(&Step::Written) {
+            return false;
+        }
         if of.is_some_and(|ty| self.layouts.can_be_empty(ty)) {
             return true;
         }

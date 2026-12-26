@@ -1,5 +1,6 @@
 //! Proof obligations, how each kind is discharged, and the report that collects them.
 
+use crate::mir::exec::machine::UNDEFINED;
 use crate::mir::parse::At;
 use crate::mir::parse::path::{tail, type_head};
 use crate::smt::Verdict;
@@ -151,7 +152,7 @@ impl std::fmt::Display for ObligationKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ObligationKind::Panic { message } => write!(f, "panic: {message}"),
-            ObligationKind::Memory { message } => write!(f, "undefined behaviour: {message}"),
+            ObligationKind::Memory { message } => write!(f, "{UNDEFINED}{message}"),
             ObligationKind::Postcondition => write!(f, "postcondition"),
             ObligationKind::TypeInvariant { of } => write!(f, "the invariant of `{of}`"),
             ObligationKind::Unreachable => write!(f, "reachable `unreachable`"),

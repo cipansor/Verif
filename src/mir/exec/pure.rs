@@ -30,6 +30,9 @@ pub(crate) struct Answer {
     pub(crate) value: Value,
     /// When it panics instead, and with what message.
     pub(crate) panics: Vec<(Pred, String)>,
+    /// When it is not known whether it does something undefined, and what. Only a clause has to do
+    /// with it, which can show that this is not so where it stands.
+    pub(crate) unclear: Vec<(Pred, String)>,
     /// True of the arguments whatever they are.
     fact: Pred,
 }
@@ -264,7 +267,7 @@ impl<'a> Symbols<'a> {
         args: Vec<Value>,
         mem: &Memory,
     ) -> Result<Answer, String> {
-        self.answer(Code::Body(f), args, mem, true)
+        self.ask_for(Code::Body(f), args, mem, true)
             .map_err(|why| format!("`{}` cannot be used in a contract: {why}", short(&f.name)))
     }
 
@@ -316,6 +319,20 @@ impl<'a> Symbols<'a> {
     }
 
     fn answer(
+        &self,
+        code: Code<'a>,
+        args: Vec<Value>,
+        mem: &Memory,
+        through: bool,
+    ) -> Result<Answer, String> {
+        let answer = self.ask_for(code, args, mem, through)?;
+        match answer.unclear.first() {
+            Some((_, why)) => Err(why.clone()),
+            None => Ok(answer),
+        }
+    }
+
+    fn ask_for(
         &self,
         code: Code<'a>,
         args: Vec<Value>,
@@ -379,6 +396,7 @@ impl<'a> Symbols<'a> {
         m.block_budget = MAX_BLOCKS;
         m.exact = true;
         m.owed = Some(Vec::new());
+        m.unclear = Some(Vec::new());
         let st = State::new(smt::truth(true), mem.clone());
         let returned = match code {
             Code::Body(f) => m.run_function(f, args, st, 0)?,
@@ -413,7 +431,8 @@ impl<'a> Symbols<'a> {
         if value == Value::Unknown {
             return Err("its value is not known".into());
         }
-        Ok(Answer { value, panics, fact })
+        let unclear = m.unclear.take().unwrap_or_default();
+        Ok(Answer { value, panics, unclear, fact })
     }
 }
 

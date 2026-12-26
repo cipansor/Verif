@@ -145,6 +145,8 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
 - **Literals** are Rust's: `0xFF_u8`, `1e-3_f64`, `'a'`, `b'a'`, `"text"`, `b"bytes"`.
 - **`valid(p, n)`** in a `requires` says that a raw pointer leads to `n` values:
   [below](#a-pointer-that-a-function-is-given).
+- **`written(xs[..n])`** says that these elements of a row of `MaybeUninit` were written:
+  [below](#how-much-of-a-row-was-written).
 - **`==`** of a type of the crate is the code of its `PartialEq`: what `#[derive]` makes compares
   the parts, and what somebody wrote is run, within an `Option`, a tuple or a sequence as well. It is
   refused where it can panic, writes something, or has a `!=` of its own.
@@ -168,8 +170,8 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
 
 For a loop that nothing is said about, `verif` looks for what is true in every round: that a
 number only gets larger, that it stays below the length of a slice, that a `Vec` has as many
-elements as there were rounds. What it finds it proves, and that the loop ends as well. So many
-loops need nothing:
+elements as there were rounds, that a buffer was written as far as the loop came. What it finds it
+proves, and that the loop ends as well. So many loops need nothing:
 
 ```rust
 /// ensures: ret <= s.len()
@@ -199,6 +201,20 @@ pub fn doubled(s: &[u32]) -> Vec<u32> {
         out.push(x.wrapping_mul(2));
     }
     out
+}
+```
+
+What a loop goes over can be put together with `zip`, `chain`, `enumerate`, `rev`, `skip`, `take`,
+`step_by`, `map`, `filter`, `filter_map`, `take_while` and `skip_while`, and it can take from both
+ends. All that is in there goes on together, so `x` below is the element at `i`, and `y` the one
+that is as far from the end:
+
+```rust
+/// ensures: true
+pub fn both_ways(a: &[u32], b: &[u32]) {
+    for (i, (x, y)) in a.iter().zip(b.iter().rev()).enumerate() {
+        assert!(*x == a[i] && *y == b[b.len() - 1 - i]);
+    }
 }
 ```
 
@@ -533,6 +549,9 @@ What else there is to know:
   `Cell`, an atomic or a raw pointer leads to can change behind its back and is refused.
 - A loop that changes the struct needs nothing written over it, if each round leaves the invariant
   as it was.
+- What a clause calls that uses a raw pointer has to be defined there, as `self.as_slice()` is where
+  the invariant says that enough was written. Where that cannot be shown, the function is
+  `incomplete`.
 - A value that goes where it cannot be followed, such as into a `RefCell` or a closure that is
   returned, makes the function `incomplete`.
 - It holds between calls as long as none of them panics. After a panic that was caught, a struct
@@ -693,6 +712,53 @@ Any other `transmute`, and a read of a field of a `union`, leaves the function `
 
 A clause can compare raw pointers, and use `is_null()`, `add(n)`, `sub(n)`, `offset_from(q)`,
 `p as usize`, `xs.as_ptr()` and `v.capacity()`.
+
+### How much of a row was written
+
+Reading a `MaybeUninit` that nobody wrote is undefined, and nothing in its type says whether
+somebody did. `written(x)` in a clause says so of one, or of each element of an array or a slice of
+them. In the `invariant` of a struct it is what a vector in an array hangs on:
+
+```rust
+use std::mem::MaybeUninit;
+
+/// invariant: self.len <= CAP
+/// invariant: written(self.items[..self.len])
+pub struct ArrayVec<T, const CAP: usize> {
+    len: usize,
+    items: [MaybeUninit<T>; CAP],
+}
+
+impl<T, const CAP: usize> ArrayVec<T, CAP> {
+    /// ensures: ret.is_ok() == (old(self.len) < CAP)
+    pub fn push(&mut self, x: T) -> Result<(), T> {
+        if self.len == CAP {
+            return Err(x);
+        }
+        self.items[self.len].write(x);
+        self.len += 1;
+        Ok(())
+    }
+
+    /// ensures: ret.is_some() == (old(self.len) > 0)
+    pub fn pop(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        Some(unsafe { self.items[self.len].assume_init_read() })
+    }
+
+    /// ensures: ret.len() == self.len
+    pub fn as_slice(&self) -> &[T] {
+        unsafe { std::slice::from_raw_parts(self.items.as_ptr().cast(), self.len) }
+    }
+}
+```
+
+That holds for each `T` and each `CAP`. A `push` that forgets to write is refuted, with `CAP = 1,
+self.len = 0, written(self.items[0]) = false`. A loop that fills such a row, or what is behind a
+`Vec` before a `set_len`, needs nothing written over it when it goes from one end to the other.
 
 ### A pointer that a function is given
 

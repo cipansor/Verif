@@ -20,6 +20,8 @@ pub(crate) struct Cfg {
     /// A number for each block, less than those of the blocks that it goes to. The way back
     /// to a header is the exception.
     rank: BTreeMap<usize, usize>,
+    /// The blocks that nothing leads out of but a panic.
+    doomed: BTreeSet<usize>,
 }
 
 /// The blocks a terminator can go to. An unwinding edge is not one: a panic is an
@@ -79,7 +81,13 @@ impl Cfg {
         for h in &order {
             loops[h].iter().for_each(|b| around.entry(*b).or_default().push(*h));
         }
-        Cfg { loops, order, around, rank }
+        let doomed = doomed(f, &succs, &preds);
+        Cfg { loops, order, around, rank, doomed }
+    }
+
+    /// Whether every way on from a block is a panic.
+    pub(crate) fn is_doomed(&self, block: usize) -> bool {
+        self.doomed.contains(&block)
     }
 
     pub(crate) fn is_header(&self, block: usize) -> bool {
@@ -112,6 +120,24 @@ impl Cfg {
     pub(crate) fn body(&self, header: usize) -> impl Iterator<Item = usize> + '_ {
         self.loops.get(&header).into_iter().flatten().copied()
     }
+}
+
+/// The blocks from which a function only gets to a call that never returns.
+fn doomed(
+    f: &MirFn,
+    succs: &BTreeMap<usize, Vec<usize>>,
+    preds: &BTreeMap<usize, Vec<usize>>,
+) -> BTreeSet<usize> {
+    let ends = |t: &Term| matches!(t, Term::Call { diverges: true, .. });
+    let mut open: Vec<usize> = f.blocks.iter().filter(|b| ends(&b.term)).map(|b| b.id).collect();
+    let mut out = BTreeSet::new();
+    while let Some(b) = open.pop() {
+        if out.insert(b) {
+            let before = preds.get(&b).into_iter().flatten().copied();
+            open.extend(before.filter(|p| succs[p].iter().all(|s| out.contains(s))));
+        }
+    }
+    out
 }
 
 fn reverse_postorder(entry: usize, succs: &BTreeMap<usize, Vec<usize>>) -> Vec<usize> {

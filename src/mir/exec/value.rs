@@ -34,6 +34,9 @@ pub(crate) enum Value {
     Ptr(Target),
     /// A `Box`, holding what it owns.
     Boxed(Box<Value>),
+    /// What is in a `MaybeUninit`: when it was written, and what it is then. A struct or an array
+    /// is not one but its parts are.
+    Held(Written, Box<Value>),
     /// A `Box` or a `Vec` that is not the only way to what it owns: a raw pointer leads there,
     /// or a copy that rustc made of it. Like in the program, it is only a pointer then, and
     /// moving it moves nothing of what is there.
@@ -62,6 +65,47 @@ pub(crate) enum Owner {
     /// A `Vec` or a `String`. The place holds the elements and how many there are, and that
     /// is so for one `Vec` at a time: the one with the last number that the place gave.
     Vec(u32),
+}
+
+/// Whether something was written: when it certainly was, and when some part of it certainly was
+/// not. Where neither holds it is not known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Written {
+    pub(crate) yes: Pred,
+    pub(crate) no: Pred,
+}
+
+impl Written {
+    pub(crate) fn of(yes: Pred) -> Written {
+        Written { yes, no: smt::not(yes) }
+    }
+
+    pub(crate) fn unsure() -> Written {
+        Written { yes: smt::truth(false), no: smt::truth(false) }
+    }
+
+    /// Whether both were.
+    pub(crate) fn and(self, other: Written) -> Written {
+        Written { yes: smt::and(self.yes, other.yes), no: smt::or(self.no, other.no) }
+    }
+
+    /// Whether it was, where that is asked only under a condition.
+    pub(crate) fn when(self, asked: Pred) -> Written {
+        Written { yes: smt::or(smt::not(asked), self.yes), no: smt::and(asked, self.no) }
+    }
+
+    pub(crate) fn either(c: Pred, a: Written, b: Written) -> Written {
+        let one = |a, b| smt::or(smt::and(c, a), smt::and(smt::not(c), b));
+        Written { yes: one(a.yes, b.yes), no: one(a.no, b.no) }
+    }
+
+    pub(crate) fn is_certain(self) -> bool {
+        smt::truth_of(self.yes) == Some(true)
+    }
+
+    pub(crate) fn never(self) -> bool {
+        smt::truth_of(self.yes) == Some(false)
+    }
 }
 
 /// An enum: which variant, and what each variant would hold if it were that one.
@@ -234,6 +278,8 @@ pub(crate) enum Contents {
     Back(Var, Rc<Contents>),
     /// The elements of `outer`, with `len` of them, from `from` on, taken from `inner`.
     Splice { from: Var, len: Var, inner: Rc<Contents>, outer: Rc<Contents> },
+    /// Those of another one, which were written.
+    Sure(Rc<Contents>),
 }
 
 impl Contents {
@@ -248,7 +294,7 @@ impl Contents {
                 rest || writes.iter().any(|(_, v)| v.owns())
             }
             Contents::Either(_, a, b) => a.owns() || b.owns(),
-            Contents::From(_, c) | Contents::Back(_, c) => c.owns(),
+            Contents::From(_, c) | Contents::Back(_, c) | Contents::Sure(c) => c.owns(),
             Contents::Splice { inner, outer, .. } => inner.owns() || outer.owns(),
         }
     }
@@ -267,6 +313,7 @@ impl Contents {
             }
             Contents::Either(_, a, b) => a.is_known() && b.is_known(),
             Contents::From(_, c) | Contents::Back(_, c) => c.is_known(),
+            Contents::Sure(_) => true,
             Contents::Splice { inner, outer, .. } => inner.is_known() && outer.is_known(),
         }
     }
@@ -292,6 +339,7 @@ impl Contents {
             Contents::Either(c, a, b) => Contents::Either(*c, a.map(f), b.map(f)),
             Contents::From(by, c) => Contents::From(*by, c.map(f)),
             Contents::Back(last, c) => Contents::Back(*last, c.map(f)),
+            Contents::Sure(c) => Contents::Sure(c.map(f)),
             Contents::Splice { from, len, inner, outer } => Contents::Splice {
                 from: *from,
                 len: *len,
@@ -366,6 +414,9 @@ pub(crate) enum Step {
     /// The same address, read as another type. Nothing can be read or written there,
     /// but it is still an address.
     Recast,
+    /// The same place, of which it was shown that something is written there: what is in a
+    /// `MaybeUninit`.
+    Written,
     /// The same bytes, looked at as another type: by the number of a [`Sight`].
     ///
     /// [`Sight`]: crate::mir::exec::sight::Sight
@@ -484,7 +535,23 @@ impl Loc {
 
     /// The same place, however it was reached.
     pub(crate) fn plain(&self) -> Loc {
-        Loc { grant: Grant::Write, ..self.clone() }
+        let path = self.path.iter().filter(|s| **s != Step::Written).copied().collect();
+        Loc { path, grant: Grant::Write, ..*self }
+    }
+
+    /// The same place, of which it was shown that something is written there.
+    pub(crate) fn as_written(&self) -> Loc {
+        let in_a_row = matches!(
+            self.path.last(),
+            Some(Step::Window(..) | Step::Elem(_) | Step::Cursor(Cursor { one: false, .. }))
+        );
+        let at = self.path.len() - usize::from(in_a_row);
+        if self.path[..at].last() == Some(&Step::Written) {
+            return self.clone();
+        }
+        let mut path = self.path.clone();
+        path.insert(at, Step::Written);
+        Loc { path, ..*self }
     }
 
     /// This place's part one step in. An element of a window is an element of the
@@ -651,6 +718,11 @@ impl Target {
         }
     }
 
+    /// The same place, before it was shown that something is written there.
+    pub(crate) fn unsure(&self) -> Target {
+        self.map(&mut |loc| Target::At(Loc { grant: loc.grant, ..loc.plain() }))
+    }
+
     /// Each place that this can be.
     pub(crate) fn each<'t>(&'t self, f: &mut dyn FnMut(&'t Loc)) {
         match self {
@@ -742,15 +814,17 @@ pub(crate) enum Iter {
     Skip(Box<Iter>, Var),
     Take(Box<Iter>, Var),
     /// The step, and whether the first element is still to come.
-    StepBy(Box<Iter>, u64, bool),
+    StepBy(Box<Iter>, u64, Pred),
     Map(Box<Iter>, Value),
-    Zip(Box<Iter>, Box<Iter>),
+    /// And whether both are known to be over as many elements of slices, so that they are at their
+    /// end together from either side.
+    Zip(Box<Iter>, Box<Iter>, bool),
     Chain(Box<Iter>, Box<Iter>),
     Filter(Box<Iter>, Value),
     FilterMap(Box<Iter>, Value),
-    /// With whether an item has failed the test already.
+    /// These two with whether an item has failed the test already.
     TakeWhile(Box<Iter>, Value, Pred),
-    SkipWhile(Box<Iter>, Value),
+    SkipWhile(Box<Iter>, Value, Pred),
     /// The positions in front of one, and those from one on, dropped items included. Only
     /// where a `take_while` or a `skip_while` ended is known like this.
     Front(Box<Iter>, Var),
@@ -804,7 +878,7 @@ impl Iter {
     pub(crate) fn is_counted(&self) -> bool {
         match self {
             Iter::Range(_) | Iter::At(_) => true,
-            Iter::Zip(a, b) => a.is_counted() && b.is_counted(),
+            Iter::Zip(a, b, _) => a.is_counted() && b.is_counted(),
             Iter::Chain(a, b) => a.is_counted() || b.is_counted(),
             Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Skip(i, _) => {
                 i.is_counted()
@@ -850,7 +924,7 @@ impl Iter {
     pub(crate) fn closure_mut(&mut self) -> Option<&mut Value> {
         match self {
             Iter::Map(_, f) | Iter::Filter(_, f) | Iter::FilterMap(_, f) => Some(f),
-            Iter::TakeWhile(_, f, _) | Iter::SkipWhile(_, f) => Some(f),
+            Iter::TakeWhile(_, f, _) | Iter::SkipWhile(_, f, _) => Some(f),
             _ => None,
         }
     }
@@ -912,13 +986,13 @@ impl Iter {
         match self {
             Iter::Elements { .. } | Iter::Range(_) | Iter::Chars(_) | Iter::At(_) => [None, None],
             Iter::Pieces(_) | Iter::Queue(_) | Iter::Lost => [None, None],
-            Iter::Zip(a, b) | Iter::Chain(a, b) => [Some(a), Some(b)],
+            Iter::Zip(a, b, _) | Iter::Chain(a, b) => [Some(a), Some(b)],
             Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Skip(i, _) => {
                 [Some(i), None]
             }
             Iter::Take(i, _) | Iter::StepBy(i, ..) | Iter::Map(i, _) => [Some(i), None],
             Iter::Filter(i, _) | Iter::FilterMap(i, _) => [Some(i), None],
-            Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, _) => [Some(i), None],
+            Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, ..) => [Some(i), None],
             Iter::Front(i, _) | Iter::Past(i, _) | Iter::Kept(i, _) => [Some(i), None],
         }
     }
@@ -1181,7 +1255,7 @@ impl Value {
             Value::Owned(..) => true,
             Value::Record(_, vs) | Value::Closure(_, vs) => any(vs),
             Value::Enum(e) => e.payload.values().any(|vs| any(vs)),
-            Value::Boxed(v) => v.owns(),
+            Value::Boxed(v) | Value::Held(_, v) => v.owns(),
             Value::Seq(s) => s.owns(),
             _ => false,
         }
