@@ -2,8 +2,8 @@
 
 use crate::support::probe_opts;
 use crate::support::{
-    Files, none_is_proved, outcome, pick, rustc, told_apart, verify_all_outcomes, verify_realistic,
-    verify_src,
+    Files, none_is_proved, outcome, pick, rustc, told_apart, verify_all_outcomes, verify_all_src,
+    verify_realistic, verify_src,
 };
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
@@ -1703,6 +1703,126 @@ pub fn own_cannot_prove_this(b: &&mut Own) -> usize { len(b) }
 pub fn own_mut(b: &mut Own) -> usize { len_mut(b) }
 /// ensures: ret == 3
 pub fn own_mut_cannot_prove_this(b: &mut Own) -> usize { len_mut(b) }
+"#,
+    );
+}
+
+/// A constant that a type parameter brings along is any one of its type, whatever the trait or an
+/// `impl` here says, and the same one wherever it is read.
+#[test]
+fn a_constant_of_a_type_parameter_is_one_that_is_not_known() {
+    let traits = r#"
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode { A, B, C }
+pub struct Item { pub n: u8, pub mode: Mode }
+pub trait Tr {
+    const K: u8 = 3;
+    const N: usize;
+    const MODE: Mode;
+    const OPT: Option<u32>;
+    const ITEMS: &'static [Item];
+    const F: fn(u8) -> u8;
+}
+impl Tr for u8 {
+    const N: usize = 7;
+    const MODE: Mode = Mode::A;
+    const OPT: Option<u32> = None;
+    const ITEMS: &'static [Item] = &[];
+    const F: fn(u8) -> u8 = half;
+}
+fn half(x: u8) -> u8 { x / 2 }
+const HALF: fn(u8) -> u8 = half;
+fn number_of<T: Tr>() -> usize { T::N }
+pub struct Of<T>(T);
+"#;
+    told_apart(&format!(
+        "{traits}{}",
+        r#"
+/// ensures: ret == 7
+pub fn of_a_type() -> usize { number_of::<u8>() }
+/// ensures: ret == 0
+pub fn of_a_type_cannot_prove_this() -> usize { number_of::<u8>() }
+/// ensures: ret == x / 2
+pub fn called(x: u8) -> u8 { HALF(x) }
+/// ensures: ret == x / 3
+pub fn called_cannot_prove_this(x: u8) -> u8 { HALF(x) }
+"#
+    ));
+    let src = format!(
+        "{traits}{}",
+        r#"
+/// ensures: ret == 0
+pub fn same<T: Tr>() -> usize { T::N - T::N }
+/// requires: T::N > 0
+/// ensures: ret < T::N
+pub fn below<T: Tr>(x: usize) -> usize { x % T::N }
+/// ensures: ret < 3
+pub fn mode<T: Tr>(x: bool) -> u8 {
+    let k = if x { T::MODE } else { T::MODE };
+    match k { Mode::A => 0, Mode::B => 1, Mode::C => 2 }
+}
+/// ensures: ret == T::OPT.unwrap_or(4)
+pub fn opt<T: Tr>() -> u32 { match T::OPT { Some(x) => x, None => 4 } }
+/// ensures: T::ITEMS.len() > 0 || ret.is_none()
+pub fn found<T: Tr>(n: u8) -> Option<Mode> {
+    for i in T::ITEMS { if i.n == n { return Some(i.mode); } }
+    None
+}
+impl<T: Tr> Of<T> {
+    const TWICE: usize = T::N * 2;
+    /// ensures: ret % 2 == 0
+    pub fn twice(&self) -> usize { Self::TWICE }
+    /// ensures: ret % 4 == 0
+    pub fn not_four_times(&self) -> usize { Self::TWICE }
+}
+/// ensures: ret == 3
+pub fn the_one_of_the_trait<T: Tr>() -> u8 { T::K }
+/// ensures: ret == 7
+pub fn the_one_of_an_impl<T: Tr>() -> usize { T::N }
+/// ensures: ret == 0
+pub fn of_two<T: Tr, U: Tr>() -> u8 { T::K ^ U::K }
+/// ensures: ret > 0
+pub fn one_more<T: Tr>() -> usize { T::N + 1 }
+/// ensures: ret < 2
+pub fn no_third<T: Tr>() -> u8 { match T::MODE { Mode::A => 0, Mode::B => 1, Mode::C => 2 } }
+/// ensures: ret <= x
+pub fn by_a_function<T: Tr>(x: u8) -> u8 { (T::F)(x) }
+"#
+    );
+    let Some(outcomes) = verify_all_src(&src) else { return };
+    for name in ["same", "below", "mode", "opt", "found", "twice"] {
+        let o = pick(&outcomes, name);
+        assert!(matches!(o, FnOutcome::Verified { .. }), "`{name}`: {o}");
+    }
+    let open = ["not_four_times", "the_one_of_the_trait", "the_one_of_an_impl", "of_two"];
+    for name in open.into_iter().chain(["one_more", "no_third", "by_a_function"]) {
+        let o = pick(&outcomes, name);
+        let FnOutcome::Incomplete { reasons } = o else { panic!("`{name}`: {o}") };
+        assert!(reasons[0].why.contains("it hangs on what `<T as Tr>::"), "`{name}`: {o}");
+    }
+}
+
+/// `rustc` prints an argument for an `impl Tr` behind the name of a method, `::<impl Write>`, which
+/// is not a method that is called `<impl Write>`.
+#[test]
+fn a_method_can_be_given_something_by_its_trait() {
+    told_apart(
+        r#"
+use std::fmt::{self, Write};
+pub trait Bits: Copy { fn put<W: Write>(&self, to: W) -> fmt::Result; }
+pub trait Flags { type Of: Bits; fn bits(&self) -> Self::Of; }
+#[derive(Clone, Copy)]
+pub struct Eight(u8);
+impl Bits for Eight {
+    fn put<W: Write>(&self, mut to: W) -> fmt::Result { assert!(self.0 != 1); to.write_str("x") }
+}
+/// ensures: true
+pub fn by_a_trait<F: Flags>(flags: &F, to: impl Write) -> fmt::Result { flags.bits().put(to) }
+/// requires: x != 1
+/// ensures: true
+pub fn by_a_type(x: u8, to: impl Write) -> fmt::Result { Eight(x).put(to) }
+/// ensures: true
+pub fn by_a_type_cannot_prove_this(x: u8, to: impl Write) -> fmt::Result { Eight(x).put(to) }
 "#,
     );
 }

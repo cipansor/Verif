@@ -110,7 +110,7 @@ fn run(
     // No function is called that.
     let of_steps = |t: &Target| format!("steps of {}", name(t));
     let how = Check { body: 0, time_budget: opts.time_budget, overflow_checks };
-    env.held.get_or_init(|| exec::find_held(env, &|| how.options()));
+    env.held.get_or_init(|| exec::find_held(env, how.options()));
     let first = |t: &Target| match known.get(name(t)) {
         Some(Known::Outcome(c)) => c.to_outcome(),
         _ => smt::with_fresh(|| check(env, Check { body: t.body, ..how })),

@@ -24,11 +24,14 @@ fn ok_if(def: Rc<EnumDef>, is: Pred, v: Value) -> Value {
     Value::Enum(EnumValue { def, tag, payload })
 }
 
+/// Why a text is any text.
+const NOT_SAID: &str = "gives a text that is not described here";
+
 impl Machine<'_, '_> {
     /// Any text there can be, for a function that is documented to give one and not to panic,
     /// where which one it is is not described here.
     pub(super) fn some_text(&mut self, st: &State, c: &StdCall<'_>) -> Result<Value, Stuck> {
-        self.any_of(st, c, &c.call.ret, "gives a text that is not described here")
+        self.any_of(st, c, &c.call.ret, NOT_SAID)
     }
 
     fn any_of(&mut self, st: &State, c: &StdCall<'_>, ty: &Ty, why: &str) -> Result<Value, Stuck> {
@@ -252,20 +255,55 @@ impl Machine<'_, '_> {
 
     /// `x.to_string()` and `format!(..)`.
     pub(super) fn written_as_text(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
-        let v = self.follow(&st, &c.arg(0));
-        let text = match &v {
-            Value::Word(..) | Value::Bool(_) | Value::Float(_) => self.written(&v),
-            Value::Message(m) if m.is_plain() => self.written(&v),
-            // What was written by the crate's own `fmt` may have done anything.
-            _ => return Some(Err(c.refuse("of values whose `fmt` would have to be run"))),
+        let text = match self.text_of(&mut st, c, 0) {
+            Ok(text) => text,
+            Err(why) => return Some(Err(why)),
         };
-        st.absorb(self.cx);
         let Some(text) = text else {
             return Some(self.some_text(&st, c).map(|v| vec![(st, v)]));
         };
         let Value::Seq(none) = self.empty_text() else { return None };
         let written = Seq { room: none.room, growable: none.growable, ..text };
         Some(one(st, self.cx.vec(written)))
+    }
+
+    /// What an argument is as text, or `None` where that is not described here.
+    fn text_of(&mut self, st: &mut State, c: &StdCall<'_>, i: usize) -> Result<Option<Seq>, Stuck> {
+        let v = self.follow(st, &c.arg(i));
+        let text = match &v {
+            Value::Word(..) | Value::Bool(_) | Value::Float(_) => self.written(&v),
+            Value::Message(m) if m.is_plain() => self.written(&v),
+            Value::Brought(label) => {
+                self.prints_brought(label);
+                None
+            }
+            // What was written by the crate's own `fmt` may have done anything.
+            _ => return Err(c.refuse("of values whose `fmt` would have to be run")),
+        };
+        st.absorb(self.cx);
+        Ok(text)
+    }
+
+    /// `write!(s, ..)` of a `String`, which always has room.
+    pub(super) fn written_behind(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
+        let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+        let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
+        let more = match self.text_of(&mut st, c, 1) {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                match self.any_of(&st, c, &Ty::Other("std::string::String".into()), NOT_SAID) {
+                    Ok(v) => match self.cx.force(&v) {
+                        Value::Seq(text) => text,
+                        _ => return None,
+                    },
+                    Err(why) => return Some(Err(why)),
+                }
+            }
+            Err(why) => return Some(Err(why)),
+        };
+        let done = self.construct("Ok", vec![Value::unit()], Some(&c.call.ret))?;
+        let all = self.pushed_text(st, c, at, s, more)?;
+        Some(all.map(|all| all.into_iter().map(|(st, _)| (st, done.clone())).collect()))
     }
 
     /// `s + t` and `s += t` of a `String` and a `&str`.

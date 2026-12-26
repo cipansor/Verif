@@ -2,8 +2,8 @@
 //! does with each part of a value.
 
 use crate::driver::verdicts;
-use crate::support::{Files, none_is_proved, probe_opts, rustc, told_apart};
-use verif::mir::verify::MirOptions;
+use crate::support::{Files, none_is_proved, pick, probe_opts, rustc, told_apart, verify_all_src};
+use verif::mir::verify::{FnOutcome, MirOptions};
 
 /// The verdicts on every function of a source, whether it has a contract or not.
 fn on_every_function(source: &str) -> Option<Vec<String>> {
@@ -188,4 +188,54 @@ pub fn own() -> u8 { let a = Own { byte: 7 }; let b = a.clone(); unsafe { b.byte
 pub fn held() -> u8 { match Some(Own { byte: 7 }).clone() { Some(b) => unsafe { b.byte }, None => 0 } }
 "#,
     );
+}
+
+/// A type of the library prints its arguments with what they have for that, so where these are of
+/// the library too, or have a `#[derive]`, nothing can go wrong.
+#[test]
+fn a_type_of_the_library_prints_what_is_in_it() {
+    let Some(outcomes) = verify_all_src(
+        r#"
+use std::{cell::RefCell, collections::HashMap, fmt, iter, rc::Rc, str::Chars};
+pub struct Picky { n: u8 }
+impl fmt::Debug for Picky {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { assert!(self.n < 9); f.write_str("x") }
+}
+#[derive(Debug)]
+pub struct Plain { n: u8 }
+#[derive(Debug)]
+pub struct Filtered<'a> { of: iter::Filter<Chars<'a>, fn(&char) -> bool> }
+#[derive(Debug)]
+pub struct Shared { a: Rc<Plain>, b: RefCell<Vec<Plain>>, c: HashMap<u8, Plain> }
+#[derive(Debug)]
+pub struct Behind { a: Rc<Picky> }
+#[derive(Debug)]
+pub struct Mapped { a: HashMap<u8, Picky> }
+#[derive(Debug)]
+pub struct Any<T> { a: Rc<T> }
+/// ensures: true
+pub fn filtered(x: &Filtered<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(x, f) }
+/// ensures: true
+pub fn shared(x: &Shared, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(x, f) }
+/// ensures: true
+pub fn behind(x: &Behind, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(x, f) }
+/// ensures: true
+pub fn mapped(x: &Mapped, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(x, f) }
+/// ensures: true
+pub fn any<T: fmt::Debug>(x: &Any<T>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Debug::fmt(x, f)
+}
+"#,
+    ) else {
+        return;
+    };
+    let hangs = |name: &str| match pick(&outcomes, name) {
+        FnOutcome::Verified { as_long_as, .. } => !as_long_as.is_empty(),
+        o => panic!("`{name}`: {o}"),
+    };
+    assert_eq!((hangs("filtered"), hangs("shared"), hangs("any")), (false, false, true));
+    for name in ["behind", "mapped"] {
+        let o = pick(&outcomes, name);
+        assert!(!matches!(o, FnOutcome::Verified { .. }), "`{name}`: {o}");
+    }
 }

@@ -1,7 +1,7 @@
 //! The message a `panic!` carries, read back from the `core::fmt` calls that build it.
 
 use crate::mir::exec::destructor::Runs;
-use crate::mir::exec::layout::type_name;
+use crate::mir::exec::layout::{ty_label, type_name};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::StdCall;
 use crate::mir::exec::models::convey::behind;
@@ -33,6 +33,11 @@ impl<'a> Machine<'_, 'a> {
         st: &mut State,
         c: &StdCall<'_>,
     ) -> Option<Result<Value, Stuck>> {
+        if let (Ty::Array(elem, 0), "none") = (&c.call.ret, c.method()) {
+            // No arguments, which older compilers make with a call.
+            let of_the_library = ty_label(elem).contains("fmt::rt::Argument");
+            return of_the_library.then(|| Ok(Value::array((**elem).clone(), Vec::new())));
+        }
         let ret = type_name(&c.call.ret)?;
         if ret.contains("fmt::rt::Argument") {
             if c.method() == "from_usize" {

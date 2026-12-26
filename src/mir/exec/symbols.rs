@@ -697,7 +697,9 @@ impl<'a> Symbols<'a> {
                 let (front, back) = (smt::word(0, USIZE_WIDTH), smt::word(0, USIZE_WIDTH));
                 Value::Iter(Box::new(Iter::Chars(Chars { at, of, front, back, placed: false })))
             }
-            Shape::Opaque(name) if by.outside && is_code(&name) => {
+            Shape::Opaque(name)
+                if by.outside && (is_code(&name) || self.layouts.is_arguments(&name)) =>
+            {
                 // What a method gave can be a function too, and the trait may promise something
                 // of that as well.
                 let guessed = if label.contains(GUESSED) { GUESSED.to_string() } else { "".into() };

@@ -229,6 +229,8 @@ pub(crate) struct Layouts<'a> {
 
 /// The library's struct whose order is the other way round.
 pub(crate) const REVERSE: &str = "std::cmp::Reverse";
+/// What `iter::from_fn` makes: the function, which gives the next item each time it is called.
+pub(crate) const FROM_FN: &str = "std::iter::FromFn";
 /// The library's types that rustc prints without a path.
 const PRELUDE: [&str; 5] = ["Box", "Option", "Result", "String", "Vec"];
 
@@ -667,6 +669,11 @@ impl<'a> Layouts<'a> {
     /// Whether the program was seen to have something that need not have been written.
     pub(crate) fn has_uninit(&self) -> bool {
         self.uninit.get()
+    }
+
+    /// Whether a type is that of what `format_args!` makes, which runs what its parts have for that.
+    pub(crate) fn is_arguments(&self, name: &str) -> bool {
+        self.is_library(name, "fmt", &["Arguments"])
     }
 
     /// Whether a printed type is one of these in a module of the library.
@@ -1229,9 +1236,9 @@ impl<'a> Layouts<'a> {
                 Shape::Record(RecordDef::non_zero(t))
             }
             ("time::Duration" | "Duration", []) => Shape::Record(RecordDef::duration()),
-            ("cmp::Reverse" | "Reverse", [t]) => {
+            ("cmp::Reverse" | "Reverse" | "iter::FromFn" | "FromFn", [t]) => {
                 let fields = vec![Field { name: None, ty: t.clone() }];
-                let name = REVERSE.to_string();
+                let name = if head.ends_with("FromFn") { FROM_FN } else { REVERSE }.to_string();
                 Shape::Record(Rc::new(RecordDef { name, args: args.to_vec(), fields }))
             }
             ("marker::PhantomData" | "PhantomData", [_]) => {

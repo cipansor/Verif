@@ -1613,7 +1613,8 @@ impl<'s> Items<'_, '_, 's> {
         } else {
             self.declare(scope, name, Item::Const(self.r.krate.consts.len()), presence, sight);
             let init = eq.map(|e| t.source(e + 1, after - 1));
-            self.r.krate.consts.push(ConstDef { path: path.clone(), owner, scope, init });
+            let ty = self.ty(at + 2, eq.unwrap_or(after - 1));
+            self.r.krate.consts.push(ConstDef { path: path.clone(), owner, scope, ty, init });
         }
         if let Some(e) = eq {
             let inner = self.r.scope(scope, path, Vec::new(), self.r.krate.scopes[scope].owner);

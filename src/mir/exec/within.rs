@@ -14,7 +14,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::GUESSED;
 use crate::mir::exec::value::{Loc, Printed, Target, Value};
 use crate::mir::parse::Ty;
-use crate::mir::parse::path::{std_path, tail};
+use crate::mir::parse::path::{std_path, tail, type_args, type_head};
 use crate::smt;
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -69,6 +69,41 @@ const PRINT_ALONE: [&str; 28] = [
     "time::TryFromFloatSecsError",
 ];
 
+/// Those that print themselves with as many of their arguments as are said here, which are the
+/// first ones. The function of a `Filter` is not printed.
+const PRINT_ARGUMENTS: [(&str, usize); 30] = [
+    ("cell::Cell", 1),
+    ("cell::OnceCell", 1),
+    ("cell::RefCell", 1),
+    ("collections::BTreeMap", 2),
+    ("collections::BTreeSet", 1),
+    ("collections::BinaryHeap", 1),
+    ("collections::HashMap", 2),
+    ("collections::HashSet", 1),
+    ("collections::LinkedList", 1),
+    ("collections::VecDeque", 1),
+    ("iter::Chain", 2),
+    ("iter::Cloned", 1),
+    ("iter::Copied", 1),
+    ("iter::Cycle", 1),
+    ("iter::Enumerate", 1),
+    ("iter::Filter", 1),
+    ("iter::FilterMap", 1),
+    ("iter::Fuse", 1),
+    ("iter::Inspect", 1),
+    ("iter::Map", 1),
+    ("iter::Rev", 1),
+    ("iter::Skip", 1),
+    ("iter::SkipWhile", 1),
+    ("iter::StepBy", 1),
+    ("iter::Take", 1),
+    ("iter::TakeWhile", 1),
+    ("iter::Zip", 2),
+    ("rc::Rc", 1),
+    ("sync::Arc", 1),
+    ("sync::Mutex", 1),
+];
+
 /// How many references deep a type is looked at.
 const MAX_DEPTH: u32 = 6;
 
@@ -101,7 +136,13 @@ impl<'a> Machine<'_, 'a> {
                 Shape::Pointer { to, .. } => self.parts_run(to, of, depth + 1),
                 Shape::Opaque(name) if is_function(name) => Runs::Nothing,
                 Shape::Opaque(name) if self.is_brought(&Ty::Other(name.clone())) => Runs::Brought,
-                Shape::Opaque(name) if of.1 == "fmt" && self.prints_alone(name) => Runs::Nothing,
+                Shape::Opaque(name) if of.1 == "fmt" => match self.prints_with(name) {
+                    Some(tys) => {
+                        let runs = tys.iter().map(|ty| self.parts_run(ty, of, depth + 1));
+                        runs.max().unwrap_or(Runs::Nothing)
+                    }
+                    None => Runs::Something,
+                },
                 Shape::Opaque(_) => Runs::Something,
                 _ => Runs::Nothing,
             };
@@ -114,12 +155,21 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
-    /// Whether a type is one of the library that has nothing of the crate in it, and prints
-    /// itself.
-    fn prints_alone(&self, name: &str) -> bool {
-        let path = std_path(name).unwrap_or(name);
+    /// The types that one of the library prints with what they have for that, besides printing
+    /// itself. `None` for one of which that is not known.
+    fn prints_with(&self, name: &str) -> Option<Vec<Ty>> {
+        let head = type_head(name);
+        let path = std_path(head).unwrap_or(head);
+        if self.cx.layouts.declares(head) {
+            return None;
+        }
         // The module is left out where nothing else is called so.
-        PRINT_ALONE.iter().any(|t| *t == path || tail(t) == path) && !self.cx.layouts.declares(name)
+        let is = |t: &str| t == path || tail(t) == path;
+        if PRINT_ALONE.iter().any(|t| is(t)) {
+            return Some(Vec::new());
+        }
+        let (_, n) = PRINT_ARGUMENTS.iter().find(|(t, _)| is(t))?;
+        type_args(name).get(..*n).map(<[Ty]>::to_vec)
     }
 
     /// Whether there is a type of the crate in values of this one, or one that is not known.

@@ -764,7 +764,7 @@ impl<'a> Machine<'_, 'a> {
 
     fn moved_on(&self, from: &Value, to: &Value) -> Option<Pred> {
         match (self.cx.force(from), self.cx.force(to)) {
-            (Value::Record(def, a), Value::Record(_, b)) => {
+            (Value::Record(def, a), Value::Record(_, b)) if def.is_std() => {
                 let word = |v: &Value| match self.cx.force(v) {
                     Value::Word(v, int) => Some((v, int)),
                     _ => None,
@@ -845,6 +845,7 @@ impl<'a> Machine<'_, 'a> {
             }
             (_, Some((Step::Field(i), of))) => match mem.held(self.cx, &loc.before(of.len())) {
                 Value::Record(def, _) => def.fields.get(*i as usize).map(|f| f.ty.clone()),
+                Value::Closure(f, _) => self.captured(&f)?.get(*i as usize).cloned(),
                 _ => None,
             },
             _ => None,

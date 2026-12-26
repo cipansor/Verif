@@ -10,7 +10,7 @@ use crate::mir::exec::closed::through;
 use crate::mir::exec::layout::Layouts;
 use crate::mir::link::{Bindings, Definition, Linked};
 use crate::mir::parse::path::{
-    impl_types, is_path_suffix, split_as, split_last, tail, type_args, type_head,
+    impl_types, is_path_suffix, split_as, split_impl, split_last, tail, type_args, type_head,
 };
 use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::index::ImplOf;
@@ -60,8 +60,7 @@ impl CalleeName {
             }
             return out;
         }
-        let (module, imp) = split_last(qualifier);
-        if let Some(ty) = imp.strip_prefix("<impl ").and_then(|t| t.strip_suffix('>')) {
+        if let Some((module, ty)) = split_impl(qualifier) {
             out.self_ty = Some(Ty::parse(ty));
             out.impl_in = Some(module.to_string());
             return out;
@@ -72,6 +71,14 @@ impl CalleeName {
             out.qualifier = type_head(qualifier).to_string();
         }
         out
+    }
+
+    /// The path of a method or a constant of a trait, as the MIR has it.
+    fn through_a_trait(&self) -> Option<String> {
+        let args: Vec<String> = self.trait_args.iter().map(Ty::label).collect();
+        let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
+        let (ty, of) = (self.self_ty.as_ref()?.label(), self.trait_path.as_ref()?);
+        Some(format!("<{ty} as {of}{args}>::{}", self.method))
     }
 
     /// True when the call goes through a trait of the standard library named `name`.
@@ -431,11 +438,7 @@ impl<'a> Linked<'a> {
         let own = of.map_or(&[][..], |(f, _)| &f.generics);
         let ty = krate.ty(&Ty::parse(ty), scope, own);
         if let Some(call) = self.of_a_parameter(&ty, method, of) {
-            let CalleeName { self_ty, trait_path, trait_args, .. } = call?;
-            let args: Vec<String> = trait_args.iter().map(Ty::label).collect();
-            let args =
-                if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
-            return Some(format!("<{} as {}{args}>::{method}", self_ty?.label(), trait_path?));
+            return call?.through_a_trait();
         }
         let known = !matches!(&ty, Ty::Other(n) if n.starts_with('?'));
         known.then(|| format!("{}::{method}", ty.label()))
@@ -600,6 +603,40 @@ impl<'a> Linked<'a> {
             None => call.self_ty = Some(ty),
         }
         self.associated(layouts, &call)
+    }
+
+    /// The type of a constant that a trait of the crate asks for, and the constant's name with
+    /// the path that the trait has here. `None` where it is not certain which one it is.
+    pub(crate) fn asked_constant(
+        &self,
+        layouts: &Layouts<'_>,
+        call: &CalleeName,
+    ) -> Option<(String, Ty)> {
+        let krate = &self.specs.krate;
+        let t = layouts.local_trait(call.trait_path.as_ref()?)?;
+        let all = krate.consts_in(Owner::Trait(t)).iter().map(|&i| &krate.consts[i]);
+        let mut alike = all.filter(|c| tail(&c.path) == call.method);
+        let (Some(only), None) = (alike.next(), alike.next()) else { return None };
+        let given = self.of_trait(t, call);
+        let ty = only.ty.substitute(&|n| given.get(n).cloned());
+        let of = CalleeName { trait_path: Some(krate.traits[t].path.clone()), ..call.clone() };
+        Some((of.through_a_trait()?, ty))
+    }
+
+    /// The parameter of a function that `T::NAME` in its contract is of, and the name that the
+    /// MIR has for this constant.
+    pub(crate) fn asked_by_name(
+        &self,
+        scope: usize,
+        path: &str,
+        f: &SourceFn,
+    ) -> Option<(Ty, String)> {
+        let (ty, item) = path.rsplit_once("::")?;
+        let me = self.specs.krate.ty(&Ty::parse(ty), scope, &f.generics);
+        let Ty::Other(param) = &me else { return None };
+        let (of, args) = self.trait_with(f, param, item)?;
+        let call = CalleeName { method: item.to_string(), ..through(&me, of, args) };
+        Some((me, call.through_a_trait()?))
     }
 
     /// What `T::name` is where `T` is a type parameter: that of a trait which is asked of it,

@@ -1,4 +1,5 @@
-//! A pointer to a function that a `static` holds: which functions it can lead to.
+//! What a `static` that only the crate writes to can have: which functions a pointer in it leads to,
+//! and which numbers are there.
 #![cfg(target_arch = "x86_64")]
 
 use crate::support::{none_is_proved, pick, told_apart, verify_all_src};
@@ -238,6 +239,109 @@ pub mod inner {
         f(x)
     }
 }
+"#,
+    );
+}
+
+/// A number that is only stored by the crate is one of those that it stores, and a processor on
+/// which there is one has what was asked for before that.
+#[test]
+fn a_number_in_a_static_is_one_of_those_that_are_stored() {
+    let picks = r#"
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::*};
+#[derive(Clone, Copy)]
+pub enum Kind { Small, Wide }
+#[target_feature(enable = "avx2")]
+unsafe fn wide(x: u8) -> u8 { x }
+fn encode(k: Option<Kind>) -> u8 {
+    match k { None => 1, Some(Kind::Small) => 2, Some(Kind::Wide) => 3 }
+}
+fn decode(k: u8) -> Option<Kind> {
+    match k { 1 => None, 2 => Some(Kind::Small), 3 => Some(Kind::Wide), _ => unreachable!() }
+}
+fn look() -> Option<Kind> {
+    if std::is_x86_feature_detected!("avx2") { return Some(Kind::Wide); }
+    if std::is_x86_feature_detected!("ssse3") { Some(Kind::Small) } else { None }
+}
+fn kind() -> Option<Kind> {
+    static CACHE: AtomicU8 = AtomicU8::new(0);
+    match CACHE.load(Relaxed) {
+        0 => { let k = look(); CACHE.store(encode(k), Relaxed); k }
+        code => decode(code),
+    }
+}
+"#;
+    told_apart(&format!(
+        "{picks}{}",
+        r#"
+/// ensures: ret == x
+pub fn run(x: u8) -> u8 { match kind() { Some(Kind::Wide) => unsafe { wide(x) }, _ => x } }
+/// ensures: ret == x
+pub fn run_cannot_prove_this(x: u8) -> u8 {
+    match kind() { Some(Kind::Wide) => unsafe { wide(x) }, _ => x / 2 }
+}
+static NEVER: AtomicBool = AtomicBool::new(false);
+/// ensures: !ret
+pub fn never() -> bool { NEVER.load(Relaxed) }
+/// ensures: ret
+pub fn never_cannot_prove_this() -> bool { NEVER.load(Relaxed) }
+static MODE: AtomicU8 = AtomicU8::new(4);
+pub fn set(wide: bool) { MODE.store(if wide { 8 } else { 4 }, Relaxed) }
+/// ensures: ret == 4 || ret == 8
+pub fn mode() -> u8 { MODE.load(Relaxed) }
+/// ensures: ret == 8
+pub fn mode_cannot_prove_this() -> u8 { MODE.load(Relaxed) }
+"#
+    ));
+    let src = format!(
+        "{picks}{}",
+        r#"
+/// ensures: ret == x
+pub fn sure(x: u8) -> u8 { match kind() { Some(Kind::Wide) => unsafe { wide(x) }, _ => x } }
+/// ensures: ret == x
+pub fn unsure(x: u8) -> u8 { match kind() { Some(Kind::Small) => unsafe { wide(x) }, _ => x } }
+"#
+    );
+    if let Some(outcomes) = verify_all_src(&src) {
+        let needs = |name: &str| match pick(&outcomes, name) {
+            FnOutcome::Verified { processor, .. } => processor.join(" "),
+            o => panic!("`{name}`: {o}"),
+        };
+        assert_eq!((needs("sure"), needs("unsure")), (String::new(), "avx2".into()));
+    }
+    // Each of these can have another number at some time.
+    none_is_proved(
+        r#"
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::*};
+static MODE: AtomicU8 = AtomicU8::new(4);
+pub fn set(wide: bool) { MODE.store(if wide { 8 } else { 4 }, Relaxed) }
+/// ensures: ret == 4
+pub fn mode() -> u8 { MODE.load(Relaxed) }
+static GIVEN: AtomicU8 = AtomicU8::new(4);
+pub fn give(x: u8) { GIVEN.store(x, Relaxed) }
+/// ensures: ret == 4
+pub fn given() -> u8 { GIVEN.load(Relaxed) }
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+/// ensures: ret == 0
+pub fn count() -> usize { COUNT.fetch_add(1, Relaxed) }
+static SUM: AtomicUsize = AtomicUsize::new(0);
+/// ensures: ret == 0
+pub fn sum() -> usize { let now = SUM.load(Relaxed); SUM.store(now + 1, Relaxed); now }
+static PAIR: AtomicU8 = AtomicU8::new(4);
+pub fn set_pair(x: bool) { PAIR.store(5, Relaxed); if x { PAIR.store(6, Relaxed) } }
+/// ensures: ret <= 5
+pub fn pair() -> u8 { PAIR.load(Relaxed) }
+static OPEN: AtomicU8 = AtomicU8::new(4);
+pub fn open() -> &'static AtomicU8 { &OPEN }
+/// ensures: ret == 4
+pub fn opened() -> u8 { OPEN.load(Relaxed) }
+pub static SEEN: AtomicU8 = AtomicU8::new(4);
+/// ensures: ret == 4
+pub fn seen() -> u8 { SEEN.load(Relaxed) }
+static ROW: [AtomicU8; 2] = [AtomicU8::new(4), AtomicU8::new(4)];
+pub fn set_row() { ROW[1].store(5, Relaxed) }
+/// ensures: ret == 4
+pub fn row(i: usize) -> u8 { ROW[i % 2].load(Relaxed) }
 "#,
     );
 }

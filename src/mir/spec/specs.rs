@@ -168,6 +168,14 @@ impl Crate {
             }
             f.ret = self.ty(&f.ret, f.scope, &f.generics);
         }
+        let consts = self.consts.iter().map(|c| {
+            let params: Vec<Generic> = self.generics(c.scope).into_iter().cloned().collect();
+            self.ty(&c.ty, c.scope, &params)
+        });
+        let consts: Vec<Ty> = consts.collect();
+        for (c, ty) in self.consts.iter_mut().zip(consts) {
+            c.ty = ty;
+        }
         self.structs = structs;
         self.enums = enums;
         self.impls = impls;

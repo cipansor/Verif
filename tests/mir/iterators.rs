@@ -885,3 +885,137 @@ pub fn kept_cannot_prove_this(v: &[Other]) -> bool {
 "#,
     );
 }
+
+/// A loop over a type of the crate that is an iterator asks that type, by itself, by `by_ref` and
+/// behind a `&mut`, and one over a type that only makes an iterator asks what it made.
+#[test]
+fn a_type_of_the_crate_can_be_gone_over() {
+    let types = r#"
+pub struct Down { left: u8 }
+impl Iterator for Down {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> {
+        if self.left == 0 { return None; }
+        self.left -= 1;
+        Some(self.left)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) { (self.left as usize, None) }
+}
+pub struct Two;
+impl<'a> IntoIterator for &'a mut Two {
+    type Item = u8;
+    type IntoIter = std::vec::IntoIter<u8>;
+    fn into_iter(self) -> Self::IntoIter { vec![1, 2].into_iter() }
+}
+pub struct Half<I> { of: I }
+impl<I: Iterator<Item = u8>> Iterator for Half<I> {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> { self.of.next().map(|x| x / 2) }
+}
+"#;
+    told_apart(&format!(
+        "{types}{}",
+        r#"
+/// ensures: ret == it.left
+pub fn taken(it: Down) -> u8 { let mut n = 0; for _ in it { n += 1; } n }
+/// ensures: ret < 3
+pub fn taken_cannot_prove_this(it: Down) -> u8 { let mut n = 0; for _ in it { n += 1; } n }
+/// ensures: ret == old(it.left) && it.left == 0
+pub fn lent(it: &mut Down) -> u8 { let mut n = 0; for _ in it { n += 1; } n }
+/// ensures: it.left == old(it.left)
+pub fn lent_cannot_prove_this(it: &mut Down) { for _ in it {} }
+/// ensures: it.left == 0
+pub fn by_ref(it: &mut Down) { for _ in it.by_ref() {} }
+/// ensures: it.left == 0
+pub fn by_ref_cannot_prove_this(it: &mut Down) { for _ in it.by_ref() { break; } }
+/// ensures: ret == it.left as usize
+pub fn hint(it: &mut Down) -> usize { let i = it; Iterator::size_hint(&i).0 }
+/// ensures: ret == 0
+pub fn hint_cannot_prove_this(it: &mut Down) -> usize { let i = it; Iterator::size_hint(&i).0 }
+/// ensures: ret == 2
+pub fn made(it: &mut Two) -> u8 { let mut n = 0; for _ in it { n += 1; } n }
+/// ensures: ret == 0
+pub fn made_cannot_prove_this(it: &mut Two) -> u8 { let mut n = 0; for _ in it { n += 1; } n }
+/// ensures: old(it.left) > 0 || ret == 0
+pub fn around(it: Down) -> u8 { let mut n = 0; for x in (Half { of: it }) { n |= x; } n }
+/// ensures: ret == 0
+pub fn around_cannot_prove_this(it: Down) -> u8 {
+    let mut n = 0;
+    for x in (Half { of: it }) { n |= x; }
+    n
+}
+"#
+    ));
+    // With a trait of the crate that is called like the one of the library, `into_iter` is not
+    // the type itself.
+    told_apart(
+        r#"
+pub trait Iterator { type Item; fn next(&mut self) -> Option<Self::Item>; }
+pub struct Two;
+impl Iterator for Two { type Item = u8; fn next(&mut self) -> Option<u8> { None } }
+impl IntoIterator for Two {
+    type Item = u8;
+    type IntoIter = std::vec::IntoIter<u8>;
+    fn into_iter(self) -> Self::IntoIter { vec![1, 2].into_iter() }
+}
+/// ensures: ret == 2
+pub fn made(it: Two) -> u8 { let mut n = 0; for _ in it { n += 1; } n }
+/// ensures: ret == 0
+pub fn made_cannot_prove_this(it: Two) -> u8 { let mut n = 0; for _ in it { n += 1; } n }
+"#,
+    );
+}
+
+/// `iter::from_fn` calls the function for each item, which goes on where it was.
+#[test]
+fn a_function_can_give_the_items() {
+    told_apart(
+        r#"
+use std::iter;
+/// ensures: ret == 3
+pub fn few() -> u8 {
+    let mut n = 0u8;
+    let mut last = 0;
+    let mut it = iter::from_fn(move || { n += 1; if n <= 3 { Some(n) } else { None } });
+    while let Some(x) = it.next() { last = x; }
+    last
+}
+/// ensures: ret == k
+pub fn many(k: u8) -> u8 {
+    let (mut n, mut count) = (0u8, 0);
+    for _ in iter::from_fn(move || { if n < k { n += 1; Some(n) } else { None } }) { count += 1; }
+    count
+}
+/// ensures: ret == 4
+pub fn many_cannot_prove_this(k: u8) -> u8 {
+    let (mut n, mut count) = (0u8, 0);
+    for _ in iter::from_fn(move || { if n < k { n += 1; Some(n) } else { None } }) { count += 1; }
+    count
+}
+fn steps(by: u8) -> impl Iterator<Item = u8> {
+    let mut n = 0u8;
+    iter::from_fn(move || { n = n.checked_add(by)?; Some(n) })
+}
+/// ensures: ret == Some(200)
+pub fn asked() -> Option<u8> { let mut it = steps(100); it.next(); it.next() }
+/// ensures: ret.is_none()
+pub fn asked_too_often() -> Option<u8> { let mut it = steps(100); it.next(); it.next(); it.next() }
+/// ensures: ret == Some(100)
+pub fn asked_cannot_prove_this() -> Option<u8> { let mut it = steps(100); it.next(); it.next() }
+/// ensures: true
+pub fn panics_cannot_prove_this() -> Option<u8> {
+    let mut n = 0u8;
+    let mut it = iter::from_fn(|| { n += 100; Some(n) });
+    it.next(); it.next(); it.next()
+}
+/// ensures: ret == if a.len() < b.len() { a.len() } else { b.len() }
+pub fn both(a: &[u8], b: &[u8]) -> usize { iter::zip(a, b).count() }
+/// ensures: ret == a.len()
+pub fn both_cannot_prove_this(a: &[u8], b: &[u8]) -> usize { iter::zip(a, b).count() }
+/// ensures: ret == 7
+pub fn none() -> u16 { let mut s = 7u16; for x in iter::empty::<u8>() { s += x as u16; } s }
+/// ensures: ret == 0
+pub fn none_cannot_prove_this() -> u16 { let mut s = 7; for x in iter::empty::<u16>() { s = x; } s }
+"#,
+    );
+}

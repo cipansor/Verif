@@ -58,6 +58,8 @@ impl<'a> Machine<'_, 'a> {
             }
             ("AsRef" | "AsMut" | "Borrow" | "BorrowMut", _) => self.as_sequence(st, c),
             ("Extend", "extend") => self.extend(st, c),
+            ("Write", "write_fmt") if self.is_text_type(c) => self.written_behind(st, c),
+            ("Write", "write_fmt") => self.written_to(st, c),
             ("Default", "default") => {
                 let v = self.default_of(&c.call.ret)?;
                 Some(one(st, v))
@@ -336,7 +338,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// The same method for what each of these references is to.
-    fn redirected(&mut self, st: State, c: &StdCall<'_>, args: &str) -> Model {
+    pub(super) fn redirected(&mut self, st: State, c: &StdCall<'_>, args: &str) -> Model {
         let Some(Ty::Ref { to, .. }) = &c.path.self_ty else { return None };
         let (ty, tr) = (ty_label(to), c.path.trait_path.as_ref()?);
         let name = format!("<{ty} as {tr}{args}>::{}", c.method());

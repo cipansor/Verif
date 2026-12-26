@@ -71,28 +71,47 @@ pub(crate) fn tail(path: &str) -> &str {
 /// Split a path at its last `::` outside brackets. A turbofish stays with the segment
 /// it belongs to: `Vec::<u8>::push` splits before `push`.
 pub(crate) fn split_last(path: &str) -> (&str, &str) {
+    let mut at = None;
+    for (i, end) in ends_of_segments(path) {
+        // `::<impl u8>` with more after it is a segment of its own; `::<u8>` is arguments, and
+        // so is an `impl Tr` at the end.
+        let is_impl = path[i..].starts_with("::<impl ") && end < path.len();
+        if !path[i..].starts_with("::<") || is_impl {
+            at = Some(i);
+        }
+    }
+    match at {
+        Some(i) => (&path[..i], &path[i + 2..]),
+        None => ("", path),
+    }
+}
+
+/// Split `core::num::<impl u8>`, in which a method can be, at the `impl`: the module and the type.
+pub(crate) fn split_impl(path: &str) -> Option<(&str, &str)> {
+    let last = ends_of_segments(path).last().copied();
+    let (module, block) = last.map_or(("", path), |(i, _)| (&path[..i], &path[i + 2..]));
+    Some((module, block.strip_prefix("<impl ")?.strip_suffix('>')?))
+}
+
+/// Each `::` of a path that is outside of brackets, with where what comes after it ends.
+fn ends_of_segments(path: &str) -> Vec<(usize, usize)> {
     let b = path.as_bytes();
-    let (mut depth, mut at, mut i) = (0i32, None, 0);
+    let (mut depth, mut all, mut i) = (0i32, Vec::<(usize, usize)>::new(), 0);
     while i < b.len() {
         match b[i] {
             b'<' | b'(' | b'[' | b'{' => depth += 1,
             b'>' if i > 0 && b[i - 1] == b'-' => {}
             b'>' | b')' | b']' | b'}' => depth -= 1,
             b':' if depth == 0 && b.get(i + 1) == Some(&b':') => {
-                // `::<impl u8>` is a segment of its own; `::<u8>` is arguments.
-                if !path[i..].starts_with("::<") || path[i..].starts_with("::<impl ") {
-                    at = Some(i);
-                }
+                all.last_mut().into_iter().for_each(|(_, end)| *end = i);
+                all.push((i, path.len()));
                 i += 1;
             }
             _ => {}
         }
         i += 1;
     }
-    match at {
-        Some(i) => (&path[..i], &path[i + 2..]),
-        None => ("", path),
-    }
+    all
 }
 
 /// Split `T as Trait` at the ` as ` outside every bracket.
@@ -247,6 +266,12 @@ mod tests {
         assert_eq!(split_last("a::f::<u8>"), ("a", "f::<u8>"));
         assert_eq!(split_last("core::num::<impl u8>::pow"), ("core::num::<impl u8>", "pow"));
         assert_eq!(split_last("f"), ("", "f"));
+        assert_eq!(split_last("a::f::<impl Tr<u8>>"), ("a", "f::<impl Tr<u8>>"));
+        assert_eq!(split_last("f::<impl Fn() -> u8, u8>"), ("", "f::<impl Fn() -> u8, u8>"));
+        assert_eq!(split_last("<impl u8>::pow"), ("<impl u8>", "pow"));
+        assert_eq!(split_impl("core::num::<impl u8>"), Some(("core::num", "u8")));
+        assert_eq!(split_impl("<impl m::S<u8>>"), Some(("", "m::S<u8>")));
+        assert_eq!((split_impl("core::num"), split_impl("a::<u8>")), (None, None));
         assert!(is_path_suffix("a::b::c", "b::c") && !is_path_suffix("a::bc", "c"));
         assert!(!is_path_suffix("a", "a"));
     }

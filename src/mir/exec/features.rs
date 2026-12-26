@@ -104,6 +104,14 @@ impl Machine<'_, '_> {
         all.filter(|n| self.never(smt::and(st.path, smt::not(self.is_there(n))))).collect()
     }
 
+    /// What the program has found out here that the processor has.
+    pub(crate) fn has_found(&self, st: &State) -> BTreeSet<String> {
+        let found: Vec<(String, Pred)> =
+            self.cx.detected.borrow().iter().map(|(n, there)| (n.clone(), *there)).collect();
+        let sure = |there: &Pred| self.never(smt::and(st.path, smt::not(*there)));
+        found.into_iter().filter(|(_, there)| sure(there)).map(|(n, _)| n).collect()
+    }
+
     /// Run code that is only for a processor which has this.
     pub(crate) fn runs_on(&mut self, st: &State, name: &str) {
         let missing = smt::and(st.path, smt::not(self.is_there(name)));

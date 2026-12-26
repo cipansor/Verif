@@ -13,9 +13,9 @@
 //! found is true there as well.
 
 use crate::mir::exec::invariant::unreadable;
-use crate::mir::exec::{self, Kept, Layouts, Shape, Subject};
+use crate::mir::exec::{self, Kept, Layouts, Resolved, Shape, Subject};
 use crate::mir::link::Linked;
-use crate::mir::parse::{Len, Ty};
+use crate::mir::parse::{Callee, Len, MirFn, Operand, Place, Term, Ty};
 use crate::mir::spec::Specs;
 use crate::mir::spec::krate::{By, Item, Owner, StructDef};
 use crate::mir::verify::driver::in_parallel;
@@ -71,15 +71,16 @@ impl<'p> Search<'p> {
         self.written.with(&self.specs)
     }
 
-    /// The structs without an invariant that some functions are given, those first that are in
-    /// others.
+    /// The structs without an invariant that some functions are given, or that they give to code
+    /// that is not here to be written to, those first that are in others.
     pub(super) fn structs_of(&self, bodies: &[usize]) -> Vec<String> {
         let krate = &self.specs.krate;
         let layouts = Layouts::new(krate);
         let mut all = BTreeSet::new();
         let mut seen = BTreeSet::new();
         for f in bodies.iter().map(|b| self.written.at(*b)) {
-            for ty in f.arg_locals.iter().filter_map(|l| f.ty_of(*l)) {
+            let given = f.arg_locals.iter().filter_map(|l| f.ty_of(*l));
+            for ty in given.chain(self.lent(f, &layouts)) {
                 if seen.insert(ty.label()) {
                     all.extend(layouts.structs_in(ty).into_iter().flatten());
                 }
@@ -96,6 +97,26 @@ impl<'p> Search<'p> {
         let mut all: Vec<_> = all.into_iter().filter(alone).map(size).collect();
         all.sort();
         all.into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// The type of each `&mut` that a function passes to code that is not here. What is left
+    /// there is known by nothing else than what is always true of it.
+    fn lent<'f>(&self, f: &'f MirFn, layouts: &Layouts<'_>) -> Vec<&'f Ty> {
+        let mut all = Vec::new();
+        for b in f.blocks.iter().filter(|b| !b.cleanup) {
+            let Term::Call { callee: Callee::Name(name), args, .. } = &b.term else { continue };
+            let is_whole = |p: &&Place| p.proj.is_empty();
+            let locals = args.iter().filter_map(Operand::place).filter(is_whole).map(|p| p.local);
+            let lent = locals.filter_map(|l| f.ty_of(l));
+            let lent = lent.filter(|ty| matches!(ty, Ty::Ref { mutable: true, .. }));
+            let lent: Vec<&Ty> = lent.collect();
+            if !lent.is_empty()
+                && !matches!(self.written.resolve(layouts, name), Resolved::Body(..))
+            {
+                all.extend(lent);
+            }
+        }
+        all
     }
 
     /// The functions that have a value of one of the structs in their hands, or could.

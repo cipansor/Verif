@@ -82,6 +82,13 @@ impl<'a> Machine<'_, 'a> {
                 let f = self.read_place(frame, &st, p);
                 self.invoke(st, f, Passed { args, tys }, ret, frame.depth)
             }
+            // A constant that is a pointer to a function.
+            Callee::Name(name) if name.starts_with("const ") => {
+                let f = self.named_constant(&name["const ".len()..]);
+                self.as_compiled(&mut st);
+                st.absorb(self.cx);
+                self.invoke(st, f, Passed { args, tys }, ret, frame.depth)
+            }
             Callee::Name(name) => {
                 let call = Call { name: name.clone(), args, ret, depth: frame.depth, tys };
                 if frame.call == 0 {

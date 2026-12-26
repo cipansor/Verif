@@ -156,7 +156,7 @@ fn what_another_function_writes_to_a_static_is_not_made_up() {
     let Some(outcomes) = verify_all_src(
         r#"
 use std::sync::atomic::{AtomicU8, Ordering};
-static STATE: AtomicU8 = AtomicU8::new(0);
+pub static STATE: AtomicU8 = AtomicU8::new(0);
 /// ensures: ret < 3
 pub fn state() -> u8 {
     match STATE.load(Ordering::Acquire) { 0 => 0, 1 => 1, 2 => 2, _ => unreachable!() }

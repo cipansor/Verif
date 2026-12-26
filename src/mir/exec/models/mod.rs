@@ -88,6 +88,9 @@ impl<'a> Machine<'_, 'a> {
         if let Some(done) = self.format_call(&mut st, &c) {
             return Some(done.map(|v| vec![(st, v)]));
         }
+        if let Some(v) = self.made_iterator(&st, &c) {
+            return Some(Ok(vec![(st, v)]));
+        }
         if let Some(v) = self.hidden_function(&mut st, &c) {
             return Some(Ok(vec![(st, v)]));
         }

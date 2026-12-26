@@ -6,9 +6,11 @@
 //! returned.
 
 use crate::mir::exec::arith::{compare, overflow_pred};
+use crate::mir::exec::call::Passed;
+use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::later::{is_full, is_plain, less};
-use crate::mir::exec::layout::{EnumDef, Shape};
+use crate::mir::exec::layout::{EnumDef, FROM_FN, Field, RecordDef, Shape};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::seq::needs_length;
@@ -19,8 +21,10 @@ use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
     Chars, Elements, EnumValue, Gone, Iter, Perhaps, Queue, Seq, Step, Target, Value, constant,
 };
+use crate::mir::parse::path::std_path;
 use crate::mir::parse::{BinOp, Int, Real, Ty};
 use crate::smt::{self, Pred, Var};
+use std::rc::Rc;
 
 /// The most items one consumer pulls.
 const MAX_ITEMS: usize = 64;
@@ -129,6 +133,64 @@ impl<'a> Machine<'_, 'a> {
         Some(one(st.clone(), self.cx.shown_by(&it, c.method())?))
     }
 
+    /// The functions of `std::iter`.
+    pub(super) fn made_iterator(&self, st: &State, c: &StdCall<'_>) -> Option<Value> {
+        if std_path(&c.path.qualifier) != Some("iter") {
+            return None;
+        }
+        Some(match c.method() {
+            "empty" => Self::from_iter(Iter::nothing()),
+            "once" => {
+                let Value::Seq(s) = Value::array(c.call.tys.first()?.clone(), vec![c.arg(0)])
+                else {
+                    return None;
+                };
+                Self::from_iter(Self::items_of(s, usize_word(1)))
+            }
+            "zip" => {
+                let over = |i| self.iter_over(st, self.cx.force(&c.arg(i)));
+                let (a, b) = (self.as_iter(over(0)?)?, self.as_iter(over(1)?)?);
+                Self::from_iter(Iter::Zip(Box::new(a), Box::new(b), false))
+            }
+            "from_fn" => {
+                let f = c.call.tys.first()?.clone();
+                let fields = vec![Field { name: None, ty: f.clone() }];
+                let def = RecordDef { name: FROM_FN.to_string(), args: vec![f], fields };
+                Value::Record(Rc::new(def), vec![c.arg(0)])
+            }
+            _ => return None,
+        })
+    }
+
+    /// `next` of what `iter::from_fn` made, which is at this place.
+    fn next_from_fn(&mut self, st: State, c: &StdCall<'_>, at: &Target) -> Option<Model> {
+        let Value::Record(def, _) = self.cx.force(&st.mem.read_target(self.cx, at)) else {
+            return None;
+        };
+        if def.name != FROM_FN {
+            return None;
+        }
+        let f = Value::Ref(at.step(Step::Field(0)));
+        let nothing = Passed { args: Vec::new(), tys: Vec::new() };
+        let ret = c.call.ret.clone();
+        Some(match c.method() {
+            "next" => Some(self.invoke(st, f, nothing, ret, c.call.depth)),
+            "by_ref" => Some(one(st, Value::Ref(at.clone()))),
+            _ => None,
+        })
+    }
+
+    /// Whether this crate says how a type gives its items. Such a type goes `into_iter` as it is,
+    /// and so does a `&mut` to it.
+    fn is_an_iterator(&self, ty: &Ty) -> bool {
+        let ty = match ty {
+            Ty::Ref { mutable: true, to } => to,
+            ty => ty,
+        };
+        let next = format!("<{} as std::iter::Iterator>::next", ty.label());
+        matches!(self.env.resolve(&self.cx.layouts, &next), Resolved::Body(..))
+    }
+
     /// How many items there are, for one that says so itself, and whether that is a `usize`.
     fn exactly(&self, st: &State, it: &Iter) -> Option<(Var, Pred)> {
         let of = |i: &Iter| self.exactly(st, i);
@@ -180,8 +242,27 @@ impl<'a> Machine<'_, 'a> {
         let c = &StdCall { call: &self.with_places(c.call), path: c.path.clone() };
         let this = self.cx.force(&c.arg(0));
         if c.method() == "into_iter" {
-            let v = self.iter_over(&st, this)?;
+            let v = match self.is_an_iterator(c.path.self_ty.as_ref()?) {
+                true => this,
+                false => self.iter_over(&st, this)?,
+            };
             return Some(one(st, v));
+        }
+        if c.path.self_ty.as_ref().is_some_and(|ty| self.is_an_iterator(ty)) {
+            return match (c.method(), &c.path.self_ty) {
+                ("by_ref", _) => Some(one(st, this)),
+                // What a `&mut` does not leave to the methods that come with the trait.
+                (
+                    "next" | "size_hint" | "next_back" | "len",
+                    Some(Ty::Ref { mutable: true, .. }),
+                ) => self.redirected(st, c, ""),
+                _ => None,
+            };
+        }
+        if let Value::Ref(at) = &this {
+            if let Some(done) = self.next_from_fn(st.clone(), c, at) {
+                return done;
+            }
         }
         // `next` and the short-circuiting consumers take the iterator by reference and
         // leave the rest of it behind.
@@ -246,6 +327,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn iter_over(&self, st: &State, this: Value) -> Option<Value> {
         match this {
             Value::Iter(_) => Some(this),
+            Value::Record(ref def, _) if def.name == FROM_FN => Some(this),
             Value::Record(..) => self.as_iter(this).map(Self::from_iter),
             Value::Ref(at) => match st.mem.read_target(self.cx, &at) {
                 Value::Seq(s) => {
@@ -254,6 +336,7 @@ impl<'a> Machine<'_, 'a> {
                 }
                 Value::Ref(further) => self.iter_over(st, Value::Ref(further)),
                 Value::Enum(e) => self.held_in(&e, Some(&at)),
+                Value::Record(def, _) if def.name == FROM_FN => Some(Value::Ref(at)),
                 v => self.as_iter(v).map(|_| Value::Ref(at)),
             },
             Value::Seq(s) => {

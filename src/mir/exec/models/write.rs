@@ -3,7 +3,9 @@
 //! What is written goes to whoever made the formatter, and so does the question whether that
 //! worked. All that matters here is the `fmt` that is run for each value.
 
-use crate::mir::exec::layout::type_name;
+use crate::mir::exec::call::{Call, Returns};
+use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::layout::{ty_label, type_name};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::machine::Stuck;
 use crate::mir::exec::models::{Model, StdCall};
@@ -32,6 +34,12 @@ impl Machine<'_, '_> {
         let head = type_head(type_name(c.path.self_ty.as_ref()?)?);
         let name = std_path(head).unwrap_or(head);
         let name = name.strip_prefix("fmt::").unwrap_or(name);
+        if name == "Arguments" && c.method() == "as_str" && !self.cx.layouts.declares(head) {
+            // Whether there is one is for the compiler to choose.
+            self.cx.begins_to_guess();
+            let v = self.cx.given(&c.call.ret, &format!("{GUESSED}as_str()"));
+            return Some(Ok(vec![(st, v)]));
+        }
         if name.contains("::") || self.cx.layouts.declares(head) {
             return None;
         }
@@ -40,9 +48,9 @@ impl Machine<'_, '_> {
         let runs = match c.method() {
             _ if name != "Formatter" && !of_a_part => return None,
             "write_str" | "write_char" | "pad" | "pad_integral" if !of_a_part => Vec::new(),
-            "write_fmt" if !of_a_part => match self.follow(&st, &c.arg(1)) {
-                Value::Message(m) if m.runs.is_some() => m.runs.clone()?,
-                _ => return Some(Err(c.refuse("of values that are not known"))),
+            "write_fmt" if !of_a_part => match self.printed(&st, c) {
+                Ok(runs) => runs,
+                Err(why) => return Some(Err(why)),
             },
             "debug_struct" | "debug_tuple" | "debug_list" | "debug_set" | "debug_map" => {
                 let v = self.cx.given(&c.call.ret, "");
@@ -90,6 +98,66 @@ impl Machine<'_, '_> {
             };
             all.into_iter().map(ret).collect()
         }))
+    }
+
+    /// Something is printed that the caller made with `format_args!`.
+    pub(super) fn prints_brought(&mut self, label: &str) {
+        let label = label.replace(GUESSED, "");
+        self.report.brought.insert(format!("the printing of `{label}`"));
+    }
+
+    /// What `write_fmt` runs to print its argument.
+    fn printed(&mut self, st: &State, c: &StdCall<'_>) -> Result<Vec<Printed>, Stuck> {
+        match self.follow(st, &c.arg(1)) {
+            Value::Message(m) if m.runs.is_some() => Ok(m.runs.clone().unwrap_or_default()),
+            Value::Brought(label) => {
+                self.prints_brought(&label);
+                Ok(Vec::new())
+            }
+            _ => Err(c.refuse("of values that are not known")),
+        }
+    }
+
+    /// `write_fmt` for a writer of the crate. It calls `write_str` and `write_char` as often as
+    /// it likes, and goes on after an error if what it prints does.
+    pub(super) fn written_to(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let (of, tr) = (c.path.self_ty.as_ref()?, c.path.trait_path.as_ref()?);
+        let name = |method: &str| format!("<{} as {tr}>::{method}", ty_label(of));
+        let is_here =
+            |name: &str| matches!(self.env.resolve(&self.cx.layouts, name), Resolved::Body(..));
+        if !is_here(&name("write_str")) {
+            return None;
+        }
+        let text = Ty::Ref { to: Box::new(Ty::Other("str".into())), mutable: false };
+        let mut methods = Vec::new();
+        for (method, ty) in [("write_str", text), ("write_char", Ty::Char)] {
+            let name = name(method);
+            // The one of the library calls the other.
+            if is_here(&name) {
+                let args = vec![c.arg(0), Value::Unknown];
+                let tys = vec![c.call.tys.first()?.clone(), ty];
+                methods.push(Call { name, args, tys, ..c.call.clone() });
+            }
+        }
+        Some(self.write_often(st, c, &methods))
+    }
+
+    fn write_often(
+        &mut self,
+        st: State,
+        c: &StdCall<'_>,
+        methods: &[Call],
+    ) -> Result<Returns, Stuck> {
+        let runs = self.printed(&st, c)?;
+        let by = format!("`{}`", c.name());
+        let mut out = Vec::new();
+        for mut st in self.print_all(st, &runs, &c.call.ret, c.call.depth)? {
+            self.call_often(&mut st, (&c.call.args[0], &c.call.tys[0]), methods, &by)?;
+            let v = self.cx.given(&c.call.ret, &format!("{GUESSED}{}", c.method()));
+            st.absorb(self.cx);
+            out.push((st, v));
+        }
+        Ok(out)
     }
 
     fn result_of_fmt(&self) -> Ty {

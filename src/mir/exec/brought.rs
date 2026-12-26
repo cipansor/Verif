@@ -30,6 +30,10 @@ use std::collections::BTreeSet;
 /// How many references and boxes deep what such code is given is looked at.
 const MAX_DEPTH: u32 = 6;
 
+/// Who made what such code leaves behind: it got each value with its invariant, and as every other
+/// code it has to keep them.
+const LEFT: Maker = Maker { outside: true, ..Maker::KEEPER };
+
 /// A call of it.
 pub(super) struct Visit<'c> {
     /// How the report calls what is run.
@@ -210,9 +214,22 @@ impl<'a> Machine<'_, 'a> {
         if v.label.starts_with(GUESSED) {
             self.cx.begins_to_guess();
         }
-        // It got each value with its invariant, and as every other code it has to keep them.
-        let by = Maker { outside: true, ..Maker::KEEPER };
         let left = format!("what {} leaves", v.label);
+        self.leaves_any(&mut st, open, &left)
+            .map_err(|()| format!("what {name} leaves behind could not be followed"))?;
+        self.takes_unknown(&mut st, format!("how many steps {name} takes is not known"));
+        if self.cx.layouts.has_no_value(v.ret) {
+            // It does not come back.
+            return Ok(Vec::new());
+        }
+        let ret = self.cx.any_at(v.ret, &v.label, None, LEFT);
+        st.absorb(self.cx);
+        Ok(vec![(st, ret)])
+    }
+
+    /// Whoever can write to these places leaves anything there, called `left`, that has the
+    /// invariant of its type.
+    fn leaves_any(&self, st: &mut State, open: Vec<(Target, Ty)>, left: &str) -> Result<(), ()> {
         for (at, ty) in open {
             let old = self.cx.force(&st.mem.read_target(self.cx, &at));
             let old = self.cx.as_seen_by(old, Some(&ty));
@@ -225,21 +242,76 @@ impl<'a> Machine<'_, 'a> {
                 // It can write its elements, and not how many there are.
                 Value::Seq(s) if !s.growable => {
                     let kind = if s.is_text() { Kind::Str } else { Kind::Fixed };
-                    self.cx.sequence(s.elem.clone(), s.len, kind, &left, None, by)
+                    self.cx.sequence(s.elem.clone(), s.len, kind, left, None, LEFT)
                 }
-                _ => self.cx.any_at(&ty, &left, None, by),
+                _ => self.cx.any_at(&ty, left, None, LEFT),
             };
-            let put = st.mem.write_target(self.cx, &at, any);
-            put.map_err(|_| format!("what {name} leaves behind could not be followed"))?;
+            st.mem.write_target(self.cx, &at, any).map_err(|_| ())?;
         }
-        self.takes_unknown(&mut st, format!("how many steps {name} takes is not known"));
-        if self.cx.layouts.has_no_value(v.ret) {
-            // It does not come back.
-            return Ok(Vec::new());
+        Ok(())
+    }
+
+    /// Call methods of a value any number of times, in any order and with anything: whoever does
+    /// that is not here. Each is called once, on what any number of calls before can have left,
+    /// and that is all there is to show. `Err` where that is not known.
+    pub(super) fn call_often(
+        &mut self,
+        st: &mut State,
+        of: (&Value, &Ty),
+        methods: &[Call],
+        by: &str,
+    ) -> Result<(), Stuck> {
+        let mut open = Vec::new();
+        self.opens(st, of.0, of.1, false, 0, &mut open)
+            .map_err(|what| format!("{by} changes a value that has {what}"))?;
+        let has = [(String::new(), of.1.clone())];
+        let this = std::slice::from_ref(of.0);
+        self.passes_invariants(st, this, &has)?;
+        self.cx.begins_to_guess();
+        self.often.insert(by.to_string());
+        let left = format!("{GUESSED}what {by} leaves");
+        let before = self.follow(st, of.0);
+        let lost = || format!("what {by} leaves is not known");
+        self.leaves_any(st, open, &left).map_err(|()| lost())?;
+        // A `&mut` in it is the same one, for each call is shown to leave it.
+        if let Value::Ref(at) = self.cx.force(of.0) {
+            let v = self.with_refs_of(self.cx.force(&st.mem.read_target(self.cx, &at)), &before);
+            st.mem.write_target(self.cx, &at, v).map_err(|_| lost())?;
         }
-        let ret = self.cx.any_at(v.ret, &v.label, None, by);
         st.absorb(self.cx);
-        Ok(vec![(st, ret)])
+        for c in methods {
+            let mut st = st.clone();
+            let called = self.cx.any_at(&Ty::Bool, &format!("{GUESSED}{by} calls it"), None, LEFT);
+            let Value::Bool(called) = self.cx.force(&called) else { return Err(by.into()) };
+            st.assume(called);
+            let mut args = c.args.clone();
+            for (v, ty) in args.iter_mut().zip(&c.tys).skip(1) {
+                *v = self.cx.any_at(ty, &format!("{GUESSED}what {by} gives"), None, LEFT);
+            }
+            for (st, _) in self.dispatch(st, &Call { args, ..c.clone() })? {
+                self.passes_invariants(&st, this, &has)?;
+                let after = self.follow(&st, of.0);
+                if after != self.with_refs_of(after.clone(), &before) {
+                    return Err(format!("`{}` may put another reference in place of one", c.name));
+                }
+            }
+        }
+        self.takes_unknown(st, format!("how often {by} calls something is not known"));
+        Ok(())
+    }
+
+    /// A value with the references of another one, where that has some in its fields.
+    fn with_refs_of(&self, v: Value, other: &Value) -> Value {
+        match (self.cx.force(&v), self.cx.force(other)) {
+            (_, other @ Value::Ref(_)) => other,
+            (Value::Record(def, parts), Value::Record(_, others))
+                if parts.len() == others.len() =>
+            {
+                let all = parts.into_iter().zip(&others).map(|(v, o)| self.with_refs_of(v, o));
+                Value::Record(def, all.collect())
+            }
+            _ => v,
+        }
     }
 
     /// The places that can be written by who gets a value, with the types of what is there.

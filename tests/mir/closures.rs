@@ -427,3 +427,59 @@ pub fn next_to_something_like_it(t: (&mut usize, &mut usize), mut y: usize) -> u
 "
     ));
 }
+
+/// What a closure keeps to itself changes from round to round like a variable, and it is the same
+/// closure all the while. Another one that is put there is not.
+#[test]
+fn a_closure_goes_on_with_what_it_has() {
+    told_apart(
+        r#"
+/// ensures: ret == k
+pub fn kept(k: u8) -> u8 {
+    let mut n = 0u8;
+    let mut f = move || { n = n.wrapping_add(1); n };
+    let (mut i, mut last) = (0, 0);
+    while i < k { last = f(); i += 1; }
+    last
+}
+/// ensures: ret == 0
+pub fn kept_cannot_prove_this(k: u8) -> u8 {
+    let mut n = 0u8;
+    let mut f = move || { n = n.wrapping_add(1); n };
+    let (mut i, mut last) = (0, 0);
+    while i < k { last = f(); i += 1; }
+    last
+}
+pub fn a_vec(k: u8) -> usize {
+    let mut v = Vec::new();
+    let mut f = move |x: u8| { v.push(x); v.len() };
+    let (mut i, mut last) = (0, 0);
+    while i < k { last = f(i); i += 1; }
+    last
+}
+/// ensures: ret == 0
+pub fn a_vec_cannot_prove_this(k: u8) -> usize {
+    let mut v = Vec::new();
+    let mut f = move |x: u8| { v.push(x); v.len() };
+    let (mut i, mut last) = (0, 0);
+    while i < k { last = f(i); i += 1; }
+    last
+}
+/// ensures: ret == 1
+pub fn another_cannot_prove_this(k: u8) -> u8 {
+    let mut f: Box<dyn Fn() -> u8> = Box::new(|| 1);
+    let mut i = 0;
+    while i < k { f = Box::new(move || i); i += 1; }
+    f()
+}
+/// ensures: ret == 1
+pub fn one_of_two_cannot_prove_this(k: u8) -> u8 {
+    let make = |y: u8| move || y;
+    let mut f = make(1);
+    let mut i = 0;
+    while i < k { f = make(i); i += 1; }
+    f()
+}
+"#,
+    );
+}

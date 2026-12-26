@@ -66,6 +66,7 @@ mod within;
 
 pub(crate) use attempts::{Kept, find_bound, find_kept, find_slow, verify_fn};
 pub use budget::{DEFAULT_TIME_BUDGET, TimeBudget, time_budget_from_env};
+pub(crate) use callee::Resolved;
 pub(crate) use closed::Subject;
 pub(crate) use held::find_held;
 pub(crate) use root::RunOptions;

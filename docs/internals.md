@@ -148,12 +148,13 @@ writes there. A counterexample could need a value that nobody writes, and for an
 `static` that can be told from the one it starts with: a failure that needs another one, or that
 comes after a write, is reported as undecided.
 
-**What a pointer in a `static` leads to is found out before any function is checked.** Each body of
-the dump that names the `static` may only have it as what `load` and `store` are called on, and each
-that has a `store` is run by itself, for all that it can be given, until it gets there
-(`src/mir/exec/held.rs`). What it has then is a function by its name, and the features of the
-processor that were asked for on the way are those of every later `load` that finds this one. The
-address of the `static` must not be anywhere else: not returned, in no constant and in no closure.
+**What there can be in a `static` is found out before any function is checked**, for those that
+nobody else can write to. Each body of the dump that names the `static` may only have it as what
+`load` and `store` are called on, and each that has a `store` is run by itself, for all that it can
+be given, until it gets there (`src/mir/exec/held.rs`). What it has then is one function or one
+number on each path, and the features of the processor that were asked for on the way are those of
+every later `load` that finds it. The address of the `static` must not be anywhere else: not
+returned, in no constant and in no closure.
 
 **Each buffer has one owner.** A `Vec` or a `Box` that is copied by `ptr::read` or moved out under
 a raw pointer is another owner of the same buffer, and the first one is none any more. Reading it

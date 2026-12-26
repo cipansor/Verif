@@ -909,6 +909,12 @@ impl Memory {
                     self.differences(cx, x, y, at.step(Step::Field(i as u32)), out);
                 }
             }
+            // What one closure has by now, which is not another one.
+            (Value::Closure(f, xs), Value::Closure(g, ys)) if f == g && xs.len() == ys.len() => {
+                for (i, (x, y)) in xs.iter().zip(ys).enumerate() {
+                    self.differences(cx, x, y, at.step(Step::Field(i as u32)), out);
+                }
+            }
             (Value::Boxed(x), Value::Boxed(y)) => {
                 self.differences(cx, x, y, at.step(Step::Unbox), out);
             }

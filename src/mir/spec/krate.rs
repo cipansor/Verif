@@ -484,6 +484,7 @@ pub(crate) struct ConstDef {
     pub(crate) path: String,
     pub(crate) owner: Owner,
     pub(crate) scope: ScopeId,
+    pub(crate) ty: Ty,
     /// The expression it is set to.
     pub(crate) init: Option<String>,
 }

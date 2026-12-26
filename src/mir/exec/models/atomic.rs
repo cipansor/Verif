@@ -5,8 +5,9 @@
 //! before, and that is all that is said of it. One that the function made itself is refused:
 //! nobody else writes there, and to call its value unknown would be wrong the other way round.
 //!
-//! Who else writes to a `static` is not looked for, and it may be nobody. So what only goes
-//! wrong for a value that was not there from the start is left undecided.
+//! In a `static` that only this crate can name there is one of what it stores there, which
+//! `held.rs` finds. That the program ever gets to one of these is not said by that. So what only
+//! goes wrong for a value that was not there from the start is left undecided.
 
 use crate::mir::exec::layout::{EnumDef, RecordDef, Shape};
 use crate::mir::exec::machine::Machine;
@@ -51,10 +52,16 @@ impl Machine<'_, '_> {
         }
         let bad = self.is_one_of(&c.arg(order), wrong)?;
         self.panic_if(&mut st, bad, format!("`{}` with an ordering it cannot have", c.name()));
+        if self.is_watched(&st, c, &at) {
+            return Some(Ok(Vec::new()));
+        }
         if leads {
             return Some(self.held_pointer(st, c, &at));
         }
         let now = self.cx.given(&of, &format!("what `{}` read", c.method()));
+        if c.method() == "load" {
+            self.assume_held(&mut st, &at, &now);
+        }
         let mut of_static = None;
         at.each(&mut |loc| of_static = of_static.take().or(self.statics.get(&loc.slot).cloned()));
         if let Some(name) = of_static.filter(|_| c.method() != "store") {

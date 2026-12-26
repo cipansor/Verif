@@ -575,7 +575,9 @@ impl<'a> Machine<'_, 'a> {
                 }
                 Ok(None) => {
                     let path = self.env.imported(scope, name);
-                    out.extend(path.and_then(|p| Some((name.into(), self.library_constant(&p)?))));
+                    let value = path.and_then(|p| self.library_constant(&p));
+                    let brought = |m: &mut Self| m.brought_by_name(scope, name).filter(|_| mine);
+                    out.extend(value.or_else(|| brought(self)).map(|v| (name.to_string(), v)));
                 }
                 Err(()) => {
                     return Err(format!("the constant `{name}` could not be told from another"));

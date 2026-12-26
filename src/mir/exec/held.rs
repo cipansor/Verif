@@ -1,14 +1,14 @@
-//! Which functions the pointer in a `static` can lead to.
+//! What there can be in a `static` that only the crate itself writes to.
 //!
 //! A program that picks its code when it runs for the first time keeps a pointer to what it
-//! picked: `static FN: AtomicPtr<()> = AtomicPtr::new(detect as *mut ())`. A pointer that is
-//! read there can be the one it began with, and whatever a body of the crate stores, as nobody
-//! else can name a `static` without a `pub`. So each body that has a store in it is run by
-//! itself, for all that it can be given, to see which function that is and what the processor
-//! has where the store is reached. It has nothing less later on.
+//! picked, `static FN: AtomicPtr<()> = AtomicPtr::new(detect as *mut ())`, or a number for it.
+//! What is read there can be what it began with, and whatever a body of the crate stores, as
+//! nobody else can name a `static` without a `pub`. So each body that has a store in it is run
+//! by itself, for all that it can be given, to see which function or number that is and what the
+//! processor has where the store is reached. It has nothing less later on.
 //!
 //! Where one body does anything else with the `static`, or what it stores is not a function by
-//! its name, nothing is said of it.
+//! its name or one number on each path, nothing is said of it.
 
 use crate::mir::exec::attempts::Mode;
 use crate::mir::exec::callee::CalleeName;
@@ -22,39 +22,46 @@ use crate::mir::exec::root::{Root, RunOptions, run_fn};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{Loc, Target, Value};
-use crate::mir::link::{Held, Linked};
+use crate::mir::link::{Held, Linked, What};
 use crate::mir::parse::path::{is_path_suffix, tail};
 use crate::mir::parse::{Callee, Const, ConstItem, MirFn, Operand, Place, Proj};
 use crate::mir::parse::{Rvalue, Stmt, Term, Ty};
 use crate::mir::spec::krate::{Item, Scope, Sight};
-use crate::smt;
+use crate::smt::{self, Pred};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What a body stored: the name of a function, and what the processor has there of all that it
-/// asks for.
+/// What a body stored, and what the processor certainly has there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Stored {
-    f: Option<String>,
+    what: Option<Put>,
     has: BTreeSet<String>,
 }
+
+/// A function by its name, or a number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Put {
+    Function(String),
+    Number(u128),
+}
+
+/// How much there can be in one `static`. A counter that is stored round by round has more.
+const MOST: usize = 16;
 
 /// What could lead to a `static` without naming it as Rust does.
 const BEHIND_ITS_BACK: [&str; 4] = ["no_mangle", "export_name", "asm!", "static mut"];
 
-/// The functions that each `static` can lead to which holds a pointer, by its name.
-pub(crate) fn find_held(
-    env: &Linked<'_>,
-    options: &dyn Fn() -> RunOptions,
-) -> BTreeMap<String, Vec<Held>> {
+/// All that there can be in each `static` that only the crate writes to, by its name. The time is
+/// for all of them together.
+pub(crate) fn find_held(env: &Linked<'_>, options: RunOptions) -> BTreeMap<String, Vec<Held>> {
     let layouts = Layouts::new(&env.specs.krate);
     let mut out = BTreeMap::new();
     for (number, item) in env.prog.statics.iter().enumerate() {
         let ConstItem::Body(f) = &item.item else { continue };
-        let of_a_pointer = matches!(layouts.atomic(&f.ret_ty), Some(Ty::Ptr { .. }));
-        if !of_a_pointer || !is_ours_alone(env, &item.name) {
+        let is_atomic = layouts.atomic(&f.ret_ty).is_some();
+        if !is_atomic || !is_ours_alone(env, &item.name) {
             continue;
         }
-        let all = Uses { env, layouts: &layouts, of: f, number }.functions(options);
+        let all = Uses { env, layouts: &layouts, of: f, number }.all(options);
         out.extend(all.map(|all| (item.name.clone(), all)));
     }
     out
@@ -93,7 +100,7 @@ struct Uses<'e, 'a> {
 }
 
 impl Uses<'_, '_> {
-    fn functions(&self, options: &dyn Fn() -> RunOptions) -> Option<Vec<Held>> {
+    fn all(&self, options: RunOptions) -> Option<Vec<Held>> {
         let env = self.env;
         let mut constants = env.prog.consts.iter().filter_map(|c| match &c.item {
             ConstItem::Value(c) => Some(c),
@@ -102,48 +109,55 @@ impl Uses<'_, '_> {
         if constants.any(|c| self.is_it(c) != Some(false)) {
             return None;
         }
-        let mut found = vec![smt::with_fresh(|| self.first(options()))?];
+        let mut storing = Vec::new();
         for (n, f) in env.bodies() {
-            if !self.stores(f)? {
-                continue;
+            if self.stores(f)? {
+                storing.push(n);
             }
+        }
+        let mut found = vec![smt::with_fresh(|| self.first(options))?];
+        for n in storing {
             // What the parameters stand for can decide what is stored.
             let subject = Subject::of(env, n);
             if !subject.params.is_empty() {
                 return None;
             }
             let mode = Mode { watches: Some(self.number), ..Mode::default() };
-            let run = || run_fn(env, &subject, None, options(), mode);
+            let run = || run_fn(env, &subject, None, options, mode);
             let report = smt::with_fresh(run).ok()?;
             if !report.unknown_paths.is_empty() {
                 return None;
             }
-            for Stored { f, has } in report.stored {
-                let f = f?;
-                match found.iter_mut().find(|(g, _)| *g == f) {
+            for Stored { what, has } in report.stored {
+                let what = what?;
+                match found.iter_mut().find(|(known, _)| *known == what) {
                     Some((_, known)) => known.retain(|x| has.contains(x)),
-                    None => found.push((f, has)),
+                    None => found.push((what, has)),
                 }
             }
+            if found.len() > MOST {
+                return None;
+            }
         }
-        let held = |(f, has): (String, BTreeSet<String>)| {
-            let ty = self.pointer_to(&f)?;
-            Some(Held { f, ty, has: has.into_iter().collect() })
+        let held = |(what, has): (Put, BTreeSet<String>)| {
+            let what = match what {
+                Put::Function(f) => What::Function(f.clone(), self.pointer_to(&f)?),
+                Put::Number(n) => What::Number(n),
+            };
+            Some(Held { what, has: has.into_iter().collect() })
         };
         found.into_iter().map(held).collect()
     }
 
-    /// The function that is there before anything is stored.
-    fn first(&self, options: RunOptions) -> Option<(String, BTreeSet<String>)> {
+    /// What is there before anything is stored.
+    fn first(&self, options: RunOptions) -> Option<(Put, BTreeSet<String>)> {
         let cx = Symbols::new(Layouts::new(&self.env.specs.krate), 1);
         let root = Root::new(None, Default::default(), Memory::default());
         let mut m = Machine::new(self.env, &cx, root, options.clock, options.overflow_checks);
         let (v, _) = m.run_constant(self.env.at(self.env.number_of_static(self.number)))?;
         let Value::Record(_, parts) = v else { return None };
-        match parts.as_slice() {
-            [Value::Fn(name)] => Some((name.to_string(), BTreeSet::new())),
-            _ => None,
-        }
+        let [v] = parts.as_slice() else { return None };
+        Some((m.put(v)?, BTreeSet::new()))
     }
 
     /// The type of the pointers that are made of a function, where they are all of one.
@@ -296,6 +310,78 @@ fn comes_back(f: &MirFn, block: usize) -> bool {
 }
 
 impl Machine<'_, '_> {
+    /// A function or a number that is certain here.
+    fn put(&self, v: &Value) -> Option<Put> {
+        match self.cx.force(v) {
+            Value::Fn(f) => Some(Put::Function(f.to_string())),
+            Value::Word(v, _) => smt::const_of(self.cx.settled(v)).map(Put::Number),
+            Value::Bool(p) => {
+                let bit = smt::ite(p, smt::word(1, 1), smt::word(0, 1));
+                smt::const_of(self.cx.settled(bit)).map(Put::Number)
+            }
+            _ => None,
+        }
+    }
+
+    /// The name of the `static` that a reference certainly leads to.
+    fn static_at(&self, at: &Target) -> Option<String> {
+        match at {
+            Target::At(Loc { slot, path, .. }) if path.is_empty() => {
+                self.statics.get(slot).cloned()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether something is stored in the `static` that is watched, with which the path ends.
+    pub(crate) fn is_watched(&mut self, st: &State, c: &StdCall<'_>, at: &Target) -> bool {
+        let watched = self.mode.watches.map(|n| &self.env.prog.statics[n].name);
+        // What a function stores that is called on the way is found where that is run.
+        let here = watched.is_some() && self.trace.len() == 1;
+        if c.method() != "store" || !here || watched != self.static_at(at).as_ref() {
+            return false;
+        }
+        let what = self.put(&c.arg(1));
+        let has = match &what {
+            Some(Put::Function(f)) => self.has_for(st, f),
+            Some(Put::Number(_)) => self.has_found(st),
+            None => BTreeSet::new(),
+        };
+        self.report.stored.push(Stored { what, has });
+        true
+    }
+
+    /// What there can be in the `static` that a reference leads to.
+    fn held_at(&self, at: &Target) -> Option<(String, Vec<Held>)> {
+        let name = self.static_at(at)?;
+        let held = self.env.held.get()?.get(&name)?.clone();
+        Some((name, held))
+    }
+
+    /// Assume that something is there only on a processor that has what it was stored for.
+    fn assume_has(&self, st: &mut State, when: Pred, one: &Held) {
+        for feature in &one.has {
+            let Value::Bool(there) = self.is_detected(feature) else { continue };
+            st.assume(smt::implies(when, there));
+        }
+    }
+
+    /// Assume that a number which was read in a `static` is one that can be there.
+    pub(crate) fn assume_held(&self, st: &mut State, at: &Target, now: &Value) {
+        let Some((_, held)) = self.held_at(at) else { return };
+        let mut any = smt::truth(false);
+        for one in &held {
+            let is = match (&one.what, self.cx.force(now)) {
+                (What::Number(n), Value::Word(v, _)) => smt::eq_const(v, *n),
+                (What::Number(n), Value::Bool(p)) => smt::iff(p, smt::truth(*n == 1)),
+                _ => return,
+            };
+            self.assume_has(st, is, one);
+            any = smt::or(any, is);
+        }
+        st.assume(any);
+    }
+
     /// The `load` and the `store` of a pointer in a `static`.
     pub(crate) fn held_pointer(
         &mut self,
@@ -303,30 +389,11 @@ impl Machine<'_, '_> {
         c: &StdCall<'_>,
         at: &Target,
     ) -> Result<Vec<(State, Value)>, Stuck> {
-        let name = match at {
-            Target::At(Loc { slot, path, .. }) if path.is_empty() => {
-                self.statics.get(slot).cloned()
-            }
-            _ => None,
-        };
-        let stored = c.method() == "store";
-        if stored {
-            let watched = self.mode.watches.map(|n| &self.env.prog.statics[n].name);
-            // What a function stores that is called on the way is found where that is run.
-            if watched.is_some() && watched == name.as_ref() && self.trace.len() == 1 {
-                let f = match self.cx.force(&c.arg(1)) {
-                    Value::Fn(f) => Some(f.to_string()),
-                    _ => None,
-                };
-                let has = f.as_ref().map_or(BTreeSet::new(), |f| self.has_for(&st, f));
-                self.report.stored.push(Stored { f, has });
-                return Ok(Vec::new());
-            }
+        if c.method() == "store" {
             self.at_start = false;
             return Ok(vec![(st, Value::unit())]);
         }
-        let held = name.as_ref().and_then(|name| self.env.held.get()?.get(name));
-        let (Some(name), Some(held)) = (name, held) else {
+        let Some((name, held)) = self.held_at(at) else {
             return Err(c.refuse("of a pointer, and nothing here says what it can lead to"));
         };
         let which = self.cx.hidden(16);
@@ -336,13 +403,13 @@ impl Machine<'_, '_> {
         }
         let mut out = Vec::new();
         for (i, one) in held.iter().enumerate() {
+            let What::Function(f, _) = &one.what else {
+                return Err(c.refuse("of a pointer that is a number"));
+            };
             let mut st = st.clone();
             st.assume(smt::eq_const(which, i as u128));
-            for feature in &one.has {
-                let Value::Bool(there) = self.is_detected(feature) else { continue };
-                st.assume(there);
-            }
-            out.push((st, Value::Fn(one.f.as_str().into())));
+            self.assume_has(&mut st, smt::truth(true), one);
+            out.push((st, Value::Fn(f.as_str().into())));
         }
         st.absorb(self.cx);
         Ok(out)

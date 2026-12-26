@@ -515,6 +515,10 @@ Only that it does not panic is for whoever brings it to see to. A proof that nee
               do not panic
 ```
 
+A constant of a type parameter, `T::SIZE`, can be any one of its type as well, and the same one
+wherever it is read. What the trait gives it is not what every type has. A contract can name it, so
+`requires: T::SIZE > 0` says what a function needs of it.
+
 A closure promises nothing, so what goes wrong for a value that one gives is a counterexample:
 `f(..) = 255`. A trait may promise something in its documentation. Where it hangs on what one of its
 methods gives, the function is `incomplete`, and an `ensures` over the method, in a trait of the
@@ -691,7 +695,8 @@ impl<const N: usize> Ring<N> {
 }
 ```
 
-Where a function that is given a struct is not verified, clauses are guessed of the fields that are
+Where a function is not verified that is given a struct, or that gives one to code that is not here
+as `&mut`, clauses are guessed of the fields that are
 not `pub` and that hold a number without a sign or a row of elements: that a number is at most as
 large as a row is long, or smaller, or as another number at most, or not 0, that a row is as long as
 another one, and of a `[MaybeUninit<T>; N]` how much of it was written. They are taken to be true
@@ -1049,17 +1054,16 @@ pub fn days(month: usize) -> u8 {
 ```
 
 `load`, `store`, `swap`, `compare_exchange`, and `fetch_add` and the like are modelled, and an
-`Ordering` that they panic for is found. Who else writes to a `static` is not looked for, so what
-goes wrong only for another value than the one it starts with is `incomplete`, and not a
-counterexample. An atomic that a function made itself, or has by `&mut`, is not modelled, and
-neither is a `static mut` or a cell.
+`Ordering` that they panic for is found. What goes wrong only for another value than the one that
+a `static` starts with is `incomplete`, and not a counterexample. An atomic that a function made
+itself, or has by `&mut`, is not modelled, and neither is a `static mut` or a cell.
 
-Code that looks at the processor once keeps what it found as a pointer to a function: `static FN:
-AtomicPtr<()> = AtomicPtr::new(detect as *mut ())`. What such a pointer leads to is known as long as
-nobody outside the crate can name the `static`, and all that the crate does with it is to `load` it
-and to `store` functions there. It is one of these, or the one that it began with, and a contract
-has to hold with each. One that needs a feature of the processor is there on others too, if nothing
-asked for the feature before it was stored.
+Of a `static` that nobody outside the crate can name it is known what there can be in it, if all
+that the crate does with it is to `load` it and to `store` a constant there, or one for each way
+through a function. That is how code keeps what it found out about the processor: as a number for
+it, or as a pointer to a function, `static FN: AtomicPtr<()> = AtomicPtr::new(detect as *mut ())`.
+A contract has to hold with each of these. What needs a feature of the processor is there on others
+too, if nothing asked for the feature before it was stored.
 
 ## Reading a report
 
@@ -1166,18 +1170,24 @@ included. A call to one that is not on this list is `incomplete`.
   one, as in `s[4..8].try_into()`.
 - **Iterators** over ranges and sequences: `for` loops, `next`, `next_back`, `rev`, `enumerate`,
   `zip`, `chain`, `skip`, `take`, `step_by`, `skip_while`, `take_while`, `map`, `filter`,
-  `filter_map`, `copied`, `cloned`; `all`, `any`, `find`, `position`, `count`, `sum`, `min`,
-  `max`, `min_by_key`, `max_by_key`, `last`, `collect` into a `Vec`; and where there are few
-  items `nth`, `product`, `fold`, `min_by`, `max_by`, `for_each`, the `sum` of floating point
-  numbers, and closures that write something. An `Option` is one as well, and so are
-  `iter::once` and `iter::repeat_n`. What `next` or a search leaves is still there, through
-  `by_ref` or `for x in &mut it` too. `len`, `size_hint`, `as_slice`, `Chars::as_str`,
-  `CharIndices::offset` and the `remainder` of `chunks_exact` say what is left. A clause can ask
-  for the last four.
+  `filter_map`, `copied`, `cloned`; `all`, `any`, `find`, `position`, `count`, `sum`, `min`, `max`,
+  `min_by_key`, `max_by_key`, `last`, `collect` into a `Vec`; and where there are few items `nth`,
+  `product`, `fold`, `min_by`, `max_by`, `for_each`, the `sum` of floating point numbers, and
+  closures that write something. An `Option` is one as well, and so are `iter::once`, `iter::empty`,
+  `iter::zip` and `iter::repeat_n`. The function of an `iter::from_fn` is run for each item, and so
+  is the `next` of a type of the crate. These two can be gone over and asked for the next one. What
+  `next` or a search leaves is still there, through `by_ref` or `for x in &mut it` too. `len`,
+  `size_hint`, `as_slice`, `Chars::as_str`, `CharIndices::offset` and the `remainder` of
+  `chunks_exact` say what is left. A clause can ask for the last four.
 - **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,
   `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked
   to print. The `Display`, `Debug` and so on of each value of the crate is run. What was written is
-  not known, nor whether that worked, and after an error the rest is not printed.
+  not known, nor whether that worked, and after an error the rest is not printed. `write!` to a
+  `String` puts there what `format!` gives.
+- **A `fmt::Write` of the crate**: `write!` calls its `write_str` and `write_char` any number of
+  times and with anything. Each is run once on what the calls before can have left, which is any
+  value that has [what is always true of it](#what-is-always-true-of-a-struct). What goes wrong for
+  a text that `write!` may never write leaves the function `incomplete`.
 - **What goes over the parts of a value**: `==`, `<`, `cmp`, `hash` and `{:?}` of an `Option`, a
   tuple, a sequence and the like. Where nothing but the library is in it, it does not panic, and
   with a type parameter in it it does what [such code](#code-that-the-caller-brings) does. With a

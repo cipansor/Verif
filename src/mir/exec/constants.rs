@@ -1,10 +1,11 @@
 //! Constants a dump names by path.
 
-use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::{Region, State};
-use crate::mir::exec::value::{Loc, Slot, Target, Value};
+use crate::mir::exec::symbols::GUESSED;
+use crate::mir::exec::value::{Loc, Maker, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
 use crate::mir::parse::path::{split_last, std_path, type_head};
 use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
@@ -39,7 +40,8 @@ impl<'a> Machine<'_, 'a> {
         if let Some(compiles) = self.compiles.get(name) {
             self.compiled.push((name.to_string(), *compiles));
         }
-        value
+        // What is known of one that came with a type is to be known on every path too.
+        self.cx.force(&value)
     }
 
     /// Go on where the constants that were just read have a value. rustc works them out for each
@@ -101,6 +103,9 @@ impl<'a> Machine<'_, 'a> {
             Ok(None) => {}
             Err(()) => return Value::Unknown,
         }
+        if let Some(v) = self.brought_constant(name) {
+            return v;
+        }
         if let Some(v) = self.library_constant(name) {
             return v;
         }
@@ -117,6 +122,35 @@ impl<'a> Machine<'_, 'a> {
             // too, and a function value has no number to read.
             _ => Value::Fn(name.into()),
         }
+    }
+
+    /// A constant that came with a type of the caller, `<T as Tr>::K`. It is any one of its type,
+    /// and the same wherever it is read. If the trait gives one, `T` can still have another.
+    fn brought_constant(&mut self, name: &str) -> Option<Value> {
+        if !self.is_a_brought_constant(name) {
+            return None;
+        }
+        let call = CalleeName::parse(name);
+        let (same, ty) = self.env.asked_constant(&self.cx.layouts, &call)?;
+        // The trait can be printed by more than one path.
+        if same != name {
+            return Some(self.named_constant(&same));
+        }
+        self.cx.begins_to_guess();
+        let by = Maker { outside: true, ..Maker::KEEPER };
+        Some(self.cx.any_at(&ty, &format!("{GUESSED}{}", Self::short_name(name)), None, by))
+    }
+
+    /// Whether a path is that of such a constant, if it is one of a constant.
+    pub(crate) fn is_a_brought_constant(&self, name: &str) -> bool {
+        name.starts_with('<')
+            && CalleeName::parse(name).self_ty.is_some_and(|of| self.is_brought(&of))
+    }
+
+    /// The same, for the contract of the function that is verified.
+    pub(crate) fn brought_by_name(&mut self, scope: usize, name: &str) -> Option<Value> {
+        let (of, name) = self.env.asked_by_name(scope, name, self.root.source?)?;
+        self.is_brought(&of).then(|| self.named_constant(&name))
     }
 
     /// The reference to a `static`.

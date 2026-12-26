@@ -49,14 +49,20 @@ pub(crate) struct Definition<'a> {
     pub(crate) consts: Vec<(&'a str, &'a Ty)>,
 }
 
-/// A function that a pointer in a `static` can lead to.
+/// Something that a `static` can have which only the crate writes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Held {
-    pub(crate) f: String,
-    /// What a pointer to it is made as.
-    pub(crate) ty: Ty,
-    /// What the processor has wherever it is there, of all that the function asks for.
+    pub(crate) what: What,
+    /// What the processor certainly has wherever this is there.
     pub(crate) has: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum What {
+    /// A function by its name, and what a pointer to it is made as.
+    Function(String, Ty),
+    /// A number, or a `bool` as one.
+    Number(u128),
 }
 
 /// A dump, the source behind it, and which item of one is which of the other.
@@ -110,8 +116,8 @@ pub(crate) struct Pairs<'a> {
     closed: OnceLock<BTreeSet<usize>>,
     /// The methods called `drop`, by the paths of the types that they are of.
     drops: OnceLock<BTreeMap<String, Vec<usize>>>,
-    /// The functions that each `static` with a pointer can lead to, by its name. The first is
-    /// the one that it begins with.
+    /// All that there can be in each `static` that only the crate writes to, by its name. The
+    /// first is what it begins with.
     pub(crate) held: OnceLock<BTreeMap<String, Vec<Held>>>,
 }
 
@@ -336,7 +342,7 @@ impl<'a> Linked<'a> {
     pub(crate) fn is_held_as(&self, name: &str, ty: &Ty) -> bool {
         let safe = |ty: &Ty| ty.label().trim_start_matches("unsafe ").to_string();
         let mut all = self.held.get().into_iter().flat_map(BTreeMap::values).flatten();
-        all.any(|h| h.f == name && safe(&h.ty) == safe(ty))
+        all.any(|h| matches!(&h.what, What::Function(f, t) if f == name && safe(t) == safe(ty)))
     }
 
     /// Whether a body is that of a constant or a static.

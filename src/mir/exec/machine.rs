@@ -43,6 +43,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) overflow_checks: bool,
     /// Constants evaluated so far. `None` while one is being evaluated.
     pub(crate) constants: BTreeMap<String, Option<Value>>,
+    /// What calls methods of a value any number of times, with anything.
+    pub(crate) often: BTreeSet<String>,
     /// When a constant has a value, for those that need not have one. `None` where that is not
     /// known.
     pub(crate) compiles: BTreeMap<String, Option<Pred>>,
@@ -128,6 +130,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             report,
             overflow_checks,
             constants: BTreeMap::new(),
+            often: BTreeSet::new(),
             compiles: BTreeMap::new(),
             compiled: Vec::new(),
             confirmed: Default::default(),
@@ -246,6 +249,17 @@ impl<'m, 'a> Machine<'m, 'a> {
             open.extend(methods.take(3).map(|name| {
                 format!("it hangs on what {name} gives, and nothing here says what that is")
             }));
+            open.extend(
+                self.often.iter().take(3).map(|name| {
+                    format!("it hangs on what {name} writes, and that is not known here")
+                }),
+            );
+            let constants = self.constants.keys().filter(|name| self.is_a_brought_constant(name));
+            open.extend(
+                constants.take(3).map(|name| {
+                    format!("it hangs on what `{name}` is, and nothing here says that")
+                }),
+            );
         }
         if verdict == Verdict::Unknown && self.cx.left_some_out() {
             open.push(
