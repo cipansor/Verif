@@ -17,6 +17,7 @@ use crate::mir::exec::value::{Index, Loc, Owner, Seq, Slot, Step, Target, Text, 
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{BinOp, Int, Ty};
 use crate::smt::{self, Pred, Var};
+use std::rc::Rc;
 
 /// The most values that are copied one by one.
 const MAX_COPIED: u64 = 64;
@@ -739,7 +740,10 @@ impl<'a> Machine<'_, 'a> {
             "into_raw" | "leak" | "into_non_null" => {
                 let at = match self.cx.force(&c.arg(0)) {
                     Value::Owned(at, Owner::Box) => at,
-                    Value::Boxed(v) => Target::At(Loc::slot(st.mem.allocate(self.cx, *v))),
+                    Value::Boxed(v) => {
+                        let held = Rc::unwrap_or_clone(v);
+                        Target::At(Loc::slot(st.mem.allocate(self.cx, held)))
+                    }
                     _ => return Some(Err(c.refuse("of a box that is not known"))),
                 };
                 let v = if c.method() == "leak" { Value::Ref(at) } else { Value::Ptr(at) };

@@ -250,3 +250,75 @@ fn a_crate_of_many_items() {
         assert!(best.1 < best.0 * 24, "{best:?} for 100 and for 800 of\n{text}");
     }
 }
+
+/// A tree has more trees in it, as deep as it goes. What becomes one of two of them is not looked
+/// through for that, a box is not copied with all that is in it, and a closure that calls the
+/// function that it is in is not followed into itself. The first two ran out of stack.
+#[test]
+fn a_tree_is_followed_no_further_than_it_is_looked_at() {
+    if rustc().is_none() {
+        return;
+    }
+    let source = r#"
+pub enum Expr { Num(u32), Add(Box<Expr>, Box<Expr>), Neg(Box<Expr>) }
+/// ensures: true
+pub fn chosen(e: &mut Expr, f: Expr, g: Expr, c: bool) { *e = if c { f } else { g }; }
+/// ensures: ret == 0
+pub fn chosen_cannot_prove_this(mut e: Expr, f: Expr, c: bool) -> u32 {
+    if c { e = f; }
+    let mut n = 0;
+    for _ in 0..3 { n += 1 }
+    match e { Expr::Num(k) => k, _ => n - 3 }
+}
+
+pub enum Json { Num(f64), Map(Vec<(String, Json)>) }
+impl Json {
+    /// ensures: true
+    pub fn has_a_number(&self) -> bool {
+        match self { Json::Map(v) => v.iter().any(|x| x.1.has_a_number()), Json::Num(_) => true }
+    }
+    /// ensures: true
+    pub fn depth(&self) -> usize {
+        match self { Json::Map(v) => v.iter().map(|x| x.1.depth()).max().unwrap_or(0), _ => 1 }
+    }
+}
+
+pub struct Tree { v: u32, l: Option<Box<Tree>>, r: Option<Box<Tree>> }
+impl Tree {
+    /// ensures: true
+    pub fn insert(&mut self, x: u32) {
+        let side = if x < self.v { &mut self.l } else { &mut self.r };
+        match side {
+            Some(t) => t.insert(x),
+            None => *side = Some(Box::new(Tree { v: x, l: None, r: None })),
+        }
+    }
+    /// ensures: true
+    pub fn put(&mut self, x: u32) {
+        let mut at = self;
+        loop {
+            let side = if x < at.v { &mut at.l } else { &mut at.r };
+            match side {
+                Some(t) => at = t,
+                None => {
+                    *side = Some(Box::new(Tree { v: x, l: None, r: None }));
+                    return;
+                }
+            }
+        }
+    }
+}
+"#;
+    let files = Files::new(&[("f.rs", source)]);
+    let time_budget = Some(Duration::from_secs(4));
+    let start = Instant::now();
+    let options = MirOptions { jobs: 2, time_budget, ..probe_opts() };
+    let report = files.verify("f.rs", &options);
+    let took = start.elapsed();
+    let of = |name: &str| &report.outcomes.iter().find(|(n, _)| n == name).expect(name).1;
+    assert!(of("chosen").is_verified(), "{}", of("chosen"));
+    let wrong = of("chosen_cannot_prove_this");
+    assert!(matches!(wrong, FnOutcome::Failed { .. }), "{wrong}");
+    // One question that is under way is not broken off.
+    assert!(took < Duration::from_secs(60), "{took:?}\n{report}");
+}

@@ -480,7 +480,7 @@ impl<'a> Machine<'_, 'a> {
             Rvalue::Tuple(ops) => Value::tuple(self.operands(frame, st, ops)),
             // An older compiler's `vec![..]`: a box around memory that is not written yet.
             Rvalue::Adt(name, _) if name == "ShallowInitBox" => {
-                Value::Boxed(Box::new(Value::Unknown))
+                Value::Boxed(Rc::new(Value::Unknown))
             }
             Rvalue::Adt(name, ops) => {
                 let parts = self.operands(frame, st, ops);

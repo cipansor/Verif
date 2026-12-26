@@ -11,6 +11,7 @@ use crate::mir::parse::path::{split_last, std_path, type_head};
 use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
 use crate::smt::{self, Pred};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 impl<'a> Machine<'_, 'a> {
     /// The value of a constant that is not a literal: an item, a promoted temporary,
@@ -331,7 +332,7 @@ impl<'a> Machine<'_, 'a> {
                 s.contents = s.contents.map(&mut |v| self.outlive(v, mem, moved));
                 Value::Seq(s)
             }
-            Value::Boxed(v) => Value::Boxed(Box::new(self.outlive(v, mem, moved))),
+            Value::Boxed(v) => Value::Boxed(Rc::new(self.outlive(v, mem, moved))),
             Value::Owned(..) => self.outlive(&mem.opened(self.cx, v.clone()), mem, moved),
             v => v.clone(),
         }

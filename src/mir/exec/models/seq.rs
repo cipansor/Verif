@@ -54,7 +54,7 @@ impl<'a> Machine<'_, 'a> {
             (Shape::Vec(_), "into_boxed_slice") | (Shape::String, "into_boxed_str") => {
                 let Value::Seq(s) = self.cx.force(&c.arg(0)) else { return None };
                 let held = Value::Seq(Seq { growable: false, room: None, ..s });
-                return Some(one(st, Value::Boxed(Box::new(held))));
+                return Some(one(st, Value::Boxed(Rc::new(held))));
             }
             _ => {}
         }
@@ -631,13 +631,13 @@ impl<'a> Machine<'_, 'a> {
 
     pub(crate) fn box_method(&mut self, st: State, c: &StdCall<'_>) -> Model {
         match c.method() {
-            "new" => Some(one(st, Value::Boxed(Box::new(c.arg(0))))),
+            "new" => Some(one(st, Value::Boxed(Rc::new(c.arg(0))))),
             m => {
                 let Shape::Box(held) = self.cx.layouts.shape(c.path.self_ty.as_ref()?) else {
                     return None;
                 };
                 if m == "new_uninit" {
-                    return Some(one(st, Value::Boxed(Box::new(self.cx.empty(&held)))));
+                    return Some(one(st, Value::Boxed(Rc::new(self.cx.empty(&held)))));
                 }
                 self.box_and_raw(st, c, &held)
             }

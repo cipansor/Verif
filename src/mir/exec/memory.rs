@@ -108,6 +108,24 @@ impl Memory {
         cx.force(&v)
     }
 
+    /// What is at each place on the way to one, from the variable on.
+    pub(crate) fn on_the_way(&self, cx: &Symbols<'_>, loc: &Loc) -> Vec<Value> {
+        let mut out = Vec::with_capacity(loc.path.len());
+        let mut v = self.root(cx, loc.slot);
+        for (i, step) in loc.path.iter().enumerate() {
+            let next = match &v {
+                Value::Owned(at, owner) => {
+                    let to = at.inside(*owner, &loc.path[i..=i]);
+                    let to = to.filter(|_| self.has(at, *owner));
+                    to.map_or(Value::Unknown, |to| self.held_target(cx, &to))
+                }
+                v => cx.part(v, *step),
+            };
+            out.push(cx.force(&std::mem::replace(&mut v, next)));
+        }
+        out
+    }
+
     /// What is at a place, to be put in another one.
     ///
     /// An input that nothing is known of but its type stays one, since that much says that
@@ -152,7 +170,7 @@ impl Memory {
     /// A `Box` with what it owns, a `Vec` with its elements, and anything else as it is.
     pub(crate) fn opened(&self, cx: &Symbols<'_>, v: Value) -> Value {
         match v {
-            Value::Owned(at, Owner::Box) => Value::Boxed(Box::new(self.held_target(cx, &at))),
+            Value::Owned(at, Owner::Box) => Value::Boxed(Rc::new(self.held_target(cx, &at))),
             Value::Owned(at, owner) if !self.has(&at, owner) => Value::Unknown,
             Value::Owned(at, Owner::Vec(_)) => match self.held_target(cx, &at) {
                 Value::Seq(s) => Value::Seq(Seq { growable: true, room: self.room_of(&at), ..s }),
@@ -167,7 +185,7 @@ impl Memory {
         let each = |vs: &[Value]| vs.iter().map(|v| self.whole(cx, v)).collect();
         match v {
             Value::Owned(..) => self.whole(cx, &self.opened(cx, v.clone())),
-            Value::Boxed(v) => Value::Boxed(Box::new(self.whole(cx, v))),
+            Value::Boxed(v) => Value::Boxed(Rc::new(self.whole(cx, v))),
             Value::Held(written, v) => Value::Held(*written, Box::new(self.whole(cx, v))),
             Value::Record(def, vs) => Value::Record(def.clone(), each(vs)),
             Value::Closure(ty, vs) => Value::Closure(ty.clone(), each(vs)),
@@ -231,7 +249,9 @@ impl Memory {
                     owner = have;
                     self.has(&to, have).then_some(to)
                 }
-                (Value::Boxed(v), Owner::Box) => self.spill(cx, &place, *v, owner),
+                (Value::Boxed(v), Owner::Box) => {
+                    self.spill(cx, &place, Rc::unwrap_or_clone(v), owner)
+                }
                 (Value::Seq(s), Owner::Vec(_)) if s.growable => {
                     self.spill(cx, &place, Value::Seq(s), owner)
                 }
@@ -265,7 +285,7 @@ impl Memory {
         }
         for at in boxes {
             let Value::Boxed(v) = self.held(cx, &at) else { return None };
-            self.spill(cx, &at, *v, Owner::Box)?;
+            self.spill(cx, &at, Rc::unwrap_or_clone(v), Owner::Box)?;
         }
         Some(self.held(cx, loc))
     }
@@ -276,7 +296,7 @@ impl Memory {
         owners_in(cx, &self.held(cx, loc), loc, true, &mut all)?;
         for at in all {
             match self.held(cx, &at) {
-                Value::Boxed(v) => self.spill(cx, &at, *v, Owner::Box)?,
+                Value::Boxed(v) => self.spill(cx, &at, Rc::unwrap_or_clone(v), Owner::Box)?,
                 v @ Value::Seq(_) => self.spill(cx, &at, v, Owner::Vec(0))?,
                 _ => return None,
             };
@@ -369,7 +389,7 @@ impl Memory {
                         }
                     }
                 }
-                Value::Boxed(v) => all.push((*v, inner, when, certain)),
+                Value::Boxed(v) => all.push((Rc::unwrap_or_clone(v), inner, when, certain)),
                 Value::Held(written, v) => {
                     let when = smt::and(when, smt::not(written.no));
                     let certain = certain && written.yes == smt::not(written.no);
@@ -471,7 +491,7 @@ impl Memory {
                         }
                     }
                 }
-                Value::Boxed(v) => all.push((when, *v)),
+                Value::Boxed(v) => all.push((when, Rc::unwrap_or_clone(v))),
                 Value::Held(written, v) => all.push((smt::and(when, smt::not(written.no)), *v)),
                 Value::Record(_, vs) | Value::Closure(_, vs) => {
                     all.extend(vs.into_iter().map(|v| (when, v)));
@@ -1024,7 +1044,7 @@ pub(crate) fn update(
             s.contents = Rc::new(Contents::Splice { from: *from, len: *len, inner, outer });
             Ok(())
         }
-        (Value::Boxed(inner), Step::Unbox) => update(cx, inner, rest, new),
+        (Value::Boxed(inner), Step::Unbox) => update(cx, Rc::make_mut(inner), rest, new),
         // One that is not there is not made one by writing a part of it.
         (Value::Held(_, inner), _) => update(cx, inner, path, new),
         // One value is a sequence of one.
@@ -1079,7 +1099,7 @@ fn led(v: &Value, f: &mut dyn FnMut(&Loc) -> Loc) -> Value {
             let payload = e.payload.iter().map(|(k, vs)| (*k, each(vs))).collect();
             Value::Enum(EnumValue { payload, ..e.clone() })
         }
-        Value::Boxed(v) => Value::Boxed(Box::new(led(v, f))),
+        Value::Boxed(v) => Value::Boxed(Rc::new(led(v, f))),
         Value::Held(written, v) => Value::Held(*written, Box::new(led(v, f))),
         Value::Seq(s) if Num::of(&s.elem).is_none() => {
             let contents = s.contents.map(&mut |v| led(v, f));

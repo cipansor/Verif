@@ -152,7 +152,7 @@ impl<'a> Symbols<'a> {
                 }
                 Value::Enum(e)
             }
-            Value::Boxed(v) => Value::Boxed(Box::new(self.sure(&v))),
+            Value::Boxed(v) => Value::Boxed(Rc::new(self.sure(&v))),
             Value::Seq(s) if !s.growable => {
                 let elem = match self.layouts.is_uninit(&s.elem) {
                     true => self.layouts.wrapped(&s.elem).unwrap_or(s.elem),

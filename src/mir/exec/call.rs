@@ -18,9 +18,13 @@ use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// How deep calls are run, and in how many of its own a function is with an input of a known size.
 const MAX_CALLS: u32 = 32;
+
+/// Why a function was not followed further into its own calls.
+pub(super) const TOO_DEEP: &str = "call depth limit reached";
 
 /// How many references and boxes there can be around a function that is called.
 const MAX_AROUND: u32 = 8;
@@ -191,7 +195,7 @@ impl<'a> Machine<'_, 'a> {
         let around = self.active.iter().filter(is_it).count();
         let most = if self.mode.size.is_some() { MAX_CALLS } else { DEFAULT_INLINE_DEPTH };
         if depth >= MAX_CALLS || around >= most as usize {
-            return Err(format!("call depth limit reached at `{}`", f.name));
+            return Err(format!("{TOO_DEEP} at `{}`", f.name));
         }
         let mut st = st;
         self.enters_body(&st, f);
@@ -221,7 +225,7 @@ impl<'a> Machine<'_, 'a> {
                 // Calling a `Box<dyn Fn()>` calls what is in it.
                 Value::Boxed(inner) => {
                     at = at.map(|at| at.step(Step::Unbox));
-                    *inner
+                    Rc::unwrap_or_clone(inner)
                 }
                 _ => break,
             });

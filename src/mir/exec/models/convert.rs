@@ -42,7 +42,7 @@ impl Machine<'_, '_> {
                 if matches!(shape(&to), Shape::Slice(_) | Shape::Str) =>
             {
                 let s = if shape(&to) == Shape::Str { s.into_text() } else { s };
-                Some(one(st, Value::Boxed(Box::new(fixed(s)))))
+                Some(one(st, Value::Boxed(Rc::new(fixed(s)))))
             }
             ("try_from" | "try_into", Shape::Enum(def)) if def.name == "std::result::Result" => {
                 let len = self.cx.settled(s.len);

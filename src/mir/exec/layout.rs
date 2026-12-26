@@ -228,6 +228,8 @@ pub(crate) struct Layouts<'a> {
     /// Whether a struct with an invariant can be in a type, for those that were asked for: one
     /// with any, or one with an invariant that the function owes.
     with: RefCell<BTreeMap<(bool, String), bool>>,
+    /// Whether a value of a type can have another one of that type in it.
+    nested: RefCell<BTreeMap<String, bool>>,
     /// The one struct whose invariant counts, where not all do.
     pub(crate) only: Option<usize>,
     /// Whether the function is only asked whether it keeps a guess. What is written is for the
@@ -290,6 +292,7 @@ impl<'a> Layouts<'a> {
             krate,
             memo: RefCell::default(),
             with: RefCell::default(),
+            nested: RefCell::default(),
             only: None,
             guesses: false,
             has_defaults,
@@ -845,6 +848,31 @@ impl<'a> Layouts<'a> {
     /// Whether a value of this type certainly takes some space.
     pub(crate) fn takes_space(&self, ty: &Ty) -> bool {
         self.least_size(ty) > 0
+    }
+
+    /// Whether a value of this type can have another one of the type in it, as a tree does.
+    pub(crate) fn is_in_itself(&self, ty: &Ty) -> bool {
+        let label = ty_label(ty);
+        if let Some(known) = self.nested.borrow().get(&label) {
+            return *known;
+        }
+        let is_it = |t: &Ty| ty_label(t) == label;
+        let nested = self.has_a_part(ty, &is_it);
+        self.nested.borrow_mut().insert(label, nested);
+        nested
+    }
+
+    /// Whether what a value of this type owns can be of a type that passes.
+    fn has_a_part(&self, ty: &Ty, is_it: &dyn Fn(&Ty) -> bool) -> bool {
+        let has_none = |s: &Shape| match s {
+            Shape::Record(def) => !def.fields.iter().any(|f| is_it(&f.ty)),
+            Shape::Enum(def) => {
+                !def.variants.iter().flat_map(|v| &v.payload.fields).any(|f| is_it(&f.ty))
+            }
+            Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => !is_it(t),
+            _ => true,
+        };
+        !self.holds_only(ty, &mut BTreeSet::new(), &has_none)
     }
 
     /// Whether every type a value of `ty` is made of passes.

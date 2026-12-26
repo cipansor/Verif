@@ -5,7 +5,7 @@ use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, VariantDef, ty_label};
-use crate::mir::exec::pure::Asked;
+use crate::mir::exec::pure::{Asked, Code};
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sight::Sight;
 use crate::mir::exec::sizes::LaidOut;
@@ -19,7 +19,7 @@ use crate::mir::exec::value::{
 use crate::mir::link::Linked;
 use crate::mir::parse::{Int, Len, Real, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var, Verdict};
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -28,6 +28,8 @@ const MAX_TYPE_DEPTH: u32 = 8;
 /// The longest array whose elements a symbolic subscript is compared against one by
 /// one. A longer one still answers, but as an element nothing else is known about.
 const MAX_CHAIN: u64 = 16;
+/// To how many places a pointer is followed that is one of several.
+const MAX_PLACES: usize = 32;
 
 /// Everything the symbolic inputs of one run share.
 ///
@@ -41,6 +43,8 @@ pub(crate) struct Symbols<'a> {
     outside: RefCell<Vec<Value>>,
     /// What the program asked of the processor, and whether it is there. It is the same each time.
     pub(super) detected: RefCell<BTreeMap<String, Pred>>,
+    /// The inputs that are one of two others.
+    eithers: RefCell<Vec<Lazy>>,
     /// What was in a box when it was made to be somewhere, by the number of the place.
     born: RefCell<BTreeMap<u32, Value>>,
     /// Variable index to the source expression it stands for.
@@ -78,6 +82,8 @@ pub(crate) struct Symbols<'a> {
     /// its overflow checks on.
     pub(crate) code: Option<(&'a Linked<'a>, bool)>,
     pub(super) answers: RefCell<Vec<Asked<'a>>>,
+    /// Those of them that are being run, each to know what the one before it gives.
+    pub(super) being_asked: RefCell<Vec<Code<'a>>>,
     /// The lengths that are inputs.
     pub(super) lengths: RefCell<Vec<Var>>,
     /// The lengths that nothing bounds: those of what may take no space.
@@ -237,6 +243,7 @@ impl<'a> Symbols<'a> {
             elements: RefCell::default(),
             outside: RefCell::default(),
             detected: RefCell::default(),
+            eithers: RefCell::default(),
             born: RefCell::default(),
             names: RefCell::default(),
             facts: RefCell::default(),
@@ -256,6 +263,7 @@ impl<'a> Symbols<'a> {
             compared: Cell::default(),
             code: None,
             answers: RefCell::default(),
+            being_asked: RefCell::default(),
             lengths: RefCell::default(),
             unbounded: RefCell::default(),
             fitting: RefCell::default(),
@@ -594,7 +602,7 @@ impl<'a> Symbols<'a> {
     /// An arbitrary value that `by` made, which may be part of an element.
     pub(super) fn any_at(&self, ty: &Ty, label: &str, place: Option<Place>, by: Maker) -> Value {
         let (ty, label) = (ty.clone(), label.into());
-        Value::Lazy(Lazy { ty, label, place, by, cell: Rc::new(OnceCell::new()) })
+        Value::Lazy(Lazy { ty, label, place, by, cell: Rc::default(), either: None })
     }
 
     /// Note that a variable is part of an element, so that it is the same as that part of
@@ -694,7 +702,7 @@ impl<'a> Symbols<'a> {
                 }
                 Value::Ref(Target::At(Loc::slot(slot)))
             }
-            Shape::Box(to) => Value::Boxed(Box::new(self.any_at(&to, label, at("*"), by))),
+            Shape::Box(to) => Value::Boxed(Rc::new(self.any_at(&to, label, at("*"), by))),
             // What is left of an iterator over a slice is a slice.
             Shape::Iter { elem, .. } => {
                 let rest = self.sized(elem, Kind::Fixed, label, None, by);
@@ -934,6 +942,9 @@ impl<'a> Symbols<'a> {
         let Value::Lazy(lazy) = v else { return v.clone() };
         if lazy.cell.get().is_none() {
             self.settle(lazy, || {
+                if let Some((c, a, b)) = lazy.either.as_deref() {
+                    return self.whichever(*c, &Value::Lazy(a.clone()), &Value::Lazy(b.clone()));
+                }
                 let made = self.make(&lazy.ty, &lazy.label, lazy.place.as_ref(), lazy.by);
                 if lazy.by.kept {
                     self.rely_on(&made, lazy.by);
@@ -1181,7 +1192,7 @@ impl<'a> Symbols<'a> {
                 },
                 ..s
             }),
-            (Value::Boxed(v), Step::Unbox) => *v,
+            (Value::Boxed(v), Step::Unbox) => Rc::unwrap_or_clone(v),
             (v, Step::Written) => self.sure(&v),
             (v, Step::Cursor(c)) => self.at_cursor(&v, &c),
             (Value::Held(written, v), step) => self.held(written, self.part(&v, step)),
@@ -1213,6 +1224,38 @@ impl<'a> Symbols<'a> {
             Some(false) => return b.clone(),
             None => {}
         }
+        if let (Value::Lazy(x), Value::Lazy(y)) = (a, b) {
+            // A tree has more of them in it, as deep as it goes.
+            if x.ty == y.ty && self.layouts.is_in_itself(&x.ty) {
+                return Value::Lazy(self.either_input(c, x, y));
+            }
+        }
+        self.whichever(c, a, b)
+    }
+
+    /// One of two inputs, which is not looked at before it is read.
+    fn either_input(&self, c: Pred, a: &Lazy, b: &Lazy) -> Lazy {
+        let mut eithers = self.eithers.borrow_mut();
+        let is_it =
+            |l: &&Lazy| l.either.as_deref().is_some_and(|e| e.0 == c && e.1 == *a && e.2 == *b);
+        if let Some(known) = eithers.iter().find(is_it) {
+            return known.clone();
+        }
+        let by = Maker {
+            alone: a.by.alone && b.by.alone,
+            // Of the two, one can have been changed through what leads to it.
+            kept: a.by == b.by && a.by.kept && !self.layouts.can_write_through(&a.ty),
+            there: a.by.there.filter(|_| a.by == b.by),
+            outside: a.by.outside && b.by.outside,
+        };
+        let either = Some(Rc::new((c, a.clone(), b.clone())));
+        let new = Lazy { place: None, by, cell: Rc::default(), either, ..a.clone() };
+        eithers.push(new.clone());
+        new
+    }
+
+    /// The same, looking at both.
+    fn whichever(&self, c: Pred, a: &Value, b: &Value) -> Value {
         let both = |xs: &[Value], ys: &[Value]| -> Vec<Value> {
             xs.iter().zip(ys).map(|(x, y)| self.select(c, x, y)).collect()
         };
@@ -1260,19 +1303,27 @@ impl<'a> Symbols<'a> {
                     elem: x.elem,
                 })
             }
+            // Each step down a tree can double them.
+            (Value::Ref(x) | Value::Ptr(x), Value::Ref(y) | Value::Ptr(y))
+                if x != y && x.places() + y.places() > MAX_PLACES =>
+            {
+                Value::Unknown
+            }
             (Value::Ref(x), Value::Ref(y)) => Value::Ref(Target::which(c, x, y)),
             (Value::Ptr(x), Value::Ptr(y)) => Value::Ptr(Target::either(c, x, y)),
-            (Value::Boxed(x), Value::Boxed(y)) => Value::Boxed(Box::new(self.select(c, &x, &y))),
+            (Value::Boxed(x), Value::Boxed(y)) => Value::Boxed(Rc::new(self.select(c, &x, &y))),
             (Value::Owned(x, k), Value::Owned(y, l)) if k == l => {
                 Value::Owned(Target::Either(c, Rc::new(x), Rc::new(y)), k)
             }
             // No raw pointer leads to a box that is in no place, and one can lead to the other.
-            (Value::Owned(x, Owner::Box), Value::Boxed(y)) => {
-                Value::Owned(Target::Either(c, Rc::new(x), Rc::new(self.owned(*y))), Owner::Box)
-            }
-            (Value::Boxed(x), Value::Owned(y, Owner::Box)) => {
-                Value::Owned(Target::Either(c, Rc::new(self.owned(*x)), Rc::new(y)), Owner::Box)
-            }
+            (Value::Owned(x, Owner::Box), Value::Boxed(y)) => Value::Owned(
+                Target::Either(c, Rc::new(x), Rc::new(self.owned(Rc::unwrap_or_clone(y)))),
+                Owner::Box,
+            ),
+            (Value::Boxed(x), Value::Owned(y, Owner::Box)) => Value::Owned(
+                Target::Either(c, Rc::new(self.owned(Rc::unwrap_or_clone(x))), Rc::new(y)),
+                Owner::Box,
+            ),
             (Value::Tag(d, x), Value::Tag(e, y)) if d == e => Value::Tag(d, smt::ite(c, x, y)),
             (Value::Held(..), _) | (_, Value::Held(..)) => self.either_held(c, a, b),
             (Value::Iter(x), Value::Iter(y)) => match self.select_iter(c, &x, &y) {
@@ -1531,7 +1582,7 @@ impl<'a> Symbols<'a> {
                 let kind = if s.is_text() { Kind::Str } else { Kind::Fixed };
                 self.sequence(s.elem.clone(), s.len, kind, label, None, Maker::ANYWHERE)
             }
-            Value::Boxed(v) => Value::Boxed(Box::new(self.havoc(v, None, label, keeps))),
+            Value::Boxed(v) => Value::Boxed(Rc::new(self.havoc(v, None, label, keeps))),
             Value::Held(_, v) => {
                 let ty = ty.and_then(|ty| self.layouts.wrapped(ty));
                 let v = match (&**v, &ty) {

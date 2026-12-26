@@ -184,7 +184,7 @@ impl<'a> Machine<'_, 'a> {
             v = self.cx.force(&match v {
                 Value::Brought(label) => return Some(label.to_string()),
                 Value::Ref(at) => st.mem.read_target(self.cx, &at),
-                Value::Boxed(held) => *held,
+                Value::Boxed(held) => Rc::unwrap_or_clone(held),
                 _ => return None,
             });
         }

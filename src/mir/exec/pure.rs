@@ -9,6 +9,7 @@
 //! The closures of an iterator with any number of items are run like this as well.
 
 use crate::mir::contract::ByBound;
+use crate::mir::exec::call::TOO_DEEP;
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::layout::{Shape, type_name};
 use crate::mir::exec::machine::Machine;
@@ -39,7 +40,7 @@ pub(crate) struct Answer {
 
 /// What a formula runs.
 #[derive(Clone)]
-enum Code<'a> {
+pub(super) enum Code<'a> {
     Body(&'a MirFn),
     /// A function of the library, by its path, and the type of what it gives where that is known.
     Library(Rc<str>, Ty),
@@ -351,10 +352,17 @@ impl<'a> Symbols<'a> {
                 a
             }
             None => {
+                // A closure can call the function that it is in, which goes over something with
+                // the same closure again.
+                if self.being_asked.borrow().iter().any(|c| c.is(&code)) {
+                    return Err(format!("{TOO_DEEP} in a closure that calls itself"));
+                }
+                self.being_asked.borrow_mut().push(code.clone());
                 let outer = self.take_facts();
                 let (answer, reads) =
                     self.watch(|| self.run_anew(&code, args.clone(), mem, through));
                 self.take_facts();
+                self.being_asked.borrow_mut().pop();
                 outer.into_iter().for_each(|p| self.assume(p));
                 let answer = answer?;
                 let mut all = self.answers.borrow_mut();

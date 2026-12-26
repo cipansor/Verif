@@ -14,6 +14,7 @@ use crate::mir::exec::value::{EnumValue, Loc, Seq, Step, Target, Value};
 use crate::mir::parse::{Int, Ty};
 use crate::smt;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 impl<'a> Machine<'_, 'a> {
     pub(crate) fn trait_call(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
@@ -193,7 +194,7 @@ impl<'a> Machine<'_, 'a> {
         // `Box::from(x)`, `Some(x)` from `x`.
         let to_box = matches!(self.cx.layouts.shape(&c.call.ret), Shape::Box(held) if source.as_ref() == Some(&held));
         if c.method() == "from" && to_box {
-            return Some(one(st, Value::Boxed(Box::new(arg))));
+            return Some(one(st, Value::Boxed(Rc::new(arg))));
         }
         if let ("from" | "into", Shape::Enum(def)) =
             (c.method(), self.cx.layouts.shape(&c.call.ret))
@@ -232,7 +233,7 @@ impl<'a> Machine<'_, 'a> {
             }
             Shape::Vec(elem) => self.empty(elem),
             Shape::String => self.empty_text(),
-            Shape::Box(t) => Value::Boxed(Box::new(self.default_of(&t)?)),
+            Shape::Box(t) => Value::Boxed(Rc::new(self.default_of(&t)?)),
             // `&[]` and `""`.
             Shape::Pointer { to, .. } if !matches!(ty, Ty::Ptr { .. }) => {
                 let empty = match self.cx.layouts.shape(&to) {

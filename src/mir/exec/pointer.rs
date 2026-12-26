@@ -337,13 +337,12 @@ impl Symbols<'_> {
     /// `#[repr(packed)]`, and `None` where it is in none.
     pub(crate) fn packing(&self, mem: &Memory, loc: &Loc) -> Option<u64> {
         let mut least = None;
-        for (i, step) in loc.path.iter().enumerate() {
+        for (step, of) in loc.path.iter().zip(mem.on_the_way(self, loc)) {
             match step {
                 // What a box owns has a place of its own.
                 Step::Unbox => least = None,
                 Step::Field(_) => {
-                    let of = loc.before(i);
-                    let here = match self.force(&mem.held(self, &of)) {
+                    let here = match of {
                         Value::Record(def, _) => self.layouts.packing(&def.name),
                         Value::Unknown => Some(1),
                         _ => None,

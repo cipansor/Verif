@@ -33,7 +33,7 @@ pub(crate) enum Value {
     /// are one address.
     Ptr(Target),
     /// A `Box`, holding what it owns.
-    Boxed(Box<Value>),
+    Boxed(Rc<Value>),
     /// What is in a `MaybeUninit`: when it was written, and what it is then. A struct or an array
     /// is not one but its parts are.
     Held(Written, Box<Value>),
@@ -781,6 +781,14 @@ impl Target {
         }
     }
 
+    /// How many places it can lead to.
+    pub(crate) fn places(&self) -> usize {
+        match self {
+            Target::At(_) => 1,
+            Target::Either(_, a, b) => a.places() + b.places(),
+        }
+    }
+
     /// Whether it is certainly a part of a sequence, by its first element and its length.
     pub(crate) fn is_window(&self) -> bool {
         matches!(self, Target::At(loc) if matches!(loc.path.last(), Some(Step::Window(..))))
@@ -1269,6 +1277,8 @@ pub(crate) struct Lazy {
     pub(crate) place: Option<Place>,
     pub(crate) by: Maker,
     pub(crate) cell: Rc<OnceCell<(Value, Vec<Pred>)>>,
+    /// The two that it is one of, where the first is it when the condition holds.
+    pub(crate) either: Option<Rc<(Pred, Lazy, Lazy)>>,
 }
 
 /// Who made an arbitrary value, and so what is known of it besides its type.
@@ -1405,7 +1415,8 @@ impl Value {
             Value::Owned(..) => true,
             Value::Record(_, vs) | Value::Closure(_, vs) => any(vs),
             Value::Enum(e) => e.payload.values().any(|vs| any(vs)),
-            Value::Boxed(v) | Value::Held(_, v) => v.owns(),
+            Value::Boxed(v) => v.owns(),
+            Value::Held(_, v) => v.owns(),
             Value::Seq(s) => s.owns(),
             _ => false,
         }
