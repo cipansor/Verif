@@ -354,7 +354,9 @@ impl<'a> Machine<'_, 'a> {
             let f = self.env.instance(i, bound);
             let mut out = Vec::new();
             for st in states {
-                let done = self.run_function(f, vec![Value::Ref(at.clone())], st, depth)?;
+                let args = vec![Value::Ref(at.clone())];
+                self.gives(&st, i, f, &args);
+                let done = self.run_function(f, args, st, depth)?;
                 out.extend(done.into_iter().map(|(st, _)| st));
             }
             states = out;

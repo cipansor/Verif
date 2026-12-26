@@ -92,6 +92,67 @@ fn one_function_that_does_not_keep_it_is_enough() {
     }
 }
 
+/// Every function in it keeps what it leaves, and one of them has a value in between that is not
+/// like the others. What is given that one is not told that all of them are, and it is wrong for
+/// it, also where nobody asks about the function that made it.
+#[test]
+fn a_function_is_told_nothing_that_is_not_true_of_all_it_is_given() {
+    let within = |body: &str, more: &str| {
+        format!(
+            "pub struct Part {{ at: usize }}
+             impl Part {{
+                 pub fn new() -> Part {{ Part {{ at: 1 }} }}
+                 /// ensures: ret <= 100
+                 pub fn of(&self) -> usize {{ 100 / self.at }}
+             }}
+             {more}
+             pub fn wrong() {{ {body} }}"
+        )
+    };
+    let ways = [
+        ("Part { at: 0 }.of();", ""),
+        (
+            "Whole { part: Part { at: 0 } }.of();",
+            "pub struct Whole { pub part: Part }
+          impl Whole { pub fn of(&self) -> usize { self.part.of() } }",
+        ),
+        ("ZERO.of();", "const ZERO: Part = Part { at: 0 };"),
+        ("let f = |at| Part { at }.of(); f(0);", ""),
+        ("let f = Part::of; f(&Part { at: 0 });", ""),
+        ("Some(Part { at: 0 }).as_ref().map(Part::of);", ""),
+        (
+            "all(&[Part { at: 1 }, Part { at: 0 }]);",
+            "pub fn all(s: &[Part]) -> usize { let mut t = 0; for p in s { t ^= p.of(); } t }",
+        ),
+        (
+            "let p = Part { at: 0 }; let _ = p == p;",
+            "impl PartialEq for Part { fn eq(&self, p: &Part) -> bool { self.of() == p.at } }",
+        ),
+        ("let _p = Part { at: 0 };", "impl Drop for Part { fn drop(&mut self) { self.of(); } }"),
+        ("let mut p = Part::new(); p.at = 0; p.of(); p.at = 1;", ""),
+    ];
+    for (body, more) in ways {
+        let source = within(body, more);
+        let Some(report) = run(&source) else { return };
+        assert_eq!(found(&report), [""; 0], "{body}\n{report}");
+        // The one that has it in between has no contract, and is not looked at here.
+        let report = Files::new(&[("f.rs", &source)]).verify("f.rs", &probe_opts());
+        assert!(
+            matches!(&report.outcomes[..], [(_, FnOutcome::Failed { .. })]),
+            "{body}\n{report}"
+        );
+    }
+    // One that is only called here can do without being told, and the others are.
+    let private = "pub struct Part { at: usize }
+        impl Part {
+            pub fn new() -> Part { Part { at: 1 } }
+            pub fn of(&self) -> usize { 100 / self.at }
+            fn half(&self) -> usize { self.at / 2 }
+            pub fn begin(&mut self) { self.at = 0; let n = self.half(); self.at = n + 1; }
+        }";
+    kept(private, &["Part: self.at != 0"]);
+}
+
 /// Nobody knows here what is done to `self`, or to one field of it. The others stay as they are.
 #[test]
 fn what_is_not_understood_could_break_it() {

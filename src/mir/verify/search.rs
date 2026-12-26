@@ -8,6 +8,10 @@
 //! functions does not keep, until all of them keep all that is left. That is the same induction
 //! that stands behind an invariant that is written, and rests on the same things.
 //!
+//! What a function has in between counts as well when it gives that to another one. Of an invariant
+//! that is written, those who break it are checked in the same run, or named there. Nobody has to
+//! look at the function that breaks what was found, so there must be none.
+//!
 //! A function that never returns leaves nothing behind, so none has to be shown to return. One
 //! that panics may: somebody can catch the panic and look at what was behind a `&mut`. What is
 //! found is true there as well.
@@ -17,7 +21,7 @@ use crate::mir::exec::{self, Kept, Layouts, Resolved, Shape, Subject};
 use crate::mir::link::Linked;
 use crate::mir::parse::{Callee, Len, MirFn, Operand, Place, Term, Ty};
 use crate::mir::spec::Specs;
-use crate::mir::spec::krate::{By, Item, Owner, StructDef};
+use crate::mir::spec::krate::{By, Item, Owner, SourceFn, StructDef};
 use crate::mir::verify::driver::in_parallel;
 use crate::mir::verify::function::Check;
 use crate::mir::verify::report::Found;
@@ -168,12 +172,28 @@ impl<'p> Search<'p> {
         let mut kept: BTreeMap<usize, Kept> = BTreeMap::new();
         // The functions that need not keep it, by their numbers in the source.
         let mut freed: BTreeSet<usize> = BTreeSet::new();
+        // Those of them that are given some without it.
+        let mut misgiven: BTreeSet<usize> = BTreeSet::new();
         while !guesses.is_empty() {
             let Some(how) = self.time_left() else {
                 self.forget(of);
                 return nothing(false);
             };
             self.guess(of, &guesses);
+            // What a function is given has it, or the function takes nothing to be true of it.
+            let (free, broken) = self.given_without(&guesses, &kept);
+            if !broken.is_empty() {
+                strike(&mut guesses, broken);
+                kept.retain(|_, k| !k.relied.contains(path));
+                for f in std::mem::take(&mut misgiven).difference(&freed) {
+                    self.specs.krate.fns[*f].loosens.retain(|p| p != path);
+                }
+                continue;
+            }
+            for f in free {
+                self.loosen(f, path);
+                misgiven.insert(f);
+            }
             let bodies = self.touching(of, None);
             let env = self.env();
             if kept.is_empty()
@@ -228,10 +248,7 @@ impl<'p> Search<'p> {
                 }
             }
             for f in &freed {
-                let of_it = &mut self.specs.krate.fns[*f].loosens;
-                if !of_it.iter().any(|p| p == path) {
-                    of_it.push(path.to_string());
-                }
+                self.loosen(*f, path);
             }
             if !gone.is_empty() {
                 strike(&mut guesses, gone);
@@ -244,7 +261,9 @@ impl<'p> Search<'p> {
             self.forget(of);
             return nothing(settled);
         }
+        freed.retain(|f| !misgiven.contains(f));
         self.bind_again(of, path, &mut freed);
+        freed.extend(misgiven);
         let fns = &self.specs.krate.fns;
         let mut found = Found { of: path.to_string(), ..Found::default() };
         found.says = without_the_weaker(guesses);
@@ -255,6 +274,39 @@ impl<'p> Search<'p> {
         Result { found: Some(found), settled }
     }
 
+    /// The functions that are given a value without all that is guessed of it, where these can do
+    /// without, and what is not true of the others.
+    fn given_without(
+        &self,
+        guesses: &[Guess],
+        kept: &BTreeMap<usize, Kept>,
+    ) -> (BTreeSet<usize>, BTreeSet<String>) {
+        let env = self.env();
+        let (mut free, mut gone) = (BTreeSet::new(), BTreeSet::new());
+        for (to, broken) in kept.values().flat_map(|k| &k.misgiven) {
+            let still = |says: &&String| guesses.iter().any(|g| g.says == **says);
+            let mut broken = broken.iter().filter(still).cloned().peekable();
+            if broken.peek().is_none() {
+                continue;
+            }
+            let f = env.source(*to).filter(|f| env.can_ask_its_caller(f));
+            let at = |f: &SourceFn| self.specs.krate.fns.iter().position(|g| std::ptr::eq(f, g));
+            match f.and_then(at) {
+                Some(f) => drop(free.insert(f)),
+                None => gone.extend(broken),
+            }
+        }
+        (free, gone)
+    }
+
+    /// Let a function off what is guessed of a struct.
+    fn loosen(&mut self, f: usize, path: &str) {
+        let of_it = &mut self.specs.krate.fns[f].loosens;
+        if !of_it.iter().any(|p| p == path) {
+            of_it.push(path.to_string());
+        }
+    }
+
     /// Take back what a function need not keep, where it keeps all that was left.
     fn bind_again(&mut self, of: usize, path: &str, freed: &mut BTreeSet<usize>) {
         for f in freed.clone() {
@@ -262,7 +314,7 @@ impl<'p> Search<'p> {
             let env = self.env();
             let keeps_it = env.body(f).zip(self.time_left()).is_some_and(|(body, how)| {
                 let k = keeps(&env, Check { body, ..how });
-                k.broken.is_some_and(|b| b.is_empty())
+                k.misgiven.is_empty() && k.broken.is_some_and(|b| b.is_empty())
             });
             if keeps_it {
                 freed.remove(&f);
@@ -273,7 +325,7 @@ impl<'p> Search<'p> {
         debug_assert!(self.specs.krate.structs[of].invariant.is_some());
     }
 
-    fn label(&self, f: &crate::mir::spec::krate::SourceFn) -> String {
+    fn label(&self, f: &SourceFn) -> String {
         match f.owner {
             Owner::Impl(i) => format!("{}::{}", self.specs.krate.impls[i].label, f.name),
             _ => f.path.clone(),
@@ -453,7 +505,7 @@ fn keeps(env: &Linked<'_>, how: Check) -> Kept {
         }
         let run = |of: &Subject<'_>| exec::find_kept(env, of, claim.as_ref(), how.options());
         let whole = run(&Subject::of(env, how.body));
-        if whole.broken.as_ref().is_some_and(BTreeSet::is_empty) {
+        if whole.misgiven.is_empty() && whole.broken.as_ref().is_some_and(BTreeSet::is_empty) {
             return whole;
         }
         // For each type that there is, where it was not decided for whatever they are.
@@ -461,10 +513,17 @@ fn keeps(env: &Linked<'_>, how: Check) -> Kept {
         if choices.is_empty() {
             return whole;
         }
-        let mut all = Kept { broken: Some(BTreeSet::new()), relied: whole.relied.clone() };
+        let mut all = Kept {
+            broken: Some(BTreeSet::new()),
+            misgiven: BTreeMap::new(),
+            relied: whole.relied.clone(),
+        };
         for c in &choices {
             let one = run(&Subject::with(env, how.body, c));
             all.relied.extend(one.relied);
+            for (to, broken) in one.misgiven {
+                all.misgiven.entry(to).or_default().extend(broken);
+            }
             match (&mut all.broken, one.broken) {
                 (Some(all), Some(broken)) => all.extend(broken),
                 _ => return whole,

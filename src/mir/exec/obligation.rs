@@ -6,7 +6,7 @@ use crate::mir::exec::machine::UNDEFINED;
 use crate::mir::parse::At;
 use crate::mir::parse::path::{tail, type_head};
 use crate::smt::Verdict;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What an obligation is about, for the report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -305,6 +305,9 @@ pub struct MirReport {
     pub(crate) went_round: bool,
     /// The clauses of a guessed invariant that need not hold of what the function leaves.
     pub(crate) broken: BTreeSet<String>,
+    /// The clauses of a guessed invariant that need not hold of what a function of the crate is
+    /// given, by the number of its body.
+    pub(crate) misgiven: BTreeMap<usize, BTreeSet<String>>,
     /// The structs whose invariant was taken to be true of something, by their paths.
     pub(crate) relied: BTreeSet<String>,
     /// What was stored in the `static` that is watched, one for each path.

@@ -142,6 +142,7 @@ impl<'a> Machine<'_, 'a> {
         match self.env.resolve(&self.cx.layouts, &c.name) {
             Resolved::Body(i, bound) => {
                 let f = self.env.instance(i, bound.clone());
+                self.gives(&st, i, f, &c.args);
                 if let Some(done) = self.known_call(&st, c, (i, bound), f) {
                     return done;
                 }

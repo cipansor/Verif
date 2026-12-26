@@ -980,6 +980,11 @@ impl<'a> Layouts<'a> {
         self.krate.has_invariants()
     }
 
+    /// The struct whose invariant is a guess, while one is looked for.
+    pub(crate) fn guess(&self) -> Option<&'a StructDef> {
+        self.krate.structs.iter().find(|s| s.invariant.is_some() && s.by == By::Guess)
+    }
+
     /// The struct with an invariant that a printed path names.
     pub(crate) fn with_invariant(&self, path: &str) -> Option<&'a StructDef> {
         match self.declared(path) {

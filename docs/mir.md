@@ -783,6 +783,9 @@ says which these are:
   can overflow when the first is done. If `hi` goes first, it is.
 - An `unsafe` function that does not keep it whatever it is given, such as a `set_len`, leaves it to
   those who call it. The report names it, and the calls in the crate are checked.
+- It is true of what a function of the crate gives to another one, too, and not only of what it
+  leaves. One that makes a `Ring { len: 9, .. }` only to ask it for `free()` is enough for a clause
+  to be struck out.
 - A private function that is only called while the struct is not as it has to be is run where it is
   called, as if it said `breaks`. On its own it is run on a struct with anything in it.
 - Nothing is found where one of the functions that could break it is not understood, or where

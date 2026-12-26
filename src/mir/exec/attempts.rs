@@ -14,7 +14,7 @@ use crate::mir::exec::obligation::{MirReport, Obligation};
 use crate::mir::exec::root::{RunOptions, run_fn};
 use crate::mir::link::{Claim, Linked};
 use crate::smt::{self, Verdict};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How a function is run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -151,6 +151,8 @@ pub(crate) fn find_slow(
 pub(crate) struct Kept {
     /// The clauses that it was not shown to keep. `None` where not all that it does is known.
     pub(crate) broken: Option<BTreeSet<String>>,
+    /// The same for what it gives to other functions of the crate, by the numbers of their bodies.
+    pub(crate) misgiven: BTreeMap<usize, BTreeSet<String>>,
     /// The structs whose invariant it took to be true of what it was given, by their paths.
     pub(crate) relied: BTreeSet<String>,
 }
@@ -307,11 +309,18 @@ impl Attempts<'_, '_> {
             let Ok(r) = self.attempt(mode, RunOptions { clock, ..self.options }) else { continue };
             out.relied.extend(r.relied.iter().cloned());
             if r.is_proved() {
-                let broken = match out.broken.take() {
-                    Some(so_far) => so_far.intersection(&r.broken).cloned().collect(),
-                    None => r.broken,
+                let both = |a: &BTreeSet<String>, b: &BTreeSet<String>| a & b;
+                let (broken, misgiven) = match out.broken.take() {
+                    Some(so_far) => {
+                        let given = out.misgiven.iter();
+                        let given =
+                            given.filter_map(|(to, a)| Some((*to, both(a, r.misgiven.get(to)?))));
+                        (both(&so_far, &r.broken), given.filter(|(_, a)| !a.is_empty()).collect())
+                    }
+                    None => (r.broken, r.misgiven),
                 };
-                let settled = broken.is_empty() || !mode.cuts;
+                let settled = broken.is_empty() && misgiven.is_empty() || !mode.cuts;
+                out.misgiven = misgiven;
                 out.broken = Some(broken);
                 if settled {
                     break;

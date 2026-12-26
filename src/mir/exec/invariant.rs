@@ -25,7 +25,7 @@ use crate::mir::exec::value::{
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::path::{tail, type_args, type_head};
-use crate::mir::parse::{Int, Len, Ty, USIZE_WIDTH};
+use crate::mir::parse::{Int, Len, MirFn, Ty, USIZE_WIDTH};
 use crate::mir::spec::krate::{By, StructDef};
 use crate::smt::{self, Pred, Var};
 use std::collections::{BTreeMap, BTreeSet};
@@ -378,6 +378,46 @@ impl<'a> Machine<'_, 'a> {
             self.shows(&mut st, &one, &one.value, false)?;
         }
         Ok(())
+    }
+
+    /// Find out which clauses of a guess hold of what a function of the crate is given. It is run
+    /// with the value as it is there, but for others it is said what is true of every one.
+    pub(super) fn gives(&mut self, st: &State, body: usize, f: &MirFn, args: &[Value]) {
+        if !self.mode.keeps || self.owed.is_some() || self.out_of_budget() {
+            return;
+        }
+        let mut w = Walk::new(st, BTreeMap::new());
+        let way = Way { when: smt::truth(true), moved: false, shared: true, hidden: false };
+        for (i, (v, l)) in args.iter().zip(&f.arg_locals).enumerate() {
+            if let Some(ty) = f.ty_of(*l) {
+                self.look(&mut w, i, v, ty, way);
+            }
+        }
+        let (left, unseen) = (w.left, w.unseen);
+        if left.is_empty() && unseen.is_empty() {
+            return;
+        }
+        let mut st = st.clone();
+        st.absorb(self.cx);
+        let before = std::mem::take(&mut self.report.broken);
+        for (when, _) in unseen {
+            if !self.never(smt::and(st.path, when)) {
+                // It could be any value at all.
+                let guess = self.cx.layouts.guess().map(clauses_over);
+                let clauses = guess.and_then(|read| read.ok()).unwrap_or_default();
+                self.report.broken.extend(clauses.into_iter().map(|c| c.text));
+            }
+        }
+        for one in left.iter().filter(|one| one.promise.by == By::Guess) {
+            let mut st = st.clone();
+            st.assume(one.when);
+            let said = self.cx.said_of(&one.promise, &one.value, &st.mem);
+            self.finds(&mut st, &one.promise, said);
+        }
+        let broken = std::mem::replace(&mut self.report.broken, before);
+        if !broken.is_empty() {
+            self.report.misgiven.entry(body).or_default().extend(broken);
+        }
     }
 
     /// Show that everything that the function leaves behind has the invariant of its type.
