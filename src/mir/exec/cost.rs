@@ -153,11 +153,9 @@ impl<'a> Machine<'_, 'a> {
                 return self.len_of(st, &c.arg(0)).map(Work::Is);
             }
             ("fmt" | "", "format") => {
-                // As long as what it is made of. A number has only so many digits.
                 let Value::Message(m) = self.follow(st, &c.arg(0)) else { return None };
                 let parts = m.parts.as_ref().filter(|_| m.is_plain())?;
-                let lengths = parts.iter().filter_map(|p| self.len_of(st, p));
-                return Some(Work::Is(lengths.fold(number(0), plus)));
+                return self.written_takes(st, parts, 0).map(Work::Is);
             }
             _ => {}
         }
@@ -647,6 +645,37 @@ impl<'a> Machine<'_, 'a> {
             Shape::Box(t) => self.element(&t),
             _ => None,
         }
+    }
+
+    /// What it takes to write some values: as many steps as the texts in them are long. A number
+    /// has only so many digits, and a type only so many names.
+    fn written_takes(&self, st: &State, all: &[Value], depth: u32) -> Option<Var> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let mut sum = number(0);
+        for v in all {
+            let n = match self.follow(st, v) {
+                Value::Word(..) | Value::Bool(_) | Value::Float(_) => continue,
+                Value::Seq(s) if s.is_text() => self.cx.settled(s.len),
+                Value::Record(_, fields) => self.written_takes(st, &fields, depth + 1)?,
+                Value::Enum(e) => {
+                    let mut n = number(0);
+                    for (i, variant) in (0..).zip(&e.def.variants) {
+                        if variant.payload.fields.is_empty() || !e.admits(i) {
+                            continue;
+                        }
+                        let is = e.is(i)?;
+                        let of = self.written_takes(st, e.payload.get(&i)?, depth + 1)?;
+                        n = smt::ite(is, of, n);
+                    }
+                    n
+                }
+                _ => return None,
+            };
+            sum = plus(sum, n);
+        }
+        Some(sum)
     }
 
     /// Whether the size of all that a value of this type leads to is fixed by the type, and

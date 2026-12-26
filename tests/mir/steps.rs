@@ -4,7 +4,7 @@
 //! What must not be proved is as much of this as what must: time is easily hidden, in a call
 //! of the library, in a closure, or in what happens at the end of a scope.
 
-use crate::support::{Files, SPEC, probe_opts, rustc, told_apart};
+use crate::support::{Files, SPEC, none_is_proved, probe_opts, rustc, told_apart};
 use verif::mir::verify::{FnOutcome, MirOptions};
 
 /// What verif says of each function of a source, or nothing without a compiler.
@@ -843,4 +843,36 @@ pub fn slow_text(s: &str) -> String {
 }
 "#,
     );
+}
+
+/// `format!` counted what it is given only where that is a text or a list itself.
+#[test]
+fn what_is_in_a_value_that_is_printed_takes_time() {
+    none_is_proved(&format!(
+        "{SPEC}{}",
+        r#"
+#[derive(Debug)] pub struct Held { pub all: Vec<u8> }
+spec! { steps: 20 }
+pub fn field_cannot_prove_this(d: &Held) -> String { format!("{:?}", d) }
+spec! { steps: 20 }
+pub fn variant_cannot_prove_this(d: &Option<Vec<u8>>) -> String { format!("{:?}", d) }
+spec! { steps: 20 }
+pub fn part_cannot_prove_this(d: &(Vec<u8>, u8)) -> String { format!("{:?}", d) }
+spec! { steps: 20 }
+pub fn list_cannot_prove_this(d: &Vec<u8>) -> String { format!("{:?}", d) }
+spec! { steps: 100 }
+pub fn text_cannot_prove_this(d: &(&str, u8)) -> String { format!("{:?}", d) }
+spec! { steps: 100 }
+pub fn one_text_cannot_prove_this(d: &Result<&str, u8>) -> String { format!("{:?}", d) }
+"#
+    ));
+    told_apart(&format!(
+        "{SPEC}{}",
+        r#"
+spec! { steps: 100 }
+pub fn numbers(d: &(u8, Option<bool>)) -> String { format!("{:?}", d) }
+spec! { steps: 3 * d.0.len() + 100 }
+pub fn text(d: &(&str, u8)) -> String { format!("{:?}", d) }
+"#
+    ));
 }
