@@ -277,7 +277,10 @@ pub(crate) fn is_module_of_vectors(module: &str) -> bool {
 
 /// The parts of a vector, of so many bits each and the lowest first.
 fn lanes(x: Var, width: u8) -> Vec<Var> {
-    (0..u32::from(smt::bits(x) / width))
+    // What is no term any more, since there were too many, has one bit. Nothing is said of it, or
+    // of its parts.
+    let all = if smt::bits(x) < width { WIDTH } else { smt::bits(x) };
+    (0..u32::from(all / width))
         .map(|k| smt::truncate(smt::lshr(x, k * u32::from(width)), width))
         .collect()
 }
@@ -813,4 +816,25 @@ fn in_lanes(
         }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With too many terms for the engine there are some that are none. That is said where one is
+    /// asked about, and it is no reason to stop here.
+    #[test]
+    fn a_vector_that_is_no_term_has_parts() {
+        let none = smt::with_fresh(|| smt::var(WIDTH));
+        smt::with_fresh(|| {
+            for width in [8, 16, 32, 64] {
+                assert_eq!(lanes(none, width).len(), usize::from(WIDTH / width));
+            }
+            for name in ["clmulepi64_si128", "shuffle_epi32", "shufflelo_epi16", "hadd_epi16"] {
+                vector(name, &[none, none], &|| Some(0x11));
+                vector(name, &[none], &|| Some(0x11));
+            }
+        });
+    }
 }
