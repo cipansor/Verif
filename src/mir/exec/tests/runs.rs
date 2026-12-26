@@ -99,7 +99,7 @@ fn a_branching_loop_stops_and_says_where() {
     // That it ends without a panic follows from what can be guessed about it, and how many even
     // numbers there are does not.
     verified(COUNT_EVENS_MIR, "count_evens", &["ensures: true"]);
-    match verify(COUNT_EVENS_MIR, "count_evens", &["ensures: ret == n / 2 + n % 2"]) {
+    match verify(COUNT_EVENS_MIR, "count_evens", &["ensures: n != 200 || ret == 100"]) {
         FnOutcome::Incomplete { reasons, .. } => assert!(
             reasons.iter().any(|r| {
                 r.why.contains("path budget exhausted") || r.why.contains("unwound past")

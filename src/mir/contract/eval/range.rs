@@ -41,12 +41,27 @@ struct Walk {
     item: Item,
     /// Which of the items a `filter` leaves.
     kept: Option<Question>,
+    /// Whether the numbers begin where a part of a sequence does in what it is a part of, and
+    /// not at zero.
+    of_part: bool,
 }
 
 impl Walk {
     fn over(len: Var, item: Item) -> Walk {
         let range = Range { from: smt::word(0, 64), to: len, closed: false, signed: false };
-        Walk { range, given: smt::truth(true), item, kept: None }
+        Walk { range, given: smt::truth(true), item, kept: None, of_part: false }
+    }
+
+    /// The same items counted from zero, where that is only another way to count.
+    fn recounted(self) -> Walk {
+        if !self.of_part {
+            return self;
+        }
+        let Walk { range: Range { from, to, .. }, given, item, kept, .. } = self;
+        let item: Item = Rc::new(move |eval, i| item(eval, smt::add(from, i)));
+        let kept =
+            kept.map(|kept| -> Question { Rc::new(move |eval, i| kept(eval, smt::add(from, i))) });
+        Walk { given, kept, ..Walk::over(smt::sub(to, from), item) }
     }
 
     /// How many items there are, when they are counted from zero.
@@ -88,6 +103,11 @@ impl Kept {
         let locals = RefCell::new(self.locals.clone());
         f(&Eval { locals, past: Cell::new(self.past), ..Eval::new(scope) })
     }
+}
+
+/// So many numbers from this one on. There are as many: a part ends where what it is of does.
+fn counted_from(from: Var, n: Var) -> Range {
+    Range { from, to: smt::add(from, n), closed: false, signed: false }
 }
 
 fn least(a: Var, b: Var) -> Var {
@@ -185,13 +205,16 @@ impl Eval<'_, '_> {
 
     /// Whether the first `n` elements of two sequences are equal.
     pub(super) fn starts(&self, a: &Seq, b: &Seq, n: Var) -> Result<Pred, String> {
-        let (a, b) = (a.clone(), b.clone());
+        let (range, a, b) = match (a.whole(), b.whole()) {
+            (Some((f, a)), Some((g, b))) if f == g => (counted_from(f, n), a, b),
+            _ => (counted_from(smt::word(0, 64), n), a.clone(), b.clone()),
+        };
         let ask: Question = Rc::new(move |eval, i| {
             let cx = eval.s.cx;
             let (x, y) = (cx.element(&a, Index::of(i)), cx.element(&b, Index::of(i)));
             Ok(Truth::is(eval.equal(&x, &y)?))
         });
-        Ok(self.every(Walk::over(n, Rc::new(|_, _| unreachable!())).range, &ask)?.yes)
+        Ok(self.every(range, &ask)?.yes)
     }
 
     /// `of.all(..)` and the other methods that answer for a whole sequence.
@@ -237,11 +260,12 @@ impl Eval<'_, '_> {
                 let x = self.like(x, &like)?;
                 let value = self.settled(&x);
                 let len = self.s.cx.settled(s.len);
+                let (from, s) = s.whole().unwrap_or((smt::word(0, 64), s));
                 let ask: Question = Rc::new(move |eval, i| {
                     let same = eval.equal(&eval.s.cx.element(&s, Index::of(i)), &value)?;
                     Ok(Truth::is(smt::not(same)))
                 });
-                let range = Range { from: smt::word(0, 64), to: len, closed: false, signed: false };
+                let range = counted_from(from, len);
                 Ok(self.every(range, &ask)?.not().given(smt::and(k.given, x.given)))
             }
             ("is_sorted", []) => self.sorted(of),
@@ -350,16 +374,21 @@ impl Eval<'_, '_> {
                 };
                 let range = Range { from, to, closed: *closed, signed: int.is_signed() };
                 let item: Item = Rc::new(move |_, i| Ok(Known::plain(Value::Word(i, int))));
-                Ok(Walk { range, given: smt::and(a.given, b.given), item, kept: None })
+                let given = smt::and(a.given, b.given);
+                Ok(Walk { range, given, item, kept: None, of_part: false })
             }
             Expr::Range(..) => Err("a contract can only go through a range with two ends".into()),
             Expr::Method(of, m, args) if is_adapter(m) => self.adapted(of, m, args, free),
             _ => {
                 let (k, s) = self.sequence(e)?;
                 let len = self.s.cx.settled(s.len);
+                let part = s.whole();
+                let of_part = part.is_some();
+                let (from, s) = part.unwrap_or((smt::word(0, 64), s));
                 let item: Item =
                     Rc::new(move |eval, i| Ok(Known::plain(eval.s.cx.element(&s, Index::of(i)))));
-                Ok(Walk { given: k.given, ..Walk::over(len, item) })
+                let range = counted_from(from, len);
+                Ok(Walk { range, given: k.given, of_part, ..Walk::over(len, item) })
             }
         }
     }
@@ -374,6 +403,9 @@ impl Eval<'_, '_> {
             _ => {}
         }
         let mut walk = self.walk(of, free)?;
+        if matches!(m, "enumerate" | "zip" | "skip" | "take") {
+            walk = walk.recounted();
+        }
         let inner = walk.item.clone();
         let number = |e: &Expr| {
             let k = self.known(e, USIZE)?;
@@ -408,7 +440,7 @@ impl Eval<'_, '_> {
                 });
             }
             ("zip", [other]) => {
-                let other = self.walk(other, free)?;
+                let other = self.walk(other, free)?.recounted();
                 let n = least(walk.count(m)?, other.count(m)?);
                 let second = other.item;
                 walk.range.to = n;
@@ -488,7 +520,9 @@ impl Eval<'_, '_> {
     /// iterator.
     pub(super) fn folded(&self, of: &Expr, m: &str, args: &[Expr]) -> Result<Known, String> {
         self.typed(of, |walk| match (m, args) {
-            ("position", [Expr::Closure(params, body)]) => self.position(&walk, params, body),
+            ("position", [Expr::Closure(params, body)]) => {
+                self.position(&walk.recounted(), params, body)
+            }
             ("count", []) | ("sum", [] | [Expr::Name(_)]) => self.total(walk, m, args),
             ("max" | "min", []) => self.extreme(&walk, m == "max"),
             _ => Err(format!("a contract cannot call the method `{m}` like this")),

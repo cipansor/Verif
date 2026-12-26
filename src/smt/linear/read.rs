@@ -566,7 +566,17 @@ impl<'t> Reader<'t> {
         match n.op {
             Op::Not => Part::number(i128::try_from(mask(w)).ok()?).and(&a, -1),
             Op::Resize if w >= self.terms.width(n.a) => Some(a),
-            Op::Resize => self.low(a, w),
+            Op::Resize => {
+                let low = self.low(a, w)?;
+                if self.terms.op(n.a) != Op::Var || low.sum.of.len() < 2 {
+                    return Some(low);
+                }
+                // Most often it is all that is read of the variable, whose other bits are known
+                // to be zero, and a product of it is better one of a single number.
+                let x = self.within(id, low.room)?;
+                self.are_equal(&x.sum, &low.sum);
+                Some(x)
+            }
             Op::Add => {
                 let sum = a.and(&second(self)?, 1)?;
                 self.low(sum, w)

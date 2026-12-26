@@ -376,14 +376,23 @@ impl<'a> Machine<'_, 'a> {
             "BitAnd" => BinOp::BitAnd,
             "BitOr" => BinOp::BitOr,
             "BitXor" => BinOp::BitXor,
+            "Shl" => BinOp::Shl,
+            "Shr" => BinOp::Shr,
             _ => return None,
         };
         let (a, b) = (self.follow(&st, &c.arg(0)), self.follow(&st, &c.arg(1)));
         if let (Value::Word(x, t), Value::Word(y, u)) = (&a, &b) {
-            if t != u {
-                return None;
+            match op {
+                BinOp::Shl | BinOp::Shr => {
+                    // One that is negative is as large as a number without a sign.
+                    let most = smt::word(t.width().into(), u.width());
+                    let way = if op == BinOp::Shl { "left" } else { "right" };
+                    let message = format!("attempt to shift {way} with overflow");
+                    self.overflow_if(&mut st, smt::ule(most, *y), message);
+                }
+                _ if t != u => return None,
+                _ => self.arithmetic_panics(&mut st, op, *x, *y, *t),
             }
-            self.arithmetic_panics(&mut st, op, *x, *y, *t);
         }
         let v = self.cx.operate(op, &a, &b, self.chooses());
         if v == Value::Unknown {

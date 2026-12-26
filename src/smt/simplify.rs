@@ -347,7 +347,11 @@ impl Terms {
         for (a, b) in below {
             let one = self.number(1, self.width(a));
             let (next, before) = (self.binary(Op::Add, a, one), self.binary(Op::Sub, b, one));
-            if not_below.contains(&(next, b)) || not_below.contains(&(a, before)) {
+            // The same said where `a + 1` does not wrap. With an `a < b` it does not here.
+            let [far_a, far_b] = [a, b].map(|x| self.resize(x, 128));
+            let far = self.number(1, 128);
+            let far = (self.binary(Op::Add, far_a, far), far_b);
+            if [(next, b), (a, before), far].iter().any(|two| not_below.contains(two)) {
                 out.push(self.binary(Op::Eq, next, b));
             }
         }

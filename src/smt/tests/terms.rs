@@ -222,3 +222,21 @@ fn threads_that_share_an_arena_get_no_wrong_answer() {
         }
     });
 }
+
+/// Two paths that part where two numbers are compared, and what is known where they meet.
+#[test]
+fn two_comparisons_of_the_same_numbers_are_one() {
+    with_fresh(|| {
+        let (a, b) = (var(8), var(8));
+        for (less, most) in [(ult as fn(Var, Var) -> Pred, ule as fn(Var, Var) -> Pred), (slt, sle)]
+        {
+            for same in [eq(a, b), eq(b, a)] {
+                assert_eq!(or(less(a, b), same), most(a, b));
+                assert_eq!(or(same, less(a, b)), most(a, b));
+                assert_eq!(and(most(a, b), not(same)), less(a, b));
+                assert_eq!(and(not(same), most(b, a)), less(b, a));
+            }
+            assert_ne!(and(most(a, b), eq(a, b)), less(a, b));
+        }
+    });
+}

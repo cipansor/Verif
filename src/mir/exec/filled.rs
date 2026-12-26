@@ -187,6 +187,16 @@ impl Machine<'_, '_> {
                 let first = self.cx.span(&st.mem, to)?.from;
                 Some(smt::add(first, if reversed { smt::sub(*len, *back) } else { *front }))
             }
+            Iter::Elements {
+                of: Elements::Parts { of: Target::At(to), all, step, .. },
+                front,
+                ..
+            } if !reversed => {
+                let gone = smt::mul(*front, smt::word((*step).into(), 64));
+                // The last part can be a shorter one.
+                let gone = smt::ite(smt::ult(*all, gone), *all, gone);
+                Some(smt::add(self.cx.span(&st.mem, to)?.from, gone))
+            }
             Iter::Range(Value::Record(def, vs)) if def.name == "std::ops::Range" => {
                 match vs.get(usize::from(reversed)) {
                     Some(Value::Word(n, Int::Usize)) => Some(*n),

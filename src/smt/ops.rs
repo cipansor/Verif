@@ -67,6 +67,15 @@ pub(crate) fn const_of(v: Var) -> Option<u128> {
     })
 }
 
+/// A number that this one is never more than, whatever the input is.
+#[cfg(feature = "std")]
+pub(crate) fn most(v: Var) -> u128 {
+    with_engine(|e| {
+        let id = e.terms.open(v.0);
+        if id < FIRST { u128::MAX } else { e.terms.room(id).1 }
+    })
+}
+
 /// Whether a truth value is a constant, and which.
 #[cfg(feature = "std")]
 pub(crate) fn truth_of(p: Pred) -> Option<bool> {

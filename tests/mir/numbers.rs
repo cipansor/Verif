@@ -163,6 +163,43 @@ pub fn checked_cannot_prove_this(a: i128, b: i128) -> Option<i128> { a.checked_s
     );
 }
 
+/// An operator of a reference is a call, with no `assert` in front of it.
+#[test]
+fn a_shift_of_what_is_behind_a_reference() {
+    told_apart(
+        r#"
+/// ensures: ret == x >> 4
+pub fn high(x: &u8) -> u8 { x >> 4 }
+/// requires: n < 32
+/// ensures: ret == x << n
+pub fn by_a_smaller_number(x: &u32, n: &u8) -> u32 { x << n }
+/// requires: n >= 0 && n < 64
+/// ensures: ret == x >> n
+pub fn with_a_sign(x: &i64, n: &i32) -> i64 { x >> n }
+/// requires: n < 8
+/// ensures: *x == old(*x) << n
+pub fn assigned(x: &mut u8, n: &u64) { *x <<= n; }
+/// requires: n >= 0
+/// ensures: true
+pub fn as_wide_as_can_be(x: &u128, n: &i8) -> u128 { x << n }
+
+/// ensures: ret == x >> 3
+pub fn high_cannot_prove_this(x: &u8) -> u8 { x >> 4 }
+/// requires: n <= 32
+/// ensures: true
+pub fn by_a_smaller_number_cannot_prove_this(x: &u32, n: &u8) -> u32 { x << n }
+/// requires: n < 64
+/// ensures: true
+pub fn with_a_sign_cannot_prove_this(x: &i64, n: &i32) -> i64 { x >> n }
+/// requires: n < 9
+/// ensures: true
+pub fn assigned_cannot_prove_this(x: &mut u8, n: &u64) { *x <<= n; }
+/// ensures: true
+pub fn as_wide_as_can_be_cannot_prove_this(x: &u128, n: &i8) -> u128 { x << n }
+"#,
+    );
+}
+
 /// The numbers of the arms are printed whole, and not as many bits of them as a word has.
 #[test]
 fn a_match_on_a_wide_number_looks_at_all_of_it() {
@@ -376,7 +413,7 @@ impl Writer {
         }
         let (a, b) = (self.number(ty, depth - 1), self.number(ty, depth - 1));
         let w = width(ty);
-        match self.roll(20) {
+        match self.roll(21) {
             0..=2 => {
                 let op = self.pick(&["add", "sub", "mul"]);
                 format!("{a}.wrapping_{op}({b})")
@@ -422,6 +459,15 @@ impl Writer {
                 let (x, y) = (self.literal(ty), self.literal(ty));
                 format!("(match {a} {{ k if k == {x} || k > {y} => {b}, _ => {} }})", self.leaf(ty))
             }
+            // What is an operator of a number is a function of a reference to one, and how far
+            // is shifted can have any type.
+            19 => match self.roll(2) {
+                0 => format!("(&{a} {} &{b})", self.pick(&["&", "|", "^"])),
+                _ => {
+                    let (op, other) = (self.pick(&["<<", ">>"]), self.ty());
+                    format!("(&{a} {op} &({} % 9))", self.leaf(other))
+                }
+            },
             _ => format!("(if {} {{ {a} }} else {{ {b} }})", self.truth()),
         }
     }

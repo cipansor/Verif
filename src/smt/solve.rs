@@ -108,6 +108,11 @@ impl Engine {
             None => {
                 self.cone.collect(&self.terms, [q].into_iter());
                 let tried = if tries { self.by_trying(q, true) } else { None };
+                let tried = tried.or_else(|| {
+                    let found = self.by_cases(q);
+                    self.cone.collect(&self.terms, [q].into_iter());
+                    Some(if found? { Found::Some } else { Found::None })
+                });
                 tried.unwrap_or_else(|| self.effort(q, true, budget))
             }
         };

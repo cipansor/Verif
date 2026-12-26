@@ -15,7 +15,9 @@ use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{Slot, Target, Value, constant};
 use crate::mir::link::Linked;
 use crate::mir::parse::{At, Block, Int, Len, MirFn, Rvalue, Stmt, Term};
+use crate::smt::until::Effort;
 use crate::smt::{self, Pred, Verdict};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -324,11 +326,22 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.cx.is_never(path, &ask)
     }
 
-    /// Whether [`Self::never`] says yes without much of a search.
-    pub(crate) fn clearly_never(&self, path: Pred) -> bool {
+    /// Whether [`Self::never`] says yes without more of a search than this.
+    pub(crate) fn soon_never(&self, path: Pred, effort: Effort) -> bool {
+        self.soon(path, effort) == Some(true)
+    }
+
+    /// The same, and `None` where that was given up.
+    pub(crate) fn soon(&self, path: Pred, effort: Effort) -> Option<bool> {
         let deadline = self.clock.map(|c| c.deadline());
-        let ask = |known| smt::until::is_soon_possible(smt::and(path, known), deadline);
-        self.cx.is_never(path, &ask)
+        let gave_up = std::cell::Cell::new(false);
+        let ask = |known| {
+            let can = smt::until::is_soon_possible(smt::and(path, known), effort, deadline);
+            gave_up.set(can.is_none());
+            can
+        };
+        let never = self.cx.is_never(path, &ask);
+        (never || !gave_up.get()).then_some(never)
     }
 
     /// Whether [`Self::prove`] proves `goal`, for one who needs no input for which it is wrong.
@@ -466,21 +479,41 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     /// Run a region until no path is left in it.
     pub(crate) fn run(&mut self, frame: &Frame<'a>, region: &mut Region) {
-        while !region.work.is_empty() {
-            for flow in self.next_to_run(frame, region) {
-                self.run_block(frame, flow, region);
-            }
-            if self.has_failed() {
-                region.work.clear();
-            }
+        while self.run_some(frame, region) {}
+    }
+
+    /// Run the next block of a region. False when there was no path left in it.
+    pub(crate) fn run_some(&mut self, frame: &Frame<'a>, region: &mut Region) -> bool {
+        if self.has_failed() {
+            region.work.clear();
         }
+        if region.work.is_empty() {
+            return false;
+        }
+        // None of those that are at one place may be possible, and there are others still.
+        for flow in self.next_to_run(frame, region) {
+            self.run_block(frame, flow, region);
+        }
+        true
     }
 
     /// The path that goes on, or where paths are joined all those that are where it is, as
     /// one.
     fn next_to_run(&self, frame: &Frame<'a>, region: &mut Region) -> Vec<Flow> {
-        if !self.mode.joins || self.owed.is_some() || region.work.len() < 2 {
+        if region.work.len() < 2 {
             return region.work.pop().into_iter().collect();
+        }
+        if !self.mode.joins || self.owed.is_some() {
+            // In turn the last one, which gets to the end of long runs, and one that went round
+            // the least, which gets to all of the short ones. There can be more than there is
+            // time for of either.
+            let rounds = |i: &usize| region.work[*i].trips.values().sum::<u32>();
+            let last = region.work.len() - 1;
+            let next = match self.blocks_run % 2 {
+                0 => last,
+                _ => (0..=last).rev().min_by_key(rounds).unwrap_or(last),
+            };
+            return vec![region.work.remove(next)];
         }
         let turns: Vec<Vec<usize>> =
             region.work.iter().map(|f| frame.cfg.turn(f.block, &f.trips)).collect();
@@ -526,8 +559,14 @@ impl<'m, 'a> Machine<'m, 'a> {
         let Some(block) = frame.f.block(flow.block) else {
             return self.unknown(format!("missing block bb{}", flow.block));
         };
+        let others = region.work.len();
         if let Err(why) = self.block(frame, block, Flow { unchecked: false, ..flow }, region) {
             self.unknown(why);
+        }
+        // The one that leaves a loop goes on first: what is wrong for a small input is found
+        // before time runs out for the large ones.
+        if let Some(new) = region.work.get_mut(others..).filter(|_| !self.mode.joins) {
+            new.sort_by_key(|f| Reverse(frame.cfg.depth(f.block)));
         }
     }
 

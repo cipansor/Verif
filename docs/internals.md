@@ -178,6 +178,36 @@ with such a loop counts as proved only when the loop is also shown to end, since
 need not. A search that begins again one place further ends as well: either the place moves on, or
 it stays and what is compared there does.
 
+**What a contract says of all elements is guessed of those that the loop is done with.** A loop that
+fills a slice up to `i` has made `(0..a.len()).all(|k| a[k] == v)` true of the first `i`, so the
+guess is the clause with `i` in the place of its end (`said.rs`). Where a loop comes from behind it
+is the clause from `i` on, and where one element is compared with the next one, or with the one as
+far from the other end, the guess has these too. For what a loop looks for the guess is that it was
+not there yet. What is returned at the end stands for `ret`, as far as it is built, and what the
+contract compares with `old(..)` is as it was wherever the loop did not come to. A clause that is
+true all the time is guessed as it is. These guesses are proved like the others, and only the
+contract that somebody wrote says what to guess. A round in which one of them is wrong costs a
+question or two, and it is dropped.
+
+**Numbers that go together are one unknown.** In a round of `while i < j { …; i += 1; j -= 1; }` the
+one index goes as far as the other. That is not guessed but seen: `tied.rs` looks how far each number
+went from the head of the loop to its end, and whether one of these ways is always the same multiple
+of another one. At the head there is then no `j` but only `j0 - (i - i0)`, and what is asked about
+the elements at both places is about `i` alone. The multiple can be a variable that the loop leaves
+as it is, the width of a row for the place where the row begins. Of a number that is not tied to
+another one it is known how much it can grow in a round, from what it is made of: a sum of bytes by
+255, so that a thousand of them fit into 32 bits.
+
+**What is returned for `n` is what there is after `n` rounds.** That is so of a loop that adds up, so
+`ret == n * (n + 1) / 2` is guessed with the number of rounds so far in the place of `n`, or with
+what the rounds that are left would add. Who writes the contract has written the invariant with it.
+
+A guess gets very little work at first, since most of them are wrong and there are many. One that is
+too hard for that stays for one more round, for what is wrong of the others makes the question hard as
+often as not. Then one that comes from the contract gets thirty times as much: there are few, and
+the proof hangs on them. Each condition of it is asked about on its own, which is easier than all of
+them at once.
+
 **An iterator at the head of a loop is the one before it some items later.** A loop asks it for one
 item after the other, so all that is in it went on together: both sides of a `zip`, what an
 `enumerate` counts and what it counts it for, what a `take` has left. `src/mir/exec/later.rs` says
@@ -189,7 +219,11 @@ far it is, and how many it gave is at most that.
 
 **The first input that something is wrong for is the result.** Whatever else there is to find, no
 proof comes of the run any more, so it ends there, and panics are looked at before the paths that go
-on, which finds the shorter input first. A run can take back what it found, where it tries one way
+on, which finds the shorter input first. The path that leaves a loop goes on before the one that
+goes round again, and every second block is one of the path that went round the least. A loop with
+three ways through it has more paths of nine rounds than there is time for, and the ones of two
+rounds are done long before. What the contract promises is asked about each path as soon as it
+returns, and not when all of them did. A run can take back what it found, where it tries one way
 and then another. So it is not remembered that something was found, but looked up in the report
 whether it is still there.
 
@@ -305,6 +339,10 @@ there is nobody to choose, so there a result that depends on it is refused.
    together, first for one case and then for the other where a number can be one of two. When
    they contradict each other the sum of them that shows it is computed again, so no answer
    depends on the search. When they do not, the point that was found is a guess at an input.
+   What a product is of is not seen by any of that: `n < k` and `k <= n + 1` leave one number for
+   `k`, but `k * k` is another one than `(n + 1) * (n + 1)`. So a question with such a product is
+   asked again once it is made smaller, and one case after another where the product is of something
+   chosen by an `if` (`cases.rs`).
 5. **Every input is tried** where up to sixteen bits are left and the formula is not too long.
    Nothing about it can be hard then, not a division and not the rounding of a `f64`.
 6. **Products and quotients are set aside.** Each is at first any number with a few properties,

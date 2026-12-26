@@ -65,9 +65,15 @@ everything is decided. The gap is in what can be read and not in what can be pro
     function that goes over all the elements of all the elements, and a bound with a logarithm.
     *Done when* `--linear` finds one for a `&[Vec<u8>]`, and `steps: 2 * s.len().ilog2()` is
     decided for a binary search.
-13. **An invariant with a sum or a quantifier, guessed**: that `t` is the sum of what was read, or
-    that everything before `i` was looked at. And one with an `or`: that nothing changed yet or `x`
-    is one of the elements. Of loops over iterators, those are open that go over a `zip` or a `skip`
+13. **More invariants, guessed.** What the contract says of all elements is guessed of those that a
+    loop is done with, and what it says of `n` of the rounds that there were. Open is what it does
+    not say: that all are zero, where only their order is promised, or that what is in front of `i`
+    is less than what is behind, for a sort. So are a slice that gets shorter at both ends, a clause
+    that has no value for some number of rounds, as `n * (n - 1) / 2` has none for none, the sum of
+    `i * i` over `1..=n`, for which the time runs out where a `while` is proved, the loops of a
+    function that is called, and a fact with an `or`: that nothing changed yet or `x` is one of the
+    elements. *Done when* an insertion sort is proved with nothing written in it. Of loops over
+    iterators, those are open that go over a `zip` or a `skip`
     of a `filter` whose closure can be noticed, that take a `map` with such a closure from behind,
     and that go in steps and divide by the step.
 14. **The rest of what a macro can make**: a function inside the body of another one, a `$p:pat` or

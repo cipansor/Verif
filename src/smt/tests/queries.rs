@@ -87,6 +87,7 @@ fn a_query_ends_when_its_time_does() {
 #[test]
 #[cfg(feature = "std")]
 fn a_little_effort_is_little() {
+    use crate::smt::until::{Effort, is_soon_possible};
     with_fresh(|| {
         let factor = || truncate(var(32), 64);
         let product = mul(factor(), factor());
@@ -98,10 +99,10 @@ fn a_little_effort_is_little() {
         }
         let start = std::time::Instant::now();
         for hard in [eq(product, word(3518319173 * 2654435789, 64)), eq_const(bxor(a, b), 77)] {
-            assert_eq!(crate::smt::until::is_soon_possible(hard, None), None);
+            assert_eq!(is_soon_possible(hard, Effort::Little, None), None);
         }
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
-        assert_eq!(crate::smt::until::is_soon_possible(eq_const(a, 0), None), Some(true));
+        assert_eq!(is_soon_possible(eq_const(a, 0), Effort::Little, None), Some(true));
     });
 }
 

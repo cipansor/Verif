@@ -9,9 +9,12 @@
 use crate::mir::exec::filled::Part;
 use crate::mir::exec::layout::Shape;
 use crate::mir::exec::machine::Machine;
+use crate::mir::exec::said::Said;
 use crate::mir::exec::state::{Frame, State};
+use crate::mir::exec::tied::Pace;
 use crate::mir::exec::value::{Iter, Loc, Slot, Step, Target, Value};
 use crate::mir::parse::{At, BinOp, Const, Int, MirFn, Operand, Rvalue, Stmt};
+use crate::smt::until::Effort;
 use crate::smt::{self, Pred, Var};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -66,6 +69,8 @@ impl Number {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Limit {
     Number(Number),
+    /// One more than that: where an index ends that goes on while it is `<= n`.
+    After(Number),
     /// One that something is compared with, as [`Machine::number_in`] gives it.
     Constant(u128, Int),
 }
@@ -73,7 +78,7 @@ pub(crate) enum Limit {
 impl Limit {
     fn int(&self) -> Option<Int> {
         match self {
-            Limit::Number(n) => n.int(),
+            Limit::Number(n) | Limit::After(n) => n.int(),
             Limit::Constant(_, int) => Some(*int),
         }
     }
@@ -84,6 +89,8 @@ impl Limit {
 pub(super) enum Fact {
     /// The first is less than the second, or at most as much.
     Below(Number, Number),
+    /// It is less, or both are zero: an index that begins at zero, of what may be empty.
+    Within(Number, Number),
     AtMost(Number, Number),
     /// They are not the same.
     Differ(Number, Number),
@@ -98,6 +105,10 @@ pub(super) enum Fact {
     /// The first grew by at most as much as the second shrank, or shrank by as much as it grew.
     Traded(Number, Number),
     Returned(Number, Number),
+    /// The first went this many times as far as the second.
+    Tied(Number, Number, Pace),
+    /// Both grew, and the first by at most this many times as much as the second.
+    Slower(Number, Number, u128),
     /// It went no further than there, up or down, unless it was beyond that at first.
     UpTo(Number, Limit),
     DownTo(Number, Limit),
@@ -108,6 +119,8 @@ pub(super) enum Fact {
     /// What there is behind a `Vec` was written, from this place and where the number was at first
     /// up to where it is now. That is in the memory and no condition on numbers.
     Spare(Slot, Var, Number),
+    /// What the contract says, as far as the loop came.
+    Said(Box<Said>),
     /// That is so if the enum there is that variant.
     When(Loc, u32, Box<Fact>),
 }
@@ -125,10 +138,12 @@ impl Fact {
         let n = |n: &Number| Number { at: loc(&n.at), of: n.of };
         let limit = |l: &Limit| match l {
             Limit::Number(x) => Limit::Number(n(x)),
+            Limit::After(x) => Limit::After(n(x)),
             constant => constant.clone(),
         };
         match self {
             Fact::Below(x, y) => Fact::Below(n(x), n(y)),
+            Fact::Within(x, y) => Fact::Within(n(x), n(y)),
             Fact::AtMost(x, y) => Fact::AtMost(n(x), n(y)),
             Fact::Differ(x, y) => Fact::Differ(n(x), n(y)),
             Fact::NotZero(x) => Fact::NotZero(n(x)),
@@ -138,6 +153,8 @@ impl Fact {
             Fact::Strode(x, by) => Fact::Strode(n(x), *by),
             Fact::Traded(x, y) => Fact::Traded(n(x), n(y)),
             Fact::Returned(x, y) => Fact::Returned(n(x), n(y)),
+            Fact::Tied(x, y, pace) => Fact::Tied(n(x), n(y), *pace),
+            Fact::Slower(x, y, by) => Fact::Slower(n(x), n(y), *by),
             Fact::UpTo(x, l) => Fact::UpTo(n(x), limit(l)),
             Fact::DownTo(x, l) => Fact::DownTo(n(x), limit(l)),
             Fact::Holds(at) => Fact::Holds(loc(at)),
@@ -150,6 +167,7 @@ impl Fact {
                 },
             ),
             Fact::Spare(slot, base, x) => Fact::Spare(*slot, *base, n(x)),
+            Fact::Said(said) => Fact::Said(Box::new(said.with_place(n))),
             Fact::When(at, v, fact) => Fact::When(loc(at), *v, Box::new(fact.in_calls(calls))),
         }
     }
@@ -158,11 +176,14 @@ impl Fact {
     /// and what does not go by eight can go by four.
     fn weaker(&self) -> Option<Fact> {
         match self {
-            Fact::Below(x, y) => Some(Fact::AtMost(x.clone(), y.clone())),
+            Fact::Below(x, y) => Some(Fact::Within(x.clone(), y.clone())),
+            Fact::Within(x, y) => Some(Fact::AtMost(x.clone(), y.clone())),
             Fact::Strode(x, by) if by % 4 == 0 => Some(Fact::Strode(x.clone(), by / 2)),
+            Fact::UpTo(x, Limit::Number(n)) => Some(Fact::UpTo(x.clone(), Limit::After(n.clone()))),
             Fact::When(at, variant, fact) => {
                 Some(Fact::When(at.clone(), *variant, Box::new(fact.weaker()?)))
             }
+            Fact::Said(said) => said.weaker().map(|s| Fact::Said(Box::new(s))),
             _ => None,
         }
     }
@@ -171,9 +192,35 @@ impl Fact {
 /// The guesses about one loop that nothing spoke against by now.
 #[derive(Debug, Default)]
 pub(crate) struct Guesses {
-    facts: Vec<Fact>,
+    pub(super) facts: Vec<Fact>,
     /// Those that were given up. What the loop changes is only known by and by.
     wrong: Vec<Fact>,
+    /// Those that were too hard once. What is wrong of the others made them so as often as not.
+    hard: Vec<Fact>,
+}
+
+/// How a number changes in a loop, whenever it does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Way {
+    Up,
+    Down,
+}
+
+impl Guesses {
+    pub(super) fn is_wrong(&self, fact: &Fact) -> bool {
+        self.wrong.contains(fact)
+    }
+
+    /// The way that a number goes, by the rounds that were looked at. `None` where it goes both
+    /// ways, or does not change.
+    pub(super) fn way(&self, n: &Number) -> Option<Way> {
+        let is_wrong = |f: fn(Number) -> Fact| self.wrong.contains(&f(n.clone()));
+        match (is_wrong(Fact::Grew), is_wrong(Fact::Shrank)) {
+            (false, true) => Some(Way::Up),
+            (true, false) => Some(Way::Down),
+            _ => None,
+        }
+    }
 }
 
 /// Where a loop was reached: the statement in each of the bodies that the run is in, and the
@@ -226,7 +273,7 @@ impl<'a> Machine<'_, 'a> {
         let wrong = self.given_up.before.get(&(at.to_vec(), header));
         let calls = |n: u32| self.active.iter().rev().nth((u32::MAX - n) as usize).copied();
         let wrong = wrong.into_iter().flatten().map(|f| f.in_calls(&calls)).collect();
-        Guesses { facts: Vec::new(), wrong }
+        Guesses { wrong, ..Guesses::default() }
     }
 
     /// Keep what was wrong for the next round of the loop around this one. The calls have
@@ -366,6 +413,8 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn limit_in(&self, st: &State, limit: &Limit) -> Option<Var> {
         match limit {
             Limit::Number(n) => self.number_in(st, n),
+            // Nothing is guessed of a number that has more than 64 bits, so this does not wrap.
+            Limit::After(n) => Some(smt::add(self.number_in(st, n)?, smt::word(1, 128))),
             Limit::Constant(n, _) => Some(smt::word(*n, 128)),
         }
     }
@@ -380,6 +429,8 @@ impl<'a> Machine<'_, 'a> {
         changed: &[Loc],
     ) {
         let mut mine = self.numbers_of(before, changed);
+        let said = self.guess_said(frame, before, &mine, guesses);
+        self.take_up(guesses, before, said);
         let filled = self.guess_filled(head, changed, &mine);
         self.take_up(guesses, before, filled);
         self.take_up(guesses, before, self.guess_spare(before, changed, &mine));
@@ -404,11 +455,8 @@ impl<'a> Machine<'_, 'a> {
             all.extend(steps.iter().map(|by| Fact::Strode(x.clone(), *by)));
         }
         // What is left gets less by what was done.
-        let only = |x: &Number, went: fn(Number) -> Fact, not: fn(Number) -> Fact| {
-            guesses.wrong.contains(&not(x.clone())) && !guesses.wrong.contains(&went(x.clone()))
-        };
-        for x in mine.iter().filter(|x| only(x, Fact::Grew, Fact::Shrank)) {
-            for y in mine.iter().filter(|y| only(y, Fact::Shrank, Fact::Grew)) {
+        for x in mine.iter().filter(|x| guesses.way(x) == Some(Way::Up)) {
+            for y in mine.iter().filter(|y| guesses.way(y) == Some(Way::Down)) {
                 all.push(Fact::Traded(x.clone(), y.clone()));
                 all.push(Fact::Returned(y.clone(), x.clone()));
             }
@@ -448,14 +496,11 @@ impl<'a> Machine<'_, 'a> {
         // One that went up and not down can only be stopped above, and the other way round.
         let limits = self.limits(frame, before, &mine);
         for x in &mine {
-            let up = only(x, Fact::Grew, Fact::Shrank);
-            if !up && !only(x, Fact::Shrank, Fact::Grew) {
-                continue;
-            }
+            let Some(way) = guesses.way(x) else { continue };
             for limit in limits.iter().filter(|l| l.int() == x.int()) {
-                all.push(match up {
-                    true => Fact::UpTo(x.clone(), limit.clone()),
-                    false => Fact::DownTo(x.clone(), limit.clone()),
+                all.push(match way {
+                    Way::Up => Fact::UpTo(x.clone(), limit.clone()),
+                    Way::Down => Fact::DownTo(x.clone(), limit.clone()),
                 });
             }
         }
@@ -468,8 +513,10 @@ impl<'a> Machine<'_, 'a> {
             while let Some(fact) = next.take() {
                 if guesses.wrong.contains(&fact) {
                     next = fact.weaker();
-                } else if !guesses.facts.contains(&fact) && guesses.facts.len() < MAX_GUESSES {
-                    if self.keeps(&fact, before, before) {
+                } else if !guesses.facts.contains(&fact)
+                    && (guesses.facts.len() < MAX_GUESSES || matches!(fact, Fact::Said(_)))
+                {
+                    if self.keeps(&fact, before, before, worth(&fact)) == Some(true) {
                         guesses.facts.push(fact);
                     } else {
                         next = fact.weaker();
@@ -530,6 +577,7 @@ impl<'a> Machine<'_, 'a> {
             Fact::Holds(at) => self.cx.keeps_its_own(&now.mem, at)?,
             Fact::Written(at, part) => self.is_filled_to(now, at, part)?,
             Fact::Spare(..) => return None,
+            Fact::Said(said) => smt::all(&self.says_of(said, first, now)?),
             Fact::When(at, variant, fact) => {
                 let Value::Enum(e) = self.cx.force(&now.mem.read(self.cx, at)) else { return None };
                 let is = e.is(*variant)?;
@@ -540,6 +588,11 @@ impl<'a> Machine<'_, 'a> {
             }
             Fact::Below(x, y) => smt::ult(self.number_in(now, x)?, self.number_in(now, y)?),
             Fact::AtMost(x, y) => smt::ule(self.number_in(now, x)?, self.number_in(now, y)?),
+            Fact::Within(x, y) => {
+                let (x, y) = (self.number_in(now, x)?, self.number_in(now, y)?);
+                let none = smt::and(smt::eq_const(x, 0), smt::eq_const(y, 0));
+                smt::or(smt::ult(x, y), none)
+            }
             Fact::NotZero(x) => smt::not(smt::eq_const(self.number_in(now, x)?, 0)),
             Fact::Differ(x, y) => {
                 smt::not(smt::eq(self.number_in(now, x)?, self.number_in(now, y)?))
@@ -580,9 +633,25 @@ impl<'a> Machine<'_, 'a> {
                     },
                 )
             }
+            Fact::Tied(x, y, pace) => {
+                let (v, int) = self.tied_to((x, y, *pace), first, now)?;
+                smt::eq(self.number_in(now, x)?, unsigned(v, int))
+            }
+            // Nothing here is too large for 128 bits either.
+            Fact::Slower(x, y, by) => {
+                let ((x0, x), (y0, y)) = (two(x)?, two(y)?);
+                let grew = smt::and(smt::ule(x0, x), smt::ule(y0, y));
+                let times = |v| smt::mul(v, smt::word(*by, 128));
+                smt::and(grew, smt::ule(smt::add(x, times(y0)), smt::add(times(y), x0)))
+            }
             Fact::UpTo(x, limit) => {
-                let ((first, x), limit) = (two(x)?, self.limit_in(now, limit)?);
-                smt::or(smt::ule(x, first), smt::ule(x, limit))
+                let ((first, x), end) = (two(x)?, self.limit_in(now, limit)?);
+                let is_up_to = smt::ule(x, end);
+                // An index that begins at 1 is not further than one more than anything.
+                match limit {
+                    Limit::After(_) if smt::most(first) <= 1 => is_up_to,
+                    _ => smt::or(smt::ule(x, first), is_up_to),
+                }
             }
             Fact::DownTo(x, limit) => {
                 let ((first, x), limit) = (two(x)?, self.limit_in(now, limit)?);
@@ -591,18 +660,30 @@ impl<'a> Machine<'_, 'a> {
         })
     }
 
-    fn keeps(&self, fact: &Fact, first: &State, now: &State) -> bool {
-        if let Fact::Spare(slot, base, n) = fact {
-            return self.is_spare_filled((first, now), (*slot, *base, n));
-        }
-        self.says(fact, first, now).is_some_and(|p| match smt::truth_of(p) {
-            Some(b) => b,
-            None => self.clearly_never(smt::and(smt::and(now.path, self.cx.known()), smt::not(p))),
-        })
+    /// Whether a guess is true after a round. `None` where that takes more than some effort.
+    fn keeps(&self, fact: &Fact, first: &State, now: &State, effort: Effort) -> Option<bool> {
+        let all = match fact {
+            Fact::Spare(slot, base, n) => {
+                return Some(self.is_spare_filled((first, now), (*slot, *base, n)));
+            }
+            Fact::Said(said) => self.says_of(said, first, now),
+            _ => self.says(fact, first, now).map(|p| std::vec![p]),
+        };
+        let known = |p: &Pred| match smt::truth_of(*p) {
+            Some(known) => Some(known),
+            None => {
+                let path = smt::and(now.path, self.cx.known());
+                self.soon(smt::and(path, smt::not(*p)), effort)
+            }
+        };
+        let Some(all) = all else { return Some(false) };
+        let wrong = all.iter().map(known).find(|known| *known != Some(true));
+        wrong.unwrap_or(Some(true))
     }
 
     /// What is left of the guesses, for the head of the loop.
     pub(crate) fn guessed(&self, guesses: &Guesses, first: &State, head: &mut State) -> Pred {
+        self.write_tied(&guesses.facts, first, head);
         self.fill_spare(&guesses.facts, first, head);
         let known = guesses.facts.iter().filter_map(|f| self.says(f, first, head));
         known.fold(smt::truth(true), smt::and)
@@ -610,25 +691,66 @@ impl<'a> Machine<'_, 'a> {
 
     /// Give up those that a round does not keep. False when there were any.
     pub(crate) fn kept(&self, guesses: &mut Guesses, first: &State, back: &[State]) -> bool {
-        let keeps = |f: &Fact| back.iter().all(|st| self.keeps(f, first, st));
-        let before = guesses.wrong.len();
+        let (before, asked) = (guesses.wrong.len(), guesses.facts.len());
+        let mut hard = Vec::new();
         for fact in std::mem::take(&mut guesses.facts) {
-            // What is left of one that is wrong was true at the head as well. Finding out now
-            // that a round does not keep that either saves going round once more.
-            let mut next = Some(fact);
-            while let Some(fact) = next.take() {
-                if guesses.facts.contains(&fact) || guesses.wrong.contains(&fact) {
-                    break;
+            let effort = if guesses.hard.contains(&fact) { worth(&fact) } else { Effort::Little };
+            self.keep(guesses, fact, (first, back), effort, &mut hard);
+        }
+        if guesses.wrong.len() == before {
+            // Nothing makes these another question.
+            guesses.hard.extend(hard.iter().cloned());
+            for fact in std::mem::take(&mut hard) {
+                let effort = worth(&fact);
+                self.keep(guesses, fact, (first, back), effort, &mut hard);
+            }
+        } else {
+            // What is wrong of the others made them hard as often as not.
+            guesses.facts.extend(hard.iter().cloned());
+            guesses.hard.append(&mut hard);
+        }
+        // Each of them was assumed for this round, so none may be missing.
+        guesses.wrong.len() == before && guesses.facts.len() == asked
+    }
+
+    /// Keep a guess, or what is left of it, where a round does. One that is as `hard` for the
+    /// first time goes there.
+    fn keep(
+        &self,
+        guesses: &mut Guesses,
+        fact: Fact,
+        (first, back): (&State, &[State]),
+        effort: Effort,
+        hard: &mut Vec<Fact>,
+    ) {
+        // What is left of one that is wrong was true at the head as well. Finding out now
+        // that a round does not keep that either saves going round once more.
+        let mut next = Some(fact);
+        while let Some(fact) = next.take() {
+            if guesses.facts.contains(&fact) || guesses.wrong.contains(&fact) {
+                break;
+            }
+            let mut each = back.iter().map(|st| self.keeps(&fact, first, st, effort));
+            match each.find(|keeps| *keeps != Some(true)) {
+                None => guesses.facts.push(fact),
+                Some(None) if !guesses.hard.contains(&fact) && !hard.contains(&fact) => {
+                    hard.push(fact);
                 }
-                if keeps(&fact) {
-                    guesses.facts.push(fact);
-                } else {
+                Some(_) => {
                     next = fact.weaker();
                     guesses.wrong.push(fact);
                 }
             }
         }
-        guesses.wrong.len() == before
+    }
+}
+
+/// How long a guess is worth to be looked at that is not decided soon.
+fn worth(fact: &Fact) -> Effort {
+    match fact {
+        // Seldom wrong, for it was seen, and everything else is said in terms of it.
+        Fact::Said(_) | Fact::Tied(..) | Fact::Slower(..) => Effort::Fair,
+        _ => Effort::Little,
     }
 }
 

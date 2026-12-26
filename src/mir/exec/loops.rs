@@ -397,7 +397,7 @@ impl<'a> Machine<'_, 'a> {
             };
             let mut inner = Region { work: vec![first], within: Some(header), ..Region::default() };
             self.run(frame, &mut inner);
-            if self.out_of_budget() {
+            if self.out_of_budget() || self.has_failed() {
                 return Ok(());
             }
             // A `Vec` to whose elements a pointer is made in the loop has them at a place of
@@ -488,6 +488,9 @@ impl<'a> Machine<'_, 'a> {
                 if self.out_of_budget() {
                     return Ok(());
                 }
+                if contract.inferred {
+                    self.tie(&mut guesses, (&before, &head), &changed, &inner.came_back);
+                }
                 self.given_up.again();
                 continue;
             }
@@ -506,7 +509,7 @@ impl<'a> Machine<'_, 'a> {
             }
             for mut st in inner.returned {
                 self.leaves_after(&mut st, taken.as_ref(), own);
-                self.returned(st);
+                region.returned.push(st);
             }
             for mut flow in inner.left.into_iter().rev() {
                 self.leaves_after(&mut flow.state, taken.as_ref(), own);

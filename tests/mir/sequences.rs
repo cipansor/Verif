@@ -1,6 +1,8 @@
 //! Slices, `Vec`, `String`, `Box` and iterators.
 
-use crate::support::{assert_refuted, outcome, rustc, told_apart, verify_realistic, verify_src};
+use crate::support::{
+    assert_refuted, none_is_proved, outcome, rustc, told_apart, verify_realistic, verify_src,
+};
 use verif::mir::verify::FnOutcome;
 
 /// `slice::last` -- a fresh element for a slice, the exact element for an array.
@@ -2327,6 +2329,62 @@ pub enum Two { A, B }
 pub fn two(xs: &[[Two; 3]]) -> usize { xs.len() + 1 }
 /// requires: true
 pub fn none_of_two_cannot_prove_this(xs: &[[Two; 0]]) -> usize { xs.len() + 1 }
+"#,
+    );
+}
+
+/// A clause about a part is asked about the elements of the whole, and those that are there are
+/// not only as many as the part has.
+#[test]
+fn a_part_is_read_where_it_is_in_the_whole() {
+    told_apart(
+        r#"
+/// requires: b.len() == 2 && a.len() == 2 && c.len() == 6
+/// ensures: ret[6..10] == c[2..6] && ret[1..3].contains(&b[0])
+pub fn joined(a: &[u8], b: &[u8], c: &[u8]) -> Vec<u8> {
+    let mut v = a.to_vec();
+    v.extend_from_slice(b);
+    v.extend_from_slice(c);
+    v
+}
+/// requires: b.len() == 2
+/// ensures: ret[4..8] == a[4..8] && ret[8..10] == a[8..10] && ret[2..4] == b[..]
+pub fn put_in(a: &[u8; 10], b: &[u8]) -> [u8; 10] { let mut v = *a; v[2..4].copy_from_slice(b); v }
+/// ensures: ret[3..5].iter().all(|x| *x == 7) && ret[5..].iter().all(|x| *x == 0)
+pub fn filled() -> [u8; 10] { let mut v = [0; 10]; v[3..5].fill(7); v }
+
+/// requires: b.len() == 2 && a.len() == 2 && c.len() == 6
+/// ensures: ret[6..10] == c[..4]
+pub fn joined_cannot_prove_this(a: &[u8], b: &[u8], c: &[u8]) -> Vec<u8> {
+    let mut v = a.to_vec();
+    v.extend_from_slice(b);
+    v.extend_from_slice(c);
+    v
+}
+/// requires: b.len() == 2
+/// ensures: ret[6..10] == a[..4]
+pub fn put_in_cannot_prove_this(a: &[u8; 10], b: &[u8]) -> [u8; 10] {
+    let mut v = *a;
+    v[2..4].copy_from_slice(b);
+    v
+}
+/// ensures: ret[4..6].iter().all(|x| *x == 7)
+pub fn filled_cannot_prove_this() -> [u8; 10] { let mut v = [0; 10]; v[3..5].fill(7); v }
+"#,
+    );
+    // What elements that can be written through are is asked one by one, and which those are is
+    // not known here.
+    none_is_proved(
+        r#"
+/// requires: i <= 4 && *a[1] == 3
+/// ensures: i < 1 || a[i..i + 2].iter().all(|x| **x == 3)
+pub fn all_cannot_prove_this(a: &[&mut u32; 6], i: usize) {}
+/// requires: i <= 4 && *a[1] == 3
+/// ensures: i < 1 || a[i..i + 2].contains(&3)
+pub fn one_cannot_prove_this(a: &[&mut u32; 6], i: usize) {}
+/// requires: i <= 4 && *a[0] == 3 && *a[1] == 3
+/// ensures: a[i..i + 2] == a[..2]
+pub fn same_cannot_prove_this(a: &[&mut u32; 6], i: usize) {}
 "#,
     );
 }

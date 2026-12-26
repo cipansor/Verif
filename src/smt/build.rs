@@ -158,8 +158,30 @@ impl Terms {
             Op::Xor => None,
             _ if a == b => Some(a),
             _ if opposite => Some(self.low(if op == Op::Or { u128::MAX } else { 0 }, w)),
-            _ => self.through_spine(op, a, b, w),
+            _ => self.as_order(op, a, b).or_else(|| self.through_spine(op, a, b, w)),
         }
+    }
+
+    /// `a < b || a == b` as `a <= b`, and `a <= b && a != b` as `a < b`: paths that part where
+    /// two numbers are compared come together again, and what they know is one comparison then.
+    fn as_order(&mut self, op: Op, p: Id, q: Id) -> Option<Id> {
+        // Both of them or neither, for a conjunction is what a disjunction is of the negations.
+        let of = |t: &Self, x: Id| {
+            let n = t.node(x);
+            match op {
+                Op::Or => Some(n),
+                _ => (n.op == Op::Not).then(|| t.node(n.a)),
+            }
+        };
+        let (p, q) = (of(self, p)?, of(self, q)?);
+        let is_order = |n: &Node| matches!(n.op, Op::Ult | Op::Slt);
+        let (less, same) = if is_order(&p) { (p, q) } else { (q, p) };
+        let alike = (same.a, same.b) == (less.a, less.b) || (same.b, same.a) == (less.a, less.b);
+        if !is_order(&less) || same.op != Op::Eq || !alike {
+            return None;
+        }
+        let more = self.binary(less.op, less.b, less.a);
+        Some(if op == Op::Or { self.not(more) } else { more })
     }
 
     /// The operands of nested `op`s, as far as there is room.

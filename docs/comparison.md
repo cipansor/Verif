@@ -159,7 +159,10 @@ them. `verif` has neither, and [`SOUNDNESS.md`](../SOUNDNESS.md) lists what was 
   `--linear` [finds a bound](mir.md#running-time) for functions that nothing is written about. The
   guides of Kani and Verus, as they were in December 2026, have no clause for it. In either one
   can count the steps in a variable of one's own, and in Verus prove something about it.
-- It guesses simple invariants, and proves them. Kani [unwinds a loop that has
+- It guesses invariants, and proves them: how numbers compare and go together, and what the contract
+  says of all elements, or of what is returned, as far as the loop came. A binary search with [its
+  full contract](mir.md#loops), a partition, a reversal with an index from each end, the rows of a
+  matrix and `1 + 2 + … + n` need nothing written in them. Kani [unwinds a loop that has
   none](https://model-checking.github.io/kani/reference/experimental/loop-contracts.html), and Verus
   [asks for one](https://verus-lang.github.io/verus/guide/while.html).
 - The engine runs where there is no operating system, for a question that only the running

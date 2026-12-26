@@ -271,6 +271,88 @@ The block stands right before the loop. An `invariant` in the contract of the fu
 its first loop. In a `for` loop over a range or over `enumerate()`, the variable stands for the
 next value, so it is one past the last at the end.
 
+Look first whether there is anything to write. What the function promises of all elements is
+[tried](internals.md) of those that a loop is done with, and what it needs besides is mostly how two
+numbers compare. None of these needs an invariant:
+
+```rust
+/// ensures: a.iter().all(|x| *x != v) == ret.is_none()
+/// ensures: ret.is_none_or(|i| i < a.len() && a[i] == v && a[..i].iter().all(|x| *x != v))
+pub fn find(a: &[u32], v: u32) -> Option<usize> {
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] == v {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// requires: a.is_sorted()
+/// ensures: match ret {
+///     Ok(i) => i < a.len() && a[i] == v,
+///     Err(i) => i <= a.len() && (0..i).all(|k| a[k] < v) && (i..a.len()).all(|k| a[k] > v),
+/// }
+pub fn search(a: &[u32], v: u32) -> Result<usize, usize> {
+    let (mut lo, mut hi) = (0, a.len());
+    while lo < hi {
+        let m = lo + (hi - lo) / 2;
+        if a[m] == v {
+            return Ok(m);
+        }
+        if a[m] < v { lo = m + 1 } else { hi = m }
+    }
+    Err(lo)
+}
+
+/// ensures: ret <= a.len() && (0..ret).all(|k| a[k] < p) && (ret..a.len()).all(|k| a[k] >= p)
+pub fn partition(a: &mut [u32], p: u32) -> usize {
+    let mut m = 0;
+    for i in 0..a.len() {
+        if a[i] < p {
+            a.swap(i, m);
+            m += 1;
+        }
+    }
+    m
+}
+```
+
+The same goes for a number that is returned. What the contract says of `n` is tried with the number of
+rounds that there were, and a second index, a sum or the length of a `Vec` is followed by how far it
+goes in each round:
+
+```rust
+/// requires: n <= 40000
+/// ensures: ret == n * (n + 1) / 2
+pub fn sum_to(n: u32) -> u32 {
+    let mut s = 0;
+    for i in 1..=n { s += i; }
+    s
+}
+
+/// requires: m.len() == w * h && w < 60000 && h < 60000
+pub fn clear(m: &mut [u8], w: usize, h: usize) {
+    let mut at = 0;
+    for _ in 0..h {
+        for x in 0..w { m[at + x] = 0; }
+        at += w;
+    }
+}
+
+/// requires: xs.len() <= 1000
+/// ensures: ret.len() == 2 * xs.len()
+pub fn halves(xs: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for b in xs { v.push(b >> 4); v.push(b & 15); }
+    v
+}
+```
+
+What is not found like this is an invariant that the contract does not say: that the elements are
+all zero, for a promise that they are sorted.
+
 Often the loop can be left out. An iterator needs no invariant, however many items it has, as
 long as its closures only compute something:
 

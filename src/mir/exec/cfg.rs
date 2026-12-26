@@ -116,6 +116,11 @@ impl Cfg {
         turn
     }
 
+    /// How many loops a block is in.
+    pub(crate) fn depth(&self, block: usize) -> usize {
+        self.around.get(&block).map_or(0, Vec::len)
+    }
+
     /// The blocks of a loop.
     pub(crate) fn body(&self, header: usize) -> impl Iterator<Item = usize> + '_ {
         self.loops.get(&header).into_iter().flatten().copied()

@@ -381,9 +381,9 @@ impl<'a> Machine<'_, 'a> {
         let args = self.root.args.clone();
         frame.loops = Rc::new(Loops { contracts, args, entry: st.mem.clone() });
         let mut region = Region::body(entry, st);
-        self.run(&frame, &mut region);
-        for st in region.returned {
-            self.returned(st);
+        while self.run_some(&frame, &mut region) {
+            // Each as it comes: there may be no time left when the last one does.
+            std::mem::take(&mut region.returned).into_iter().for_each(|st| self.returned(st));
         }
         if self.cx.thawed.get() {
             self.trace.clear();
@@ -399,7 +399,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Check the postcondition on a path that returned.
-    pub(crate) fn returned(&mut self, mut st: State) {
+    fn returned(&mut self, mut st: State) {
         self.report.returned_paths += 1;
         self.nothing_dangles(&st);
         self.keeps_invariants(&st);

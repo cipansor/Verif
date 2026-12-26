@@ -47,13 +47,19 @@ fn read(terms: &Terms, facts: &[Id]) -> System {
 }
 
 impl Terms {
-    /// Whether a condition is about variables and constants and nothing between them.
+    /// Whether a condition is about variables and constants and nothing between them. The low
+    /// bits of a variable are as good as one.
     fn is_flat(&self, p: Id) -> bool {
         let mut n = self.node(p);
         if n.op == Op::Not {
             n = self.node(n.a);
         }
-        n.operands().all(|x| self.op(x).arity() == 0)
+        n.operands().all(|mut x| {
+            while self.op(x) == Op::Resize {
+                x = self.node(x).a;
+            }
+            self.op(x).arity() == 0
+        })
     }
 }
 

@@ -38,9 +38,15 @@ pub(crate) mod until {
     use super::*;
     use std::time::Instant;
 
-    /// What a question that is easy takes less than. It is a number of steps and not a time, so
-    /// that the answer does not depend on what else the machine does.
-    const LITTLE_EFFORT: u64 = 2_000_000;
+    /// How long is searched for an answer that one can do without. It is a number of steps and
+    /// not a time, so that the answer does not depend on what else the machine does.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum Effort {
+        /// Enough for what follows from a few numbers.
+        Little = 2_000_000,
+        /// Enough for what is known of each element of a sequence.
+        Fair = 60_000_000,
+    }
 
     fn budget(deadline: Option<Instant>) -> Budget {
         Budget { deadline, ..Budget::default() }
@@ -62,8 +68,12 @@ pub(crate) mod until {
 
     /// The same for one who can do without an answer, and for whom a hard question is as good
     /// as a no.
-    pub(crate) fn is_soon_possible(p: Pred, deadline: Option<Instant>) -> Option<bool> {
-        with_engine(|e| e.is_possible(p.0, &budget(deadline).with(LITTLE_EFFORT)))
+    pub(crate) fn is_soon_possible(
+        p: Pred,
+        effort: Effort,
+        deadline: Option<Instant>,
+    ) -> Option<bool> {
+        with_engine(|e| e.is_possible(p.0, &budget(deadline).with(effort as u64)))
     }
 }
 

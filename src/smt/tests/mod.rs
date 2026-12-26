@@ -3,6 +3,8 @@
 
 mod circuits;
 mod facts;
+#[cfg(feature = "std")]
+mod products;
 mod queries;
 // These make more terms than the smaller tables hold, and are about the same code.
 #[cfg(feature = "std")]

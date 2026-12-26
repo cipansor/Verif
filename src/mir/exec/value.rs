@@ -181,6 +181,15 @@ impl Seq {
         at.map(|i| self.contents.written(Index::At(i)).cloned()).collect()
     }
 
+    /// What this is a part of, if it is, and where in that it begins. Asked about as `from..from +
+    /// len` of the whole, an element is at the number that is asked about, and not at the sum of
+    /// that and `from`. What there is behind the end of the part is not in this whole.
+    pub(crate) fn whole(&self) -> Option<(Var, Seq)> {
+        let Contents::From(from, of) = &*self.contents else { return None };
+        let len = smt::add(*from, self.len);
+        Some((*from, Seq { contents: of.clone(), len, ..self.clone() }))
+    }
+
     /// The same bytes, which are UTF-8 because they are a `str` or a `String` now.
     pub(crate) fn into_text(self) -> Seq {
         match self.text {
