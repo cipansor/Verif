@@ -517,6 +517,9 @@ impl<'a> Symbols<'a> {
             return self.short(question, known, ask, settled, answer);
         }
         let mut budget = MAX_INSTANCES;
+        // Whether the answer is one for which was looked after what is put off. That is not said in
+        // `more`, so there can be nothing new in it and still something to ask for.
+        let mut looked = false;
         let (mut more, mut m) = self.agree(question, known);
         let mut asked = self.read(&m.elements);
         let witnesses = self.witnesses(&m);
@@ -529,9 +532,10 @@ impl<'a> Symbols<'a> {
                 let more = self.read(&m.elements).into_iter().filter(|(_, at)| there(*at));
                 asked.extend(more);
             }
-            if more == known {
+            if more == known && self.put_off.get() == looked {
                 break;
             }
+            looked = self.put_off.get();
             match ask(more) {
                 v if settled(&v) => return v,
                 // With all these facts it is too hard, or more than fits. What was found

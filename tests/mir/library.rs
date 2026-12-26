@@ -211,6 +211,33 @@ pub fn chain_last_cannot_prove_this(a: &[u8; 2]) -> u8 {
     );
 }
 
+/// Going over a slice twice reads each of its elements twice, each time at another index.
+/// That these are equal is not said for all of the many pairs at once, but for those that an input
+/// has wrong, and an input that was found before is one of these too.
+#[test]
+fn an_element_that_is_read_twice_is_the_same_one() {
+    told_apart(
+        r#"
+/// requires: ys.len() < 7
+/// unwind: 40
+pub fn over_it_and_again(ys: &[u8]) {
+    let mut it = ys.iter().enumerate().chain(ys.iter().enumerate());
+    while let Some((i, x)) = it.next_back() {
+        assert!(ys[i] == *x);
+    }
+}
+/// requires: ys.len() < 7
+/// unwind: 40
+pub fn over_it_and_again_cannot_prove_this(ys: &[u8]) {
+    let mut it = ys.iter().enumerate().chain(ys.iter().enumerate());
+    while let Some((i, x)) = it.next_back() {
+        assert!(ys[i] == *x && (i < 5 || *x < 200));
+    }
+}
+"#,
+    );
+}
+
 /// What is left of an iterator that a function is given is any slice.
 #[test]
 fn an_iterator_can_be_an_input() {
