@@ -85,7 +85,7 @@ impl<'a> Machine<'_, 'a> {
         if let Some(done) = self.formatter(st.clone(), &c) {
             return Some(done);
         }
-        if let Some(done) = self.format_call(&st, &c) {
+        if let Some(done) = self.format_call(&mut st, &c) {
             return Some(done.map(|v| vec![(st, v)]));
         }
         if let Some(v) = self.hidden_function(&mut st, &c) {

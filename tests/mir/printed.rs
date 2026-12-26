@@ -180,3 +180,22 @@ pub fn derived(x: &S, f: &mut Formatter<'_>) -> fmt::Result { Debug::fmt(x, f) }
 "#,
     );
 }
+
+/// `format_args!` has looked at the width before anything is printed.
+#[test]
+fn a_width_that_is_given_can_be_too_much() {
+    none_is_proved(
+        r#"
+/// ensures: true
+pub fn a_width_cannot_prove_this(n: usize) { let _a = format_args!("{:>1$}", 1u8, n); }
+/// ensures: true
+pub fn a_precision_cannot_prove_this(n: usize) { let _a = format_args!("{:.*}", n, 1.0f32); }
+fn log(on: bool, _: std::fmt::Arguments<'_>) -> bool { on }
+/// ensures: !ret
+pub fn not_printed_cannot_prove_this(n: usize) -> bool { log(false, format_args!("{:1$}", 'a', n)) }
+/// requires: n <= 65536
+/// ensures: true
+pub fn by_one_cannot_prove_this(n: usize) { let _a = format_args!("{:>1$}", 1u8, n); }
+"#,
+    );
+}

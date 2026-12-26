@@ -30,11 +30,19 @@ impl<'a> Machine<'_, 'a> {
     /// tells them from another crate item called `Arguments`.
     pub(crate) fn format_call(
         &mut self,
-        st: &State,
+        st: &mut State,
         c: &StdCall<'_>,
     ) -> Option<Result<Value, Stuck>> {
         let ret = type_name(&c.call.ret)?;
         if ret.contains("fmt::rt::Argument") {
+            if c.method() == "from_usize" {
+                let Some(n) = self.follow(st, &c.arg(0)).word() else {
+                    return Some(Err(c.refuse("of a number that is not known")));
+                };
+                if let Err(why) = self.width_is_asked(st, n) {
+                    return Some(Err(why));
+                }
+            }
             // The message keeps a `{}` where the argument goes. All that is kept of the
             // argument is what it is, and what has to be run to write it.
             let with = PRINTS.iter().find(|(method, _)| *method == c.method()).map(|(_, tr)| *tr);
@@ -237,6 +245,19 @@ impl<'a> Machine<'_, 'a> {
         let n = constant(s.len)?;
         let byte = |k| constant(self.cx.element(&s, Index::At(k)).word()?);
         (0..n).map(|k| byte(k).map(|b| b as u8)).collect()
+    }
+
+    /// `{:1$}` and `{:.*}` are given how wide or how precise.
+    fn width_is_asked(&mut self, st: &mut State, n: Var) -> Result<(), Stuck> {
+        let is_too_much = smt::not(smt::ult_const(n, 1 << 16));
+        if self.env.widths_are_u16() {
+            self.panic_if(st, is_too_much, "Formatting argument out of range");
+        } else if !self.never(smt::and(st.path, is_too_much)) {
+            return Err("whether a width or a precision of more than 65535 panics hangs on the \
+                        version of Rust"
+                .into());
+        }
+        Ok(())
     }
 
     /// What to call a call that never returns: its message, or its own name when it

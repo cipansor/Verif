@@ -17,7 +17,7 @@ mod tests;
 use crate::mir::link::instances::{Instances, fill};
 use crate::mir::link::pairing::{Places, invert, pair};
 use crate::mir::parse::path::{split_last, tail, type_head, without_arguments};
-use crate::mir::parse::{At, Const, ConstItem, MirFn, MirProgram, Operand, Ty};
+use crate::mir::parse::{At, Callee, Const, ConstItem, MirFn, MirProgram, Operand, Term, Ty};
 use crate::mir::spec::krate::{
     Generic, Item, LoopDef, Owner, Place, Pos, SourceFn, TraitId, TraitRef,
 };
@@ -85,6 +85,8 @@ pub(crate) struct Pairs<'a> {
     unread: BTreeSet<&'a str>,
     /// Those of functions and constants of an `impl` whose trait is not known.
     unclear: BTreeSet<&'a str>,
+    /// Whether `{:1$}` panics for more than a `u16` has room for. See [`Linked::widths_are_u16`].
+    widths_are_u16: OnceLock<bool>,
     /// The functions that are used as a value somewhere, by their last names.
     values: OnceLock<BTreeSet<String>>,
     /// For each file the dump names, the files of the source it can be.
@@ -182,6 +184,7 @@ impl<'a> Pairs<'a> {
             fixed_named,
             unread,
             unclear,
+            widths_are_u16: OnceLock::new(),
             values: OnceLock::new(),
             instances: Instances::new(prog.fns.len()),
             closed: OnceLock::new(),
@@ -451,6 +454,21 @@ impl<'a> Linked<'a> {
             named.collect()
         };
         self.values.get_or_init(find).contains(name)
+    }
+
+    /// Whether the compiler is known to be one whose `format_args!` panics for a width or a
+    /// precision of more than 65535. Rust 1.85 takes any. Those that write the text and its
+    /// placeholders into one string panic, as Rust 1.97 does, and of others it is not known here.
+    pub(crate) fn widths_are_u16(&self) -> bool {
+        let is_one = |f: &MirFn| {
+            f.blocks.iter().any(|b| match &b.term {
+                Term::Call { callee: Callee::Name(name), .. } => {
+                    name.contains("Arguments::") && split_last(name).1.starts_with("new::<")
+                }
+                _ => false,
+            })
+        };
+        *self.widths_are_u16.get_or_init(|| self.bodies().any(|(_, f)| is_one(f)))
     }
 
     /// The functions the dump prints under exactly this name.
