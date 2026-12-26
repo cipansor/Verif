@@ -1,5 +1,6 @@
 //! What a crate declares, as far as its contracts and its layouts need.
 
+use crate::mir::parse::path::std_path;
 use crate::mir::parse::{Int, Ty};
 pub(crate) use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
@@ -414,6 +415,11 @@ impl TraitRef {
 
     pub(crate) fn named(path: &str) -> TraitRef {
         TraitRef { path: path.to_string(), args: Vec::new(), id: TraitId::Unknown }
+    }
+
+    /// Whether it is certainly the trait whose method is run when a value is dropped.
+    pub(crate) fn is_drop(&self) -> bool {
+        matches!(&self.id, TraitId::External(p) if std_path(p) == Some("ops::Drop"))
     }
 }
 

@@ -14,7 +14,7 @@ use crate::mir::parse::path::{
 };
 use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::index::ImplOf;
-use crate::mir::spec::krate::{ImplDef, Item, Owner, SourceFn, TraitId};
+use crate::mir::spec::krate::{ImplDef, Item, Owner, SourceFn, TraitId, TraitRef};
 use crate::mir::spec::names::{Res, Space};
 use std::collections::BTreeSet;
 
@@ -305,30 +305,39 @@ impl<'a> Linked<'a> {
     }
 
     /// The destructor the crate writes for a type: `Ok(None)` when it writes none.
+    ///
+    /// The dump has the body of each one there is, and the source says of which trait it is.
     pub(crate) fn destructor(
         &self,
         layouts: &Layouts<'_>,
         ty: &Ty,
     ) -> Result<Option<(usize, Bindings)>, String> {
-        let call = CalleeName {
-            self_ty: Some(ty.clone()),
-            impl_in: None,
-            trait_path: Some("Drop".into()),
-            trait_args: Vec::new(),
-            method: "drop".into(),
-            generics: Vec::new(),
-            qualifier: String::new(),
+        let krate = &self.specs.krate;
+        let unsure = || Err("its destructor could not be told from another's".to_string());
+        let ty = layouts.normal(ty);
+        let Ty::Other(name) = &ty else { return Ok(None) };
+        let of = match krate.type_named(type_head(name)) {
+            Ok(Some((path, _))) => self.drops(path),
+            // Only the crate of a type can say what is run when a value of it is dropped.
+            Ok(None) => return Ok(None),
+            Err(()) => return unsure(),
         };
-        let blocks = layouts.blocks(&call);
-        if blocks.is_empty() {
-            return Ok(None);
+        let mut found = None;
+        for body in of {
+            let Some(block) = self.block(body) else { return unsure() };
+            let b = &krate.impls[block];
+            match &b.of {
+                Some(of) if of.is_drop() => {}
+                // Another method of that name.
+                None | Some(TraitRef { id: TraitId::Local(_), .. }) => continue,
+                _ => return unsure(),
+            }
+            let Some(bound) = layouts.bound_by(b, &ty) else { return unsure() };
+            if found.replace((body, bound)).is_some() {
+                return unsure();
+            }
         }
-        match (blocks.len(), self.methods(layouts, &call).pop()) {
-            (1, Some((i, Ok(bound)))) => Ok(Some((i, bound))),
-            // An `impl Drop` the source has and the dump does not is one a macro or a
-            // `#[cfg]` changed.
-            _ => Err("its destructor could not be told from another's".into()),
-        }
+        Ok(found)
     }
 
     /// The definition a printed constant refers to: `Err` when it could be one of several.

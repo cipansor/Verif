@@ -1,7 +1,9 @@
 //! Destructors, diverging calls and panic messages.
 
-use crate::support::{none_is_proved, outcome, told_apart, verify_realistic, verify_src};
-use verif::mir::verify::FnOutcome;
+use crate::support::{
+    Files, none_is_proved, outcome, pick, rustc, told_apart, verify_realistic, verify_src,
+};
+use verif::mir::verify::{FnOutcome, MirOptions};
 
 /// A user function returning `!` is reported as a diverging call, not a panic.
 ///
@@ -564,4 +566,91 @@ pub fn first_cannot_prove_this(v: Vec<u8>) -> u8 {
 }
 "#,
     ));
+}
+
+/// Two globs over modules of the library leave `Drop` what it is. It was not known then of which
+/// trait the `impl` is, and a destructor of an unknown trait was none.
+#[test]
+fn a_destructor_is_found_whatever_is_imported() {
+    told_apart(
+        "use std::collections::*;
+         use std::fmt::*;
+         use std::sync::*;
+         pub struct Bomb(pub u8);
+         impl Drop for Bomb { fn drop(&mut self) { if self.0 == 3 { panic!() } } }
+         pub struct Sets<'a>(&'a mut u8, u8);
+         impl Drop for Sets<'_> { fn drop(&mut self) { *self.0 = self.1; } }
+         /// requires: b.0 != 3
+         /// ensures: true
+         pub fn quiet(b: Bomb) {}
+         /// ensures: true
+         pub fn quiet_cannot_prove_this(b: Bomb) {}
+         /// requires: b.is_none()
+         /// ensures: true
+         pub fn none(b: Option<Bomb>) {}
+         /// ensures: true
+         pub fn none_cannot_prove_this(b: Option<Bomb>) {}
+         /// ensures: *x == 7
+         pub fn sets(x: &mut u8) { let _s = Sets(x, 7); }
+         /// ensures: *x == old(*x)
+         pub fn sets_cannot_prove_this(x: &mut u8) { let _s = Sets(x, 7); }",
+    );
+}
+
+/// Where it is not certain that a method `drop` is the destructor, or of what type, a value that
+/// is dropped is not taken for one that has none.
+#[test]
+fn what_may_be_a_destructor_is_not_left_out() {
+    if rustc().is_none() {
+        return;
+    }
+    let made = "impl Drop for S { fn drop(&mut self) { panic!() } }";
+    let all = [
+        // Any name can come with it.
+        format!("use dep::*; pub struct S(u8); {made} pub fn f(_s: S) {{}}"),
+        "pub struct S(u8); dep::dropper!(S); pub fn f(_s: S) {}".to_string(),
+        "macro_rules! it { () => { S } }
+         pub struct S(u8);
+         impl Drop for it!() { fn drop(&mut self) { panic!() } }
+         pub fn f(_s: S) {}"
+            .to_string(),
+    ];
+    for source in all {
+        let files = Files::new(&[
+            (
+                "dep.rs",
+                "pub fn nothing() {}
+                 #[macro_export] macro_rules! dropper {
+                     ($t:ident) => { impl Drop for $t { fn drop(&mut self) { panic!() } } }
+                 }",
+            ),
+            ("f.rs", &source),
+        ]);
+        let opts = files.with_library("dep", "rlib");
+        let report = files.verify("f.rs", &MirOptions { all_functions: true, ..opts });
+        assert!(!pick(&report.outcomes, "f").is_verified(), "{source}\n{report}");
+    }
+}
+
+/// A trait of the crate that is called `Drop` too is run by those who call it, and by nobody
+/// when a value goes.
+#[test]
+fn another_trait_of_that_name_is_no_destructor() {
+    told_apart(
+        "pub mod m { pub trait Drop { fn drop(&mut self); } }
+         pub struct Sets<'a>(&'a mut u8);
+         impl m::Drop for Sets<'_> { fn drop(&mut self) { *self.0 = 9; } }
+         impl Drop for Sets<'_> { fn drop(&mut self) { *self.0 = 1; } }
+         /// ensures: *x == 1
+         pub fn both(x: &mut u8) { let _s = Sets(x); }
+         /// ensures: *x == 9
+         pub fn both_cannot_prove_this(x: &mut u8) { let _s = Sets(x); }
+         pub struct Holds<'a>(Only<'a>, Vec<u8>);
+         pub struct Only<'a>(&'a mut u8);
+         impl m::Drop for Only<'_> { fn drop(&mut self) { *self.0 = 9; } }
+         /// ensures: *x == old(*x)
+         pub fn one(x: &mut u8) { let _s = Holds(Only(x), Vec::new()); }
+         /// ensures: *x == 9
+         pub fn one_cannot_prove_this(x: &mut u8) { let _s = Holds(Only(x), Vec::new()); }",
+    );
 }

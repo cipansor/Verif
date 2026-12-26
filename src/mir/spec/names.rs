@@ -527,9 +527,10 @@ fn other(space: Space) -> Space {
 /// Whether a glob over a module of another crate leaves what `name` means alone.
 ///
 /// The standard library's modules declare no second type under a name of the prelude,
-/// but for the `Result`s of `io`, `fmt` and `thread`.
+/// but for the `Result`s of `io`, `fmt` and `thread`. None has something called `std` in it.
 fn harmless(glob: &str, name: &str) -> bool {
-    glob.contains("::prelude") || (is_std(glob) && name != "Result" && prelude(name).is_some())
+    let known = matches!(name, "std" | "core") || name != "Result" && prelude(name).is_some();
+    glob.contains("::prelude") || (is_std(glob) && known)
 }
 
 /// Whether a module of the library certainly has this name in it. What begins like this is only

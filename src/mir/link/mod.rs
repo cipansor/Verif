@@ -18,7 +18,9 @@ use crate::mir::link::instances::{Instances, fill};
 use crate::mir::link::pairing::{Places, invert, pair};
 use crate::mir::parse::path::{split_last, tail, type_head, without_arguments};
 use crate::mir::parse::{At, Const, ConstItem, MirFn, MirProgram, Operand, Ty};
-use crate::mir::spec::krate::{Generic, Item, LoopDef, Owner, Place, Pos, SourceFn, TraitId};
+use crate::mir::spec::krate::{
+    Generic, Item, LoopDef, Owner, Place, Pos, SourceFn, TraitId, TraitRef,
+};
 use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::{FnContract, Specs};
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,6 +89,8 @@ pub(crate) struct Linked<'a> {
     pub(crate) minds_buffers: bool,
     /// The traits whose every `impl` is known.
     closed: OnceLock<BTreeSet<usize>>,
+    /// The methods called `drop`, by the paths of the types that they are of.
+    drops: OnceLock<BTreeMap<String, Vec<usize>>>,
 }
 
 /// Where a body is, by which it is known.
@@ -181,6 +185,7 @@ impl<'a> Linked<'a> {
             values: OnceLock::new(),
             instances: Instances::new(prog.fns.len()),
             closed: OnceLock::new(),
+            drops: OnceLock::new(),
             minds_buffers: prog.fns.iter().any(MirFn::minds_buffers)
                 || krate.fns.iter().any(|f| {
                     let of_loops = f.loops.iter().map(|l| &l.contract);
@@ -305,7 +310,33 @@ impl<'a> Linked<'a> {
     pub(crate) fn is_drop(&self, f: &MirFn) -> bool {
         let of = self.number(f).and_then(|i| self.block(i));
         let of = of.and_then(|i| self.specs.krate.impls[i].of.as_ref());
-        of.is_some_and(|of| tail(&of.path) == "Drop") && split_last(&f.name).1 == "drop"
+        of.is_some_and(TraitRef::is_drop) && split_last(&f.name).1 == "drop"
+    }
+
+    /// The bodies that can be what is run when a value of a type of the crate is dropped: every
+    /// method `drop` of it that takes a `&mut self` and no more, and those where it is not known
+    /// of what type they are.
+    pub(crate) fn drops(&self, of: &str) -> impl Iterator<Item = usize> {
+        let find = || {
+            let mut all: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for (i, f) in self.prog.fns.iter().enumerate() {
+                let (within, name) = split_last(&f.name);
+                let [me] = f.arg_locals[..] else { continue };
+                let Some(Ty::Ref { to, mutable: true }) = f.ty_of(me) else { continue };
+                if name != "drop" || !within.ends_with('>') {
+                    continue;
+                }
+                let known = match &**to {
+                    Ty::Other(name) => self.specs.krate.type_named(type_head(name)),
+                    _ => Ok(None),
+                };
+                let path = known.ok().flatten().map_or("", |(path, _)| path);
+                all.entry(path.to_string()).or_default().push(i);
+            }
+            all
+        };
+        let all = self.drops.get_or_init(find);
+        [of, ""].into_iter().filter_map(|of| all.get(of)).flatten().copied()
     }
 
     /// The structs whose invariant a function says that it breaks, by their paths. `Err` when

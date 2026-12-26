@@ -699,3 +699,28 @@ fn a_run_of_some_functions_names_the_others() {
     assert!(elsewhere.outcomes.is_empty() && elsewhere.not_run.len() == all.outcomes.len() - 1);
     assert!(names(&elsewhere.missing).is_empty());
 }
+
+/// A destructor need not leave the value as it has to be, for nobody sees it again. A method
+/// `drop` of another trait has to.
+#[test]
+fn only_a_destructor_may_leave_it_broken() {
+    let source = |of: &str| {
+        format!(
+            "pub mod m {{ pub trait Drop {{ fn drop(&mut self); }} }}
+             /// invariant: self.n < 4
+             pub struct S {{ n: usize, xs: [u8; 4] }}
+             impl {of} for S {{ fn drop(&mut self) {{ self.n = 9; }} }}
+             impl S {{ pub fn new() -> S {{ S {{ n: 0, xs: [0; 4] }} }} }}"
+        )
+    };
+    if rustc().is_none() {
+        return;
+    }
+    let of = |source: &str, name: &str| pick(&verify_all_outcomes(source).0, name).clone();
+    let std = source("Drop");
+    assert!(of(&std, "drop").is_verified());
+    let imported = std.replace("pub mod m", "use m::Drop; pub mod m");
+    for another in [source("m::Drop"), imported] {
+        assert!(matches!(of(&another, "drop"), FnOutcome::Failed { .. }), "{another}");
+    }
+}
