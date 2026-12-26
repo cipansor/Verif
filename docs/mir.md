@@ -588,8 +588,9 @@ pub fn both<const CAP: usize>(a: &Stack<CAP>, b: Option<&Stack<CAP>>) -> usize {
 
 In return, every function has to keep it. Whatever makes such a value or can change one of the
 fields that it is about is checked, with a contract or without: `new` and `push` above, and also a
-function that a macro or a `#[derive(…)]` makes, a constant, and one that is given a
-`Vec<Stack<4>>`. The invariant has to hold
+function that a macro or a `#[derive(…)]` makes, a constant, one that is given a
+`Vec<Stack<4>>`, and one that has a value made or changed by code that does not know the struct: a
+generic function with `unsafe` in it, or one in another language. The invariant has to hold
 
 - of what the function returns, and of what is behind each `&mut` and raw pointer that it was
   given, however deep it is in there;
@@ -629,6 +630,9 @@ What else there is to know:
 
 - No field that it is about may be `pub`, since code outside the crate could set it to anything.
   `pub(crate)` is fine.
+- No trait of another crate may say that any bytes are such a value, as `unsafe impl bytemuck::Pod`
+  does. Code outside the crate could make one that no function here has made. A `#[derive]` or an
+  attribute that is not known could write that too.
 - It is about the value alone, with its methods and constants: `self.ok()`, `Self::MAX`. What a
   `Cell`, an atomic or a raw pointer leads to can change behind its back and is refused.
 - A loop that changes the struct needs nothing written over it, if each round leaves the invariant

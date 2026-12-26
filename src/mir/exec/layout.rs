@@ -19,8 +19,9 @@ use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_he
 use crate::mir::parse::{Int, Len, Proj, Real, Ty, split_top_level};
 use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{
-    self, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId,
+    self, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId, TraitRef,
 };
+use crate::mir::spec::specs::DERIVED;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -214,6 +215,35 @@ pub(crate) struct Layouts<'a> {
 pub(crate) const REVERSE: &str = "std::cmp::Reverse";
 /// The library's types that rustc prints without a path.
 const PRELUDE: [&str; 5] = ["Box", "Option", "Result", "String", "Vec"];
+
+/// The traits of other crates that a `#[derive]` with their names is known to be about, and none
+/// of which is about the bytes of a value.
+const HARMLESS: [&str; 24] = [
+    "Serialize",
+    "Deserialize",
+    "Error",
+    "Display",
+    "From",
+    "Into",
+    "TryFrom",
+    "TryInto",
+    "FromStr",
+    "AsRef",
+    "AsMut",
+    "Deref",
+    "DerefMut",
+    "Index",
+    "IndexMut",
+    "IntoIterator",
+    "Constructor",
+    "Builder",
+    "Arbitrary",
+    "Parser",
+    "Args",
+    "Subcommand",
+    "ValueEnum",
+    "Zeroize",
+];
 
 /// How deep one type's associated types may lead to another's.
 const MAX_PROJECTIONS: usize = 8;
@@ -876,40 +906,87 @@ impl<'a> Layouts<'a> {
         if let Some(known) = self.with.borrow().get(&key) {
             return *known;
         }
-        let has = self.find_invariant(ty, &mut BTreeSet::new());
+        let has = self.leads_to_one(ty, &|s| s.invariant.is_some());
         self.with.borrow_mut().insert(key, has);
         has
     }
 
-    fn find_invariant(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> bool {
+    /// Why code outside of the crate can make a value of a struct, or could, that no function of
+    /// the crate makes: some traits say of a type that any bytes are one.
+    pub(crate) fn made_elsewhere(&self, item: &StructDef) -> Option<String> {
+        let is_it = |s: &StructDef| s.path == item.path;
+        let could = "so that code outside the crate could make one of any bytes";
+        let of_the_library = |of: &TraitRef| match &of.id {
+            TraitId::External(path) => {
+                ["core::", "std::", "alloc::"].iter().any(|k| path.starts_with(k))
+            }
+            _ => false,
+        };
+        let mut impls = self.krate.impls.iter();
+        let by_trait = impls.find_map(|i| {
+            let of = i.of.as_ref().filter(|_| i.presence != krate::Presence::No)?;
+            let name = tail(&of.path);
+            let says = if i.derived {
+                let known = DERIVED.iter().any(|(n, _)| *n == name) || HARMLESS.contains(&name);
+                (!known)
+                    .then(|| format!("what `#[derive({name})]` says of it is not known, {could}"))
+            } else {
+                let asks =
+                    i.is_unsafe && !matches!(of.id, TraitId::Local(_)) && !of_the_library(of);
+                asks.then(|| format!("there is an `unsafe impl {name}`, {could}"))
+            };
+            says.filter(|_| self.leads_to_one(&i.ty, &is_it))
+        });
+        by_trait.or_else(|| {
+            let mut structs = self.krate.structs.iter();
+            let by = structs.find_map(|s| {
+                let ty = Ty::Other(s.path.clone());
+                s.remade.as_ref().filter(|_| self.leads_to_one(&ty, &is_it))
+            })?;
+            Some(format!("what `#[{by}]` makes of it is not known, {could}"))
+        })
+    }
+
+    /// Whether a value of this type can lead to one of a struct of some kind.
+    fn leads_to_one(&self, ty: &Ty, is: &dyn Fn(&StructDef) -> bool) -> bool {
+        self.find_struct(ty, &mut BTreeSet::new(), is)
+    }
+
+    fn find_struct(
+        &self,
+        ty: &Ty,
+        seen: &mut BTreeSet<String>,
+        is: &dyn Fn(&StructDef) -> bool,
+    ) -> bool {
         if !seen.insert(ty_label(ty)) {
             return false;
         }
-        let field = |f: &Field, seen: &mut _| self.find_invariant(&f.ty, seen);
+        let field = |f: &Field, seen: &mut _| self.find_struct(&f.ty, seen, is);
         match self.shape(ty) {
             Shape::Int(_) | Shape::Float(_) | Shape::Bool => false,
             Shape::Str | Shape::String | Shape::Chars => false,
             Shape::Record(def) => {
-                self.with_invariant(&def.name).is_some()
+                matches!(self.declared(&def.name), Ok(Some((_, Item::Struct(i))))
+                    if is(&self.krate.structs[i]))
                     || def.fields.iter().any(|f| field(f, seen))
             }
             Shape::Enum(def) => {
                 def.variants.iter().flat_map(|v| &v.payload.fields).any(|f| field(f, seen))
             }
             Shape::Array(t, _) | Shape::Slice(t) | Shape::Vec(t) | Shape::Box(t) => {
-                self.find_invariant(&t, seen)
+                self.find_struct(&t, seen, is)
             }
             Shape::Pointer { to: t, .. } | Shape::Iter { elem: t, .. } => {
-                self.find_invariant(&t, seen)
+                self.find_struct(&t, seen, is)
             }
             // Whatever type is named in it.
             Shape::Opaque(name) => {
                 let words = name.split(|c: char| !(c.is_alphanumeric() || c == '_'));
                 let mut all = words.flat_map(|w| self.krate.types_ending(w));
                 all.any(|(path, item)| match item {
-                    Item::Struct(i) if self.krate.structs[i].invariant.is_some() => true,
+                    Item::Struct(i) if is(&self.krate.structs[i]) => true,
                     Item::Struct(_) | Item::Enum(_) => {
-                        self.find_invariant(&Ty::Other(path.to_string()), seen)
+                        self.find_struct(&Ty::Other(path.to_string()), seen, is)
                     }
                     // Its fields are not known.
                     _ => true,

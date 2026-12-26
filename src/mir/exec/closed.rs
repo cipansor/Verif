@@ -143,9 +143,9 @@ struct Candidate {
 
 /// A type parameter, with what is asked of it.
 #[derive(Clone, Debug)]
-pub(super) struct Param {
+pub(crate) struct Param {
     pub(super) name: String,
-    pub(super) bounds: Vec<Bound>,
+    pub(crate) bounds: Vec<Bound>,
     /// Whether all that is asked is in `bounds`.
     whole: bool,
     /// Whether it can stand for a `dyn Tr`.
@@ -234,7 +234,7 @@ impl Linked<'_> {
     }
 
     /// The type parameters of a function.
-    pub(super) fn asked_of(&self, f: &SourceFn) -> Vec<Param> {
+    pub(crate) fn asked_of(&self, f: &SourceFn) -> Vec<Param> {
         let krate = &self.specs.krate;
         let mut out = self.asked_in(f.scope, &f.generics);
         let of_self = krate.asked(&f.of_self, f.scope, &f.generics);

@@ -406,6 +406,130 @@ pub unsafe fn bad_behind_row(p: *mut Stack, n: usize, i: usize) { unsafe { (*p.a
     );
 }
 
+/// Code that does not know the struct can make one of nothing, or change it. Who calls that for it
+/// is asked, for nobody else can be.
+#[test]
+fn what_makes_one_of_any_type_does_not_go_unseen() {
+    none_keeps_it(
+        r#"
+fn blank<T>() -> T { unsafe { std::mem::zeroed() } }
+fn twice<T>() -> (T, T) { (blank(), blank()) }
+fn seen<T>(b: &u8) -> &T { unsafe { &*(b as *const u8 as *const T) } }
+fn put<T, U: Copy>(t: &mut T, u: U) { unsafe { *(t as *mut T as *mut U) = u } }
+trait Blank: Sized { fn made() -> Self { unsafe { std::mem::zeroed() } } }
+impl Blank for Odd {}
+struct Row<T> { v: Option<T> }
+impl<T> Row<T> { fn new() -> Self { Row { v: Some(blank()) } } }
+pub struct Around { odd: Odd }
+union Both { a: u8, odd: Odd }
+unsafe extern "C" { fn other() -> Odd; fn change(odd: &mut Odd); }
+
+/// invariant: self.0 % 2 == 1
+#[derive(Clone, Copy)] #[repr(transparent)] pub struct Odd(u8);
+pub fn bad_blank() -> Odd { blank() }
+pub fn bad_twice() -> Odd { twice().0 }
+pub fn bad_seen(b: &u8) -> &Odd { seen(b) }
+pub fn bad_put(o: &mut Odd) { put(o, 2u8) }
+pub fn bad_trait() -> Odd { Odd::made() }
+pub fn bad_row() -> Odd { Row::new().v.unwrap() }
+pub fn bad_around() -> Around { blank() }
+pub fn bad_value() -> Odd { let f: fn() -> Odd = blank; f() }
+pub fn bad_closure() -> Odd { (|| blank::<Odd>())() }
+pub fn bad_union() -> Odd { let b = Both { a: 2 }; unsafe { b.odd } }
+pub fn bad_other() -> Odd { unsafe { other() } }
+pub fn bad_change(o: &mut Odd) { unsafe { change(o) } }
+"#,
+        12,
+    );
+    // Nobody in the crate calls these for an `Odd`, and others can.
+    none_keeps_it(
+        r#"
+pub unsafe trait Plain: Copy {}
+unsafe impl Plain for Odd {}
+pub trait Wipe: Sized {
+    fn bad_wipe(&mut self) { unsafe { *(self as *mut Self as *mut u8) = 0; } }
+}
+impl Wipe for Odd {}
+pub fn bad_zero<T: Plain>() -> T { unsafe { std::mem::zeroed() } }
+pub struct Get<T>(T);
+impl<T: Plain> Get<T> { pub fn bad_get() -> T { unsafe { std::mem::zeroed() } } }
+
+/// invariant: self.0 % 2 == 1
+#[derive(Clone, Copy)] #[repr(transparent)] pub struct Odd(u8);
+"#,
+        3,
+    );
+    // It is nobody else's business.
+    told_apart(
+        r#"
+fn blank<T>() -> T { unsafe { std::mem::zeroed() } }
+/// invariant: self.0 % 2 == 1
+pub struct Odd(u8);
+impl Odd {
+    pub fn new() -> Odd { Odd(blank::<u8>() + 1) }
+    pub fn new_cannot_prove_this() -> Odd { Odd(blank()) }
+    /// ensures: ret != 0
+    pub fn get(&self) -> u8 { self.0 }
+}
+"#,
+    );
+}
+
+/// With a trait of another crate a type can say that any bytes are one, and nothing of that is in
+/// the crate. One of `std` says no such thing, and neither does what the crate has itself.
+#[test]
+fn a_type_that_any_bytes_are_has_no_invariant() {
+    if rustc().is_none() {
+        return;
+    }
+    let source = |says: &str| {
+        format!(
+            "{SPEC} /// invariant: self.0 % 2 == 1
+             #[derive(Clone, Copy)] #[repr(transparent)] pub struct Odd(u8);
+             impl Odd {{
+                 /// ensures: ret != 0
+                 pub fn get(&self) -> u8 {{ self.0 }}
+             }}
+             {says}"
+        )
+    };
+    let plain = "pub unsafe trait Pod {}
+                 pub fn zeroed<T: Pod>() -> T { unsafe { std::mem::zeroed() } }";
+    let derives = "extern crate proc_macro;
+                   #[proc_macro_derive(Pod)]
+                   pub fn pod(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+                       Default::default()
+                   }";
+    let cases = [
+        ("plain", "unsafe impl plain::Pod for Odd {}", false),
+        ("plain", "use plain::Pod as Sync; unsafe impl Sync for Odd {}", false),
+        ("plain", "pub struct Two { pub odd: Odd } unsafe impl plain::Pod for Two {}", false),
+        ("plain", "pub struct Other(u8); unsafe impl plain::Pod for Other {}", true),
+        ("plain", "unsafe impl Send for Odd {} unsafe impl core::marker::Sync for Odd {}", true),
+        ("plain", "unsafe trait Pod {} unsafe impl Pod for Odd {}", true),
+        ("derives", "#[derive(derives::Pod)] pub struct Two { pub odd: Odd }", false),
+        ("derives", "#[derive(derives::Pod)] pub enum May { Be(Odd), No }", false),
+        ("derives", "#[derive(derives::Pod)] pub struct Other(u8);", true),
+        ("derives", "#[derive(Clone, Default)] pub struct Two { pub odd: Option<Odd> }", true),
+    ];
+    let named: Vec<String> = (0..cases.len()).map(|n| format!("case{n}.rs")).collect();
+    let sources = cases.map(|(_, says, _)| source(says));
+    let mut all = vec![("plain.rs", plain), ("derives.rs", derives)];
+    all.extend(named.iter().zip(&sources).map(|(n, s)| (n.as_str(), s.as_str())));
+    let files = Files::new(&all);
+    let plain = files.with_library("plain", "rlib");
+    let derives = files.with_library("derives", "proc-macro");
+    for ((library, says, holds), name) in cases.iter().zip(&named) {
+        let report = files.verify(name, if *library == "plain" { &plain } else { &derives });
+        let get = pick(&report.outcomes, "get");
+        assert_eq!(
+            (get.is_verified(), report.missing.is_empty()),
+            (*holds, *holds),
+            "{says}: {report}"
+        );
+    }
+}
+
 /// An iterator over what is only read, a pointer that is written through where it does no harm,
 /// and what drops one.
 #[test]

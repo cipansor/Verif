@@ -86,7 +86,7 @@ impl Specs {
 }
 
 // The traits `#[derive]` knows by itself.
-pub(super) const DERIVED: [(&str, &str); 9] = [
+pub(crate) const DERIVED: [(&str, &str); 9] = [
     ("Clone", "clone"),
     ("Copy", "marker"),
     ("Debug", "fmt"),

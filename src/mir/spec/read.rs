@@ -1263,7 +1263,10 @@ impl<'s> Items<'_, '_, 's> {
         let public = self.public_fields(open);
         let invariant = None;
         let own = params.clone();
-        let def = StructDef { path, scope, params: own, fields, open: public, repr, invariant };
+        let is_a_macro = |a: &&Attr| t.ident(a.from) != Some("derive") && !is_builtin(t, a);
+        let remade = attrs.iter().find(is_a_macro).map(|a| type_text(t, a.from, a.from + 1));
+        let def =
+            StructDef { path, scope, params: own, fields, open: public, repr, invariant, remade };
         self.r.krate.structs.push(def);
         self.derives(scope, name, &params, attrs);
     }
@@ -1433,7 +1436,7 @@ impl<'s> Items<'_, '_, 's> {
             params => format!("{name}<{}>", names(params).join(", ")),
         };
         for a in attrs.iter().filter(|a| t.ident(a.from) == Some("derive")) {
-            if t.text(a.from + 1) != "(" {
+            if t.text(a.from + 1) != "(" || a.present == Presence::No {
                 continue;
             }
             for (from, to) in t.split(a.from + 2, t.close(a.from + 1), ",", false) {
@@ -1451,6 +1454,7 @@ impl<'s> Items<'_, '_, 's> {
                     label: plain(name).to_string(),
                     of: Some(of),
                     derived: true,
+                    is_unsafe: false,
                     types: Default::default(),
                 });
             }
@@ -1502,6 +1506,7 @@ impl<'s> Items<'_, '_, 's> {
                 .to_string(),
             of,
             derived: false,
+            is_unsafe: (start..k).any(|i| t.text(i) == "unsafe"),
             types: Default::default(),
         });
         self.items(inner, open + 1, close, Owner::Impl(id));

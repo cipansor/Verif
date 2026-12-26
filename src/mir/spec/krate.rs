@@ -1,7 +1,7 @@
 //! What a crate declares, as far as its contracts and its layouts need.
 
 use crate::mir::parse::{Int, Ty};
-use crate::mir::spec::cfg::Presence;
+pub(crate) use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::index::Index;
 pub(crate) use crate::mir::spec::token::Pos;
@@ -298,6 +298,8 @@ pub(crate) struct StructDef {
     pub(crate) repr: Repr,
     /// The `invariant:` clauses over it, and where the first one is.
     pub(crate) invariant: Option<(FnContract, Place)>,
+    /// The first attribute over it that is another crate's macro. It can make anything of it.
+    pub(crate) remade: Option<String>,
 }
 
 /// What `#[repr(…)]` says of where the parts of a type are.
@@ -380,6 +382,7 @@ pub(crate) struct ImplDef {
     pub(crate) of: Option<TraitRef>,
     /// True for one that a `#[derive(…)]` stands for.
     pub(crate) derived: bool,
+    pub(crate) is_unsafe: bool,
     /// `type Name = T;`
     pub(crate) types: BTreeMap<String, Ty>,
 }

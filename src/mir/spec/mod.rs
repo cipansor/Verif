@@ -46,7 +46,7 @@ pub(crate) mod krate;
 mod macros;
 pub(crate) mod names;
 mod read;
-mod specs;
+pub(crate) mod specs;
 mod token;
 
 #[cfg(test)]

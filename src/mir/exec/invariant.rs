@@ -68,6 +68,9 @@ impl<'a> Symbols<'a> {
 
     fn read_promise(&self, item: &StructDef, def: &RecordDef) -> Result<Promise, String> {
         let clauses = clauses_over(item)?;
+        if let Some(why) = self.layouts.made_elsewhere(item) {
+            return Err(why);
+        }
         let (env, overflow_checks) = self.code.ok_or("there is no code")?;
         let root = Root::new(None, Promises::default(), Memory::default());
         let mut m = Machine::new(env, self, root, None, overflow_checks);
