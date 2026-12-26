@@ -11,6 +11,7 @@
 
 use crate::mir::contract::{ByBound, Words};
 use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::induction::Facts;
 use crate::mir::exec::layout::Layouts;
 use crate::mir::link::{Bindings, Linked};
 use crate::mir::parse::path::tail;
@@ -59,6 +60,8 @@ pub(crate) struct Subject<'a> {
     pub(super) asked: Vec<Param>,
     /// Whether something more is asked for them.
     pub(super) vague: bool,
+    /// What is known of the functions that call themselves. `None` where each call is run.
+    pub(super) facts: Option<Facts>,
 }
 
 impl<'a> Subject<'a> {
@@ -74,7 +77,13 @@ impl<'a> Subject<'a> {
             named: BTreeSet::new(),
             asked: Vec::new(),
             vague: false,
+            facts: None,
         }
+    }
+
+    /// A body with these types.
+    pub(crate) fn instance(env: &'a Linked<'a>, body: usize, bindings: Bindings) -> Subject<'a> {
+        Subject { f: env.instance(body, bindings.clone()), bindings, ..Subject::of(env, body) }
     }
 
     /// A body for one choice of its types.

@@ -232,13 +232,27 @@ impl Targets {
     }
 }
 
-/// The functions that nobody wrote as they are: what a `#[derive]` or a macro makes.
+/// The functions that nobody wrote as they are: what a `#[derive]` or a macro makes. One that a
+/// macro of the library declares is none of the crate's: `panic!()` has one that always panics.
 fn without_a_source(env: &Linked<'_>) -> Vec<Target> {
-    let is_one = |f: &MirFn| !f.name.contains("{closure") && !f.is_constructor();
+    let is_one = |f: &MirFn| {
+        !f.name.contains("{closure") && !f.is_constructor() && !is_of_the_library(env, f)
+    };
     let all = env.prog.fns.iter().enumerate();
     all.filter(|(i, f)| env.source(*i).is_none() && is_one(f))
         .map(|(body, _)| Target { label: String::new(), body })
         .collect()
+}
+
+/// Whether every line of a body that says where it is from is from the source of the library.
+fn is_of_the_library(env: &Linked<'_>, f: &MirFn) -> bool {
+    let lines = f.blocks.iter().flat_map(|b| &b.at).filter(|at| at.line > 0);
+    let mut files = lines.filter_map(|at| env.prog.files.get(at.file as usize)).peekable();
+    let is_one = |file: &String| {
+        let file = file.replace('\\', "/");
+        file.contains("/library/") && (file.starts_with("/rustc/") || file.contains("/rustlib/"))
+    };
+    files.peek().is_some() && files.all(is_one)
 }
 
 /// Where a body is: where the source has it, or else where the first line of it comes from.

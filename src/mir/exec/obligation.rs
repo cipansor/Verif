@@ -1,6 +1,7 @@
 //! Proof obligations, how each kind is discharged, and the report that collects them.
 
 use crate::mir::exec::held::Stored;
+use crate::mir::exec::induction::About;
 use crate::mir::exec::machine::UNDEFINED;
 use crate::mir::parse::At;
 use crate::mir::parse::path::{tail, type_head};
@@ -308,6 +309,8 @@ pub struct MirReport {
     pub(crate) relied: BTreeSet<String>,
     /// What was stored in the `static` that is watched, one for each path.
     pub(crate) stored: Vec<Stored>,
+    /// The function that called itself, and of which it was not asked what is shown.
+    pub(crate) asks_about: Option<About>,
 }
 
 impl MirReport {

@@ -13,8 +13,11 @@ use crate::mir::contract::Measure;
 use crate::mir::exec::infer::{Limit, Number};
 use crate::mir::exec::loops::LoopContract;
 use crate::mir::exec::machine::Machine;
+use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::{Frame, State};
+use crate::mir::exec::trees::Pile;
 use crate::mir::exec::value::{Loc, constant};
+use crate::mir::parse::Ty;
 use crate::smt::{self, Pred, Var};
 
 const MOST: u128 = u64::MAX as u128;
@@ -124,7 +127,8 @@ impl<'a> Machine<'_, 'a> {
         let line = self.trace.last().map_or(0, |at| at.line);
         let rounds = self.rounds(frame, contract, (before, head), changed, measure, back)?;
         if rounds.is_empty() {
-            let ends = self.ends_in_order(before, head, changed, back);
+            let ends = self.ends_in_order(before, head, changed, back)
+                || self.goes_into_a_tree(frame, &head.mem, changed, back);
             // A function that never comes back leaves nothing behind that it could have broken.
             if !ends && !self.mode.keeps {
                 self.unknown(format!(
@@ -296,6 +300,33 @@ impl<'a> Machine<'_, 'a> {
                 })
             })
         })
+    }
+
+    fn pile_of<'m>(&self, mem: &'m Memory, of: &[(&Loc, Ty)]) -> Pile<'m> {
+        let each = of.iter().map(|(loc, ty)| (mem.held(self.cx, loc), ty.clone()));
+        Pile::new(mem, each.collect())
+    }
+
+    /// Whether there is less of a tree or a list in a variable after each round, or in all of
+    /// them together.
+    fn goes_into_a_tree(
+        &self,
+        frame: &Frame<'a>,
+        head: &Memory,
+        changed: &[Loc],
+        back: &[State],
+    ) -> bool {
+        let layouts = &self.cx.layouts;
+        let trees: Vec<(&Loc, Ty)> = changed
+            .iter()
+            .filter_map(|loc| Some((loc, self.type_at(frame, head, loc)?)))
+            .filter(|(_, ty)| layouts.has_a_tree(ty) || layouts.refers_to_a_tree(ty))
+            .collect();
+        let gets_less = |of: &[(&Loc, Ty)]| {
+            back.iter()
+                .all(|st| self.is_less(st.path, self.pile_of(head, of), self.pile_of(&st.mem, of)))
+        };
+        trees.chunks(1).any(gets_less) || trees.len() > 1 && gets_less(&trees)
     }
 
     /// How far a number is from a limit on its way up or down, or from so many beyond it. Zero

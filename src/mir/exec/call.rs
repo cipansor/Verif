@@ -1,9 +1,11 @@
 //! Calls: by running the callee, by a model of it, or by what its contract promises.
 
-use crate::mir::contract::{Clause, Measure, Words};
+use crate::mir::contract::{Clause, Words};
+use crate::mir::exec::attempts::Depth;
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::closed::Written;
+use crate::mir::exec::induction::{About, Size};
 use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::obligation::{Divergence, ObligationKind};
@@ -12,13 +14,16 @@ use crate::mir::exec::span::Keeps;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::plus;
 use crate::mir::exec::value::{Loc, Maker, Step, Target, Value};
+use crate::mir::link::Bindings;
 use crate::mir::parse::path::{split_as, split_last, type_head};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Verdict};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// How deep calls are run, and in how many of its own a function is with an input of a known size.
 const MAX_CALLS: u32 = 32;
@@ -26,8 +31,25 @@ const MAX_CALLS: u32 = 32;
 /// Why a function was not followed further into its own calls.
 pub(super) const TOO_DEEP: &str = "call depth limit reached";
 
+/// In how many calls of its own a function is that calls itself in one place, where fewer did not
+/// do. One that takes a digit or a bit from a number is in 65 at most.
+const MAX_OWN_CALLS: u32 = 72;
+
+/// The same where each call can make several, so that there are too many of them with more.
+const FEW_OWN_CALLS: u32 = 3;
+
 /// How many references and boxes there can be around a function that is called.
 const MAX_AROUND: u32 = 8;
+
+/// Why the contract of a function that is called holds.
+enum Why {
+    /// Nobody can look at its body.
+    Said,
+    /// It was verified.
+    Shown,
+    /// It is the function that is verified, which was given something with this size.
+    ByInduction(Size),
+}
 
 /// The states a call can return in, each with what it returned.
 pub(crate) type Returns = Vec<(State, Value)>;
@@ -95,11 +117,6 @@ impl<'a> Machine<'_, 'a> {
             }
             Callee::Name(name) => {
                 let call = Call { name: name.clone(), args, ret, depth: frame.depth, tys };
-                if frame.call == 0 {
-                    if let Some(done) = self.recursive_call(&st, &call) {
-                        return done;
-                    }
-                }
                 let careful = self.mode.keeps && self.env.is_careful(frame.f);
                 let outer = std::mem::replace(&mut self.careful, careful);
                 let done = self.dispatch(st, &call);
@@ -114,6 +131,9 @@ impl<'a> Machine<'_, 'a> {
         if let Some(c) = self.of_what_is_behind(c) {
             return self.dispatch(st, &c);
         }
+        if let Some(done) = self.recursive_call(&st, c) {
+            return done;
+        }
         if self.env.is_constructor(&c.name) {
             if let Some(v) = self.construct(&c.name, c.args.clone(), Some(&c.ret)) {
                 return Ok(vec![(st, v)]);
@@ -121,7 +141,10 @@ impl<'a> Machine<'_, 'a> {
         }
         match self.env.resolve(&self.cx.layouts, &c.name) {
             Resolved::Body(i, bound) => {
-                let f = self.env.instance(i, bound);
+                let f = self.env.instance(i, bound.clone());
+                if let Some(done) = self.known_call(&st, c, (i, bound), f) {
+                    return done;
+                }
                 return self.run_function(f, c.args.clone(), st, c.depth);
             }
             Resolved::Unsure(why) => {
@@ -193,8 +216,15 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Returns, Stuck> {
         let is_it = |n: &&u32| self.frames.get(n).is_some_and(|g| std::ptr::eq(*g, f));
         let around = self.active.iter().filter(is_it).count();
-        let most = if self.mode.size.is_some() { MAX_CALLS } else { DEFAULT_INLINE_DEPTH };
-        if depth >= MAX_CALLS || around >= most as usize {
+        let into_itself = self.mode.into_itself;
+        let is_a_chain = into_itself == Depth::Many && around > 0 && f.own_calls() == 1;
+        let most = match self.mode.size {
+            _ if is_a_chain => MAX_OWN_CALLS,
+            None if into_itself == Depth::Few => FEW_OWN_CALLS,
+            Some(_) => MAX_CALLS,
+            None => DEFAULT_INLINE_DEPTH,
+        };
+        if depth >= MAX_CALLS && !is_a_chain || around >= most as usize {
             return Err(format!("{TOO_DEEP} at `{}`", f.name));
         }
         let mut st = st;
@@ -293,8 +323,10 @@ impl<'a> Machine<'_, 'a> {
     /// the inner call because the measure is smaller there. Without a measure the
     /// call is run like any other, and so it is where it is asked what one input does.
     fn recursive_call(&mut self, st: &State, c: &Call) -> Option<Result<Returns, Stuck>> {
-        let measure = self.root.measure?;
-        if self.root.promises.ensures.is_empty() || self.mode.size.is_some() {
+        let measure = self.root.measure.clone()?;
+        // One that a contract makes is run.
+        let is_run = self.mode.size.is_some() || self.owed.is_some() || self.exact;
+        if self.root.promises.ensures.is_empty() || is_run {
             return None;
         }
         let f = self.root.f?;
@@ -313,7 +345,108 @@ impl<'a> Machine<'_, 'a> {
         }
         let promises = self.root.promises.clone();
         let words = self.root.words.clone();
-        Some(self.assume_contract(st.clone(), c, &promises, &words, &params, Some(measure)))
+        Some(self.assume_contract(
+            st.clone(),
+            c,
+            &promises,
+            &words,
+            &params,
+            Why::ByInduction(measure),
+        ))
+    }
+
+    /// Answer a call to a function that calls itself by what was shown of it, or ask about it
+    /// when it does. What is true for whatever its types are is asked first.
+    fn known_call(
+        &mut self,
+        st: &State,
+        c: &Call,
+        (body, bindings): (usize, Bindings),
+        f: &'a MirFn,
+    ) -> Option<Result<Returns, Stuck>> {
+        let is_it = |g: &MirFn| std::ptr::eq(g, f);
+        let is_asked = self.mode.size.is_none() && self.owed.is_none() && !self.exact;
+        if !is_asked || self.root.f.is_some_and(is_it) {
+            return None;
+        }
+        let timed = st.mem.steps().is_some();
+        let any = About { body, with: Bindings::new(), timed };
+        let these = self.are_known(&bindings).then(|| About { with: bindings, ..any.clone() });
+        for of in [Some(any), these].into_iter().flatten() {
+            match self.root.facts.as_ref()?.get(&of) {
+                Some(Some(fact)) => {
+                    let fact = Arc::clone(fact);
+                    let source = self.env.source(body)?;
+                    self.enters_body(st, f);
+                    let done = self.promised(st.clone(), c, f, source, &fact.contract);
+                    self.report.relied.extend(fact.relied.iter().cloned());
+                    return Some(done);
+                }
+                Some(None) => {}
+                None => {
+                    if !self.active.iter().any(|n| self.frames.get(n).is_some_and(|g| is_it(g))) {
+                        return None;
+                    }
+                    self.report.asks_about = Some(of);
+                    self.halted = true;
+                    return Some(Err(format!("`{}` calls itself", f.name)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether these types are some, and none is a parameter of the function that is verified.
+    fn are_known(&self, bindings: &Bindings) -> bool {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let is_one = |ty: &Ty| {
+            let label = ty.label();
+            let mut words = label.split(|c| !is_word(c));
+            !label.contains('?') && !words.any(|w| self.cx.type_params.contains(w))
+        };
+        !bindings.is_empty() && bindings.values().all(is_one)
+    }
+
+    /// Answer a call to a function whose body is here by a contract that it was shown to keep.
+    fn promised(
+        &mut self,
+        st: State,
+        c: &Call,
+        f: &MirFn,
+        source: &SourceFn,
+        contract: &FnContract,
+    ) -> Result<Returns, Stuck> {
+        let name = &c.name;
+        let params = source.params.as_ref().filter(|p| p.len() == f.arg_locals.len());
+        let params = params.ok_or_else(|| format!("the parameters of `{name}` were not read"))?;
+        let ty = |l: &u32| f.ty_of(*l).cloned().unwrap_or(Ty::Other("?".into()));
+        let params: Vec<(String, Ty)> = params
+            .iter()
+            .zip(&f.arg_locals)
+            .enumerate()
+            .map(|(i, (p, l))| (p.name.clone().unwrap_or(format!("argument {i}")), ty(l)))
+            .collect();
+        let mut promises = Promises::read(contract)
+            .map_err(|e| format!("call to `{name}`: its contract has an {e}"))?;
+        // It was shown to end.
+        promises.decreases = None;
+        let words = self.words_of_a_callee(&promises, &params, source)?;
+        self.assume_contract(st, c, &promises, &words, &params, Why::Shown)
+    }
+
+    fn words_of_a_callee(
+        &mut self,
+        promises: &Promises,
+        params: &[(String, Ty)],
+        f: &SourceFn,
+    ) -> Result<Words, String> {
+        let clauses: Vec<&Clause> = promises.requires.iter().chain(&promises.ensures).collect();
+        let known: BTreeSet<String> = params
+            .iter()
+            .map(|(n, _)| n.clone())
+            .chain(["ret".to_string(), "result".to_string()])
+            .collect();
+        self.words(&clauses, &known, Written::for_a_function(f), Whose::Another)
     }
 
     /// Answer a call to a function whose body is not here by its contract.
@@ -349,23 +482,39 @@ impl<'a> Machine<'_, 'a> {
                  about its result and no body in the dump to execute"
             ));
         }
-        let clauses: Vec<&Clause> = promises.requires.iter().chain(&promises.ensures).collect();
-        let known: BTreeSet<String> = params
-            .iter()
-            .map(|(n, _)| n.clone())
-            .chain(["ret".to_string(), "result".to_string()])
-            .collect();
-        let words = self.words(&clauses, &known, Written::for_a_function(f), Whose::Another)?;
-        self.assume_contract(st, c, &promises, &words, &params, None)
+        let words = self.words_of_a_callee(&promises, &params, f)?;
+        self.assume_contract(st, c, &promises, &words, &params, Why::Said)
     }
 
     /// Whether everything a callee can write through this type is what one `&mut` in
     /// front of it points at: `None` when it can reach more.
     fn writes_through(&self, ty: &Ty) -> Option<bool> {
         match self.cx.layouts.shape(ty) {
-            Shape::Pointer { raw: true, .. } => None,
-            Shape::Pointer { to, mutable, .. } => self.owns_no_pointer(&to).then_some(mutable),
-            _ => self.owns_no_pointer(ty).then_some(false),
+            Shape::Pointer { to, mutable: true, raw: false } => {
+                self.owns_no_pointer(&to).then_some(true)
+            }
+            _ => self.only_shares(ty).then_some(false),
+        }
+    }
+
+    /// Whether every pointer in a value of this type, however deep, is a `&` through which
+    /// nothing can be written.
+    fn only_shares(&self, ty: &Ty) -> bool {
+        let mut seen = BTreeSet::new();
+        let left = RefCell::new(vec![ty.clone()]);
+        let shares = |s: &Shape| match s {
+            Shape::Pointer { to, mutable: false, raw: false } => {
+                left.borrow_mut().push(to.clone());
+                true
+            }
+            Shape::Pointer { .. } | Shape::Iter { mutable: true, .. } | Shape::Opaque(_) => false,
+            _ => true,
+        };
+        loop {
+            let Some(ty) = left.borrow_mut().pop() else { return true };
+            if !self.cx.layouts.holds_only(&ty, &mut seen, &shares) {
+                return false;
+            }
         }
     }
 
@@ -423,7 +572,7 @@ impl<'a> Machine<'_, 'a> {
         promises: &Promises,
         words: &Words,
         params: &[(String, Ty)],
-        measure: Option<Measure>,
+        why: Why,
     ) -> Result<Returns, Stuck> {
         let name = &c.name;
         let mut values = BTreeMap::new();
@@ -458,8 +607,13 @@ impl<'a> Machine<'_, 'a> {
 
         self.seen_after_a_panic(&st, st.path);
         self.passes_invariants(&st, &c.args, params)?;
-        // By induction, another call of the function that is verified keeps every invariant.
-        let by = if measure.is_some() { Maker::KEEPER } else { Maker::ANYWHERE };
+        // One that was verified keeps every invariant, and by induction another call of the one
+        // that is does.
+        let by = if let Why::Said = why { Maker::ANYWHERE } else { Maker::KEEPER };
+        let measure = match why {
+            Why::ByInduction(measure) => Some(measure),
+            Why::Said | Why::Shown => None,
+        };
         if !promises.requires.is_empty() {
             let (pre, needs) = self
                 .holds(&promises.requires, names(None), &st.mem, None)
@@ -475,19 +629,34 @@ impl<'a> Machine<'_, 'a> {
             self.oblige(kind, verdict);
             st.assume(pre.yes);
         }
-        if let (Some(before), Some(clause)) = (measure, &promises.decreases) {
-            let (now, needs) = self
-                .scope(names(None), &st.mem, None)
-                .measure(&clause.expr)
-                .map_err(|e| format!("unreadable `decreases`: {}", clause.blame(e)))?;
-            st.absorb(self.cx);
-            self.meaningful(st.path, &needs)?;
-            let less = before
-                .is_more_than(now)
-                .ok_or("the measure at a recursive call has a different type than at entry")?;
-            let less = smt::and(before.is_not_negative(), less);
-            let ask = |m: &Self, path| m.prove(path, less);
-            let verdict = self.whatever_the_layout(st.path, smt::not(less), ask);
+        if let (Some(before), Some(clause)) = (&measure, &promises.decreases) {
+            let less = match before {
+                Size::Number(before) => {
+                    let (now, needs) = self
+                        .scope(names(None), &st.mem, None)
+                        .measure(&clause.expr)
+                        .map_err(|e| format!("unreadable `decreases`: {}", clause.blame(e)))?;
+                    st.absorb(self.cx);
+                    self.meaningful(st.path, &needs)?;
+                    let less = before.is_more_than(now).ok_or(
+                        "the measure at a recursive call has a different type than at entry",
+                    )?;
+                    Some(smt::and(before.is_not_negative(), less))
+                }
+                Size::Inside(names) => {
+                    let less = self.is_smaller(&st, names, &values);
+                    st.absorb(self.cx);
+                    less.filter(|less| self.always(st.path, *less))
+                }
+            };
+            let verdict = match less {
+                Some(less) => {
+                    let ask = |m: &Self, path| m.prove(path, less);
+                    self.whatever_the_layout(st.path, smt::not(less), ask)
+                }
+                // It can be less all the same.
+                None => Verdict::Unknown,
+            };
             self.oblige(ObligationKind::RecursiveDecreases, verdict);
         }
 

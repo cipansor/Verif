@@ -868,6 +868,20 @@ impl<'a> Layouts<'a> {
         nested
     }
 
+    /// Whether there can be something in a value of this type that has more of its own type in it.
+    pub(crate) fn has_a_tree(&self, ty: &Ty) -> bool {
+        self.is_in_itself(ty) || self.has_a_part(ty, &|t| self.is_in_itself(t))
+    }
+
+    /// The same of what the references lead to that are in such a value.
+    pub(crate) fn refers_to_a_tree(&self, ty: &Ty) -> bool {
+        let of_one = |shape: &Shape| match shape {
+            Shape::Pointer { to, raw: false, .. } => !self.has_a_tree(to),
+            _ => true,
+        };
+        !self.holds_only(ty, &mut BTreeSet::new(), &of_one)
+    }
+
     /// Whether what a value of this type owns can be of a type that passes.
     fn has_a_part(&self, ty: &Ty, is_it: &dyn Fn(&Ty) -> bool) -> bool {
         let has_none = |s: &Shape| match s {

@@ -5,8 +5,10 @@
 //! go on as one, or inputs of one size. Each is right in what it says, so the first answer is
 //! the answer.
 
+use crate::mir::exec::call::TOO_DEEP;
 use crate::mir::exec::cfg::Cfg;
 use crate::mir::exec::closed::Subject;
+use crate::mir::exec::induction::{Facts, fact};
 use crate::mir::exec::machine::{TOO_MANY_PATHS, TOO_MANY_ROUNDS};
 use crate::mir::exec::obligation::{MirReport, Obligation};
 use crate::mir::exec::root::{RunOptions, run_fn};
@@ -35,6 +37,8 @@ pub(crate) struct Mode {
     pub(crate) keeps: bool,
     /// Whether its caller sees to it that nothing undefined happens, as for an `unsafe fn`.
     pub(crate) trusted: bool,
+    /// How deep a function is followed into calls to itself.
+    pub(crate) into_itself: Depth,
     /// The `static`, by its number, of which it is only asked what the function stores there. A
     /// path ends where that is known.
     pub(crate) watches: Option<usize>,
@@ -64,6 +68,18 @@ impl Seeks {
                 Seeks::TooLong => o.is_about_steps(),
             }
     }
+}
+
+/// In how many of its own calls a function is run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Depth {
+    #[default]
+    Some,
+    /// So few that there is an answer where each call makes several more.
+    Few,
+    /// As many as it takes to take one digit after the other from a number, where it calls itself
+    /// in one place.
+    Many,
 }
 
 /// Inputs of one size.
@@ -179,13 +195,54 @@ impl Attempts<'_, '_> {
         self.is_proved(r) || self.any_of.is_empty() && r.first_failure().is_some()
     }
 
+    /// First each call to a function that calls itself is answered by what was shown of it, where
+    /// something was. What goes wrong then need not for what the function gives, so it is run
+    /// otherwise.
     fn run(&self) -> Result<MirReport, String> {
+        let mut facts = Facts::default();
+        let mut options = self.options;
+        let is_open = self.claim.is_none_or(|c| c.contract.decreases.is_empty());
+        if is_open && self.of.f.own_calls() > 1 {
+            if let Some(done) = self.in_a_few_calls()? {
+                return Ok(done);
+            }
+        }
+        loop {
+            let of = Subject { facts: Some(facts.clone()), ..self.of.clone() };
+            let report = Attempts { of: &of, options, ..*self }.run_all()?;
+            let Some(asked) = report.asks_about.as_ref().filter(|of| facts.get(of).is_none())
+            else {
+                if facts.is_empty() || self.is_proved(&report) {
+                    return Ok(report);
+                }
+                break;
+            };
+            let found = facts.keep(asked, fact(self.env, asked, self.options));
+            if found.is_none() && self.env.at(asked.body).own_calls() > 1 {
+                if let Some(done) = self.in_a_few_calls()? {
+                    return Ok(done);
+                }
+            }
+            options = self.options.again();
+        }
+        Attempts { options: self.options.again(), ..*self }.run_all()
+    }
+
+    /// The answer where a function is followed into few of its own calls. Where each makes several
+    /// more, going deeper can take all the time there is.
+    fn in_a_few_calls(&self) -> Result<Option<MirReport>, String> {
+        let few = Mode { into_itself: Depth::Few, ..Mode::default() };
+        let report = self.attempt(few, self.options.again())?;
+        Ok(Some(report).filter(|r| self.is_settled(r)))
+    }
+
+    fn run_all(&self) -> Result<MirReport, String> {
         let bare = self.has_bare_loop();
         let mut guessed = None;
         if bare {
             // Before the loops are gone round one by one, which seldom says how long they take.
             guessed = self.guessed(GUESS);
-            if let Some(done) = guessed.take_if(|r| self.is_proved(r)) {
+            if let Some(done) = guessed.take_if(|r| self.is_proved(r) || r.asks_about.is_some()) {
                 return Ok(done);
             }
             if let Some(done) = self.takes_longer() {
@@ -193,7 +250,7 @@ impl Attempts<'_, '_> {
             }
         }
         let mut report = self.attempt(Mode { yields: !bare, ..Mode::default() }, self.options)?;
-        if self.is_settled(&report) {
+        if self.is_settled(&report) || report.asks_about.is_some() {
             return Ok(report);
         }
         let is_endless = stopped(&report, TOO_MANY_ROUNDS);
@@ -209,11 +266,20 @@ impl Attempts<'_, '_> {
                 }
             }
         }
+        let settled = |r: MirReport| Some(r).filter(|r| self.is_settled(r));
+        // Each of them was followed on its own, and there can be twice as many for each `if`. As
+        // one they are harder to decide, and only as many as there are blocks.
+        let as_one =
+            |mode| self.attempt(Mode { joins: true, ..mode }, self.options).ok().and_then(settled);
+        if stopped(&report, TOO_DEEP) {
+            let mode = Mode { into_itself: Depth::Many, ..Mode::default() };
+            let done = self.attempt(mode, self.options).ok().and_then(settled);
+            if let Some(done) = done.or_else(|| as_one(mode)) {
+                return Ok(done);
+            }
+        }
         if stopped(&report, TOO_MANY_PATHS) {
-            // Each of them was followed on its own, and there can be twice as many for each
-            // `if`. As one they are harder to decide, and only as many as there are blocks.
-            let joined = self.attempt(Mode { joins: true, ..Mode::default() }, self.options);
-            if let Some(done) = joined.ok().filter(|r| self.is_settled(r)) {
+            if let Some(done) = as_one(Mode::default()) {
                 return Ok(done);
             }
         }

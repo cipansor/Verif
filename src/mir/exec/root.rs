@@ -1,10 +1,11 @@
 //! One function against its contract.
 
-use crate::mir::contract::{Clause, Measure, Need, Scope, Truth, Words};
+use crate::mir::contract::{Clause, Need, Scope, Truth, Words};
 use crate::mir::exec::attempts::Mode;
 use crate::mir::exec::budget::TimeBudget;
 use crate::mir::exec::closed::{Subject, Written};
 use crate::mir::exec::float::Float;
+use crate::mir::exec::induction::{Facts, Size};
 use crate::mir::exec::layout::{Layouts, Shape};
 use crate::mir::exec::loops::Loops;
 use crate::mir::exec::machine::{Machine, Stuck};
@@ -91,7 +92,9 @@ pub(crate) struct Root<'a> {
     pub(crate) words: Words,
     pub(crate) entry: Memory,
     /// Its `decreases:` measure at entry.
-    pub(crate) measure: Option<Measure>,
+    pub(crate) measure: Option<Size>,
+    /// What is known of the functions that call themselves, where that is used.
+    pub(crate) facts: Option<Facts>,
 }
 
 impl<'a> Root<'a> {
@@ -108,6 +111,7 @@ impl<'a> Root<'a> {
             bindings: Bindings::new(),
             source: None,
             named: BTreeSet::new(),
+            facts: None,
         }
     }
 }
@@ -145,6 +149,13 @@ pub struct RunOptions {
     pub overflow_checks: bool,
 }
 
+impl RunOptions {
+    /// The same for a run that starts now.
+    pub(crate) fn again(self) -> RunOptions {
+        RunOptions { clock: self.clock.map(|c| c.again()), ..self }
+    }
+}
+
 /// Run a function against its contract in one of the ways there are. `Err` says why the
 /// contract cannot be checked at all.
 pub(crate) fn run_fn(
@@ -158,7 +169,7 @@ pub(crate) fn run_fn(
     let f = of.f;
     let mut root = Root::new(Some(f), promises, Memory::default());
     (root.bindings, root.source) = (of.bindings.clone(), of.source);
-    root.named = of.named.clone();
+    (root.named, root.facts) = (of.named.clone(), of.facts.clone());
     let first_free = f.arg_locals.iter().max().map_or(1, |l| l + 1);
     let mut cx = Symbols::new(Layouts::new(&env.specs.krate), first_free);
     cx.layouts.guesses = mode.keeps;
@@ -184,7 +195,7 @@ pub(crate) fn run_fn(
     m.mode = mode;
     m.verify(of, claim)?;
     m.sound_invariants()?;
-    m.report.relied = cx.relied.take().into_keys().collect();
+    m.report.relied.extend(cx.relied.take().into_keys());
     Ok(m.report)
 }
 
@@ -334,12 +345,18 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         if let Some(c) = &promises.decreases {
-            let none = BTreeMap::new();
-            let m = self.scope(self.root_names(&none, None), &mem, None).measure(&c.expr);
-            let (measure, more) =
-                m.map_err(|e| format!("unreadable `decreases`: {}", c.blame(e)))?;
-            needs.extend(more);
-            self.root.measure = Some(measure);
+            let whole = self.named_whole(&c.expr, &mem);
+            self.root.measure = match whole {
+                Some(whole) => Some(whole),
+                None => {
+                    let none = BTreeMap::new();
+                    let m = self.scope(self.root_names(&none, None), &mem, None).measure(&c.expr);
+                    let (measure, more) =
+                        m.map_err(|e| format!("unreadable `decreases`: {}", c.blame(e)))?;
+                    needs.extend(more);
+                    Some(Size::Number(measure))
+                }
+            };
         }
         st.absorb(self.cx);
 

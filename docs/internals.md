@@ -189,6 +189,29 @@ with such a loop counts as proved only when the loop is also shown to end, since
 need not. A search that begins again one place further ends as well: either the place moves on, or
 it stays and what is compared there does.
 
+**A loop over a list ends when there is less of it.** `src/mir/exec/trees.rs` counts the structs and
+enums that a value is made of. Every value has so many, for what owns something was made after it.
+To show that a round leaves fewer, the value from before it is taken apart as far as somebody looked
+into it, and so is the one after it. What is the same input on both sides is left out, and one enum
+more has to be left over from before. Where a choice between two values hangs on a number, both are
+gone through. What a `&` leads to counts only where the variable itself is the reference: further
+in there can be a way back.
+
+**A `&mut` that a loop moves leads to one of the places that it was made of.** After some rounds of
+`at = &mut node.next` nobody can say to which, so all of those places are arbitrary, and what is
+behind it is too (`src/mir/exec/lent.rs`). Which places these are is found like what a loop changes,
+by going round until there is no new one. That the two are one place is forgotten, and that is right
+because nothing reads the one while the other is in use. Only a raw pointer can, so a write through
+the `&mut` makes the places arbitrary again.
+
+**What gets less with each call of a function to itself is guessed and then proved**, in
+`src/mir/exec/induction.rs`: each number and each length, the distance or the sum of two, or an
+argument that is a tree. With one of them the function is run as if a `decreases` clause named it.
+What was shown is kept once for the whole run of `verif`, and it is all that a caller of the
+function gets to know: it ends, does not panic, takes no longer than a bound that was found, and may
+have written whatever its arguments lead to. When it does call itself in one place only and a caller
+needs more than that, it is run after all, as deep as it takes to go through the digits of a number.
+
 **What a contract says of all elements is guessed of those that the loop is done with.** A loop that
 fills a slice up to `i` has made `(0..a.len()).all(|k| a[k] == v)` true of the first `i`, so the
 guess is the clause with `i` in the place of its end (`said.rs`). Where a loop comes from behind it

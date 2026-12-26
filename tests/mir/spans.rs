@@ -57,6 +57,14 @@ pub fn cleared(s: &mut [u8]) {
         rest = b;
     }
 }
+spec! { ensures: ret == s.len() }
+pub fn filled(s: &mut [u8]) -> usize {
+    let n = s.len();
+    let mut rest = &mut *s;
+    while let [a, b @ ..] = rest { *a = 1; rest = b; }
+    if s.len() != n { unreachable!() }
+    n
+}
 
 spec! { ensures: ret < s.len() }
 pub fn zeros_cannot_prove_this(s: &[u8]) -> usize {
@@ -86,6 +94,14 @@ spec! { ensures: s.len() == 0 || s[0] == old(s[0]) }
 pub fn cleared_cannot_prove_this(s: &mut [u8]) {
     let mut rest = &mut s[..];
     while !rest.is_empty() { rest[0] = 0; rest = &mut rest[1..]; }
+}
+spec! { ensures: ret == 0 }
+pub fn filled_cannot_prove_this(s: &mut [u8]) -> u8 {
+    if s.is_empty() { return 0; }
+    s[0] = 0;
+    let mut rest = &mut *s;
+    while let [a, b @ ..] = rest { *a = 1; rest = b; }
+    s[0]
 }
 spec! { ensures: (0..s.len()).all(|k| s[k] == 0) }
 pub fn cleared_in_part_cannot_prove_this(s: &mut [u8]) {

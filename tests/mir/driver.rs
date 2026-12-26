@@ -244,6 +244,17 @@ fn names_and_files_choose_what_is_checked() {
     assert!(!absent.is_clean(), "a name that is misspelt is not a function that holds");
 }
 
+/// `panic!()` declares a function that panics, right where it stands, with some compilers.
+#[test]
+fn what_a_macro_of_the_library_declares_is_not_checked() {
+    let Some(_) = rustc() else { return };
+    let source =
+        "pub fn f(x: u8) -> u8 { if x > 3 { panic!() } x }\npub fn g(x: u8) -> u8 { x / 2 }\n";
+    let every = MirOptions { all_functions: true, ..probe_opts() };
+    let report = Files::new(&[("f.rs", source)]).verify("f.rs", &every);
+    assert_eq!(verdicts(&report), ["f: failed", "g: verified"], "{report}");
+}
+
 /// A dump has in it all a verdict needs besides the source.
 #[test]
 fn a_saved_dump_gives_the_same_report() {

@@ -441,6 +441,25 @@ impl Memory {
         }
     }
 
+    /// Free what a `Box` is in, and not what is in it.
+    pub(crate) fn free_the_box(&mut self, cx: &Symbols<'_>, v: &Value) {
+        match v {
+            _ if cx.heaps.get() == 0 => {}
+            Value::Boxed(_) => {}
+            Value::Owned(at, _) => {
+                for (case, loc) in at.cases() {
+                    if cx.frozen.borrow().contains(&loc.slot) {
+                        cx.thawed.set(true);
+                    }
+                    if matches!(loc.slot, Slot::Heap(_)) && loc.path.is_empty() {
+                        self.end(loc.slot, case, true);
+                    }
+                }
+            }
+            _ => self.free_anything(cx, smt::truth(true)),
+        }
+    }
+
     /// Free something of which nothing is known. So nothing that is on the heap is certain to be
     /// there from now on.
     pub(crate) fn free_anything(&mut self, cx: &Symbols<'_>, when: Pred) {
@@ -534,7 +553,8 @@ impl Memory {
             cx.thawed.set(true);
         }
         cx.notes_gaps(loc.slot, &value);
-        self.replace(cx, loc, value, shape)
+        self.replace(cx, loc, value, shape)?;
+        self.written_as_lent(cx, loc.slot)
     }
 
     fn replace(

@@ -5,6 +5,7 @@ use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, VariantDef, ty_label};
+use crate::mir::exec::lent::Lender;
 use crate::mir::exec::pure::{Asked, Code};
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sight::Sight;
@@ -138,6 +139,10 @@ pub(crate) struct Symbols<'a> {
     /// Those that a reference from an earlier round of a loop or from a callee leads to. Each can
     /// be any other place, a variable as well.
     pub(super) anywhere: RefCell<BTreeSet<Slot>>,
+    /// The places that the `&mut`s of each loop were made of.
+    pub(super) lenders: RefCell<Vec<Vec<Lender>>>,
+    /// Where such a `&mut` leads after some rounds, by the loop.
+    pub(super) lent_at: RefCell<BTreeMap<Slot, u32>>,
     /// The places of the raw pointers that the function was given and that a clause says
     /// something of.
     pub(super) given: RefCell<BTreeSet<Slot>>,
@@ -292,6 +297,8 @@ impl<'a> Symbols<'a> {
             exposed: RefCell::default(),
             alone: RefCell::default(),
             anywhere: RefCell::default(),
+            lenders: RefCell::default(),
+            lent_at: RefCell::default(),
             given: RefCell::default(),
             frozen: RefCell::default(),
             thawed: Cell::new(false),
@@ -707,20 +714,20 @@ impl<'a> Symbols<'a> {
                 Value::Ptr(self.nowhere(address))
             }
             Shape::Pointer { raw: true, .. } => Value::Unknown,
-            Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. }
-                if mutable && !by.alone =>
-            {
+            Shape::Iter { mutable, .. } if mutable && !by.alone => Value::Unknown,
+            Shape::Pointer { mutable, .. } if mutable && !by.alone && by.lent.is_none() => {
                 Value::Unknown
             }
             Shape::Pointer { to, mutable, .. } => {
                 // What is behind a `&mut` can be written, and it is written in one place.
                 // An element that another index names is then no longer the same.
                 let place = at("*").filter(|_| !mutable);
-                let value = self.any_at(&to, label, place, by);
+                let value = self.any_at(&to, label, place, Maker { lent: None, ..by });
                 let slot = self.lent_by(by, value);
-                match mutable {
-                    true => drop(self.alone.borrow_mut().insert(slot)),
-                    false => drop(self.frozen.borrow_mut().insert(slot)),
+                match (mutable, by.lent) {
+                    (true, None) => drop(self.alone.borrow_mut().insert(slot)),
+                    (true, Some(n)) => drop(self.lent_at.borrow_mut().insert(slot, n)),
+                    (false, _) => drop(self.frozen.borrow_mut().insert(slot)),
                 }
                 Value::Ref(Target::At(Loc::slot(slot)))
             }
@@ -1269,6 +1276,7 @@ impl<'a> Symbols<'a> {
             kept: a.by == b.by && a.by.kept && !self.layouts.can_write_through(&a.ty),
             there: a.by.there.filter(|_| a.by == b.by),
             outside: a.by.outside && b.by.outside,
+            lent: a.by.lent.filter(|_| a.by == b.by),
         };
         let either = Some(Rc::new((c, a.clone(), b.clone())));
         let new = Lazy { place: None, by, cell: Rc::default(), either, ..a.clone() };
@@ -1634,7 +1642,12 @@ impl<'a> Symbols<'a> {
                     Keeps::Shape(mem) => self.any_span(mem, at, ty, label),
                     Keeps::Nothing => None,
                 };
-                at.map_or(Value::Unknown, Value::Ref)
+                match (at, ty) {
+                    (Some(at), _) => Value::Ref(at),
+                    // Something else that nobody writes to as long as this is used.
+                    (None, Some(ty @ Ty::Ref { mutable: false, .. })) => self.given(ty, label),
+                    (None, _) => Value::Unknown,
+                }
             }
             // A pointer or a function that a loop replaces could be any of them, which
             // is more than this can say.

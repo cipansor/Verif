@@ -189,6 +189,7 @@ fn a_report_with_an_unknown_path_is_never_proved() {
         processor: Default::default(),
         broken: Default::default(),
         relied: Default::default(),
+        asks_about: None,
     };
     assert!(!report.is_proved(), "an unexplored path means the verification is incomplete");
 }
@@ -212,6 +213,7 @@ fn a_decided_failure_outranks_an_undecided_obligation() {
         processor: Default::default(),
         broken: Default::default(),
         relied: Default::default(),
+        asks_about: None,
     };
 
     let failure = report
@@ -245,6 +247,7 @@ fn panics_ruled_out_counts_only_discharged_panics() {
         processor: Default::default(),
         broken: Default::default(),
         relied: Default::default(),
+        asks_about: None,
     };
     assert_eq!(report.panics_ruled_out(), 1);
 }
@@ -264,6 +267,7 @@ fn a_vacuous_precondition_is_a_finding_not_a_pass() {
         processor: Default::default(),
         broken: Default::default(),
         relied: Default::default(),
+        asks_about: None,
     };
     assert!(!report.is_proved(), "an unsatisfiable precondition proves nothing");
     let failure = report.first_failure().expect("the vacuity is a decided failure");

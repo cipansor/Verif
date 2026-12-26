@@ -61,6 +61,15 @@ impl<'a> Machine<'_, 'a> {
             ("Extend", "extend") => self.extend(st, c),
             ("Write", "write_fmt") if self.is_text_type(c) => self.written_behind(st, c),
             ("Write", "write_fmt") => self.written_to(st, c),
+            // What was in it was moved out, as in `let x = *b;`, or is dropped by itself.
+            ("Drop", "drop")
+                if matches!(self.cx.layouts.shape(c.path.self_ty.as_ref()?), Shape::Box(_)) =>
+            {
+                let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+                let v = st.mem.held_target(self.cx, &at);
+                st.mem.free_the_box(self.cx, &v);
+                Some(one(st, Value::unit()))
+            }
             ("Default", "default") => {
                 let v = self.default_of(&c.call.ret)?;
                 Some(one(st, v))

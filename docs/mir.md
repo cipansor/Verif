@@ -207,6 +207,25 @@ pub fn doubled(s: &[u32]) -> Vec<u32> {
 }
 ```
 
+A loop over a list or down a tree ends because there is less of it in each round, and what is written
+through the `&mut` that it moves is written to one of the places where that was led to:
+
+```rust
+pub struct Node {
+    value: u32,
+    next: Option<Box<Node>>,
+}
+
+/// ensures: true
+pub fn push_back(list: &mut Option<Box<Node>>, value: u32) {
+    let mut at = list;
+    while let Some(node) = at {
+        at = &mut node.next;
+    }
+    *at = Some(Box::new(Node { value, next: None }));
+}
+```
+
 What a loop goes over can be put together with `zip`, `chain`, `enumerate`, `rev`, `skip`, `take`,
 `step_by`, `map`, `filter`, `filter_map`, `take_while` and `skip_while`, and it can take from both
 ends. All that is in there goes on together, so `x` below is the element at `i`, and `y` the one
@@ -536,8 +555,40 @@ not known, so no `steps` is proved over it.
 
 ### Recursion
 
-A function that calls itself is proved by induction if it has a `decreases` clause, a number
-that is not negative and smaller in the call. The call then has the contract and not the body:
+A function that calls itself needs nothing written over it when something gets smaller with each
+call that `verif` can find: a number, the length of a slice, the distance of two numbers, the sum of
+two of these, or how much of a list or a tree there is left:
+
+```rust
+pub struct Tree {
+    value: u32,
+    left: Option<Box<Tree>>,
+    right: Option<Box<Tree>>,
+}
+
+impl Tree {
+    /// ensures: true
+    pub fn insert(&mut self, value: u32) {
+        let side = if value < self.value { &mut self.left } else { &mut self.right };
+        match side {
+            Some(tree) => tree.insert(value),
+            None => *side = Some(Box::new(Tree { value, left: None, right: None })),
+        }
+    }
+}
+
+/// ensures: true
+pub fn sum(s: &[u8]) -> u32 {
+    match s {
+        [] => 0,
+        [first, rest @ ..] => sum(rest).wrapping_add(*first as u32),
+    }
+}
+```
+
+That shows that such a function ends and does not panic, and it is what a caller knows of it. What
+it gives is anything then, and so is what it can write. A `decreases` clause and an `ensures` say
+more. The call has the contract and not the body, there and in every caller:
 
 ```rust
 /// decreases: b
@@ -545,10 +596,29 @@ that is not negative and smaller in the call. The call then has the contract and
 pub fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
+
+pub enum Expr {
+    Number(u32),
+    Sum(Box<Expr>, Box<Expr>),
+}
+
+/// decreases: e
+/// ensures: ret % 2 == 0
+pub fn twice(e: &Expr) -> u32 {
+    match e {
+        Expr::Number(n) => n.wrapping_mul(2),
+        Expr::Sum(a, b) => twice(a).wrapping_add(twice(b)),
+    }
+}
 ```
 
-Without the clause the calls are run, and a function can be in eight of its own. Two functions that
-call each other are not proved by induction.
+The clause names a number that is not negative, or an argument that is a tree: of its boxes, and of
+the elements of its `Vec`s, there have to be fewer in the call. What a `&` in a struct leads to is
+not counted, since that can lead back to where it was.
+
+Two functions that call each other are proved where one of them is smaller in its own call through
+the other. A call whose arguments did not get smaller is run, and a function can be in eight of its
+own.
 
 ## What is always true of a struct
 

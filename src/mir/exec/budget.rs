@@ -66,6 +66,11 @@ impl TimeBudget {
         Self { total, deadline: std::time::Instant::now() + total }
     }
 
+    /// As much time from now on.
+    pub(crate) fn again(&self) -> Self {
+        Self::new(self.total)
+    }
+
     /// One part of so many of the time that is left.
     pub(crate) fn part(&self, of: u32) -> Self {
         let now = std::time::Instant::now();

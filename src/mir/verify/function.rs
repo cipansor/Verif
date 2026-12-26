@@ -67,7 +67,15 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
         Ok(report) => outcome(env, &report),
         Err(reason) => skip(reason),
     };
-    let whole = run(&Subject::of(env, of.body), options);
+    let subject = Subject::of(env, of.body);
+    // It is run in many calls of its own otherwise.
+    let by_induction = exec::is_open(env, of.body, claim.as_ref())
+        .then(|| exec::find_measure(env, &subject, of.body, claim.as_ref(), options))
+        .flatten();
+    let whole = match by_induction {
+        Some(found) => outcome(env, &found.report),
+        None => run(&subject, of.options()),
+    };
     let hangs = matches!(&whole, FnOutcome::Verified { as_long_as, .. } if !as_long_as.is_empty());
     if matches!(whole, FnOutcome::Verified { .. } | FnOutcome::Failed { .. }) && !hangs {
         return whole;

@@ -68,7 +68,7 @@ pub(crate) struct Machine<'m, 'a> {
     entered: BTreeSet<(*const MirFn, Option<At>)>,
     pub(crate) block_budget: usize,
     /// Set once a budget ran out. What was not explored is reported, not assumed.
-    halted: bool,
+    pub(super) halted: bool,
     /// Where in the report the first of what is sought is.
     failed: Option<usize>,
     /// Set for a run that a contract asked for: when it panics, and how. Nothing is to be

@@ -58,7 +58,12 @@ everything is decided. The gap is in what can be read and not in what can be pro
    what is behind a `&` then, and a loop, a call and `old(…)` have to know of it.
 7. **Sorting any number of elements**: the result is in order and has the same elements. Today
    `sort` is followed for up to eight.
-8. **Two functions that call each other**, by induction with one `decreases` for both.
+8. **More of lists and trees**, by loops and by [functions that call themselves](docs/mir.md#recursion).
+   Their size has no name, so `--linear` finds no bound over one and a contract cannot say how many
+   are in it. The methods that come with `Iterator` are not known of an iterator of the crate
+   (`self.iter().fold(…)`), nor what an iterator gives whose closure calls the function that it is
+   in (`kids.iter().map(|k| k.size()).sum()`). A `&mut dyn FnMut` cannot be handed on, and two
+   functions that call each other have no `decreases` for both.
 9. **What threads and interrupt handlers agree on**, for firmware: that an atomic only grows, or
    that a `static` is only used in a critical section. Today an atomic can have any value each
    time.

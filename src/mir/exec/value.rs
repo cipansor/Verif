@@ -1297,20 +1297,20 @@ pub(crate) struct Maker {
     /// Whether it comes from outside of the function that is verified, so that a function in it
     /// is none that is known here.
     pub(crate) outside: bool,
+    /// The loop that made it, where each `&mut` in it was made of a place that is noted there.
+    pub(crate) lent: Option<u32>,
 }
 
 impl Maker {
-    /// Whoever calls the function.
-    pub(crate) const CALLER: Maker = Maker { alone: true, kept: true, there: None, outside: false };
-    /// A callee that is known to keep the invariants, or whoever has what it returned.
-    pub(crate) const KEEPER: Maker =
-        Maker { alone: false, kept: true, there: None, outside: false };
     /// A callee, or an earlier round of a loop.
     pub(crate) const ANYWHERE: Maker =
-        Maker { alone: false, kept: false, there: None, outside: false };
+        Maker { alone: false, kept: false, there: None, outside: false, lent: None };
+    /// A callee that is known to keep the invariants, or whoever has what it returned.
+    pub(crate) const KEEPER: Maker = Maker { kept: true, ..Maker::ANYWHERE };
+    /// Whoever calls the function.
+    pub(crate) const CALLER: Maker = Maker { alone: true, ..Maker::KEEPER };
     /// Nobody: it is there to ask what is true of any value of the type.
-    pub(crate) const NOBODY: Maker =
-        Maker { alone: true, kept: false, there: None, outside: false };
+    pub(crate) const NOBODY: Maker = Maker { alone: true, ..Maker::ANYWHERE };
 
     /// The same, of a part that is only there when `when` is true.
     pub(crate) fn when(self, when: Pred) -> Maker {

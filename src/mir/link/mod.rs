@@ -14,6 +14,7 @@ mod pairing;
 #[cfg(test)]
 mod tests;
 
+use crate::mir::exec::Facts;
 use crate::mir::link::instances::{Instances, fill};
 use crate::mir::link::pairing::{Places, invert, pair};
 use crate::mir::parse::path::{split_last, tail, type_head, without_arguments};
@@ -25,7 +26,7 @@ use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::{FnContract, Specs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// What each type and const parameter of a function stands for in one call.
 pub(crate) type Bindings = BTreeMap<String, Ty>;
@@ -71,6 +72,8 @@ pub(crate) struct Linked<'a> {
     pub(crate) prog: &'a MirProgram,
     pub(crate) specs: &'a Specs,
     pairs: Arc<Pairs<'a>>,
+    /// What was shown of the functions that call themselves.
+    pub(crate) facts: Mutex<Facts>,
 }
 
 /// Which item of a dump is which of the source, and what else is said once for all of them.
@@ -234,7 +237,7 @@ fn address(f: &MirFn) -> usize {
 
 impl<'a> Linked<'a> {
     pub(crate) fn new(prog: &'a MirProgram, specs: &'a Specs) -> Linked<'a> {
-        Linked { prog, specs, pairs: Arc::new(Pairs::new(prog, specs)) }
+        Linked { prog, specs, pairs: Arc::new(Pairs::new(prog, specs)), facts: Mutex::default() }
     }
 
     /// The same crate, of whose structs something else is said.
@@ -242,7 +245,7 @@ impl<'a> Linked<'a> {
     where
         'a: 'b,
     {
-        Linked { prog: self.prog, specs, pairs: Arc::clone(&self.pairs) }
+        Linked { prog: self.prog, specs, pairs: Arc::clone(&self.pairs), facts: Mutex::default() }
     }
 
     /// Where a place that the dump gives is in the source, in the first file it can be in.

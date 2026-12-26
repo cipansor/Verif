@@ -334,6 +334,26 @@ pub(crate) fn told_apart(source: &str) {
     }
 }
 
+/// Check all functions of a source, contract or not. Those called `…_cannot_prove_this` have to
+/// fail, those called `…_is_not_known` have to be left open, and the rest have to hold.
+#[track_caller]
+pub(crate) fn sorted(source: &str) {
+    if rustc().is_none() {
+        return;
+    }
+    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    let report = files.verify("f.rs", &MirOptions { all_functions: true, jobs: 4, ..probe_opts() });
+    assert!(report.outcomes.len() > 1, "{report}");
+    for (name, o) in &report.outcomes {
+        let is_right = match o {
+            FnOutcome::Failed { .. } => name.contains("_cannot_prove_this"),
+            FnOutcome::Incomplete { .. } => name.ends_with("_is_not_known"),
+            _ => o.is_verified() && !name.contains("_prove_this") && !name.contains("_not_known"),
+        };
+        assert!(is_right, "{name}: {o}\n{report}");
+    }
+}
+
 /// The names of the functions, constants and statics that a source declares.
 fn declared(source: &str) -> impl Iterator<Item = &str> {
     let word = |s: &'static str| source.match_indices(s).map(move |(at, _)| at + s.len());

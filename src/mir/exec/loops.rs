@@ -319,6 +319,10 @@ impl<'a> Machine<'_, 'a> {
         }
         // Those that are another value afterwards, and not only the same one changed.
         let mut replaced: Vec<Loc> = Vec::new();
+        // Those with a `&mut` in them that leads somewhere else after a round.
+        let lent = self.cx.begins_to_lend();
+        // Those of them of which it is not known where they lead after one.
+        let mut strayed: Vec<Loc> = Vec::new();
         // The iterators that are not only asked for one item after the other.
         let mut turned: Vec<(Loc, Asked)> = Vec::new();
         let asked = |turned: &[(Loc, Asked)], loc: &Loc| {
@@ -334,6 +338,13 @@ impl<'a> Machine<'_, 'a> {
         let guessed = contract.inferred || self.cx.layouts.have_invariants();
         let tries = if guessed { MAX_TRIES } else { MAX_ROUNDS };
         for _ in 0..tries {
+            let moving = self.lent_in(frame, (lent, &strayed), &before.mem, &changed);
+            for (loc, ty) in self.cx.lenders(lent) {
+                add(&mut changed, loc.clone());
+                let whole = changed.iter().filter(|p| ty.is_some() && covers(p, &loc));
+                let new: Vec<Loc> = whole.filter(|p| !replaced.contains(p)).cloned().collect();
+                replaced.extend(new);
+            }
             self.report.obligations.truncate(marks.0);
             self.report.unknown_paths.truncate(marks.1);
             let mut head = flow.state.clone();
@@ -359,7 +370,7 @@ impl<'a> Machine<'_, 'a> {
                     true => Keeps::Nothing,
                     false => Keeps::Shape(&head.mem),
                 };
-                let ty = self.type_at(frame, &head.mem, loc);
+                let ty = self.type_of(frame, lent, &head.mem, loc);
                 let room = head.mem.room(loc.slot).filter(|_| loc.path.is_empty());
                 let later = match &any {
                     Value::Iter(it) if !replaced.contains(loc) => match asked(&turned, loc) {
@@ -372,7 +383,12 @@ impl<'a> Machine<'_, 'a> {
                 let any = match (&any, room.filter(|_| replaced.contains(loc)), later) {
                     (_, _, Some(it)) => Value::Iter(Box::new(it)),
                     (Value::Seq(s), Some(room), _) => self.cx.any_within(s, room, &label),
-                    _ => self.cx.havoc(&any, ty.as_ref(), &label, keeps),
+                    _ => match (self.cx.havoc(&any, ty.as_ref(), &label, keeps), &ty) {
+                        // A part of the same slice says more.
+                        (Value::Ref(at), _) => Value::Ref(at),
+                        (_, Some(ty)) if moving.contains(loc) => self.cx.lent(lent, ty, &label),
+                        (any, _) => any,
+                    },
                 };
                 let any = match emptied.contains(loc) {
                     true => self.cx.opened_up(&any, &label),
@@ -451,8 +467,17 @@ impl<'a> Machine<'_, 'a> {
                 let lost = head.mem.spare_lost_in(&st.mem);
                 settled &= lost.is_empty();
                 overwritten.extend(lost);
+                for loc in moving.iter().filter(|loc| !strayed.contains(loc)).collect::<Vec<_>>() {
+                    let new = self.lends(frame, lent, &st.mem, loc);
+                    settled &= new == Some(false);
+                    if new.is_none() {
+                        strayed.push(loc.clone());
+                    }
+                }
                 for loc in st.mem.changes_since(self.cx, &head.mem) {
-                    if loc.slot == Slot::Steps && !own {
+                    // What a `&mut` of this loop leads to is another place in the next round.
+                    let is_lent = self.cx.lent_at.borrow().get(&loc.slot) == Some(&lent);
+                    if is_lent || loc.slot == Slot::Steps && !own {
                         continue;
                     }
                     if !changed.iter().any(|p| covers(p, &loc)) {
@@ -838,7 +863,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// The type of a variable, or of a field, where that is said.
-    fn type_at(&self, frame: &Frame<'a>, mem: &Memory, loc: &Loc) -> Option<Ty> {
+    pub(super) fn type_at(&self, frame: &Frame<'a>, mem: &Memory, loc: &Loc) -> Option<Ty> {
         match (loc.slot, loc.path.split_last()) {
             (Slot::Local { call, local }, None) if call == frame.call => {
                 frame.f.locals.get(&local).cloned()
@@ -848,6 +873,14 @@ impl<'a> Machine<'_, 'a> {
                 Value::Closure(f, _) => self.captured(&f)?.get(*i as usize).cloned(),
                 _ => None,
             },
+            // What a variable of this call leads to.
+            (Slot::Outside(_), None) => frame.f.locals.iter().find_map(|(local, ty)| {
+                let Ty::Ref { to, .. } = ty else { return None };
+                let at = Loc::slot(Slot::Local { call: frame.call, local: *local });
+                let is_it = mem.holds(&at.slot)
+                    && matches!(self.cx.force(&mem.held(self.cx, &at)), Value::Ref(Target::At(at)) if at == *loc);
+                is_it.then(|| (**to).clone())
+            }),
             _ => None,
         }
     }
@@ -865,7 +898,7 @@ impl<'a> Machine<'_, 'a> {
 
 /// A place up to the first subscript. Which element a loop writes changes from one
 /// iteration to the next, so the whole sequence is what it changes.
-fn whole_elements(loc: Loc) -> Loc {
+pub(super) fn whole_elements(loc: Loc) -> Loc {
     let end = loc
         .path
         .iter()
