@@ -161,6 +161,7 @@ pub(crate) fn run_fn(
     root.named = of.named.clone();
     let first_free = f.arg_locals.iter().max().map_or(1, |l| l + 1);
     let mut cx = Symbols::new(Layouts::new(&env.specs.krate), first_free);
+    cx.layouts.guesses = mode.keeps;
     cx.code = Some((env, options.overflow_checks));
     cx.minds_buffers = env.minds_buffers;
     if let Some(p) = of.params.iter().find(|p| cx.layouts.is_ambiguous(p)) {
@@ -174,6 +175,7 @@ pub(crate) fn run_fn(
     if let Some(claim) = claim {
         cx.breaks = env.broken(claim)?;
     }
+    cx.breaks.extend(of.source.into_iter().flat_map(|s| s.loosens.iter().cloned()));
     if f.name.contains("{closure#") {
         // It is run where it is called. What it has in its hands can be broken there.
         cx.caller = Maker::NOBODY;
@@ -182,6 +184,7 @@ pub(crate) fn run_fn(
     m.mode = mode;
     m.verify(of, claim)?;
     m.sound_invariants()?;
+    m.report.relied = cx.relied.take().into_keys().collect();
     Ok(m.report)
 }
 
@@ -403,7 +406,7 @@ impl<'a> Machine<'_, 'a> {
         self.report.returned_paths += 1;
         self.nothing_dangles(&st);
         self.keeps_invariants(&st);
-        if self.root.promises.ensures.is_empty() || self.out_of_budget() {
+        if self.root.promises.ensures.is_empty() || self.out_of_budget() || self.mode.keeps {
             return;
         }
         let ret = Loc::slot(Slot::Local { call: 0, local: 0 });

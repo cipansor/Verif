@@ -646,6 +646,76 @@ What else there is to know:
 - With `--function` or the name of a file, the report says which functions were not checked that
   could break it.
 
+### Where none is written
+
+There is no `Ring` with a `len` of more than `N`, and where nobody says so that is found out:
+
+```rust
+pub struct Ring<const N: usize> {
+    cells: [u8; N],
+    head: usize,
+    len: usize,
+}
+
+impl<const N: usize> Ring<N> {
+    pub fn new() -> Self {
+        Ring { cells: [0; N], head: 0, len: 0 }
+    }
+
+    /// ensures: ret == (old(self.len) < N)
+    pub fn push(&mut self, x: u8) -> bool {
+        if self.len == N {
+            return false;
+        }
+        self.cells[(self.head + self.len) % N] = x;
+        self.len += 1;
+        true
+    }
+
+    /// ensures: ret.is_none() == (old(self.len) == 0)
+    pub fn pop(&mut self) -> Option<u8> {
+        if self.len == 0 {
+            return None;
+        }
+        let x = self.cells[self.head];
+        self.head = if self.head + 1 == N { 0 } else { self.head + 1 };
+        self.len -= 1;
+        Some(x)
+    }
+
+    /// ensures: ret + self.len == N
+    pub fn free(&self) -> usize {
+        N - self.len
+    }
+}
+```
+
+Where a function that is given a struct is not verified, clauses are guessed of the fields that are
+not `pub` and that hold a number without a sign or a row of elements: that a number is at most as
+large as a row is long, or smaller, or as another number at most, or not 0, that a row is as long as
+another one, and of a `[MaybeUninit<T>; N]` how much of it was written. They are taken to be true
+wherever such a value is, as an `invariant` that is written would be. Those that some function does
+not keep are struck out, until each that is left is kept by all that could break one. The report
+says which these are:
+
+```text
+  every `Ring` has `self.len <= self.cells.len()`, `self.head < self.cells.len() || self.head == 0`: all that can change one keeps it
+```
+
+- It is true after a panic that somebody caught as well. Of a struct with a method that does
+  `self.lo += n; self.hi += n;` it is not found that `self.lo <= self.hi`, for the second of these
+  can overflow when the first is done. If `hi` goes first, it is.
+- An `unsafe` function that does not keep it whatever it is given, such as a `set_len`, leaves it to
+  those who call it. The report names it, and the calls in the crate are checked.
+- A private function that is only called while the struct is not as it has to be is run where it is
+  called, as if it said `breaks`. On its own it is run on a struct with anything in it.
+- Nothing is found where one of the functions that could break it is not understood, or where
+  nothing in the crate makes such a struct. Then an `invariant` that is written says which of them
+  it is.
+- To a struct with an `invariant` nothing is added.
+- The search takes no longer than all that was done before it, or than one function may take. With
+  `--no-search` there is none.
+
 ## Running time
 
 `steps` is a bound on how long a function runs, for every input there is. A **step** is one
@@ -1003,6 +1073,10 @@ invariant says too little. `--emit-test` writes the ones that panic as a `#[test
 A `verified` that ends in `as long as …` hangs on [code that the caller
 brings](#code-that-the-caller-brings), and names it. With `--format json` it is the list
 `as_long_as`.
+
+A line ``every `Stack` has …`` below the functions says what was [found to be true of a
+struct](#where-none-is-written) and that a proof above rests on it. With JSON it is the list
+`found`, and the functions that rest on it have the name of the struct in their list `given`.
 
 One that ends in ``on a processor with `avx2` `` is for no other one: what is behind a
 `#[target_feature]`, or a function of `core::arch` that not every machine has, was called, and

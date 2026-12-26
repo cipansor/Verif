@@ -19,7 +19,7 @@ use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_he
 use crate::mir::parse::{Int, Len, Proj, Real, Ty, split_top_level};
 use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{
-    self, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId, TraitRef,
+    self, By, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId, TraitRef,
 };
 use crate::mir::spec::specs::DERIVED;
 use std::cell::{Cell, RefCell};
@@ -211,8 +211,14 @@ pub(crate) enum Shape {
 pub(crate) struct Layouts<'a> {
     pub(super) krate: &'a Crate,
     memo: RefCell<BTreeMap<String, Shape>>,
-    /// Whether a struct with an invariant can be in a type, for those that were asked for.
-    with: RefCell<BTreeMap<String, bool>>,
+    /// Whether a struct with an invariant can be in a type, for those that were asked for: one
+    /// with any, or one with an invariant that the function owes.
+    with: RefCell<BTreeMap<(bool, String), bool>>,
+    /// The one struct whose invariant counts, where not all do.
+    pub(crate) only: Option<usize>,
+    /// Whether the function is only asked whether it keeps a guess. What is written is for the
+    /// others to show then.
+    pub(crate) guesses: bool,
     /// Whether a parameter of a type of the crate can be left out.
     has_defaults: bool,
     /// Whether a `MaybeUninit` was seen by now.
@@ -268,6 +274,8 @@ impl<'a> Layouts<'a> {
             krate,
             memo: RefCell::default(),
             with: RefCell::default(),
+            only: None,
+            guesses: false,
             has_defaults,
             uninit: Cell::new(false),
             promised,
@@ -900,23 +908,58 @@ impl<'a> Layouts<'a> {
     pub(crate) fn with_invariant(&self, path: &str) -> Option<&'a StructDef> {
         match self.declared(path) {
             Ok(Some((_, Item::Struct(i)))) => {
-                Some(&self.krate.structs[i]).filter(|s| s.invariant.is_some())
+                Some(&self.krate.structs[i]).filter(|s| self.says_something(s))
             }
             _ => None,
         }
     }
 
+    fn says_something(&self, item: &StructDef) -> bool {
+        let counts = |only: usize| self.krate.structs[only].path == item.path;
+        item.invariant.is_some() && self.only.is_none_or(counts)
+    }
+
     /// Whether a value of this type can lead to one of a struct that has an invariant, as far
     /// as the type says it: what is behind a `dyn` is not seen.
     pub(crate) fn has_invariant(&self, ty: &Ty) -> bool {
+        self.knows_of(ty, false)
+    }
+
+    /// The same for an invariant that the function has to keep. What was found is kept.
+    pub(crate) fn owes_invariant(&self, ty: &Ty) -> bool {
+        self.knows_of(ty, true)
+    }
+
+    /// Whether the invariant of a struct is one that the function has to keep.
+    pub(crate) fn is_owed(&self, item: &StructDef) -> bool {
+        match item.by {
+            By::Contract => !self.guesses,
+            By::Guess => true,
+            By::Search => false,
+        }
+    }
+
+    /// The structs of the crate that a value of this type can lead to, by their paths. `None`
+    /// where it could be any.
+    pub(crate) fn structs_in(&self, ty: &Ty) -> Option<BTreeSet<String>> {
+        let all = RefCell::new(BTreeSet::new());
+        let more = self.leads_to_one(ty, &|s| {
+            all.borrow_mut().insert(s.path.clone());
+            false
+        });
+        (!more).then(|| all.into_inner())
+    }
+
+    fn knows_of(&self, ty: &Ty, owed: bool) -> bool {
         if !self.have_invariants() {
             return false;
         }
-        let key = ty_label(ty);
+        let key = (owed, ty_label(ty));
         if let Some(known) = self.with.borrow().get(&key) {
             return *known;
         }
-        let has = self.leads_to_one(ty, &|s| s.invariant.is_some());
+        let is = |s: &StructDef| self.says_something(s) && !(owed && !self.is_owed(s));
+        let has = self.leads_to_one(ty, &is);
         self.with.borrow_mut().insert(key, has);
         has
     }

@@ -25,7 +25,7 @@ use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::{FnContract, Specs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// What each type and const parameter of a function stands for in one call.
 pub(crate) type Bindings = BTreeMap<String, Ty>;
@@ -54,6 +54,13 @@ pub(crate) struct Definition<'a> {
 pub(crate) struct Linked<'a> {
     pub(crate) prog: &'a MirProgram,
     pub(crate) specs: &'a Specs,
+    pairs: Arc<Pairs<'a>>,
+}
+
+/// Which item of a dump is which of the source, and what else is said once for all of them.
+/// Nothing here is about what is written of a struct.
+#[derive(Debug)]
+pub(crate) struct Pairs<'a> {
     /// For each function of the dump, the source function it is.
     source_of: Vec<Option<usize>>,
     /// For each function of the source, the dump's body of it.
@@ -93,13 +100,8 @@ pub(crate) struct Linked<'a> {
     drops: OnceLock<BTreeMap<String, Vec<usize>>>,
 }
 
-/// Where a body is, by which it is known.
-fn address(f: &MirFn) -> usize {
-    std::ptr::from_ref(f).addr()
-}
-
-impl<'a> Linked<'a> {
-    pub(crate) fn new(prog: &'a MirProgram, specs: &'a Specs) -> Linked<'a> {
+impl<'a> Pairs<'a> {
+    fn new(prog: &'a MirProgram, specs: &Specs) -> Pairs<'a> {
         let krate = &specs.krate;
         let mut places = Places::new(specs);
         let names: Vec<&str> = prog.fns.iter().map(|f| f.name.as_str()).collect();
@@ -166,9 +168,7 @@ impl<'a> Linked<'a> {
                 fixed_named.entry(&f.name).or_default().push(n);
             }
         }
-        Linked {
-            prog,
-            specs,
+        Pairs {
             body_of: invert(&source_of, krate.fns.len()),
             source_of,
             impl_of: printed.iter().chain(&consts).chain(&statics).map(|p| p.block).collect(),
@@ -193,6 +193,33 @@ impl<'a> Linked<'a> {
                     all.any(|text| text.contains("capacity"))
                 }),
         }
+    }
+}
+
+impl<'a> std::ops::Deref for Linked<'a> {
+    type Target = Pairs<'a>;
+
+    fn deref(&self) -> &Pairs<'a> {
+        &self.pairs
+    }
+}
+
+/// Where a body is, by which it is known.
+fn address(f: &MirFn) -> usize {
+    std::ptr::from_ref(f).addr()
+}
+
+impl<'a> Linked<'a> {
+    pub(crate) fn new(prog: &'a MirProgram, specs: &'a Specs) -> Linked<'a> {
+        Linked { prog, specs, pairs: Arc::new(Pairs::new(prog, specs)) }
+    }
+
+    /// The same crate, of whose structs something else is said.
+    pub(crate) fn with<'b>(&self, specs: &'b Specs) -> Linked<'b>
+    where
+        'a: 'b,
+    {
+        Linked { prog: self.prog, specs, pairs: Arc::clone(&self.pairs) }
     }
 
     /// Where a place that the dump gives is in the source, in the first file it can be in.
@@ -306,6 +333,23 @@ impl<'a> Linked<'a> {
         self.block(body).is_some_and(|i| self.specs.krate.impls[i].derived)
     }
 
+    /// Whether nothing undefined can come of what a body does itself, whatever it calls does.
+    pub(crate) fn is_careful(&self, f: &MirFn) -> bool {
+        let safe = |body: usize| match self.source(body) {
+            Some(f) => self.specs.krate.is_safe_throughout(f),
+            None => self.is_derived(body),
+        };
+        // A closure is written in the function that it is in.
+        let body = match f.name.split_once("::{closure#") {
+            Some((outer, _)) => match self.printed(outer) {
+                [only] => Some(*only),
+                _ => None,
+            },
+            None => self.origin(f),
+        };
+        body.is_some_and(safe)
+    }
+
     /// Whether a body is what is run when a value of its type is dropped.
     pub(crate) fn is_drop(&self, f: &MirFn) -> bool {
         let of = self.number(f).and_then(|i| self.block(i));
@@ -313,10 +357,20 @@ impl<'a> Linked<'a> {
         of.is_some_and(TraitRef::is_drop) && split_last(&f.name).1 == "drop"
     }
 
-    /// The bodies that can be what is run when a value of a type of the crate is dropped: every
-    /// method `drop` of it that takes a `&mut self` and no more, and those where it is not known
-    /// of what type they are.
+    /// The bodies that can be what is run when a value of a type of the crate is dropped, and
+    /// those where it is not known of what type they are.
     pub(crate) fn drops(&self, of: &str) -> impl Iterator<Item = usize> {
+        [of, ""].into_iter().filter_map(|of| self.all_drops().get(of)).flatten().copied()
+    }
+
+    /// Whether one of them can be for a type of some kind.
+    pub(crate) fn some_destructor(&self, of: &dyn Fn(&Ty) -> bool) -> bool {
+        let mut all = self.all_drops().values().flatten().map(|i| &self.prog.fns[*i]);
+        all.any(|f| f.ty_of(f.arg_locals[0]).is_some_and(of))
+    }
+
+    /// Every method `drop` that takes a `&mut self` and no more, by the path of its type.
+    fn all_drops(&self) -> &BTreeMap<String, Vec<usize>> {
         let find = || {
             let mut all: BTreeMap<String, Vec<usize>> = BTreeMap::new();
             for (i, f) in self.prog.fns.iter().enumerate() {
@@ -335,8 +389,7 @@ impl<'a> Linked<'a> {
             }
             all
         };
-        let all = self.drops.get_or_init(find);
-        [of, ""].into_iter().filter_map(|of| all.get(of)).flatten().copied()
+        self.drops.get_or_init(find)
     }
 
     /// The structs whose invariant a function says that it breaks, by their paths. `Err` when
@@ -355,21 +408,36 @@ impl<'a> Linked<'a> {
             }
             out.insert(krate.structs[i].path.clone());
         }
+        match self.who_else_calls(f).filter(|_| !out.is_empty()) {
+            None => Ok(out),
+            Some(who) => Err(format!(
+                "a function that `breaks:` an invariant is for the crate to call: {who}"
+            )),
+        }
+    }
+
+    /// Who can call a function besides those that name it in the crate.
+    fn who_else_calls(&self, f: &SourceFn) -> Option<&'static str> {
         let of_trait = match f.owner {
-            Owner::Impl(i) => krate.impls[i].of.is_some(),
+            Owner::Impl(i) => self.specs.krate.impls[i].of.is_some(),
             Owner::Trait(_) => true,
             Owner::Free => false,
         };
-        let who = match () {
-            () if out.is_empty() => return Ok(out),
-            () if of_trait => "it is a trait's, and whoever knows the trait can call it",
-            () if f.exported => "it is `pub`, and code outside the crate can call it",
+        match () {
+            () if of_trait => Some("it is a trait's, and whoever knows the trait can call it"),
+            () if f.exported => Some("it is `pub`, and code outside the crate can call it"),
             () if self.is_a_value(&f.name) => {
-                "a function of that name is used as a value, and can be called through it"
+                Some("a function of that name is used as a value, and can be called through it")
             }
-            () => return Ok(out),
-        };
-        Err(format!("a function that `breaks:` an invariant is for the crate to call: {who}"))
+            () => None,
+        }
+    }
+
+    /// Whether everybody who calls a function can see to something: its name is there where it is
+    /// called, in the crate or in an `unsafe` block.
+    pub(crate) fn can_ask_its_caller(&self, f: &SourceFn) -> bool {
+        let of_none = SourceFn { exported: f.exported && !f.is_unsafe, ..f.clone() };
+        self.who_else_calls(&of_none).is_none()
     }
 
     /// Whether the dump has a function of this name where a value can be.

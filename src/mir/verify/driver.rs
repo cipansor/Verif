@@ -8,12 +8,14 @@ use crate::mir::verify::dump::Dump;
 use crate::mir::verify::function::{Check, check};
 use crate::mir::verify::linear;
 use crate::mir::verify::options::MirOptions;
-use crate::mir::verify::report::{FileReport, FnOutcome};
+use crate::mir::verify::report::{FileReport, FnOutcome, Found};
+use crate::mir::verify::search::Search;
 use crate::mir::verify::targets::{Target, Targets, site};
 use crate::smt;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 /// Check every contract of the crate a source file is the root of.
 ///
@@ -54,7 +56,9 @@ impl Dump {
         let store = opts.cache.as_deref().map(|dir| {
             let edition = self.edition.as_str();
             let checks = if self.overflow_checks { "checked" } else { "unchecked" };
-            Store::new(dir, &[&self.mir, specs.text(), edition, checks, &self.cfg.describe()])
+            let search = if opts.search { "search" } else { "" };
+            let build = self.cfg.describe();
+            Store::new(dir, &[&self.mir, specs.text(), edition, checks, &build, search])
         });
         let mut known = store.as_ref().map(Store::load).unwrap_or_default();
         let before = known.len();
@@ -104,11 +108,38 @@ fn run(
     let name = |t: &Target| env.at(t.body).name.as_str();
     // No function is called that.
     let of_steps = |t: &Target| format!("steps of {}", name(t));
-    let one = |t: &Target| {
-        let how = Check { body: t.body, time_budget: opts.time_budget, overflow_checks };
-        let outcome = match known.get(name(t)) {
-            Some(Known::Outcome(c)) => c.to_outcome(),
-            _ => smt::with_fresh(|| check(env, how)),
+    let how = Check { body: 0, time_budget: opts.time_budget, overflow_checks };
+    let first = |t: &Target| match known.get(name(t)) {
+        Some(Known::Outcome(c)) => c.to_outcome(),
+        _ => smt::with_fresh(|| check(env, Check { body: t.body, ..how })),
+    };
+    let begin = Instant::now();
+    let outcomes = in_parallel(&selected, opts.jobs, &first);
+    // What was decided earlier was decided with all that was found then.
+    let mut search = Search::new(env, how, opts.jobs);
+    // It may take as long again as all else did.
+    search.until = opts.time_budget.map(|one| Instant::now() + begin.elapsed().max(one));
+    let found = if opts.search {
+        look_further(&mut search, &selected, &outcomes, known)
+    } else {
+        Vec::new()
+    };
+    let further;
+    let env = match found.is_empty() {
+        true => env,
+        false => {
+            further = env.with(&search.specs);
+            &further
+        }
+    };
+    // Those that have one of the structs in their hands may be verified now.
+    let concerned = search.concerned(&found, &selected);
+    let one = |(t, outcome): &(Target, FnOutcome)| {
+        let how = Check { body: t.body, ..how };
+        let is_new = !known.contains_key(name(t)) && !outcome.is_verified();
+        let outcome = match is_new && concerned.contains(&t.body) {
+            true => smt::with_fresh(|| check(env, how)),
+            false => outcome.clone(),
         };
         if !(opts.linear && outcome.is_verified()) {
             return (outcome, None);
@@ -119,7 +150,9 @@ fn run(
         };
         (outcome, Some(bound))
     };
+    let selected: Vec<(Target, FnOutcome)> = selected.into_iter().zip(outcomes).collect();
     let outcomes = in_parallel(&selected, opts.jobs, &one);
+    let selected: Vec<Target> = selected.into_iter().map(|(t, _)| t).collect();
     let not_run = targets.not_run(&selected);
     let mut report = FileReport { unknown, not_run, ..FileReport::default() };
     for (t, (mut outcome, bound)) in selected.into_iter().zip(outcomes) {
@@ -140,14 +173,57 @@ fn run(
         report.outcomes.push((t.label, outcome));
     }
     (report.missing, report.left_out) = (targets.missing, targets.left_out);
+    let rests = |f: &Found| {
+        let given =
+            |o: &FnOutcome| matches!(o, FnOutcome::Verified { given, .. } if given.contains(&f.of));
+        report.outcomes.iter().any(|(_, o)| given(o))
+    };
+    let all = known.values().filter_map(|k| match k {
+        Known::Found(f) if rests(f) => Some(f.clone()),
+        _ => None,
+    });
+    report.found = all.collect();
     report
 }
 
+/// Look for what is always true of the structs that the functions are given which are not
+/// verified, and say what was found.
+fn look_further(
+    search: &mut Search<'_>,
+    selected: &[Target],
+    outcomes: &[FnOutcome],
+    known: &mut Entries,
+) -> Vec<Found> {
+    let open = |o: &FnOutcome| matches!(o, FnOutcome::Failed { .. } | FnOutcome::Incomplete { .. });
+    let left = selected.iter().zip(outcomes).filter(|(_, o)| open(o));
+    let left: Vec<usize> = left.map(|(t, _)| t.body).collect();
+    let mut all = Vec::new();
+    for path in search.structs_of(&left) {
+        let key = format!("what is true of {path}");
+        let found = match known.get(&key) {
+            Some(Known::Found(found)) => {
+                search.take(found);
+                Some(found.clone())
+            }
+            _ => {
+                let it = search.find(&path);
+                let nothing = || Found { of: path.clone(), ..Found::default() };
+                if it.found.is_some() || it.settled {
+                    known.insert(key, Known::Found(it.found.clone().unwrap_or_else(nothing)));
+                }
+                it.found
+            }
+        };
+        all.extend(found.filter(|f| !f.says.is_empty()));
+    }
+    all
+}
+
 /// The outcome of each target, in order, from as many threads as asked for.
-fn in_parallel<R: Send>(
-    targets: &[Target],
+pub(super) fn in_parallel<T: Sync, R: Send>(
+    targets: &[T],
     jobs: usize,
-    one: &(dyn Fn(&Target) -> R + Sync),
+    one: &(dyn Fn(&T) -> R + Sync),
 ) -> Vec<R> {
     if jobs.min(targets.len()) < 2 {
         return targets.iter().map(one).collect();

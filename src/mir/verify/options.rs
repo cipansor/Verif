@@ -35,6 +35,9 @@ pub struct MirOptions {
     /// the size of what it is given. One that has none is not verified, unless its contract
     /// says how many steps it takes.
     pub linear: bool,
+    /// Look for what is always true of the structs that the functions are given which are not
+    /// verified, where nobody wrote an `invariant:` for them.
+    pub search: bool,
     /// Check only the functions of these source files. Empty means all.
     pub files: Vec<PathBuf>,
     /// A directory of verdicts from earlier runs, to use again where nothing a verdict
@@ -55,6 +58,7 @@ impl Default for MirOptions {
             jobs: 1,
             all_functions: false,
             linear: false,
+            search: true,
             files: Vec::new(),
             cache: None,
         }

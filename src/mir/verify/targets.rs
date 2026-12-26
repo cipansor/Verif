@@ -7,7 +7,7 @@ use crate::mir::parse::path::{is_path_suffix, readable, split_last, tail};
 use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::krate::{Item, Owner, TraitId};
 use crate::mir::verify::report::{Site, Unchecked};
-use crate::mir::verify::touches::Touches;
+use crate::mir::verify::touches::{Bodies, Touches};
 use crate::smt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -119,7 +119,11 @@ impl Targets {
             let why = why.trim_start_matches(&format!("{name}: ")).to_string();
             self.missing.push(Unchecked { name, why, at: env.specs.locate(*at) });
         }
-        let Some(touches) = Touches::new(env) else { return };
+        if !krate.has_invariants() {
+            return;
+        }
+        let bodies = Bodies::new(env);
+        let touches = Touches::new(env, &bodies);
         let known: BTreeSet<usize> = self.found.iter().map(|t| t.body).collect();
         for body in touches.bodies() {
             let one = Target { label: String::new(), body };

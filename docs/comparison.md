@@ -18,9 +18,12 @@ in the form that it takes. The first has to be proved and the second refused.
 | Kani | 38 of 40 | 12 | 38 | 0 | 511 s |
 | Verus | 36 of 40 | 0 | 36 | 0 | 54 s |
 
-Measured on 2026-12-24 with `verif` 0.3.0, Kani 0.68.0, Verus 0.2026.12.21.462108d, on 4 processors. No run may take longer than 120 s.
+Measured on 2026-12-24 with `verif` 0.3.0, Kani 0.68.0, Verus 0.2026.12.21.462108d, on 4 processors.
+No run may take longer than 120 s.
 
-Beside the functions and their contracts there are 42 lines for `verif`, which are the invariants of loops, and 222 for Verus: invariants, lemmas and assertions. The harnesses for Kani have 319 lines, and what the contract says is in them.
+Beside the functions and their contracts there are 42 lines for `verif`, which are the invariants of
+loops, and 222 for Verus: invariants, lemmas and assertions. The harnesses for Kani have 319 lines,
+and what the contract says is in them.
 
 Seconds until a function was proved. A `*` is a proof up to a bound.
 
@@ -111,8 +114,8 @@ time. Once a tool has no answer in time it is not asked for more lines.
 | branches | 256 | 0.16 s | 39.49 s | no answer in time |
 | branches | 512 | 0.40 s | no answer in time | — |
 
-Measured on 2026-12-24 with `verif` 0.3.0, Kani 0.68.0, Verus 0.2026.12.21.462108d, on 4 processors. No run may take longer than 120 s.
-<!-- long:end -->
+Measured on 2026-12-24 with `verif` 0.3.0, Kani 0.68.0, Verus 0.2026.12.21.462108d, on 4 processors.
+No run may take longer than 120 s. <!-- long:end -->
 
 ## What each of them is
 
@@ -122,7 +125,7 @@ Measured on 2026-12-24 with `verif` 0.3.0, Kani 0.68.0, Verus 0.2026.12.21.46210
 | what is checked | the MIR that `rustc` makes of the function | the MIR, translated for CBMC | the program, translated for Z3 |
 | how | symbolic execution, decision diagrams and a SAT solver | bounded model checking with a SAT solver | an SMT solver with quantifiers, helped by your proofs |
 | a loop | for any count, with an `invariant` or one that is guessed; else up to a bound | runs up to a bound, or with a loop contract | needs an `invariant` |
-| what is always true of a type | `invariant` over a struct, there wherever a value is | an `Invariant`, for the values that a harness makes up | a `type_invariant`, there where the proof asks for it |
+| what is always true of a type | `invariant` over a struct, there wherever a value is, or [what is found](mir.md#where-none-is-written) of its private fields | an `Invariant`, for the values that a harness makes up | a `type_invariant`, there where the proof asks for it |
 | running time | `steps`, or `--linear` | no | no |
 | compiler | your own, from 1.85 on | its own nightly, installed with it | one fixed version |
 | other programs | none | CBMC | Z3 |
@@ -165,6 +168,10 @@ them. `verif` has neither, and [`SOUNDNESS.md`](../SOUNDNESS.md) lists what was 
   matrix and `1 + 2 + … + n` need nothing written in them. Kani [unwinds a loop that has
   none](https://model-checking.github.io/kani/reference/experimental/loop-contracts.html), and Verus
   [asks for one](https://verus-lang.github.io/verus/guide/while.html).
+- It finds out what is true of every value of a struct from the functions that make and change one:
+  that the `len` of a stack is never more than it has room for, so that `&self.items[..self.len]`
+  does not panic. With Kani one writes an `Invariant` and a harness that assumes it, and with Verus
+  a `type_invariant`.
 - The engine runs where there is no operating system, for a question that only the running
   program can ask ([on the target](build-time.md#on-the-target)).
 
@@ -194,6 +201,7 @@ is right.
 ## Contracts in Rust itself
 
 Rust has experimental attributes of its own, `#[core::contracts::requires(…)]` and
-`#[core::contracts::ensures(…)]` ([rust-lang/rust#128044](https://github.com/rust-lang/rust/issues/128044)),
-which check a contract while the program runs. They need a nightly compiler. When their form
-is settled it is the one that `verif` should read.
+`#[core::contracts::ensures(…)]`
+([rust-lang/rust#128044](https://github.com/rust-lang/rust/issues/128044)), which check a contract
+while the program runs. They need a nightly compiler. When their form is settled it is the one that
+`verif` should read.

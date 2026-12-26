@@ -110,6 +110,15 @@ impl<'a> Machine<'_, 'a> {
         Some(self.visit(st.clone(), &visit))
     }
 
+    /// Call a function of another crate, of which nothing is said but that it is safe to call.
+    /// That is enough where it is only asked what a function keeps: it may not come back, and
+    /// what it is given it can only change as anybody can.
+    pub(super) fn call_outside(&mut self, st: State, c: &Call) -> Result<Returns, Stuck> {
+        let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
+        let name = format!("`{}`", c.name);
+        self.visit(st, &Visit { name: &name, label, args: &c.args, tys: &c.tys, ret: &c.ret })
+    }
+
     /// A call with what is known of a value whose type came with the caller: that nothing got
     /// lost, so that a function in it is one that is not here.
     pub(super) fn with_code<'c>(&self, c: &'c Call) -> Cow<'c, Call> {
@@ -192,6 +201,7 @@ impl<'a> Machine<'_, 'a> {
         let tys = v.tys.iter().map(|ty| (String::new(), ty.clone()));
         self.passes_invariants(&st, v.args, &tys.collect::<Vec<_>>())?;
         self.report.brought.insert(name.to_string());
+        self.seen_after_a_panic(&st, st.path);
         self.at_start = false;
         for (arg, ty) in v.args.iter().zip(v.tys) {
             st.mem.free(self.cx, arg, Some(ty), smt::truth(true), false);
@@ -330,6 +340,7 @@ impl<'a> Machine<'_, 'a> {
     fn runs_inside(&mut self, st: &mut State, what: &str, ty: &Ty) {
         let ty = without_modules(&ty_label(ty));
         self.report.brought.insert(format!("the {what} of `{ty}`"));
+        self.seen_after_a_panic(st, st.path);
         self.at_start = false;
         self.takes_unknown(st, format!("how many steps the {what} of a `{ty}` takes is not known"));
     }

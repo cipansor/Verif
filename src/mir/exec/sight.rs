@@ -106,7 +106,7 @@ impl Layouts<'_> {
         all.whole = self.count_parts(ty, &mut all);
         let few = 0 < all.count && all.count <= MAX_PARTS;
         let copied = !self.owns_heap(&all.part) && !self.holds_exclusive(&all.part);
-        (few && copied && !self.has_invariant(&all.of)).then_some(all)
+        (few && copied && !self.owes_invariant(&all.of)).then_some(all)
     }
 
     /// Whether every part of a type was counted.
@@ -180,7 +180,7 @@ impl Layouts<'_> {
         if from == to {
             return !self.owns_heap(&from) && !self.holds_exclusive(&from);
         }
-        if self.has_invariant(&from) || self.has_invariant(&to) {
+        if self.owes_invariant(&from) || self.owes_invariant(&to) {
             return false;
         }
         match (self.made_of(&from), self.made_of(&to)) {

@@ -26,18 +26,22 @@ everything is decided. The gap is in what can be read and not in what can be pro
 
 ## Reach
 
-1. **What an `invariant` over a struct can say**: where a raw pointer in it leads, which `valid(p, n)`
-   says of one function now. *Done when* `httparse`'s cursor and `fixedbitset`'s blocks are decided.
-   Behind that: `valid` of a pointer that is found behind another one, and of one that is passed to a
-   function without a body. And an invariant that nobody wrote: that `len <= CAP` and
-   `written(xs[..len])` is what every function of `arrayvec` and `heapless` leaves as it is could be
-   guessed of the private fields, and proved over all of them.
+1. **What an `invariant` over a struct can say**: where a raw pointer in it leads, which `valid(p,
+   n)` says of one function now. *Done when* `httparse`'s cursor and `fixedbitset`'s blocks are
+   decided. Behind that: `valid` of a pointer that is found behind another one, and of one that is
+   passed to a function without a body.
+
+   And more of [what is found](docs/mir.md#where-none-is-written) without one: for `arrayvec`,
+   `heapless` and `smallvec` nothing is yet, as each has a function that is not understood and could
+   break it. In the way are a `Drain` that has a raw pointer to what it empties, a loop that writes
+   to `spare` room through a pointer, a length of a type that is a parameter, and a clause about a
+   field of a field. Where only a few functions are not understood, the report could say which
+   clause the others keep. *Done when* `ArrayVec::push` is verified with nothing written.
 2. **What the traits of the library promise of a type parameter**: that `cmp` is an order and `eq`
    goes with it, that `next` of an `ExactSizeIterator` comes as often as `len` says. Today a method
-   of [code that the caller brings](docs/mir.md#code-that-the-caller-brings) can give anything, and a
-   function that needs more is `incomplete`. With it, a `steps` that counts each call of such code
-   once, and says so, and a function that is given and passed on to an iterator:
-   `xs.iter().any(f)`.
+   of [code that the caller brings](docs/mir.md#code-that-the-caller-brings) can give anything, and
+   a function that needs more is `incomplete`. With it, a `steps` that counts each call of such code
+   once, and says so, and a function that is given and passed on to an iterator: `xs.iter().any(f)`.
 3. **More of a type parameter with [few types](docs/mir.md#a-type-parameter-with-few-types).** A
    private trait with an `impl` for whatever has another one.
    *Done when* `heapless::Vec::push` is decided.

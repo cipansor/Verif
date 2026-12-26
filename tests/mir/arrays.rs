@@ -48,7 +48,7 @@ pub fn whole_cannot_prove_this<const N: usize>(s: &[u8]) -> Option<[u8; N]> { <[
 fn a_struct_holds_an_array_of_its_parameter() {
     told_apart(
         r#"
-pub struct Stack<const CAP: usize> { items: [u32; CAP], len: usize }
+pub struct Stack<const CAP: usize> { items: [u32; CAP], pub len: usize }
 impl<const CAP: usize> Stack<CAP> {
     spec! { requires: true, ensures: ret.len == 0 }
     pub fn new() -> Self { Stack { items: [0; CAP], len: 0 } }

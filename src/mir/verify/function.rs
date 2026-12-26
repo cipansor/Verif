@@ -81,10 +81,11 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
     };
     let options = of.options();
     let (mut proved, mut names, mut left) = ((0, 0), BTreeSet::new(), None);
-    let mut has = BTreeSet::new();
+    let (mut has, mut rests) = (BTreeSet::new(), BTreeSet::new());
     for c in &choices {
         match run(&Subject::with(env, of.body, c), options) {
-            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
+            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, given, processor } => {
+                rests.extend(given);
                 names.extend(as_long_as);
                 has.extend(processor);
                 proved = (proved.0 + obligations, proved.1 + panics_ruled_out);
@@ -122,6 +123,7 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
             obligations: proved.0,
             panics_ruled_out: proved.1,
             as_long_as: names.into_iter().collect(),
+            given: rests.into_iter().collect(),
             processor: has.into_iter().collect(),
         },
     }
@@ -158,6 +160,7 @@ fn outcome(env: &Linked<'_>, report: &exec::MirReport) -> FnOutcome {
         obligations: report.obligations.len(),
         panics_ruled_out: report.panics_ruled_out(),
         as_long_as: report.brought.iter().map(|name| readable(name)).collect(),
+        given: report.relied.iter().filter(|s| env.specs.krate.is_found(s)).cloned().collect(),
         processor: report.processor.iter().cloned().collect(),
     }
 }

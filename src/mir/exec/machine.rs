@@ -94,6 +94,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) spent: Vec<(String, Pred)>,
     pub(crate) mode: Mode,
     pub(crate) given_up: GivenUp,
+    /// Whether what is being run can do nothing undefined by itself, where that is asked for.
+    pub(crate) careful: bool,
 }
 
 /// A path that cannot go on, with what stopped it. The report names it, and a report
@@ -154,6 +156,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             spent: Vec::new(),
             mode: Mode::default(),
             given_up: GivenUp::default(),
+            careful: false,
         }
     }
 
@@ -225,6 +228,9 @@ impl<'m, 'a> Machine<'m, 'a> {
         verdict: Verdict,
         no: Option<Pred>,
     ) {
+        if self.mode.keeps && !kind.is_about_the_rest() {
+            return;
+        }
         let mut open: Vec<Stuck> = Vec::new();
         let layout = self.layout.take().filter(|_| verdict == Verdict::Unknown);
         open.extend(layout.map(|ty| format!("how `{ty}` is laid out is for rustc to choose")));
@@ -364,6 +370,9 @@ impl<'m, 'a> Machine<'m, 'a> {
         st.assume(smt::not(when));
         if let Some(owed) = &mut self.owed {
             return owed.push((smt::and(before, when), message));
+        }
+        if self.mode.keeps {
+            return self.seen_after_a_panic(st, smt::and(before, when));
         }
         let ask = |m: &Self, path| m.find(smt::and(path, when));
         let verdict = self.whatever_the_layout(before, when, ask);

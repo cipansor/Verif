@@ -74,8 +74,10 @@ nothing else leads there, as `slice::from_raw_parts` asks for.
 function is given, and shown of every one that it leaves behind. That is an induction over the calls
 of the program, and it rests on three things: every body of the crate that can break it is checked,
 which `src/mir/verify/touches.rs` decides by what the body does with the fields; code outside the
-crate changes a private field only by `unsafe` means that Rust calls undefined; and no call was left in
-the middle by a panic that somebody caught.
+crate changes a private field only by `unsafe` means that Rust calls undefined; and no call was left
+in the middle by a panic that somebody caught. One that was [found and not
+written](mir.md#where-none-is-written) rests on the first two of these alone, and on what the report
+says of `unsafe` functions that others can call.
 
 **Contracts.** `requires` is assumed and `ensures` is checked for the final state. Both are Rust
 expressions with Rust's types, and what `rustc` would reject in one is refused.
@@ -83,9 +85,9 @@ expressions with Rust's types, and what `rustc` would reject in one is refused.
 ## What is refused
 
 A raw pointer that is made of a number, or that a function is given without a `valid(p, n)`, when
-something is read there, cells, locks and threads, a call without a body, contract or model, and targets whose pointers
-do not have 64 bits. A function that needs one of these on some path is reported as incomplete
-with the reason. That is no proof, and `cargo verif` fails on it.
+something is read there, cells, locks and threads, a call without a body, contract or model, and
+targets whose pointers do not have 64 bits. A function that needs one of these on some path is
+reported as incomplete with the reason. That is no proof, and `cargo verif` fails on it.
 
 ## What nobody checked
 

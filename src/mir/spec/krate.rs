@@ -37,6 +37,8 @@ pub(crate) struct Crate {
     pub(crate) left_out: Vec<Stray>,
     /// The names of its macros.
     pub(crate) macros: BTreeSet<String>,
+    /// Whether `#[macro_use]` brings in those of another crate.
+    pub(crate) uses_macros_of_another: bool,
     /// What may be made by the macros that were not expanded.
     pub(crate) not_seen: NotSeen,
     /// The crates of the standard library that it certainly has.
@@ -229,6 +231,14 @@ pub(crate) struct SourceFn {
     /// True for a `pub fn` and for one that a linker finds by its name. Those with a
     /// `pub(…)` are for this crate alone.
     pub(crate) exported: bool,
+    pub(crate) is_unsafe: bool,
+    /// The structs of which it does not keep what was found to be true of them, by their paths.
+    /// Whoever calls it sees to that.
+    pub(crate) loosens: Vec<String>,
+    /// Whether the word `unsafe` is in it, in front of it or in its body.
+    pub(crate) says_unsafe: bool,
+    /// The macros that it calls, each as it is written there.
+    pub(crate) calls: BTreeSet<String>,
     pub(crate) contract: Option<FnContract>,
     pub(crate) has_body: bool,
     /// The brace that closes its body.
@@ -287,6 +297,18 @@ pub(crate) struct Fields {
     pub(crate) list: Vec<(String, Ty)>,
 }
 
+/// Whose word the invariant of a struct is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum By {
+    /// It is written there, and every function owes it.
+    #[default]
+    Contract,
+    /// Nobody said it. Which part of it is true is being found out.
+    Guess,
+    /// Nobody said it, and every function that can change such a value was found to keep it.
+    Search,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct StructDef {
     pub(crate) path: String,
@@ -299,6 +321,7 @@ pub(crate) struct StructDef {
     pub(crate) repr: Repr,
     /// The `invariant:` clauses over it, and where the first one is.
     pub(crate) invariant: Option<(FnContract, Place)>,
+    pub(crate) by: By,
     /// The first attribute over it that is another crate's macro. It can make anything of it.
     pub(crate) remade: Option<String>,
 }

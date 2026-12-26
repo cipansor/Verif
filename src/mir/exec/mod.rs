@@ -63,7 +63,7 @@ mod unwritten;
 mod value;
 mod within;
 
-pub(crate) use attempts::{find_bound, find_slow, verify_fn};
+pub(crate) use attempts::{Kept, find_bound, find_kept, find_slow, verify_fn};
 pub use budget::{DEFAULT_TIME_BUDGET, TimeBudget, time_budget_from_env};
 pub(crate) use closed::Subject;
 pub(crate) use root::RunOptions;

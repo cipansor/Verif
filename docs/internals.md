@@ -35,24 +35,24 @@ type that cannot be read for certain is one about which nothing is known. The du
 the `impl`s that a macro makes under one name, for they are all in one place. It goes through the
 crate in the order that the reader does, so where both have as many of them, the first is the first.
 
-**A generic function is run as it is written, or once for each type that it can have.** What is
-true of it with a type of which nothing is known is true for all of them, and most of the time that
-is enough. That the crate has an `impl<U: Copy> Tr for U` does not say what a `T: Tr` does:
-`src/mir/exec/promised.rs` reads in the bounds for which types the caller settles the `impl`, and for
-those none is looked up. A call of a method of the trait is one of code that is not here: `src/mir/exec/brought.rs`
-gives any value for the result and for what is behind each `&mut` that the call passes. It is right
-to change no more, because a value of a type that is not known holds nothing that is known, and
-because what could lead further is looked for and refused. Two kinds of values look alike in that: a
-function that the caller gave, and one of the crate that was lost track of. The second must not be
-taken for the first, so one that comes with an argument is a value of its own, `Value::Brought`. A
-trait can promise more of a method than any value, and an input that needs a value which one gave is
-no counterexample for that reason. If the trait cannot be named outside
-of the crate, `src/mir/exec/closed.rs` puts each type that has it in the place of the parameter. Which
+**A generic function is run as it is written, or once for each type that it can have.** What is true
+of it with a type of which nothing is known is true for all of them, and most of the time that is
+enough. That the crate has an `impl<U: Copy> Tr for U` does not say what a `T: Tr` does:
+`src/mir/exec/promised.rs` reads in the bounds for which types the caller settles the `impl`, and
+for those none is looked up. A call of a method of the trait is one of code that is not here:
+`src/mir/exec/brought.rs` gives any value for the result and for what is behind each `&mut` that the
+call passes. It is right to change no more, because a value of a type that is not known holds
+nothing that is known, and because what could lead further is looked for and refused. Two kinds of
+values look alike in that: a function that the caller gave, and one of the crate that was lost track
+of. The second must not be taken for the first, so one that comes with an argument is a value of its
+own, `Value::Brought`. A trait can promise more of a method than any value, and an input that needs
+a value which one gave is no counterexample for that reason. If the trait cannot be named outside of
+the crate, `src/mir/exec/closed.rs` puts each type that has it in the place of the parameter. Which
 types those are must not be guessed: one that is missed is a false proof. Whether a trait can be
 named is read in the source, through each `pub use`. That no `impl` was overlooked is what the dump
-says, for it has a body for everything that an `impl` has to have, whoever wrote that `impl`: a macro
-of the crate, a procedural one or a `derive`. Only where a trait asks for nothing does all of the
-source have to be understood.
+says, for it has a body for everything that an `impl` has to have, whoever wrote that `impl`: a
+macro of the crate, a procedural one or a `derive`. Only where a trait asks for nothing does all of
+the source have to be understood.
 
 **A function is run with unknown inputs.** `src/mir/exec/` holds for each variable a value with
 the shape of its type, whose numbers are formulas, and for each path the conditions that it
@@ -99,15 +99,15 @@ a name is a first choice, and is compared in full. `src/mir/link/` does the same
 the dump.
 
 **A raw pointer is a place and how far it was moved from there.** It counts in elements, or in the
-bytes of them after a cast. What it was made to reach goes with it, so that one from
-`split_at_mut` does not lead into the other half. Its address is a number of which only what Rust
-promises is known: not null, a multiple of the alignment, and as far from another one in the same
-place as they are apart. How far a field is from another one is only known where `repr(C)` says it,
-so an input that has them in some order is no counterexample. Neither is one at which something is
-that rustc could align to more, and does: such a place is a multiple of what its type asks for at
-least, and whoever asks for more gets no answer. Behind the elements of a `Vec` is the room that it has left, in which
-nothing was written. With the place goes whether anything may be written there: nothing if the way
-went over a `&`, unless there is a cell, which is not known of a type parameter.
+bytes of them after a cast. What it was made to reach goes with it, so that one from `split_at_mut`
+does not lead into the other half. Its address is a number of which only what Rust promises is
+known: not null, a multiple of the alignment, and as far from another one in the same place as they
+are apart. How far a field is from another one is only known where `repr(C)` says it, so an input
+that has them in some order is no counterexample. Neither is one at which something is that rustc
+could align to more, and does: such a place is a multiple of what its type asks for at least, and
+whoever asks for more gets no answer. Behind the elements of a `Vec` is the room that it has left,
+in which nothing was written. With the place goes whether anything may be written there: nothing if
+the way went over a `&`, unless there is a cell, which is not known of a type parameter.
 
 **The same bytes as another type are a step on the way to a place.** `src/mir/exec/sight.rs` takes a
 type apart into so many values of one type with nothing between them, where `repr(C)` or an array
@@ -193,21 +193,21 @@ contract that somebody wrote says what to guess. A round in which one of them is
 question or two, and it is dropped.
 
 **Numbers that go together are one unknown.** In a round of `while i < j { …; i += 1; j -= 1; }` the
-one index goes as far as the other. That is not guessed but seen: `tied.rs` looks how far each number
-went from the head of the loop to its end, and whether one of these ways is always the same multiple
-of another one. At the head there is then no `j` but only `j0 - (i - i0)`, and what is asked about
-the elements at both places is about `i` alone. The multiple can be a variable that the loop leaves
-as it is, the width of a row for the place where the row begins. Of a number that is not tied to
-another one it is known how much it can grow in a round, from what it is made of: a sum of bytes by
-255, so that a thousand of them fit into 32 bits.
+one index goes as far as the other. That is not guessed but seen: `tied.rs` looks how far each
+number went from the head of the loop to its end, and whether one of these ways is always the same
+multiple of another one. At the head there is then no `j` but only `j0 - (i - i0)`, and what is
+asked about the elements at both places is about `i` alone. The multiple can be a variable that the
+loop leaves as it is, the width of a row for the place where the row begins. Of a number that is not
+tied to another one it is known how much it can grow in a round, from what it is made of: a sum of
+bytes by 255, so that a thousand of them fit into 32 bits.
 
-**What is returned for `n` is what there is after `n` rounds.** That is so of a loop that adds up, so
-`ret == n * (n + 1) / 2` is guessed with the number of rounds so far in the place of `n`, or with
+**What is returned for `n` is what there is after `n` rounds.** That is so of a loop that adds up,
+so `ret == n * (n + 1) / 2` is guessed with the number of rounds so far in the place of `n`, or with
 what the rounds that are left would add. Who writes the contract has written the invariant with it.
 
 A guess gets very little work at first, since most of them are wrong and there are many. One that is
-too hard for that stays for one more round, for what is wrong of the others makes the question hard as
-often as not. Then one that comes from the contract gets thirty times as much: there are few, and
+too hard for that stays for one more round, for what is wrong of the others makes the question hard
+as often as not. Then one that comes from the contract gets thirty times as much: there are few, and
 the proof hangs on them. Each condition of it is asked about on its own, which is easier than all of
 them at once.
 
@@ -242,6 +242,25 @@ At the end every value that others can get at is looked at twice: as it is, and 
 everything that can be written through what is given out was made arbitrary. A `&mut` to a field is
 found by that and not by what its type looks like. Only the fields that are `pub` can be set by
 somebody else, so for a way that goes through a private one the answer is not a counterexample.
+
+**One that nobody wrote is what is left of many.** `src/mir/verify/search.rs` takes all that it can
+think of for the invariant of a struct, runs what could break it as if it had been written, and
+strikes out what does not hold, until nothing has to go. What is left was assumed of what each
+function was given while it was shown of what it leaves, and that is all that an invariant asks for.
+What to begin with does not matter for that, so it can be guessed from the names of the fields. The
+functions that make a value and are given none go first, because they strike out the most.
+
+It has to be more careful with panics than one that is written. That one is believed as long as no
+function panics, and each is shown not to. Here some may, and are not verified; so at every place
+where a panic can begin it is asked what others could see if it was caught. A loop of which it is
+not known whether it ends does no harm: a function that does not return leaves nothing behind. Code
+that is not modelled and called without `unsafe` can do to a struct only what its crate lets it, so
+its result is taken to be anything instead of giving up. All of that depends on `Machine::careful`,
+and a function with an `unsafe` block or a macro of another crate in it is not that.
+
+What does not depend on the clauses is worked out once for the crate: which function of the dump is
+which of the source (`link::Pairs`), and which bodies have which structs in their hands
+(`touches::Bodies`). So twice as many structs take twice as long.
 
 **The number of steps is a variable of the program** that the program does not have. It is in the
 memory of each path, and a call, a round and a function of the library add to it. For a loop
@@ -424,7 +443,7 @@ as a value, which only the solver can make.
 
 ## Why there are no dependencies
 
-What a proof rests on has to be small enough to be read, and a solver in another language, with
-its own build, is not. The engine is a few thousand lines of Rust, and safe but for the
-lock around its arena in a build without `std`. The price is that it is not as strong as z3 or CBMC on
-hard arithmetic. [The comparison](comparison.md) has the numbers.
+What a proof rests on has to be small enough to be read, and a solver in another language, with its
+own build, is not. The engine is a few thousand lines of Rust, and safe but for the lock around its
+arena in a build without `std`. The price is that it is not as strong as z3 or CBMC on hard
+arithmetic. [The comparison](comparison.md) has the numbers.

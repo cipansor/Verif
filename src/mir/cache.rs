@@ -8,7 +8,7 @@
 //! Only `Verified` and `Failed` are kept. What was not decided might be next time, with more
 //! time for it.
 
-use crate::mir::verify::{FnOutcome, Site};
+use crate::mir::verify::{FnOutcome, Found, Site};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ pub(crate) enum Cached {
         obligations: usize,
         panics_ruled_out: usize,
         as_long_as: Vec<String>,
+        given: Vec<String>,
         processor: Vec<String>,
     },
     Failed {
@@ -33,8 +34,8 @@ pub(crate) enum Cached {
 impl Cached {
     pub(crate) fn to_outcome(&self) -> FnOutcome {
         match self.clone() {
-            Cached::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
-                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor }
+            Cached::Verified { obligations, panics_ruled_out, as_long_as, given, processor } => {
+                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, given, processor }
             }
             Cached::Failed { kind, detail, clause, at } => {
                 FnOutcome::Failed { kind, detail, clause, at }
@@ -45,8 +46,14 @@ impl Cached {
     /// `None` for an outcome that is not kept.
     pub(crate) fn of(outcome: &FnOutcome) -> Option<Cached> {
         match outcome.clone() {
-            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
-                Some(Cached::Verified { obligations, panics_ruled_out, as_long_as, processor })
+            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, given, processor } => {
+                Some(Cached::Verified {
+                    obligations,
+                    panics_ruled_out,
+                    as_long_as,
+                    given,
+                    processor,
+                })
             }
             FnOutcome::Failed { kind, detail, clause, at } => {
                 Some(Cached::Failed { kind, detail, clause, at })
@@ -62,6 +69,8 @@ pub(crate) enum Known {
     Outcome(Cached),
     /// The bound on its steps that was found, or `None` where its contract says one.
     Bound(Option<String>),
+    /// What was found to be true of a struct. It says nothing where that is nothing.
+    Found(Found),
 }
 
 /// What is known of one crate, by the name the dump gives each function, or by what is known
@@ -104,14 +113,17 @@ impl Store {
                     obligations,
                     panics_ruled_out,
                     as_long_as,
+                    given,
                     processor,
                 }) => {
                     fields.insert(0, "V".into());
                     fields.extend([obligations.to_string(), panics_ruled_out.to_string()]);
-                    // A line that ends too early must not be a proof of more.
-                    fields.push(as_long_as.len().to_string());
-                    fields.push(processor.len().to_string());
-                    fields.extend(as_long_as.iter().chain(processor).cloned());
+                    fields.extend(lists([as_long_as, given, processor]));
+                }
+                Known::Found(Found { of, says, as_long_as, but_for }) => {
+                    fields.insert(0, "S".into());
+                    fields.push(of.clone());
+                    fields.extend(lists([says, as_long_as, but_for]));
                 }
                 Known::Bound(bound) => {
                     fields.insert(0, "B".into());
@@ -140,6 +152,23 @@ impl Store {
     }
 }
 
+/// Some lists in one, with how long each is in front. A line that ends too early must not be a
+/// proof of more.
+fn lists(all: [&Vec<String>; 3]) -> Vec<String> {
+    let sizes = all.iter().map(|l| l.len().to_string());
+    sizes.chain(all.iter().flat_map(|l| l.iter().cloned())).collect()
+}
+
+fn listed(fields: &[String]) -> Option<[Vec<String>; 3]> {
+    let (sizes, mut rest) = fields.split_at_checked(3)?;
+    let mut out = [const { Vec::new() }; 3];
+    for (list, size) in out.iter_mut().zip(sizes) {
+        let (these, others) = rest.split_at_checked(size.parse().ok()?)?;
+        (*list, rest) = (these.to_vec(), others);
+    }
+    rest.is_empty().then_some(out)
+}
+
 fn entry(line: &str) -> Option<(String, Known)> {
     let fields: Vec<String> = line.split('\t').map(unescape).collect();
     let site = |text: &String| {
@@ -149,22 +178,23 @@ fn entry(line: &str) -> Option<(String, Known)> {
         Some(Site { file, line: line.parse().ok()?, col: col.parse().ok()? })
     };
     let (name, c) = match fields.as_slice() {
-        [tag, name, a, b, n, m, names @ ..] if tag == "V" => {
-            let (n, m): (usize, usize) = (n.parse().ok()?, m.parse().ok()?);
-            if n.checked_add(m)? != names.len() {
-                return None;
-            }
+        [tag, name, a, b, names @ ..] if tag == "V" => {
             let (obligations, panics_ruled_out) = (a.parse().ok()?, b.parse().ok()?);
-            let (as_long_as, processor) = (names[..n].to_vec(), names[n..].to_vec());
+            let [as_long_as, given, processor] = listed(names)?;
             (
                 name,
                 Known::Outcome(Cached::Verified {
                     obligations,
                     panics_ruled_out,
                     as_long_as,
+                    given,
                     processor,
                 }),
             )
+        }
+        [tag, name, of, names @ ..] if tag == "S" => {
+            let [says, as_long_as, but_for] = listed(names)?;
+            (name, Known::Found(Found { of: of.clone(), says, as_long_as, but_for }))
         }
         [tag, name] if tag == "B" => (name, Known::Bound(None)),
         [tag, name, bound] if tag == "B" => (name, Known::Bound(Some(bound.clone()))),
@@ -304,6 +334,7 @@ mod tests {
             Known::Outcome(Cached::Verified {
                 obligations,
                 panics_ruled_out: 1,
+                given: as_long_as.iter().skip(1).cloned().collect(),
                 as_long_as,
                 processor,
             })
@@ -313,6 +344,16 @@ mod tests {
             ("d", proved(0, &["`f`", "the drop of `T`"])),
             ("steps of a", Known::Bound(Some("2 * s.len() + 16".into()))),
             ("steps of b", Known::Bound(None)),
+            ("what is true of S", Known::Found(Found::default())),
+            (
+                "what is true of m::S",
+                Known::Found(Found {
+                    of: "m::S".into(),
+                    says: vec!["self.a <= self.b".into(), "self.a != 0".into()],
+                    as_long_as: Vec::new(),
+                    but_for: vec!["m::S::set".into()],
+                }),
+            ),
             ("b\n", failed("line\nline\r\\t\\", Some(""))),
             ("c", failed("", None)),
         ]
@@ -320,7 +361,7 @@ mod tests {
         .into();
         store.save(&entries).unwrap();
         assert_eq!(store.load(), entries);
-        std::fs::write(&store.file, "V\ta\tx\t1\t0\nV\ta\t2\t1\nV\ta\t2\t1\t2\t`f`\nF\tshort\nF\ta\tk\td\t\t1:x:f\nnothing\n")
+        std::fs::write(&store.file, "V\ta\tx\t1\t0\t0\t0\nV\ta\t2\t1\nV\ta\t2\t1\t2\t0\t0\t`f`\nS\ta\tS\t1\t0\t0\nF\tshort\nF\ta\tk\td\t\t1:x:f\nnothing\n")
             .unwrap();
         assert!(store.load().is_empty(), "a line that is not whole is no verdict");
         std::fs::remove_dir_all(&dir).unwrap();

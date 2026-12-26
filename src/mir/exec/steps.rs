@@ -125,7 +125,8 @@ impl<'a> Machine<'_, 'a> {
         let rounds = self.rounds(frame, contract, (before, head), changed, measure, back)?;
         if rounds.is_empty() {
             let ends = self.ends_in_order(before, head, changed, back);
-            if !ends {
+            // A function that never comes back leaves nothing behind that it could have broken.
+            if !ends && !self.mode.keeps {
                 self.unknown(format!(
                     "whether the loop at line {line} ends is not known, and so not how many steps \
                      it takes: say in `variant:` what gets less with each round"

@@ -2,7 +2,7 @@
 
 use crate::json::{Json, object};
 use crate::project::Unit;
-use verif::mir::verify::{FileReport, FnOutcome, Reason, Site, Unchecked};
+use verif::mir::verify::{FileReport, FnOutcome, Found, Reason, Site, Unchecked};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Format {
@@ -78,14 +78,18 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
         let (unit, report) = result;
         let outcomes = report.outcomes.iter().map(|(name, outcome)| {
             let (label, mut detail) = match outcome {
-                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
-                    let list = |all: &[String]| -> Json {
-                        all.iter().map(|n| n.as_str().into()).collect::<Vec<Json>>().into()
-                    };
+                FnOutcome::Verified {
+                    obligations,
+                    panics_ruled_out,
+                    as_long_as,
+                    given,
+                    processor,
+                } => {
                     let fields = vec![
                         ("obligations", Json::from(*obligations)),
                         ("panics_ruled_out", (*panics_ruled_out).into()),
                         ("as_long_as", list(as_long_as)),
+                        ("given", list(given)),
                         ("processor", list(processor)),
                     ];
                     ("verified", fields)
@@ -137,13 +141,20 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
             ("outcomes", outcomes.collect::<Vec<_>>().into()),
             ("not_checked", unchecked(&report.missing)),
             ("not_in_this_build", unchecked(&report.left_out)),
-            (
-                "not_run",
-                report.not_run.iter().map(|n| n.as_str().into()).collect::<Vec<_>>().into(),
-            ),
+            ("not_run", list(&report.not_run)),
+            ("found", report.found.iter().map(found).collect::<Vec<_>>().into()),
         ])
     };
     object([("crates", results.iter().map(one).collect::<Vec<_>>().into()), ("summary", summary)])
+}
+
+fn list(all: &[String]) -> Json {
+    all.iter().map(|n| n.as_str().into()).collect::<Vec<Json>>().into()
+}
+
+fn found(it: &Found) -> Json {
+    let (says, as_long_as) = (list(&it.says), list(&it.as_long_as));
+    object([("struct", it.of.as_str().into()), ("says", says), ("as_long_as", as_long_as)])
 }
 
 /// The file, line and column of a place, or of a report's root file without them.

@@ -221,6 +221,8 @@ impl Reader<'_> {
     /// make, and report the contracts among that.
     fn what_is_not_seen(&mut self) {
         self.krate.macros = self.macros.iter().map(|(m, _)| m.name.clone()).collect();
+        let is_std = |krate: &String| matches!(krate.as_str(), "std" | "core" | "alloc");
+        self.krate.uses_macros_of_another = !self.macro_uses.iter().all(is_std);
         let not_seen = &mut self.krate.not_seen;
         // `$m!(…)` calls whichever macro it is given the name of.
         let by_name = self.macros.iter().any(|(m, _)| m.calls_what_it_is_given);
@@ -897,6 +899,7 @@ impl<'s> Items<'_, '_, 's> {
             let id = self.r.krate.fns.len();
             let after = self.function(scope, start, k, end, owner, presence, contract);
             self.r.krate.fns[id].exported = exported;
+            self.r.krate.fns[id].is_unsafe = (start..k).any(|j| t.text(j) == "unsafe");
             self.r.krate.fns[id].needs = needs;
             return after;
         }
@@ -1180,6 +1183,10 @@ impl<'s> Items<'_, '_, 's> {
             at: self.place(start),
             presence,
             exported: false,
+            is_unsafe: false,
+            loosens: Vec::new(),
+            says_unsafe: (start..t.close(stop)).any(|j| t.text(j) == "unsafe"),
+            calls: self.macros_called(stop, t.close(stop)),
             contract,
             has_body,
             end: t.at(t.close(stop)),
@@ -1198,6 +1205,25 @@ impl<'s> Items<'_, '_, 's> {
             self.r.krate.fns[id].loops = std::mem::replace(&mut self.r.loops, outer);
         }
         (t.after(stop)).min(end)
+    }
+
+    /// The macros that are called between two places.
+    fn macros_called(&self, from: usize, to: usize) -> BTreeSet<String> {
+        let t = self.t;
+        let mut out = BTreeSet::new();
+        for i in from..to {
+            let is_call = t.text(i + 1) == "!" && t.kind(i + 2) == Some(Kind::Open);
+            if let (true, Some(name)) = (is_call, t.ident(i)) {
+                let mut path = name.to_string();
+                let mut j = i;
+                while j > from + 1 && t.text(j - 1) == "::" {
+                    path = format!("{}::{path}", t.text(j - 2));
+                    j -= 2;
+                }
+                out.insert(path);
+            }
+        }
+        out
     }
 
     /// The parameters between the parentheses at `open`.
@@ -1265,8 +1291,8 @@ impl<'s> Items<'_, '_, 's> {
         let own = params.clone();
         let is_a_macro = |a: &&Attr| t.ident(a.from) != Some("derive") && !is_builtin(t, a);
         let remade = attrs.iter().find(is_a_macro).map(|a| type_text(t, a.from, a.from + 1));
-        let def =
-            StructDef { path, scope, params: own, fields, open: public, repr, invariant, remade };
+        let (open, by) = (public, By::Contract);
+        let def = StructDef { path, scope, params: own, fields, open, repr, invariant, by, remade };
         self.r.krate.structs.push(def);
         self.derives(scope, name, &params, attrs);
     }

@@ -248,6 +248,34 @@ fn a_panic_is_printed_as_a_test() {
     p.verif("--all-functions").exits(1).says(&["0 verified, 2 failed"]);
 }
 
+/// The second time what is true of the struct was kept, and it is proved with it again.
+#[test]
+fn what_was_found_of_a_struct_is_said() {
+    let p = Project::library(
+        "pub struct Few { xs: [u8; 4], len: usize }
+         impl Few {
+             pub fn new() -> Few { Few { xs: [0; 4], len: 0 } }
+             pub fn push(&mut self, x: u8) {
+                 if self.len < 4 { self.xs[self.len] = x; self.len += 1; }
+             }
+             pub fn all(&self) -> &[u8] { &self.xs[..self.len] }
+         }\n",
+    );
+    for _ in 0..2 {
+        let run = p.verif("--all-functions --format json").exits(0);
+        let report = Json::read(run.stdout.trim()).unwrap();
+        let c = &report.get("crates").list()[0];
+        let [few] = c.get("found").list() else { panic!("one struct: {}", run.stdout) };
+        assert_eq!(few.get("struct").text(), "Few");
+        assert!(few.get("says").list().iter().any(|s| s.text() == "self.len <= self.xs.len()"));
+        let outcomes = c.get("outcomes").list();
+        let all = outcomes.iter().find(|o| o.get("name").text() == "all").unwrap();
+        assert_eq!(all.get("given").list()[0].text(), "Few");
+    }
+    p.verif("--all-functions").exits(0).says(&["every `Few` has `self.len <= self.xs.len()`"]);
+    p.verif("--all-functions --no-search").exits(1).says(&["2 verified, 1 failed"]);
+}
+
 /// The second time the bound is one that was kept, and a function without one is asked again.
 #[test]
 fn a_function_that_is_not_linear_is_found() {

@@ -89,7 +89,11 @@ impl<'a> Machine<'_, 'a> {
                         return done;
                     }
                 }
-                self.dispatch(st, &call)
+                let careful = self.mode.keeps && self.env.is_careful(frame.f);
+                let outer = std::mem::replace(&mut self.careful, careful);
+                let done = self.dispatch(st, &call);
+                self.careful = outer;
+                done
             }
         }
     }
@@ -143,6 +147,7 @@ impl<'a> Machine<'_, 'a> {
             Some((f, contract)) => self.call_by_contract(st, c, f, contract),
             None => match self.call_brought(&st, c, false) {
                 Some(done) => done,
+                None if self.careful && declared.is_none() => self.call_outside(st, c),
                 None => Err(format!("call to unmodelled function `{}`", c.name)),
             },
         }
@@ -258,6 +263,10 @@ impl<'a> Machine<'_, 'a> {
         let message = self.panic_message(frame, &st, &name, args);
         if let Some(owed) = &mut self.owed {
             owed.push((st.path, message));
+            return Ok(());
+        }
+        if self.mode.keeps {
+            self.seen_after_a_panic(&st, st.path);
             return Ok(());
         }
         let verdict = self.whatever_the_layout(st.path, st.path, |m, path| m.find(path));
@@ -430,6 +439,7 @@ impl<'a> Machine<'_, 'a> {
             Names { values: &values, unclear: &none, words, entry, steps }
         };
 
+        self.seen_after_a_panic(&st, st.path);
         self.passes_invariants(&st, &c.args, params)?;
         // By induction, another call of the function that is verified keeps every invariant.
         let by = if measure.is_some() { Maker::KEEPER } else { Maker::ANYWHERE };

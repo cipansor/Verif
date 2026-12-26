@@ -16,6 +16,8 @@ What to check:
       --all-functions       also those without a contract: that no input makes one panic
       --linear              also that none takes more steps than so many for each element and
                             each unit of a number that it is given
+      --no-search           know no more of a struct than its `invariant:` says, instead of
+                            looking for what every function of the crate keeps true of it
   -p, --package NAME        a package of the workspace (repeatable)
       --workspace           every package of the workspace
       --lib, --bins, --examples, --bin NAME, --example NAME
@@ -63,6 +65,7 @@ pub struct Args {
     pub functions: Vec<String>,
     pub all_functions: bool,
     pub linear: bool,
+    pub no_search: bool,
     pub format: Format,
     pub emit_test: Option<String>,
     pub cache: Cache,
@@ -132,6 +135,7 @@ impl Args {
                 "--workspace" | "--all" => out.workspace = true,
                 "--all-functions" => out.all_functions = true,
                 "--linear" => out.linear = true,
+                "--no-search" => out.no_search = true,
                 "--no-cache" => {
                     once("--cache")?;
                     out.cache = Cache::Off;
@@ -265,6 +269,7 @@ mod tests {
         // Only the first argument can be the name of the subcommand.
         assert_eq!(read("verif --cache verif").unwrap().cache, Cache::Dir("verif".into()));
         assert_eq!(read("--profile debug").unwrap().profile.as_deref(), Some("dev"));
+        assert!(read("a.rs --no-search").unwrap().no_search && !a.no_search);
     }
 
     #[test]

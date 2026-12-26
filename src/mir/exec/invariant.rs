@@ -26,7 +26,7 @@ use crate::mir::exec::value::{
 use crate::mir::link::Linked;
 use crate::mir::parse::path::{tail, type_args, type_head};
 use crate::mir::parse::{Int, Len, Ty, USIZE_WIDTH};
-use crate::mir::spec::krate::StructDef;
+use crate::mir::spec::krate::{By, StructDef};
 use crate::smt::{self, Pred, Var};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -44,6 +44,11 @@ const MAX_EACH: u64 = 4;
 pub(crate) struct Promise {
     /// The struct, as a report calls it.
     pub(crate) of: String,
+    /// Its whole path, and whose word this is.
+    path: String,
+    by: By,
+    /// Whether the function has to keep it.
+    owed: bool,
     clauses: Vec<Clause>,
     words: Words,
 }
@@ -101,7 +106,8 @@ impl<'a> Symbols<'a> {
                 words.compiles.extend(compiles.map(|p| (name.to_string(), p)));
             }
         }
-        Ok(Promise { of: tail(&item.path).to_string(), clauses, words })
+        let (of, path, by) = (tail(&item.path).to_string(), item.path.clone(), item.by);
+        Ok(Promise { of, path, by, owed: self.layouts.is_owed(item), clauses, words })
     }
 
     /// Whether the function says that it breaks the invariant of this struct.
@@ -156,9 +162,10 @@ impl<'a> Symbols<'a> {
         }
         self.nested.set(self.nested.get() + 1);
         let there = by.there.unwrap_or(smt::truth(true));
+        let says = promise.as_ref().map_or(By::Contract, |p| p.by);
         match promise.and_then(|p| self.rely(&p, made, there)) {
             Ok(()) => {}
-            Err(why) if by.alone => {
+            Err(why) if by.alone && says == By::Contract => {
                 self.trouble.borrow_mut().get_or_insert(why);
             }
             // Where a `&mut` in it leads is not known, and it may be about that.
@@ -182,7 +189,7 @@ impl<'a> Symbols<'a> {
             self.assume(smt::implies(there, truth.yes));
             all = smt::and(all, truth.yes);
         }
-        self.relied.borrow_mut().entry(p.of.clone()).or_insert(all);
+        self.relied.borrow_mut().entry(p.path.clone()).or_insert(all);
         Ok(())
     }
 
@@ -305,12 +312,15 @@ struct Walk<'s> {
     unseen: Vec<(Pred, String)>,
     /// The same for what can lead into one that can be seen.
     unknown: Vec<(Pred, String)>,
+    /// Whether it is about every invariant, and not only about those that the function owes.
+    every: bool,
 }
 
 impl<'s> Walk<'s> {
     fn new(st: &'s State, any: BTreeMap<Vec<usize>, Var>) -> Walk<'s> {
         let (path, left, leaks) = (Vec::new(), Vec::new(), Vec::new());
-        Walk { st, path, any, left, leaks, unseen: Vec::new(), unknown: Vec::new() }
+        let (unseen, unknown, every) = (Vec::new(), Vec::new(), false);
+        Walk { st, path, any, left, leaks, unseen, unknown, every }
     }
 }
 
@@ -334,7 +344,7 @@ impl<'a> Machine<'_, 'a> {
         }
         for (of, says) in &*self.cx.relied.borrow() {
             if self.never(*says) {
-                return Err(format!("no value has the invariant of `{of}`"));
+                return Err(format!("no value has the invariant of `{}`", tail(of)));
             }
         }
         Ok(())
@@ -350,7 +360,8 @@ impl<'a> Machine<'_, 'a> {
         if !self.cx.layouts.have_invariants() {
             return Ok(());
         }
-        let mut w = Walk::new(st, BTreeMap::new());
+        // The callee relies on what was found too.
+        let mut w = Walk { every: true, ..Walk::new(st, BTreeMap::new()) };
         let way = Way { when: smt::truth(true), moved: false, shared: false, hidden: false };
         for (i, (v, (_, ty))) in args.iter().zip(params).enumerate() {
             self.look(&mut w, i, v, ty, way);
@@ -457,10 +468,21 @@ impl<'a> Machine<'_, 'a> {
     /// Show the invariant of a value, or that it is `hidden` whether it can be broken.
     fn shows(&mut self, st: &mut State, one: &Left, v: &Value, hidden: bool) -> Result<(), String> {
         let of = &one.promise.of;
-        let said = self.cx.said_of(&one.promise, v, &st.mem)?;
+        let said = self.cx.said_of(&one.promise, v, &st.mem);
+        if one.promise.by == By::Guess {
+            self.finds(st, &one.promise, said);
+            return Ok(());
+        }
+        let said = said?;
         st.absorb(self.cx);
         for (clause, truth, needs) in said {
             self.meaningful(st.path, &needs)?;
+            if one.promise.by == By::Search && !self.always(st.path, truth.yes) {
+                return Err(format!(
+                    "whether `{clause}` is true of the `{of}` that is given, as it was found to be \
+                     of every one"
+                ));
+            }
             if hidden && !self.always(st.path, truth.yes) {
                 return Err(format!(
                     "whether the invariant `{clause}` of `{of}` can be broken through a reference \
@@ -474,6 +496,83 @@ impl<'a> Machine<'_, 'a> {
         Ok(())
     }
 
+    /// Find out which clauses of a guess hold here. One that need not is of no use to those
+    /// after it.
+    fn finds(&mut self, st: &mut State, guess: &Promise, said: Result<Vec<Said>, String>) {
+        st.absorb(self.cx);
+        for (n, clause) in guess.clauses.iter().enumerate() {
+            let said = said.as_ref().ok().and_then(|s| s.get(n));
+            let holds = |(_, truth, needs): &Said| {
+                needs.iter().all(|need| self.always(st.path, need.cond))
+                    && self.always(st.path, truth.yes)
+            };
+            match said.filter(|s| !self.report.broken.contains(&clause.text) && holds(s)) {
+                Some((_, truth, _)) => st.assume(truth.yes),
+                None => {
+                    self.report.broken.insert(clause.text.clone());
+                }
+            }
+        }
+    }
+
+    /// Find out what is still true of what others can see when a panic at this point is caught.
+    ///
+    /// They have what the function was given behind a `&mut`, and what is dropped on the way out
+    /// has its destructor run. Only a guess is looked at like that. An invariant that is written
+    /// is relied on where every function that can break it is shown not to panic.
+    pub(super) fn seen_after_a_panic(&mut self, st: &State, when: Pred) {
+        if !self.mode.keeps || self.owed.is_some() || self.out_of_budget() {
+            return;
+        }
+        let mut st = st.clone();
+        st.path = when;
+        let all = self.left_behind_by_a_panic(&st);
+        if all.left.is_empty() && all.unseen.is_empty() || self.never(when) {
+            return;
+        }
+        for (when, ty) in &all.unseen {
+            if !self.never(smt::and(st.path, *when)) {
+                return self.unknown(format!(
+                    "whether each value in `{ty}` keeps its invariant when there is a panic"
+                ));
+            }
+        }
+        let left = all.left;
+        st.absorb(self.cx);
+        for one in left {
+            let mut st = st.clone();
+            st.assume(one.when);
+            if let Err(why) = self.shows(&mut st, &one, &one.value, false) {
+                return self.unknown(why);
+            }
+        }
+    }
+
+    fn left_behind_by_a_panic<'s>(&self, st: &'s State) -> Walk<'s> {
+        let mut w = Walk::new(st, BTreeMap::new());
+        self.look_at_arguments(&mut w);
+        // The destructor of a value that the function has in its hands runs too.
+        if !self.env.some_destructor(&|ty| self.cx.layouts.owes_invariant(ty)) {
+            return w;
+        }
+        let way = Way { when: smt::truth(true), moved: false, shared: false, hidden: false };
+        let calls = self.active.iter().copied().chain([0]);
+        for (n, (call, f)) in calls.filter_map(|c| Some((c, *self.frames.get(&c)?))).enumerate() {
+            for (local, ty) in f.locals.iter().filter(|(_, ty)| self.cx.layouts.owes_invariant(ty))
+            {
+                let slot = Slot::Local { call, local: *local };
+                if ty.is_ref() || !st.mem.holds(&slot) {
+                    continue;
+                }
+                let v = st.mem.read(self.cx, &Loc::slot(slot));
+                w.path.push(n + 1);
+                self.look(&mut w, *local as usize, &v, ty, way);
+                w.path.pop();
+            }
+        }
+        w
+    }
+
     /// Everything that is there for others when the function returns.
     fn left_behind<'s>(&self, st: &'s State, any: BTreeMap<Vec<usize>, Var>) -> Walk<'s> {
         let mut w = Walk::new(st, any);
@@ -481,16 +580,23 @@ impl<'a> Machine<'_, 'a> {
         let way = Way { when: smt::truth(true), moved: false, shared: false, hidden: false };
         let ret = st.mem.read(self.cx, &Loc::slot(Slot::Local { call: 0, local: 0 }));
         self.look(&mut w, 0, &ret, &f.ret_ty, way);
+        self.look_at_arguments(&mut w);
+        w
+    }
+
+    /// Look at what the function was given and somebody else still has.
+    fn look_at_arguments(&self, w: &mut Walk<'_>) {
+        let Some(f) = self.root.f else { return };
+        let way = Way { when: smt::truth(true), moved: true, shared: false, hidden: false };
         for (i, (name, l)) in self.root.param_names.iter().zip(&f.arg_locals).enumerate() {
             if let (Some(v), Some(ty)) = (self.root.args.get(name), f.ty_of(*l)) {
-                self.look(&mut w, i + 1, v, ty, Way { moved: true, ..way });
+                self.look(w, i + 1, v, ty, way);
             }
         }
         // A value that is being dropped is gone afterwards, and what is in it is not.
         if self.env.is_drop(f) {
             w.left.retain(|l| l.path != [1, 0]);
         }
-        w
     }
 
     /// Look at the `n`th part of what was looked at last.
@@ -502,7 +608,10 @@ impl<'a> Machine<'_, 'a> {
 
     fn look_at(&self, w: &mut Walk<'_>, v: &Value, ty: &Ty, way: Way) {
         let layouts = &self.cx.layouts;
-        let may_have = layouts.has_invariant(ty);
+        let may_have = match w.every {
+            true => layouts.has_invariant(ty),
+            false => layouts.owes_invariant(ty),
+        };
         let leads = !way.shared && layouts.can_write_through(ty);
         if !(may_have || leads) || smt::truth_of(way.when) == Some(false) {
             return;
@@ -567,6 +676,7 @@ impl<'a> Machine<'_, 'a> {
             // The types are those of the place. What was made in the body need not know its own.
             (Shape::Record(of), Value::Record(def, fields)) if of.name == def.name => {
                 match self.cx.promise(&of).filter(|_| !way.moved && !self.cx.is_broken(&of)) {
+                    Some(Ok(p)) if !p.owed && !w.every => {}
                     Some(Ok(promise)) => {
                         let value = Value::Record(def, fields.clone());
                         w.left.push(Left { path: w.path.clone(), when: way.when, value, promise });
@@ -624,7 +734,10 @@ impl<'a> Machine<'_, 'a> {
     /// struct is makes any value of it.
     fn is_checked(&self, name: &str) -> bool {
         match self.env.resolve(&self.cx.layouts, name) {
-            Resolved::Body(i, _) => self.cx.layouts.with_invariant(&self.env.at(i).name).is_none(),
+            Resolved::Body(i, _) => {
+                let made = self.cx.layouts.with_invariant(&self.env.at(i).name);
+                made.is_none_or(|s| !self.cx.layouts.is_owed(s))
+            }
             _ => false,
         }
     }
@@ -677,7 +790,7 @@ impl<'a> Machine<'_, 'a> {
     fn handles_one(&self) -> bool {
         let Some(f) = self.root.f else { return false };
         let mut all = self.env.closures_in(f).chain([f]).flat_map(|f| f.locals.values());
-        all.any(|ty| self.cx.layouts.has_invariant(ty))
+        all.any(|ty| self.cx.layouts.owes_invariant(ty))
     }
 
     /// Look at each element, or at any one where there are many.

@@ -6,7 +6,10 @@
 
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{std_path, tail, type_head};
-use crate::mir::spec::krate::{Crate, ImplDef, Item, Library, Named, Owner, TraitId};
+use crate::mir::spec::contract::FnContract;
+use crate::mir::spec::krate::{
+    By, Crate, Glob, ImplDef, Item, Library, Named, Owner, Place, SourceFn, TraitId,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Numbers of items by their names, and by what they belong to. Each list is in the order of
@@ -31,6 +34,10 @@ pub(crate) struct Index {
     unknown: Vec<usize>,
     /// What has another name where it is imported.
     renamed: BTreeSet<String>,
+    /// What is imported by a name of its own that need not be of the standard library.
+    brought_in: BTreeSet<String>,
+    /// Whether another crate can have brought in names that are not said.
+    any_brought_in: bool,
     invariants: bool,
     /// The name of a type that is also one of a primitive type.
     primitive: Option<String>,
@@ -144,6 +151,19 @@ impl Crate {
             u.name.as_ref().is_some_and(|n| n != from).then(|| from.clone())
         });
         out.renamed = renamed.collect();
+        let is_std = |path: Option<&str>| matches!(path, Some("std" | "core" | "alloc"));
+        for u in self.scopes.iter().flat_map(|s| &s.uses) {
+            if let (Some(n), false) = (&u.name, is_std(u.path.first().map(String::as_str))) {
+                out.brought_in.insert(n.clone());
+            }
+            out.any_brought_in |= match &u.glob {
+                Glob::Unknown => true,
+                Glob::External(path) => !is_std(path.split("::").next()),
+                Glob::Pending => u.name.is_none(),
+                Glob::Module(_) | Glob::Variants => false,
+            };
+        }
+        out.any_brought_in |= self.uses_macros_of_another;
         self.index = out;
         // What kind a type is depends on which types there are.
         for i in 0..self.impls.len() {
@@ -298,6 +318,71 @@ impl Crate {
     /// Whether some struct has an invariant.
     pub(crate) fn has_invariants(&self) -> bool {
         self.index.invariants
+    }
+
+    /// Whether the invariant of a struct is one that was found.
+    pub(crate) fn is_found(&self, path: &str) -> bool {
+        self.structs.iter().any(|s| s.path == path && s.by == By::Search && s.invariant.is_some())
+    }
+
+    /// Say what the invariant of a struct is that nobody wrote one for, and whose word that is.
+    pub(crate) fn set_invariant(&mut self, of: usize, says: Vec<String>, by: By) {
+        let contract = FnContract { invariants: says, ..FnContract::default() };
+        let said = !contract.invariants.is_empty();
+        let item = &mut self.structs[of];
+        (item.invariant, item.by) = (said.then(|| (contract, Place::default())), by);
+        self.index.invariants = self.structs.iter().any(|s| s.invariant.is_some());
+    }
+
+    /// Whether a function can do nothing undefined by itself: there is no `unsafe` in it, and it
+    /// calls no macro that could have one in what it makes.
+    pub(crate) fn is_safe_throughout(&self, f: &SourceFn) -> bool {
+        const KNOWN: [&str; 30] = [
+            "assert",
+            "assert_eq",
+            "assert_ne",
+            "cfg",
+            "column",
+            "concat",
+            "dbg",
+            "debug_assert",
+            "debug_assert_eq",
+            "debug_assert_ne",
+            "env",
+            "eprint",
+            "eprintln",
+            "file",
+            "format",
+            "format_args",
+            "include_bytes",
+            "include_str",
+            "line",
+            "matches",
+            "module_path",
+            "option_env",
+            "panic",
+            "print",
+            "println",
+            "stringify",
+            "unreachable",
+            "vec",
+            "write",
+            "writeln",
+        ];
+        let is_known = |path: &String| {
+            let name = match path.rsplit_once("::") {
+                Some(("std" | "core" | "alloc", name)) => name,
+                Some(_) => return false,
+                // Another one can have been imported by that name.
+                None if self.index.any_brought_in => return false,
+                None if self.macros.contains(path) || self.index.brought_in.contains(path) => {
+                    return false;
+                }
+                None => path,
+            };
+            KNOWN.binary_search(&name).is_ok()
+        };
+        !f.says_unsafe && f.calls.iter().all(is_known)
     }
 
     /// Whether something is called by another name where it is imported.

@@ -12,6 +12,7 @@ use crate::mir::exec::obligation::{MirReport, Obligation};
 use crate::mir::exec::root::{RunOptions, run_fn};
 use crate::mir::link::{Claim, Linked};
 use crate::smt::{self, Verdict};
+use std::collections::BTreeSet;
 
 /// How a function is run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,6 +27,11 @@ pub(crate) struct Mode {
     pub(crate) size: Option<Size>,
     /// What there need not be more of than one.
     pub(crate) seeks: Seeks,
+    /// Whether it is only asked which clauses of a guessed invariant the function keeps when it
+    /// returns. That it returns, and that its contract holds, is for another run to show.
+    pub(crate) keeps: bool,
+    /// Whether its caller sees to it that nothing undefined happens, as for an `unsafe fn`.
+    pub(crate) trusted: bool,
 }
 
 /// What an attempt comes to an end with. Whatever else there is to find beside it, no proof
@@ -118,6 +124,25 @@ pub(crate) fn find_slow(
     report.first_failure().map(Obligation::failure_detail)
 }
 
+/// What became of a guessed invariant in one function.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Kept {
+    /// The clauses that it was not shown to keep. `None` where not all that it does is known.
+    pub(crate) broken: Option<BTreeSet<String>>,
+    /// The structs whose invariant it took to be true of what it was given, by their paths.
+    pub(crate) relied: BTreeSet<String>,
+}
+
+/// Find out which clauses of a guessed invariant a function keeps.
+pub(crate) fn find_kept(
+    env: &Linked<'_>,
+    of: &Subject<'_>,
+    claim: Option<&Claim<'_>>,
+    options: RunOptions,
+) -> Kept {
+    Attempts { env, of, claim, options, any_of: &[] }.keeps()
+}
+
 fn stopped(r: &MirReport, why: &str) -> bool {
     r.unknown_paths.iter().any(|u| u.why.starts_with(why))
 }
@@ -193,6 +218,37 @@ impl Attempts<'_, '_> {
         Ok(guessed.filter(|r| r.obligations.iter().all(open)).unwrap_or(report))
     }
 
+    /// What is shown in any of the attempts holds, each of which goes through all that there is.
+    fn keeps(&self) -> Kept {
+        let trusted = self.of.source.is_some_and(|s| s.is_unsafe);
+        let plain = Mode { keeps: true, trusted, ..Mode::default() };
+        let cuts = Mode { cuts: true, ..plain };
+        let mut out = Kept::default();
+        let mut next = if self.has_bare_loop() { vec![plain, cuts] } else { vec![plain] };
+        while let Some(mode) = next.pop() {
+            let part = if mode.cuts { GUESS } else { 1 };
+            let clock = self.options.clock.map(|c| c.part(part));
+            let Ok(r) = self.attempt(mode, RunOptions { clock, ..self.options }) else { continue };
+            out.relied.extend(r.relied.iter().cloned());
+            if r.is_proved() {
+                let broken = match out.broken.take() {
+                    Some(so_far) => so_far.intersection(&r.broken).cloned().collect(),
+                    None => r.broken,
+                };
+                let settled = broken.is_empty() || !mode.cuts;
+                out.broken = Some(broken);
+                if settled {
+                    break;
+                }
+            } else if !mode.joins && stopped(&r, TOO_MANY_PATHS) {
+                next.push(Mode { joins: true, ..mode });
+            } else if !mode.cuts && !self.has_bare_loop() && r.went_round {
+                next.push(Mode { joins: false, ..cuts });
+            }
+        }
+        out
+    }
+
     fn attempt(&self, mut mode: Mode, options: RunOptions) -> Result<MirReport, String> {
         if !self.any_of.is_empty() {
             mode.seeks = Seeks::WrongButForTime;
@@ -232,7 +288,8 @@ impl Attempts<'_, '_> {
             return None;
         }
         SIZES.iter().find_map(|size| {
-            let mode = Mode { joins: true, cuts: false, size: Some(*size), seeks: Seeks::TooLong };
+            let seeks = Seeks::TooLong;
+            let mode = Mode { joins: true, size: Some(*size), seeks, ..Mode::default() };
             let mut report = self.attempt(mode, self.options).ok()?;
             let failed = |o: &Obligation| {
                 !o.is_discharged() && o.verdict != Verdict::Unknown && o.is_about_steps()

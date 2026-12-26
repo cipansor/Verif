@@ -1,5 +1,6 @@
 //! The result vocabulary: one outcome per function, one report per crate.
 
+use crate::mir::parse::path::readable;
 use crate::mir::verify::edition::Edition;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -39,6 +40,9 @@ pub enum FnOutcome {
         /// here, such as `<T as Add>::add`. The proof is for whatever it does, but that it does
         /// not panic is for whoever brings it to see to.
         as_long_as: Vec<String>,
+        /// The structs, by their paths, of which something was found to be always true that the
+        /// proof rests on. What that is says [`FileReport::found`].
+        given: Vec<String>,
         /// The features that the processor has to have, such as `avx2`, where it runs what is
         /// undefined on one that has not, and neither the build, nor the function's own
         /// `#[target_feature]`, nor a test when it runs says that it has.
@@ -82,7 +86,9 @@ impl FnOutcome {
 impl fmt::Display for FnOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, processor } => {
+            FnOutcome::Verified {
+                obligations, panics_ruled_out, as_long_as, processor, ..
+            } => {
                 write!(
                     f,
                     "verified ({obligations} obligation(s), {panics_ruled_out} panic(s) ruled out)"
@@ -152,6 +158,26 @@ pub struct FileReport {
     /// Functions that can break the `invariant:` of a struct, where only some functions were
     /// asked for and these are not among them. What is verified holds if they keep it.
     pub not_run: Vec<String>,
+    /// What was found to be true of every value of some structs, where a proof rests on it.
+    pub found: Vec<Found>,
+}
+
+/// What was found to be true of every value of a struct that nobody wrote an `invariant:` for.
+///
+/// Every function that can make or change such a value was found to keep it, whether it was
+/// asked for or not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The path of the struct.
+    pub of: String,
+    /// The clauses, as an `invariant:` would have them.
+    pub says: Vec<String>,
+    /// The `unsafe` functions that others can call and that do not keep it for whatever they are
+    /// given: whoever calls one has to see to it.
+    pub as_long_as: Vec<String>,
+    /// These, and the functions that only the crate itself calls in the middle of others, by the
+    /// paths in the source.
+    pub(crate) but_for: Vec<String>,
 }
 
 /// A contract no body was checked against.
@@ -251,6 +277,22 @@ impl fmt::Display for FileReport {
         }
         for m in &self.left_out {
             writeln!(f, "  {:<28} not in this build", m.name)?;
+        }
+        for s in &self.found {
+            let what = s.says.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ");
+            write!(
+                f,
+                "  every `{}` has {what}: all that can change one keeps it",
+                readable(&s.of)
+            )?;
+            match s.as_long_as.as_slice() {
+                [] => writeln!(f)?,
+                all => {
+                    let all: Vec<String> = all.iter().map(|n| format!("`{n}`")).collect();
+                    let all = all.join(" and ");
+                    writeln!(f, ", as long as whoever calls {all}, `unsafe` as it is, sees to it")?;
+                }
+            }
         }
         self.unknown.iter().try_for_each(|n| writeln!(f, "  {n:<28} no such function"))?;
         if !self.not_run.is_empty() && !self.outcomes.is_empty() {

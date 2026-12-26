@@ -86,6 +86,19 @@ enum Wanted {
 }
 
 impl ObligationKind {
+    /// Whether what the function leaves behind, when it returns, is only known where this is met.
+    pub(crate) fn is_about_the_rest(&self) -> bool {
+        !matches!(
+            self,
+            ObligationKind::Panic { .. }
+                | ObligationKind::DivergingCall { .. }
+                | ObligationKind::Postcondition
+                | ObligationKind::VacuousPrecondition
+                | ObligationKind::LoopVariant
+                | ObligationKind::RecursiveDecreases
+        )
+    }
+
     fn wanted(&self) -> Wanted {
         match self {
             ObligationKind::Postcondition
@@ -288,6 +301,10 @@ pub struct MirReport {
     pub processor: BTreeSet<String>,
     /// Whether a loop was gone round one round after the other, with nothing written over it.
     pub(crate) went_round: bool,
+    /// The clauses of a guessed invariant that need not hold of what the function leaves.
+    pub(crate) broken: BTreeSet<String>,
+    /// The structs whose invariant was taken to be true of something, by their paths.
+    pub(crate) relied: BTreeSet<String>,
 }
 
 impl MirReport {

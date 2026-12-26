@@ -33,14 +33,16 @@ cargo run --release --features std --bin cargo-verif -- verif probe.rs --edition
 ```
 
 - The compiler that `tests/mir/` reads the MIR of is `VERIF_RUSTC`, or the `rustc` on the path. It
-  is a path and not the name of a toolchain: `VERIF_RUSTC=$(rustup which --toolchain nightly rustc)`.
+  is a path and not the name of a toolchain: `VERIF_RUSTC=$(rustup which --toolchain nightly
+  rustc)`.
 - What the MIR looks like depends on the compiler, so a change to `src/mir/` needs the tests on
   1.85, on stable and on nightly.
 - `VERIF_RANDOM_SEED=7 VERIF_RANDOM_CASES=500` sweeps the random programs (`random::`), numbers
   (`numbers::`), floating point (`floats::`), chains of iterators (`chains::`), loops over them
   (`laps::`), loops that do something to all elements (`sofar::`), moves of elements (`arrays::`,
   `vecs::`), heaps (`heaps::`), who frees a box (`owners::`), raw pointers (`cursors::`), running
-  time (`rounds::`), structs with an invariant (`keepers::`), generic functions (`kinds::`),
+  time (`rounds::`), structs with an invariant (`keepers::`) and those that one has to be found for
+  (`secrets::`), generic functions (`kinds::`),
   comparisons (`orders::`), texts (`words::`), slices that a loop shortens (`spans::`), times
   (`limits::`), the vectors of x86-64 (`vectors::`) and what a macro expands to (`macros::`) further
   than the suite does. Do that after a change to `src/mir/exec/`, `src/mir/contract/` or
