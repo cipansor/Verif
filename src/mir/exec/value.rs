@@ -12,7 +12,7 @@ use crate::mir::exec::symbols::Symbols;
 use crate::mir::parse::{Int, LocalIdx, Num, Ty};
 use crate::smt::{self, Pred, Var};
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -146,12 +146,9 @@ impl EnumValue {
         self.tag.map(|t| smt::eq_const(t, variant.into()))
     }
 
-    /// False when the tag is a known variant other than `variant`.
+    /// False when the tag is one of known variants of which none is `variant`.
     pub(crate) fn admits(&self, variant: u32) -> bool {
-        match self.tag.and_then(constant) {
-            Some(k) => k == u64::from(variant),
-            None => true,
-        }
+        self.is(variant).and_then(smt::truth_of) != Some(false)
     }
 }
 
@@ -211,7 +208,7 @@ impl Seq {
 }
 
 /// Which element an operation names.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Index {
     At(u64),
     Sym(Var),
@@ -226,6 +223,14 @@ impl Index {
         match self {
             Index::At(k) => smt::word(k.into(), 64),
             Index::Sym(v) => v,
+        }
+    }
+
+    /// The same one, written the way that it is however it was come by.
+    pub(crate) fn tidied(self) -> Index {
+        match self {
+            Index::Sym(v) => Index::of(smt::tidied(v)),
+            at => at,
         }
     }
 
@@ -266,7 +271,11 @@ impl Index {
 }
 
 /// What a sequence holds, as the history of how it came to hold it.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// One history can be in another more than once: what was inserted into is in front of what was
+/// inserted and behind it. Written out it would be twice as long with every step, so nothing here
+/// goes into the same one twice, and a write goes on top of what has two sides and not into both.
+#[derive(Clone, Debug)]
 pub(crate) enum Contents {
     /// The elements written, newest last, over what the rest of them hold.
     Base { rest: Rest, writes: Vec<(Index, Value)> },
@@ -282,40 +291,98 @@ pub(crate) enum Contents {
     Sure(Rc<Contents>),
 }
 
+/// What was compared by now of two histories, and is the same.
+type Compared = BTreeSet<(*const Contents, *const Contents)>;
+
+impl PartialEq for Contents {
+    fn eq(&self, other: &Contents) -> bool {
+        std::ptr::eq(self, other) || self.is_same(other, &mut Compared::new())
+    }
+}
+
 impl Contents {
-    fn owns(&self) -> bool {
-        match self {
-            Contents::Base { rest, writes } => {
-                let rest = match rest {
-                    Rest::Fill(v) => v.owns(),
-                    Rest::Seen(_, c) => c.owns(),
-                    _ => false,
-                };
-                rest || writes.iter().any(|(_, v)| v.owns())
+    fn is_same(&self, other: &Contents, compared: &mut Compared) -> bool {
+        let alike = match (self, other) {
+            (Contents::Base { rest: r, writes: w }, Contents::Base { rest: s, writes: x }) => {
+                w == x
+                    && match (r, s) {
+                        (Rest::Over(_), Rest::Over(_)) => true,
+                        (Rest::Seen(of, _), Rest::Seen(as_, _)) => of == as_,
+                        _ => return r == s,
+                    }
             }
-            Contents::Either(_, a, b) => a.owns() || b.owns(),
-            Contents::From(_, c) | Contents::Back(_, c) | Contents::Sure(c) => c.owns(),
-            Contents::Splice { inner, outer, .. } => inner.owns() || outer.owns(),
+            (Contents::Either(c, ..), Contents::Either(d, ..)) => c == d,
+            (Contents::From(x, _), Contents::From(y, _))
+            | (Contents::Back(x, _), Contents::Back(y, _)) => x == y,
+            (Contents::Sure(_), Contents::Sure(_)) => true,
+            (
+                Contents::Splice { from, len, .. },
+                Contents::Splice { from: also_from, len: also, .. },
+            ) => from == also_from && len == also,
+            _ => false,
+        };
+        alike
+            && self.made_of().iter().flatten().zip(other.made_of().iter().flatten()).all(
+                |(a, b)| {
+                    // One that is not the same ends all of it, so what was compared before is.
+                    Rc::ptr_eq(a, b)
+                        || !compared.insert((Rc::as_ptr(a), Rc::as_ptr(b)))
+                        || a.is_same(b, compared)
+                },
+            )
+    }
+
+    /// Those that this one is made of.
+    fn made_of(&self) -> [Option<&Rc<Contents>>; 2] {
+        match self {
+            Contents::Base { rest: Rest::Seen(_, c) | Rest::Over(c), .. } => [Some(c), None],
+            Contents::Base { .. } => [None, None],
+            Contents::Either(_, a, b) => [Some(a), Some(b)],
+            Contents::From(_, c) | Contents::Back(_, c) | Contents::Sure(c) => [Some(c), None],
+            Contents::Splice { inner, outer, .. } => [Some(inner), Some(outer)],
         }
+    }
+
+    /// Whether something is so of this one or of one that it is made of. Each is asked once.
+    /// `None` is for asking those that it is made of.
+    pub(crate) fn has(&self, is: &mut dyn FnMut(&Contents) -> Option<bool>) -> bool {
+        let mut asked = BTreeSet::new();
+        let mut open = vec![self];
+        while let Some(c) = open.pop() {
+            match is(c) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => {
+                    let new = c.made_of().into_iter().flatten();
+                    open.extend(new.filter(|c| asked.insert(Rc::as_ptr(c))).map(|c| &**c));
+                }
+            }
+        }
+        false
+    }
+
+    fn owns(&self) -> bool {
+        self.has(&mut |c| {
+            let Contents::Base { rest, writes } = c else { return None };
+            let rest = matches!(rest, Rest::Fill(v) if v.owns());
+            (rest || writes.iter().any(|(_, v)| v.owns())).then_some(true)
+        })
     }
 
     /// Whether nothing in it was left as nobody wrote it.
     pub(crate) fn is_known(&self) -> bool {
-        match self {
+        !self.has(&mut |c| match c {
             Contents::Base { rest, writes } => {
                 let rest = match rest {
-                    Rest::Unknown => false,
-                    Rest::Fill(v) => **v != Value::Unknown,
-                    Rest::Seen(_, c) => c.is_known(),
-                    _ => true,
+                    Rest::Unknown => true,
+                    Rest::Fill(v) => **v == Value::Unknown,
+                    _ => false,
                 };
-                rest && writes.iter().all(|(_, v)| *v != Value::Unknown)
+                (rest || writes.iter().any(|(_, v)| *v == Value::Unknown)).then_some(true)
             }
-            Contents::Either(_, a, b) => a.is_known() && b.is_known(),
-            Contents::From(_, c) | Contents::Back(_, c) => c.is_known(),
-            Contents::Sure(_) => true,
-            Contents::Splice { inner, outer, .. } => inner.is_known() && outer.is_known(),
-        }
+            Contents::Sure(_) => Some(false),
+            _ => None,
+        })
     }
 
     /// What was written at an index, where nothing that came after can be there too.
@@ -327,26 +394,43 @@ impl Contents {
 
     /// The same with each element that was written changed.
     pub(crate) fn map(self: &Rc<Self>, f: &mut dyn FnMut(&Value) -> Value) -> Rc<Self> {
-        Rc::new(match &**self {
+        self.map_once(f, &mut BTreeMap::new())
+    }
+
+    fn map_once(
+        self: &Rc<Self>,
+        f: &mut dyn FnMut(&Value) -> Value,
+        mapped: &mut BTreeMap<*const Contents, Rc<Self>>,
+    ) -> Rc<Self> {
+        if let Some(c) = mapped.get(&Rc::as_ptr(self)) {
+            return c.clone();
+        }
+        let new = match &**self {
             Contents::Base { rest, writes } => Contents::Base {
                 rest: match rest {
                     Rest::Fill(v) => Rest::Fill(Box::new(f(v))),
-                    Rest::Seen(of, c) => Rest::Seen(of.clone(), c.map(f)),
+                    Rest::Seen(of, c) => Rest::Seen(of.clone(), c.map_once(f, mapped)),
+                    Rest::Over(c) => Rest::Over(c.map_once(f, mapped)),
                     rest => rest.clone(),
                 },
                 writes: writes.iter().map(|(i, v)| (*i, f(v))).collect(),
             },
-            Contents::Either(c, a, b) => Contents::Either(*c, a.map(f), b.map(f)),
-            Contents::From(by, c) => Contents::From(*by, c.map(f)),
-            Contents::Back(last, c) => Contents::Back(*last, c.map(f)),
-            Contents::Sure(c) => Contents::Sure(c.map(f)),
+            Contents::Either(c, a, b) => {
+                Contents::Either(*c, a.map_once(f, mapped), b.map_once(f, mapped))
+            }
+            Contents::From(by, c) => Contents::From(*by, c.map_once(f, mapped)),
+            Contents::Back(last, c) => Contents::Back(*last, c.map_once(f, mapped)),
+            Contents::Sure(c) => Contents::Sure(c.map_once(f, mapped)),
             Contents::Splice { from, len, inner, outer } => Contents::Splice {
                 from: *from,
                 len: *len,
-                inner: inner.map(f),
-                outer: outer.map(f),
+                inner: inner.map_once(f, mapped),
+                outer: outer.map_once(f, mapped),
             },
-        })
+        };
+        let new = Rc::new(new);
+        mapped.insert(Rc::as_ptr(self), new.clone());
+        new
     }
 }
 
@@ -365,6 +449,8 @@ pub(crate) enum Rest {
     Each(Rc<Each>),
     /// Those that are seen in the elements of another sequence.
     Seen(Rc<Regrouped>, Rc<Contents>),
+    /// Those of another one.
+    Over(Rc<Contents>),
 }
 
 /// What was collected, and the memory that its closures read.
@@ -592,6 +678,13 @@ impl Loc {
         Some((self.before(self.path.len() - 1), cursor))
     }
 
+    /// The sequence that this is a part of, where it begins there, how long it is, and whether
+    /// it is a text.
+    pub(crate) fn window(&self) -> Option<(Loc, Var, Var, bool)> {
+        let Some(Step::Window(from, len, text)) = self.path.last() else { return None };
+        Some((self.before(self.path.len() - 1), *from, *len, *text))
+    }
+
     /// The place that a raw pointer to here points at.
     pub(crate) fn landed(&self) -> Loc {
         match self.path.last() {
@@ -626,6 +719,22 @@ impl Target {
             }
         }
         Target::Either(c, Rc::new(a), Rc::new(b))
+    }
+
+    /// Whichever of two that references lead to. Two parts of one sequence are one part of it,
+    /// from the one place or from the other, or a slice that is cut again and again would be
+    /// another one for every way there was to cut it.
+    pub(crate) fn which(c: Pred, a: Target, b: Target) -> Target {
+        if let (Target::At(x), Target::At(y)) = (&a, &b) {
+            if let Some((of, from, len, text)) = x.window() {
+                if let Some((_, start, n, also)) = y.window().filter(|w| w.0 == of) {
+                    let word = |x: Var, y: Var| if x == y { x } else { smt::ite(c, x, y) };
+                    let part = Step::Window(word(from, start), word(len, n), text && also);
+                    return Target::At(of.step(part));
+                }
+            }
+        }
+        if a == b { a } else { Target::Either(c, Rc::new(a), Rc::new(b)) }
     }
 
     /// Without the addresses that nothing is at. Whoever looks through a pointer has shown, or

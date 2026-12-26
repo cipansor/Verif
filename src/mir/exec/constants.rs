@@ -4,13 +4,12 @@ use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::{Region, State};
-use crate::mir::exec::value::{Contents, Loc, Slot, Target, Value};
+use crate::mir::exec::value::{Loc, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
 use crate::mir::parse::path::{split_last, std_path, type_head};
 use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
 use crate::smt::{self, Pred};
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 impl<'a> Machine<'_, 'a> {
     /// The value of a constant that is not a literal: an item, a promoted temporary,
@@ -291,11 +290,7 @@ impl<'a> Machine<'_, 'a> {
             }
             Value::Seq(s) => {
                 let mut s = s.clone();
-                if let Contents::Base { writes, .. } = Rc::make_mut(&mut s.contents) {
-                    for (_, v) in writes.iter_mut() {
-                        *v = self.outlive(v, mem, moved);
-                    }
-                }
+                s.contents = s.contents.map(&mut |v| self.outlive(v, mem, moved));
                 Value::Seq(s)
             }
             Value::Boxed(v) => Value::Boxed(Box::new(self.outlive(v, mem, moved))),

@@ -83,6 +83,97 @@ fn an_element_after_another() {
     );
 }
 
+/// What was there is in front of what is inserted and behind it: written out in full, it would be
+/// there twice as often with every step.
+#[test]
+fn an_insertion_after_another() {
+    let steps = each(80, " v.insert(i + # % 7, #);\n");
+    told_apart(
+        "",
+        [
+            "/// requires: v.len() < 1000 && i + 7 <= v.len()\n\
+             /// ensures: v[i + 86] == old(v[i + 6]) && v[i] == 77 && v[i + 80] == old(v[i])",
+            "/// requires: v.len() < 1000 && i + 7 <= v.len()\n\
+             /// ensures: v[i + 86] == old(v[i + 5]) && v[i] == 77 && v[i + 80] == old(v[i])",
+        ],
+        &format!("pub fn NAME(v: &mut Vec<u32>, i: usize) {{\n{steps}}}"),
+    );
+}
+
+/// The same of what is moved, and written then.
+#[test]
+fn a_move_after_another() {
+    let steps = each(40, " v.copy_within(i..i + 9, # % 7);\n v[i + 9] = #;\n v.swap(i, 50 + #);\n");
+    told_apart(
+        "",
+        [
+            "/// requires: v.len() == 100 && 20 <= i && i < 40\n\
+             /// ensures: v[i + 9] == 39 && v[i + 8] == old(v[i + 8]) && v[89] == old(v[88])",
+            "/// requires: v.len() == 100 && 20 <= i && i < 40\n\
+             /// ensures: v[i + 9] == 39 && v[i + 8] == old(v[i + 8]) && v[89] == old(v[89])",
+        ],
+        &format!("pub fn NAME(v: &mut [u32], i: usize) {{\n{steps}}}"),
+    );
+}
+
+/// Nor is a sequence copied for the two ways that lead past an `if`.
+#[test]
+fn a_write_on_one_way_after_another() {
+    let steps = each(80, " if a[#] { v[i + # % 7] = #; w.push(#); }\n");
+    told_apart(
+        "",
+        [
+            "/// requires: v.len() < 1000 && i + 7 < v.len() && w.len() == 0\n\
+             /// ensures: v[i + 7] == old(v[i + 7]) && w.len() <= 80 && (!a[79] || v[i + 2] == 79)",
+            "/// requires: v.len() < 1000 && i + 7 < v.len() && w.len() == 0\n\
+             /// ensures: v[i + 6] == old(v[i + 6]) && w.len() <= 80 && (!a[79] || v[i + 2] == 79)",
+        ],
+        &format!(
+            "pub fn NAME(a: &[bool; 80], v: &mut [u32], w: &mut Vec<u32>, i: usize) {{\n{steps}}}"
+        ),
+    );
+}
+
+/// A slice that is cut on some of the ways is one slice still.
+#[test]
+fn a_cut_on_one_way_after_another() {
+    let steps = each(
+        40,
+        " if a[#] { v = &mut v[1..]; v[0] = #; }\n \
+          v = if b[#] { let n = v.len(); &mut v[..n - 1] } else { &mut v[1..] };\n",
+    );
+    told_apart(
+        "",
+        [
+            "/// requires: v.len() >= 90\n/// ensures: ret >= v.len() - 80 && ret <= v.len() - 40",
+            "/// requires: v.len() >= 90\n/// ensures: ret >= v.len() - 79 && ret <= v.len() - 40",
+        ],
+        &format!(
+            "pub fn NAME(a: &[bool; 40], b: &[bool; 40], mut v: &mut [u32]) -> usize {{\n\
+             {steps} v.len()\n}}"
+        ),
+    );
+}
+
+/// Each `match` begins with what any arm of the last one ended with.
+#[test]
+fn a_match_after_another() {
+    let steps = each(
+        40,
+        " e = match e {\n  E::A(x) if x > # => E::B { x: x as u8, y: # },\n  \
+          E::A(x) => E::A(x + 1),\n  E::B { x, y } => E::A(x as u32 + y as u32),\n  \
+          E::C => E::C,\n };\n",
+    );
+    told_apart(
+        "#[derive(Clone, Copy)] pub enum E { A(u32), B { x: u8, y: u8 }, C }\n",
+        ["/// ensures: ret <= 294", "/// ensures: ret <= 250"],
+        &format!(
+            "pub fn NAME(mut e: E) -> u32 {{\n{steps} \
+             match e {{ E::A(x) => x, E::B {{ x, .. }} => x as u32, E::C => 7 }}\n}}"
+        ),
+    );
+}
+
 /// More blocks than a short function may run.
 #[test]
 fn a_match_with_many_arms() {

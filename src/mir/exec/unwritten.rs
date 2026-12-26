@@ -355,28 +355,31 @@ impl<'a> Symbols<'a> {
     }
 
     fn has_gap_among(&self, c: &Contents, elem: Option<&Ty>, all_written: bool) -> bool {
-        let again = |c: &Contents| self.has_gap_among(c, elem, false);
-        match c {
-            Contents::Base { rest, writes } => {
-                let rest = match rest {
-                    _ if all_written => false,
-                    Rest::Unknown => true,
-                    Rest::Nothing | Rest::Each(_) => false,
-                    Rest::Origin(o) => {
-                        let of = self.elem_of(*o);
-                        self.layouts.can_be_empty(&of)
-                            || elem.is_none() && self.layouts.can_be_empty_in(&of)
-                    }
-                    Rest::Fill(v) => self.has_gap(v, elem),
-                    Rest::Seen(_, c) => self.has_gap_among(c, None, false),
-                };
-                rest || writes.iter().any(|(_, v)| self.has_gap(v, elem))
+        // The writes of the first one can hide all that is behind them.
+        let mut all_written = all_written;
+        c.has(&mut |c| {
+            let hidden = std::mem::take(&mut all_written);
+            let Contents::Base { rest, writes } = c else {
+                return matches!(c, Contents::Sure(_)).then_some(false);
+            };
+            let is_open = match rest {
+                _ if hidden => false,
+                Rest::Unknown => true,
+                Rest::Nothing | Rest::Each(_) | Rest::Over(_) => false,
+                Rest::Origin(o) => {
+                    let of = self.elem_of(*o);
+                    self.layouts.can_be_empty(&of)
+                        || elem.is_none() && self.layouts.can_be_empty_in(&of)
+                }
+                Rest::Fill(v) => self.has_gap(v, elem),
+                Rest::Seen(_, c) => self.has_gap_among(c, None, false),
+            };
+            if is_open || writes.iter().any(|(_, v)| self.has_gap(v, elem)) {
+                return Some(true);
             }
-            Contents::Either(_, a, b) => again(a) || again(b),
-            Contents::From(_, c) | Contents::Back(_, c) => again(c),
-            Contents::Sure(_) => false,
-            Contents::Splice { inner, outer, .. } => again(inner) || again(outer),
-        }
+            let goes_on = !hidden && matches!(rest, Rest::Over(_));
+            (!goes_on).then_some(false)
+        })
     }
 
     /// Whether something was never written in a value where an arbitrary one in its place has

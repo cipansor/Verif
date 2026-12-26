@@ -256,6 +256,12 @@ pub fn sub(x: Var, y: Var) -> Var {
     words(Op::Sub, x, y)
 }
 
+/// The same number, where a sum is written in the one way that every sum with the same parts is.
+#[cfg(feature = "std")]
+pub(crate) fn tidied(x: Var) -> Var {
+    Var(make([x.0], |t, [x]| t.tidy(x)))
+}
+
 /// `x * y`, dropping what does not fit.
 pub fn mul(x: Var, y: Var) -> Var {
     words(Op::Mul, x, y)

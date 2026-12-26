@@ -3,7 +3,8 @@
 use crate::mir::exec::layout::Field;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Contents, EnumValue, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Text, Value, constant,
+    Contents, EnumValue, Grant, Index, Loc, Owner, Rest, Seq, Slot, Step, Target, Text, Value,
+    constant,
 };
 use crate::mir::parse::{Num, Ty};
 use crate::smt::{self, Pred, Var};
@@ -837,7 +838,9 @@ impl Memory {
                 |m: &Memory| m.slots.get(slot).cloned().or_else(|| cx.at_entry(*slot).map(Rc::new));
             let merged = match (of(a), of(b)) {
                 (Some(x), Some(y)) if Rc::ptr_eq(&x, &y) => x,
-                (Some(x), Some(y)) => Rc::new(cx.select(c, &x, &y)),
+                (Some(x), Some(y)) => {
+                    Rc::new(cx.select(c, &a.as_part(cx, &x, &y), &b.as_part(cx, &y, &x)))
+                }
                 // Written on one path only, or freed on the other, so read on that path only.
                 (Some(x), None) | (None, Some(x)) => x,
                 (None, None) => continue,
@@ -845,6 +848,21 @@ impl Memory {
             slots.insert(*slot, merged);
         }
         Memory { slots, freed, room, owner, spare, lives }
+    }
+
+    /// A reference to a whole sequence as one to the part that is all of it, where the other one
+    /// is to a part.
+    fn as_part(&self, cx: &Symbols<'_>, whole: &Value, part: &Value) -> Value {
+        let Value::Ref(Target::At(some)) = part else { return whole.clone() };
+        if let Value::Ref(Target::At(all)) = &cx.force(whole) {
+            if some.window().is_some_and(|w| w.0 == *all) {
+                if let Value::Seq(s) = self.read(cx, all) {
+                    let step = Step::Window(smt::word(0, 64), s.len, s.is_text());
+                    return Value::Ref(Target::At(all.step(step)));
+                }
+            }
+        }
+        whole.clone()
     }
 
     /// Every place whose value differs from what `before` held, as narrowly as the
@@ -1072,20 +1090,16 @@ pub(crate) fn set_element(c: &mut Contents, at: Index, value: Value) {
             writes.retain(|(i, _)| *i != at);
             writes.push((at, value));
         }
-        Contents::Either(_, a, b) => {
-            set_element(Rc::make_mut(a), at, value.clone());
-            set_element(Rc::make_mut(b), at, value);
-        }
         Contents::From(by, inner) => set_element(Rc::make_mut(inner), at.plus(*by), value),
         Contents::Sure(inner) => set_element(Rc::make_mut(inner), at, value),
         Contents::Back(last, inner) => {
             let at = Index::of(smt::sub(*last, at.word()));
             set_element(Rc::make_mut(inner), at, value);
         }
-        // Only one of the two is read at any index.
-        Contents::Splice { from, inner, outer, .. } => {
-            set_element(Rc::make_mut(inner), at.minus(*from), value.clone());
-            set_element(Rc::make_mut(outer), at, value);
+        Contents::Either(..) | Contents::Splice { .. } => {
+            let nothing = Contents::Base { rest: Rest::Nothing, writes: Vec::new() };
+            let under = Rc::new(std::mem::replace(c, nothing));
+            *c = Contents::Base { rest: Rest::Over(under), writes: vec![(at, value)] };
         }
     }
 }

@@ -72,6 +72,15 @@ pointer to it from then on. So a pointer goes on leading there when the box is m
 returned, and to nowhere when it is freed. The buffer of a `Vec` is treated alike: another one
 takes its place when the `Vec` may have grown.
 
+**What is in a sequence is what was done to it.** `src/mir/exec/value.rs` keeps the elements that a
+slice came with, a list of writes, and what was moved, put in or left out since then. An element is
+read by going back through that until it is found. A `Vec::insert`, or a write on one side of an
+`if`, refers to what was there before two or three times, so forty of them in a row are 2^40 ways
+back and still only forty steps of a history. Everything that goes through it therefore goes to each
+step once for each index that it is asked for, and an index is written in one form, or `(x - 1) + 1`
+would be another one than `x`. When a slice is one of two parts of the same sequence, it is one part
+whose ends are chosen, and not two that every write has to go to.
+
 **What is freed is freed where a condition holds.** A box can go into a closure that `map` calls
 for a `Some` and drops for a `None`, so each place on the heap has two conditions: when it is
 freed for certain, and when it can be. What a function of the library drops is written down with

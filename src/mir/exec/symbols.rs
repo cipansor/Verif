@@ -998,29 +998,51 @@ impl<'a> Symbols<'a> {
                 Some(v) => v.clone(),
                 None => self.given(&seq.elem, ""),
             },
-            len => self.content(&seq.elem, &seq.contents, at, len),
+            len => self.content(&seq.elem, &seq.contents, at, len, &Read::default()),
         }
     }
 
-    fn content(&self, elem: &Ty, c: &Contents, at: Index, len: Option<u64>) -> Value {
+    /// The same of what several can be made of, which is read once.
+    fn shared(
+        &self,
+        elem: &Ty,
+        c: &Rc<Contents>,
+        at: Index,
+        len: Option<u64>,
+        read: &Read,
+    ) -> Value {
+        if Rc::strong_count(c) == 1 {
+            return self.content(elem, c, at, len, read);
+        }
+        let key = (Rc::as_ptr(c), at, len);
+        if let Some(v) = read.borrow().get(&key) {
+            return v.clone();
+        }
+        let v = self.content(elem, c, at, len, read);
+        read.borrow_mut().insert(key, v.clone());
+        v
+    }
+
+    fn content(&self, elem: &Ty, c: &Contents, at: Index, len: Option<u64>, read: &Read) -> Value {
         match c {
             Contents::Either(cond, a, b) => {
-                let (a, b) = (self.content(elem, a, at, len), self.content(elem, b, at, len));
+                let (a, b) =
+                    (self.shared(elem, a, at, len, read), self.shared(elem, b, at, len, read));
                 self.select(*cond, &a, &b)
             }
             Contents::From(by, inner) => {
                 let len = len.zip(constant(*by)).and_then(|(n, b)| n.checked_add(b));
-                self.content(elem, inner, at.plus(*by), len)
+                self.shared(elem, inner, at.plus(*by).tidied(), len, read)
             }
             Contents::Back(last, inner) => {
-                self.content(elem, inner, Index::of(smt::sub(*last, at.word())), len)
+                self.shared(elem, inner, Index::of(smt::sub(*last, at.word())).tidied(), len, read)
             }
-            Contents::Sure(inner) => self.sure(&self.content(elem, inner, at, len)),
+            Contents::Sure(inner) => self.sure(&self.shared(elem, inner, at, len, read)),
             Contents::Splice { from, len: n, inner, outer } => {
                 // No sequence is long enough for an index in front of it to be small here.
-                let at_inner = at.minus(*from);
+                let at_inner = at.minus(*from).tidied();
                 let inside = smt::ult(at_inner.word(), *n);
-                let taken = || self.content(elem, inner, at_inner, constant(*n));
+                let taken = || self.shared(elem, inner, at_inner, constant(*n), read);
                 // What was appended to had as many elements as there are in front.
                 let appended = smt::add(*from, *n);
                 let before = match (constant(appended), len) {
@@ -1029,9 +1051,11 @@ impl<'a> Symbols<'a> {
                 };
                 match smt::truth_of(inside) {
                     Some(true) => taken(),
-                    Some(false) => self.content(elem, outer, at, before),
+                    Some(false) => self.shared(elem, outer, at, before, read),
                     None if before == Some(0) => taken(),
-                    None => self.select(inside, &taken(), &self.content(elem, outer, at, before)),
+                    None => {
+                        self.select(inside, &taken(), &self.shared(elem, outer, at, before, read))
+                    }
                 }
             }
             Contents::Base { rest, writes } => {
@@ -1052,8 +1076,9 @@ impl<'a> Symbols<'a> {
                     Rest::Fill(v) => (**v).clone(),
                     Rest::Each(each) => self.collected(each, at),
                     Rest::Seen(of, inner) => self.seen_element(of, at, len, &|at, len| {
-                        self.content(&of.had.of, inner, at, len)
+                        self.shared(&of.had.of, inner, at, len, read)
                     }),
+                    Rest::Over(under) => self.shared(elem, under, at, len, read),
                     // No element that there is is read here, so the first that was written
                     // stands for "none of the others".
                     Rest::Nothing => match guards.pop() {
@@ -1189,7 +1214,7 @@ impl<'a> Symbols<'a> {
                 },
                 elem: x.elem,
             }),
-            (Value::Ref(x), Value::Ref(y)) => Value::Ref(Target::Either(c, Rc::new(x), Rc::new(y))),
+            (Value::Ref(x), Value::Ref(y)) => Value::Ref(Target::which(c, x, y)),
             (Value::Ptr(x), Value::Ptr(y)) => Value::Ptr(Target::either(c, x, y)),
             (Value::Boxed(x), Value::Boxed(y)) => Value::Boxed(Box::new(self.select(c, &x, &y))),
             (Value::Owned(x, k), Value::Owned(y, l)) if k == l => {
@@ -1243,9 +1268,7 @@ impl<'a> Symbols<'a> {
                 let (front, back) = (word(x.front, y.front), word(x.back, y.back));
                 Iter::Chars(Chars { front, back, ..x.clone() })
             }
-            (Iter::At(x), Iter::At(y)) => {
-                Iter::At(Target::Either(c, Rc::new(x.clone()), Rc::new(y.clone())))
-            }
+            (Iter::At(x), Iter::At(y)) => Iter::At(Target::which(c, x.clone(), y.clone())),
             (Iter::Copied(x), Iter::Copied(y)) => Iter::Copied(inner(x, y)?),
             (Iter::Rev(x), Iter::Rev(y)) => Iter::Rev(inner(x, y)?),
             (Iter::Enumerate(x, n), Iter::Enumerate(y, m)) => {
@@ -1528,6 +1551,9 @@ impl<'a> Symbols<'a> {
         }
     }
 }
+
+/// What was read of the histories that others are made of, by where and in how long a sequence.
+type Read = RefCell<BTreeMap<(*const Contents, Index, Option<u64>), Value>>;
 
 /// True when the writes name every index below `len`.
 pub(super) fn covers(writes: &[(Index, Value)], len: Option<u64>) -> bool {

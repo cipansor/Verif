@@ -107,7 +107,7 @@ const ID_BITS: u32 = 20;
 /// Ids start over at every reset and in every thread, so an id alone can name another term
 /// than the one it was given for. The number of the arena is part of the handle, and no
 /// two arenas in one process have the same.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Term(u64);
 
 impl Term {
@@ -135,7 +135,7 @@ impl fmt::Debug for Term {
 }
 
 /// A symbolic number of 1 to 128 bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Var(pub(crate) Term);
 
 impl Var {

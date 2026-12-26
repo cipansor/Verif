@@ -88,7 +88,7 @@ pub use ops::{
     udiv, uge_const, ugt_const, ule, ule_const, ult, ult_const, urem, var, var_named, word, xor,
 };
 #[cfg(feature = "std")]
-pub(crate) use ops::{const_of, either, truth_of};
+pub(crate) use ops::{const_of, either, tidied, truth_of};
 #[cfg(feature = "std")]
 pub(crate) use pins::pinned_vars;
 pub use query::{find_model, prove, prove_equiv, prove_implies};
