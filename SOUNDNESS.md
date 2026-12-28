@@ -221,6 +221,7 @@ programs that were wrong for one reason.
 | 179 | a function that stores a pointer to its own memory in an `AtomicPtr` that others have was `verified` to find there what it had put there, though another thread can load the pointer and write | false proof | `what_a_pointer_in_an_atomic_leads_to_can_change` (`tests/mir/shared.rs`) | `30d3c92` | 2026-12-28 |
 | 180 | a function that gives code outside the crate the address of its own memory as a number (`f(p as usize)`) was `verified` to find there what it had put there after the next call, though that code can write there | false proof | `what_is_at_an_address_that_was_given_away_can_change` (`tests/mir/shared.rs`) | `30d3c92` | 2026-12-28 |
 | 181 | two references that a function is given were taken to lead to one address with another value in each: that `*a == *b` where `std::ptr::eq(a, b)` was `FAILED` | false refutation | `two_references_can_lead_to_one_place` (`tests/mir/pointers.rs`) | `68d3220` | 2026-12-28 |
+| 182 | that `std::ptr::eq(a[i], a[j])` where `i` is `j`, of the references in a slice, was `FAILED` | false refutation | `an_element_leads_where_it_leads_by_any_index` (`tests/mir/pointers.rs`) | `0a00a1e` | 2026-12-28 |
 
 ## What this says about a proof
 
