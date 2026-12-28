@@ -1254,6 +1254,48 @@ pub fn seventh_cannot_prove_this(s: &[u8]) -> usize { s.iter().step_by(7).map(|x
 
 /// What is asked of a type is not asked of it again: a `Box` is cloned as what is in it. To see a
 /// slice as an array only its length is looked at.
+/// What compares by a key makes keys, compares them and drops them.
+#[test]
+fn a_key_takes_time_to_compare_and_to_drop() {
+    sorted(
+        r#"
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+pub struct E(pub u8);
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+pub struct E2(pub E, pub E);
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+pub struct E4(pub E2, pub E2);
+/// ensures: steps() <= 3 * s.len() + 5
+pub fn longest<'a>(s: &[&'a str]) -> Option<&'a str> { s.iter().copied().max_by_key(|x| x.len()) }
+/// ensures: steps() <= 2 * s.len() + 5
+pub fn last_is_not_known<'a>(s: &[&'a str]) -> Option<&'a str> {
+    s.iter().copied().max_by_key(|x| *x)
+}
+/// ensures: steps() <= 2 * s.len() + 5
+pub fn first_is_not_known(s: &[Box<[u8]>]) -> bool { s.iter().min_by_key(|x| &***x).is_some() }
+/// ensures: steps() <= 27
+pub fn of_three(s: &mut [E4; 3]) -> bool { s.iter().max_by_key(|x| **x).is_some() }
+/// ensures: steps() <= 14
+pub fn of_three_cannot_prove_this(s: &mut [E4; 3]) -> bool { s.iter().max_by_key(|x| **x).is_some() }
+/// ensures: steps() <= 27
+pub fn sort(s: &mut [(u8, E4); 3]) { s.sort_by_key(|x| x.0) }
+/// ensures: steps() <= 27
+pub fn sort_cannot_prove_this(s: &mut [(u8, E4); 3]) { s.sort_by_key(|x| x.1) }
+/// ensures: steps() <= 27
+pub fn sort_and_drop_is_not_known(s: &mut [u8; 3]) { s.sort_by_key(|x| Loud(*x)) }
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Loud(pub u8);
+impl Drop for Loud { fn drop(&mut self) { for _ in 0..3 { } } }
+/// requires: s.is_sorted()
+/// ensures: steps() <= 128
+pub fn search(s: &[u8], k: u8) -> bool { s.binary_search_by_key(&k, |x| *x).is_ok() }
+/// requires: s.is_sorted()
+/// ensures: steps() <= 128
+pub fn search_cannot_prove_this(s: &[u8], k: E) -> bool { s.binary_search_by_key(&k, |x| E(*x)).is_ok() }
+"#,
+    );
+}
+
 #[test]
 fn a_clone_takes_what_is_in_it_and_an_array_of_a_slice_nothing() {
     told_apart(

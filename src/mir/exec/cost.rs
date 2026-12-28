@@ -26,6 +26,9 @@ use std::collections::BTreeMap;
 /// A search by halves asks this often at most, for the longest slice there is.
 const HALVES: u64 = 64;
 
+/// What the library asks to put two values in order.
+const ORDER: (&str, &str) = ("Ord", "cmp");
+
 /// The most elements of a slice that is sorted.
 const MAX_SORTED: u64 = 64;
 
@@ -442,10 +445,15 @@ impl<'a> Machine<'_, 'a> {
                     "count" | "last" | "product" | "sum" | "collect" => 0,
                     "max" | "min" => {
                         let ty = type_args(&ty_label(&c.call.ret)).first().cloned();
-                        self.compared_takes(&ty?, ("Ord", "cmp"), 0)?
+                        self.compared_takes(&ty?, ORDER, 0)?
                     }
                     "fold" => self.one_call(st, &c.arg(2))?,
-                    // Each is compared once, and has its key made once.
+                    // Each is compared once, and has its key made once. What dropping a key takes
+                    // is counted with what is thrown away.
+                    "max_by_key" | "min_by_key" => {
+                        let keys = self.compared_takes(c.path.generics.first()?, ORDER, 0)?;
+                        self.one_call(st, &c.arg(1))?.checked_add(keys)?
+                    }
                     _ => self.one_call(st, &c.arg(1))?,
                 };
                 let mut all = self.asked(st, &it, false, None)?;
@@ -650,21 +658,38 @@ impl<'a> Machine<'_, 'a> {
                     "sort" | "sort_unstable" => {
                         plain.then_some(0).or_else(|| self.compare_takes(elem))?
                     }
-                    _ => 2 * self.one_call(st, &c.arg(1))?,
+                    "sort_by" | "sort_unstable_by" => 2 * self.one_call(st, &c.arg(1))?,
+                    _ => self.keyed_takes(st, c, (&c.arg(1), 2))?,
                 };
                 Some(Work::Is(number(n * n * (each + 1))))
             }
             "retain" if glue != Glue::Long => self.for_each_of(st, len(0)?, Some(&c.arg(1))),
             "binary_search" => {
-                let each = self.compared_takes(elem, ("Ord", "cmp"), 0)?;
+                let each = self.compared_takes(elem, ORDER, 0)?;
                 Some(Work::Is(number(HALVES * (1 + each))))
             }
-            "binary_search_by" | "binary_search_by_key" | "partition_point" => {
-                let f = c.arg(if c.method() == "binary_search_by_key" { 2 } else { 1 });
-                Some(Work::Is(number(HALVES * (1 + self.one_call(st, &f)?))))
+            "binary_search_by" | "partition_point" => {
+                Some(Work::Is(number(HALVES * (1 + self.one_call(st, &c.arg(1))?))))
+            }
+            "binary_search_by_key" => {
+                let each = self.keyed_takes(st, c, (&c.arg(2), 1))?;
+                Some(Work::Is(number(HALVES.checked_mul(each.checked_add(1)?)?)))
             }
             _ => None,
         }
+    }
+
+    /// The most that it takes to compare two elements by a key that `f` makes of so many of them,
+    /// and to drop those keys.
+    fn keyed_takes(&self, st: &State, c: &StdCall<'_>, (f, made): (&Value, u64)) -> Option<u64> {
+        let key = c.path.generics.first()?;
+        let dropped = match self.glue(key, 0) {
+            Glue::Nothing => 0,
+            Glue::Constant => 1,
+            Glue::Long => return None,
+        };
+        let each = self.one_call(st, f)?.checked_add(dropped)?;
+        made.checked_mul(each)?.checked_add(self.compared_takes(key, ORDER, 0)?)
     }
 
     /// One step for each of so many, and what `f` takes, which is called with each.
