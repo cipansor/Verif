@@ -1280,7 +1280,13 @@ pub fn of_three_cannot_prove_this(s: &mut [E4; 3]) -> bool { s.iter().max_by_key
 /// ensures: steps() <= 27
 pub fn sort(s: &mut [(u8, E4); 3]) { s.sort_by_key(|x| x.0) }
 /// ensures: steps() <= 27
-pub fn sort_cannot_prove_this(s: &mut [(u8, E4); 3]) { s.sort_by_key(|x| x.1) }
+pub fn sort_is_not_known(s: &mut [(u8, E4); 3]) { s.sort_by_key(|x| x.1) }
+/// ensures: steps() <= 20
+pub fn five_is_not_known(s: &mut [u8; 5]) { s.sort() }
+/// ensures: steps() <= 25
+pub fn five(s: &mut [u8; 5]) { s.sort() }
+/// ensures: steps() <= 4
+pub fn five_cannot_prove_this(s: &mut [u8; 5]) { s.sort() }
 /// ensures: steps() <= 27
 pub fn sort_and_drop_is_not_known(s: &mut [u8; 3]) { s.sort_by_key(|x| Loud(*x)) }
 #[derive(PartialEq, Eq, PartialOrd, Ord)]

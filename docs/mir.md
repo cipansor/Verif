@@ -899,7 +899,8 @@ What the number means:
   needed where a round of the loop does not take a constant number of steps.
 - A library function counts for as many elements as it looks at when it takes longest: `contains`
   for all of them, a binary search for 64. For one whose cost is not known here no bound is
-  proved.
+  proved. How often a sort compares is not said by the library. For up to 64 elements it is taken
+  to be no more than each with each, and a bound that is less than that is `incomplete`.
 - A function of a text counts for each byte that it looks at, and for each call of a closure that
   it is given: `find`, `trim`, `parse`, `chars().count()`. `next` of a `split` counts for the piece
   that it gives, so a loop over all of them is linear. `format!` counts for what it writes.

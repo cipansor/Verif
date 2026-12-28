@@ -75,6 +75,9 @@ pub(super) enum Work {
     Calls,
     /// So many steps.
     Is(Var),
+    /// At least as many as the first, and no more than the second. How many the library does not
+    /// say.
+    Within(Var, Var),
     /// So many steps, and what the functions take that it calls.
     And(Var),
     /// What an iterator goes over while it looks for the next item, and what it calls.
@@ -109,6 +112,10 @@ impl<'a> Machine<'_, 'a> {
                 match &work {
                     Some(Work::Nothing | Work::Calls) => {}
                     Some(Work::Is(n) | Work::And(n)) => self.takes(now, *n),
+                    Some(Work::Within(least, most)) => {
+                        let n = self.no_more_than(*least, *most, not_known(call));
+                        self.takes(now, n);
+                    }
                     Some(Work::Next(it, how)) => {
                         let n = self.next_takes((&st, now), it, *how, (&c.arg(0), gave));
                         let n = n.map(|(n, is_known)| match is_known {
@@ -314,7 +321,7 @@ impl<'a> Machine<'_, 'a> {
         match self.trait_work(st, &StdCall { call: c, path: path.clone() }, name)? {
             Work::Nothing => Some(number(0)),
             Work::Is(n) => Some(n),
-            Work::Calls | Work::And(_) | Work::Next(..) => None,
+            Work::Calls | Work::And(_) | Work::Within(..) | Work::Next(..) => None,
         }
     }
 
@@ -661,7 +668,8 @@ impl<'a> Machine<'_, 'a> {
                     "sort_by" | "sort_unstable_by" => 2 * self.one_call(st, &c.arg(1))?,
                     _ => self.keyed_takes(st, c, (&c.arg(1), 2))?,
                 };
-                Some(Work::Is(number(n * n * (each + 1))))
+                // Each is looked at, and compared with every other one at most.
+                Some(Work::Within(number(n), number(n * n * (each + 1))))
             }
             "retain" if glue != Glue::Long => self.for_each_of(st, len(0)?, Some(&c.arg(1))),
             "binary_search" => {
