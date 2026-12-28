@@ -224,6 +224,8 @@ programs that were wrong for one reason.
 | 182 | that `std::ptr::eq(a[i], a[j])` where `i` is `j`, of the references in a slice, was `FAILED` | false refutation | `an_element_leads_where_it_leads_by_any_index` (`tests/mir/pointers.rs`) | `0a00a1e` | 2026-12-28 |
 | 183 | `steps:` was `verified` far too low for functions that give a `Vec<String>` to the library to throw away: in a closure, as the rest of an iterator, or by `ok_or(v)` | false proof | `what_the_library_throws_away_takes_time` (`tests/mir/steps.rs`) | `55f44bc` | 2026-12-28 |
 | 184 | "as long as what is in `c` by then does not panic" was `verified` of a function that puts a closure of its own in a `Cell` that it is given, runs code that it is given, and calls what is in the cell | false proof | `what_the_function_left_in_a_cell_is_its_own` (`tests/mir/brought.rs`) | `9403d08` | 2026-12-28 |
+| 185 | `steps: 10 * y.len() + 10` was `verified` of `x.iter().map(id).zip(y).rev().count()`, which calls `id` for all of `x` | false proof | `what_is_asked_for_and_not_given_takes_time` (`tests/mir/steps.rs`) | `50f1e9a` | 2026-12-28 |
+| 186 | `steps: 2 * x.len()` was `FAILED` of a loop over `x.iter().map(id)`, for a call of `id` was counted where nothing is left | false refutation | `what_is_asked_for_and_not_given_takes_time` (`tests/mir/steps.rs`) | `50f1e9a` | 2026-12-28 |
 
 ## What this says about a proof
 
