@@ -232,6 +232,7 @@ programs that were wrong for one reason.
 | 190 | `max_by_key` over texts that are their own keys was `verified` to take two steps for each of them, and it compares them; `binary_search_by_key` and `sort_by_key` did not count it either | false proof | `a_key_takes_time_to_compare_and_to_drop` (`tests/mir/steps.rs`) | `a215341` | 2026-12-28 |
 | 191 | `steps: 20` was `FAILED` of a sort of five numbers, which the library compares ten times at most | false refutation | `a_key_takes_time_to_compare_and_to_drop` (`tests/mir/steps.rs`) | `dd53a3a` | 2026-12-28 |
 | 192 | what a function that calls itself and says `breaks:` leaves behind was taken by its callers to have the invariant | false proof | `what_breaks_an_invariant_is_not_known_to_keep_it` (`tests/mir/recursion.rs`) | `2a9af36` | 2026-12-28 |
+| 193 | a crate with `mod u8 { pub const MAX: u32 = 5; }` was shown to return 255 for `u8::MAX`, which rustc prints like that number; in a contract `u8::BITS` was 8 whatever the module has | false proof | `a_constant_that_prints_like_a_number_is_not_taken_for_one` (`tests/mir/consts.rs`) | `cb59f72` | 2026-12-28 |
 
 ## What this says about a proof
 
