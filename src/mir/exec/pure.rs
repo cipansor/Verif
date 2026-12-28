@@ -17,7 +17,7 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::root::{Promises, Root};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Index, Loc, Target, Value};
+use crate::mir::exec::value::{Index, Loc, Slot, Target, Value};
 use crate::mir::parse::path::type_head;
 use crate::mir::parse::{MirFn, Ty};
 use crate::smt::{self, Pred};
@@ -209,6 +209,18 @@ impl<'a> Symbols<'a> {
         self.code.is_none_or(|(env, _)| env.does_itself(&self.layouts, &ty, of))
     }
 
+    /// Whether a type is `Copy`, as far as that is known.
+    pub(crate) fn is_copy(&self, ty: &Ty) -> bool {
+        let says_so = |name: &str| self.code.is_some_and(|(env, _)| env.copies_itself(name));
+        self.layouts.holds_only(ty, &mut BTreeSet::new(), &|s| match s {
+            Shape::Record(def) => def.name.is_empty() || !def.is_std() && says_so(&def.name),
+            Shape::Enum(def) => def.is_std() || says_so(&def.name),
+            Shape::Pointer { mutable, .. } => !mutable,
+            Shape::Int(_) | Shape::Float(_) | Shape::Bool | Shape::Array(..) => true,
+            _ => false,
+        })
+    }
+
     /// The first type in values of this one whose clone may be another value.
     pub(crate) fn clones_itself(&self, ty: &Ty, method: &str) -> Option<String> {
         let found = RefCell::new(None);
@@ -341,7 +353,8 @@ impl<'a> Symbols<'a> {
         through: bool,
     ) -> Result<Answer, String> {
         let known = self.answers.borrow().iter().find_map(|a| {
-            let same = a.code.is(&code) && a.args == args && a.through == through;
+            let same =
+                !self.stays.get() && a.code.is(&code) && a.args == args && a.through == through;
             let same = same && a.mem.is(mem);
             same.then(|| (a.answer.clone(), a.reads.clone()))
         });
@@ -406,6 +419,7 @@ impl<'a> Symbols<'a> {
         m.owed = Some(Vec::new());
         m.unclear = Some(Vec::new());
         let st = State::new(smt::truth(true), mem.clone());
+        let cells = self.how_many_cells();
         let returned = match code {
             Code::Body(f) => m.run_function(f, args, st, 0)?,
             Code::Library(name, ret) => {
@@ -416,8 +430,12 @@ impl<'a> Symbols<'a> {
             return Err(why.why.clone());
         }
         let panics = m.owed.take().unwrap_or_default();
-        let writes = |(st, _): &(State, Value)| !st.mem.changes_since(self, mem).is_empty();
-        if !through && returned.iter().any(writes) {
+        let writes = |(st, _): &(State, Value)| {
+            let wrote = st.mem.changes_since(self, mem, Some(cells));
+            let in_a_cell = wrote.iter().any(|loc| matches!(loc.slot, Slot::Cell(_)));
+            !st.mem.is_shaken_like(mem) || in_a_cell || !through && !wrote.is_empty()
+        };
+        if returned.iter().any(writes) {
             return Err("it writes something".into());
         }
         // One of these happens for every input, so together they say what the steps relied

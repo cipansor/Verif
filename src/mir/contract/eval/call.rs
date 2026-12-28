@@ -11,7 +11,12 @@ impl<'a> Eval<'_, 'a> {
     /// `f(x)`
     pub(super) fn call(&self, path: &str, args: &[Expr]) -> Result<Known, String> {
         let f = match self.s.words.consts.get(&format!("{path}()")) {
-            Some(Value::Fn(name)) => self.s.cx.function(name, Meant::Path),
+            Some(Value::Fn(name)) => match self.s.cx.function(name, Meant::Path) {
+                Err(_) if matches!(path, "std::ptr::eq" | "core::ptr::eq") => {
+                    return self.are_one(path, args);
+                }
+                found => found,
+            },
             None if path == "valid" => return self.valid(args),
             None if path == "written" => return self.is_written(args),
             _ => return Err(format!("a contract cannot call `{path}`")),
@@ -37,6 +42,33 @@ impl<'a> Eval<'_, 'a> {
             format!("a `requires` has to say `valid({p}, ..)` of what the function is given")
         })?;
         Ok(Known { given: smt::and(of.given, many.given), ..Known::plain(Value::Bool(there)) })
+    }
+
+    /// `std::ptr::eq(a, b)` of two cells
+    fn are_one(&self, path: &str, args: &[Expr]) -> Result<Known, String> {
+        let cx = self.s.cx;
+        let one = |e: &Expr| {
+            let k = self.known(e, None)?;
+            let cell = match self.settled(&k) {
+                Value::Cell(at) if !cx.stays.get() => Some(at),
+                _ => None,
+            };
+            let sized = |at: &Target| {
+                let of = at.cases().first().and_then(|(_, loc)| cx.cell_in(loc.slot));
+                // What takes no space can be where another one is.
+                of.is_some_and(|of| cx.layouts.takes_space(&of.content()))
+            };
+            let cell = cell.filter(sized).ok_or_else(|| {
+                format!("`{path}` in a contract is about two cells, and `{}` is none", show(e))
+            })?;
+            Ok::<_, String>((k.given, cell))
+        };
+        let [a, b] = args else { return Err(format!("`{path}` takes two references")) };
+        let ((x, a), (y, b)) = (one(a)?, one(b)?);
+        let same = cx.is_the_same_cell(&a, &b);
+        let same = same.ok_or("whether one of the cells is a part of the other is not known")?;
+        self.computed.set(true);
+        Ok(Known { given: smt::and(x, y), ..Known::plain(Value::Bool(same)) })
     }
 
     /// `written(x)`

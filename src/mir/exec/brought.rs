@@ -214,6 +214,10 @@ impl<'a> Machine<'_, 'a> {
         for (arg, ty) in v.args.iter().zip(v.tys) {
             st.mem.free(self.cx, arg, Some(ty), smt::truth(true), false);
         }
+        // What a value of a type parameter leads to was there before, or was shown before.
+        let known = v.args.iter().zip(v.tys).filter(|(_, ty)| !self.is_brought(ty.referent()));
+        let known: Vec<Value> = known.map(|(v, _)| v.clone()).collect();
+        self.others_run(&mut st, &known, !v.label.starts_with(GUESSED));
         if v.label.starts_with(GUESSED) {
             self.cx.begins_to_guess();
         }
@@ -272,6 +276,7 @@ impl<'a> Machine<'_, 'a> {
         let has = [(String::new(), of.1.clone())];
         let this = std::slice::from_ref(of.0);
         self.passes_invariants(st, this, &has)?;
+        self.others_run(st, this, false);
         self.cx.begins_to_guess();
         self.often.insert(by.to_string());
         let left = format!("{GUESSED}what {by} leaves");
@@ -373,6 +378,11 @@ impl<'a> Machine<'_, 'a> {
             (Shape::Iter { .. } | Shape::Chars, Value::Unknown) => Err(LOST),
             // The type is not that of the value.
             (_, Value::Ref(_) | Value::Record(..) | Value::Enum(_) | Value::Boxed(_)) => Err(LOST),
+            // Whoever has a `&` to it can take out what is in it.
+            (_, Value::Cell(at)) => at.cases().iter().try_for_each(|(_, loc)| {
+                let has = self.cx.type_in(loc.slot).ok_or(LOST)?;
+                each(&st.mem.held(self.cx, loc), &has, false)
+            }),
             _ if self.is_harmless(ty, shared, depth) => Ok(()),
             _ => Err(LOST),
         }
@@ -405,6 +415,8 @@ impl<'a> Machine<'_, 'a> {
             && head.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'));
         // What a `Formatter` writes to was brought along with it.
         let borrows = name.contains('\'') && tail(head) != "Formatter";
+        // What is in a cell can be taken out through a `&` to it.
+        let shared = shared && self.cx.layouts.cell(&Ty::Other(name.into())).is_none();
         let args = || type_args(name).iter().all(|t| self.is_harmless(t, shared, depth + 1));
         is_path && !borrows && !self.cx.layouts.declares(head) && args()
     }
@@ -419,6 +431,8 @@ impl<'a> Machine<'_, 'a> {
     fn runs_inside(&mut self, st: &mut State, what: &str, ty: &Ty) {
         let ty = without_modules(&ty_label(ty));
         self.report.brought.insert(format!("the {what} of `{ty}`"));
+        // A `Clone` promises something.
+        self.others_run(st, &[], what == "drop");
         self.seen_after_a_panic(st, st.path);
         self.at_start = false;
         self.takes_unknown(st, format!("how many steps the {what} of a `{ty}` takes is not known"));

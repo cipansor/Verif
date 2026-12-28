@@ -130,7 +130,10 @@ impl<'a> Symbols<'a> {
             ret: None,
             steps: None,
         };
-        each_of(scope, &p.clauses).map_err(|e| format!("the invariant of `{}`: {e}", p.of))
+        let outer = self.stays.replace(true);
+        let said = each_of(scope, &p.clauses);
+        self.stays.set(outer);
+        said.map_err(|e| format!("the invariant of `{}`: {e}", p.of))
     }
 
     /// When the value at a place has the invariant of its type. `None` when that has none, or

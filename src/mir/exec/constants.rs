@@ -334,6 +334,18 @@ impl<'a> Machine<'_, 'a> {
             }
             Value::Boxed(v) => Value::Boxed(Rc::new(self.outlive(v, mem, moved))),
             Value::Owned(..) => self.outlive(&mem.opened(self.cx, v.clone()), mem, moved),
+            // Each use of it makes another one, see [`Symbols::anew`].
+            Value::Cell(at) => match at.cases()[..] {
+                [(_, loc)] => {
+                    let has = self.outlive(&mem.held(self.cx, loc), mem, moved);
+                    match self.cx.cell_in(loc.slot) {
+                        Some(of) => Value::Cell(Target::At(Loc::slot(self.cx.made_cell(has, &of)))),
+                        None => Value::Unknown,
+                    }
+                }
+                _ => Value::Unknown,
+            },
+            Value::Guard(_) => Value::Unknown,
             v => v.clone(),
         }
     }

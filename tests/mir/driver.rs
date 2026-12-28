@@ -474,6 +474,11 @@ pub fn nested(p: &[(u8, Option<bool>)]) -> u8 {
 }
 pub fn boxed(c: char, b: Box<u8>) -> u8 { if c == ',' { 1 - *b } else { 0 } }
 pub fn pointer(p: *const u8, n: u8) -> u8 { if p.is_null() { n - 1 } else { n } }
+pub fn cell(c: &std::cell::Cell<u8>) -> u8 { 100 / c.get() }
+pub fn one_cell(a: &std::cell::Cell<u8>, b: &std::cell::Cell<u8>) { a.set(1); b.set(2); assert!(a.get() == 1) }
+pub fn free_cell(r: &std::cell::RefCell<u8>) { *r.borrow_mut() = 1; assert!(r.replace(2) == 2) }
+pub fn shared_cell(r: &std::cell::RefCell<u8>) { if r.try_borrow().is_ok() { *r.borrow_mut() = 1; } }
+pub fn held_cell(r: &std::cell::RefCell<Vec<u8>>) -> usize { r.borrow().len() }
 "#;
 
 #[test]
@@ -483,7 +488,7 @@ fn a_test_can_have_arguments_of_any_type() {
     let dump = Dump::of_file(&files.path("f.rs"), &probe_opts()).unwrap();
     let specs = dump.specs().unwrap();
     let names = "slice slice_mut array named tuple choice other std_enums vector length text \
-                 nested boxed bump add";
+                 nested boxed bump add cell one_cell free_cell shared_cell held_cell";
     let names: Vec<String> = names.split(' ').map(String::from).collect();
     let report = dump.verify(&specs, &names, &MirOptions::default()).unwrap();
     let write = |name: &String| verify::emit_test_source(&specs, &report, name, "dev").unwrap();

@@ -743,8 +743,8 @@ What else there is to know:
 - What a clause calls that uses a raw pointer has to be defined there, as `self.as_slice()` is where
   the invariant says that enough was written. Where that cannot be shown, the function is
   `incomplete`.
-- A value that goes where it cannot be followed, such as into a `RefCell` or a closure that is
-  returned, makes the function `incomplete`.
+- A value that goes where it cannot be followed, such as into a `RefCell` that the function was
+  given or a closure that is returned, makes the function `incomplete`.
 - It holds between calls as long as none of them panics. After a panic that was caught, a struct
   can be left as it was in the middle of a function.
 - With `--function` or the name of a file, the report says which functions were not checked that
@@ -1082,7 +1082,9 @@ function that does is `incomplete`. What is behind a `*mut` is apart from everyt
 ### What is not looked at
 
 Not checked is that references are apart from each other, which a `&mut` made from a raw pointer
-can break, and what a value of a type may be, such as that a `bool` is 0 or 1.
+can break, and what a value of a type may be, such as that a `bool` is 0 or 1. Two cells of
+different types are [taken to be apart](#cell-and-refcell) where no safe function gives out the one
+as a part of the other.
 
 ## Floating point
 
@@ -1158,7 +1160,7 @@ pub fn days(month: usize) -> u8 {
 `load`, `store`, `swap`, `compare_exchange`, and `fetch_add` and the like are modelled, and an
 `Ordering` that they panic for is found. What goes wrong only for another value than the one that
 a `static` starts with is `incomplete`, and not a counterexample. An atomic that a function made
-itself, or has by `&mut`, is not modelled, and neither is a `static mut` or a cell.
+itself, or has by `&mut`, is not modelled, and neither is a `static mut` or a cell in a `static`.
 
 Of a `static` that nobody outside the crate can name it is known what there can be in it, if all
 that the crate does with it is to `load` it and to `store` a constant there, or one for each way
@@ -1166,6 +1168,75 @@ through a function. That is how code keeps what it found out about the processor
 it, or as a pointer to a function, `static FN: AtomicPtr<()> = AtomicPtr::new(detect as *mut ())`.
 A contract has to hold with each of these. What needs a feature of the processor is there on others
 too, if nothing asked for the feature before it was stored.
+
+## `Cell` and `RefCell`
+
+Both are written behind a `&`, so a function can find something else in one than what it left there.
+`verif` keeps track of who can have done that. A contract reads `c.get()` of a `Cell` of what is
+`Copy`, and `*r.borrow()` of a `RefCell`, where `r.try_borrow().is_ok()` and
+`r.try_borrow_mut().is_ok()` say who has borrowed it:
+
+```rust
+use std::cell::{Cell, RefCell};
+
+pub struct Ids {
+    next: Cell<u32>,
+    given: RefCell<Vec<u32>>,
+}
+
+impl Ids {
+    /// requires: self.next.get() < u32::MAX && self.given.try_borrow_mut().is_ok()
+    /// ensures: ret == old(self.next.get()) && self.next.get() == ret + 1
+    /// ensures: self.given.borrow().len() == old(self.given.borrow().len()) + 1
+    /// steps: 1
+    pub fn fresh(&self) -> u32 {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        self.given.borrow_mut().push(id);
+        id
+    }
+}
+
+/// ensures: ret == 1 || ret == 2
+pub fn either(a: &Cell<u8>, b: &Cell<u8>) -> u8 {
+    a.set(1);
+    b.set(2);
+    a.get()
+}
+
+/// requires: !std::ptr::eq(a, b)
+/// ensures: ret == 1
+pub fn the_first(a: &Cell<u8>, b: &Cell<u8>) -> u8 {
+    a.set(1);
+    b.set(2);
+    a.get()
+}
+```
+
+- **Two that a function is given can be one.** That `either` gives 1 is refuted with `` `a` and `b`
+  are one = true ``. For a panic, `--emit-test` writes the call with one cell in both places.
+  `std::ptr::eq` in a contract rules it out, or asks for it. For cells further down, as `a.x` and
+  `b.x`, it takes more to make them one, so what goes wrong only then is `incomplete`.
+- **[Code that the caller brings](#code-that-the-caller-brings) can write in each cell that it can
+  get at**: those that the function was given, and one that it made itself once it was shown that,
+  or once that was left where such code can find it, as in `out.set(Some(&c))`. A callee with a
+  contract, or one that calls itself, can write in all that it is given.
+- **What is in a `RefCell` stays as it is as long as the function has a `Ref` or a `RefMut` of it.**
+  Where it panics, because it is borrowed already, a `requires` has to rule that out, or
+  `try_borrow` has to ask.
+- **A raw pointer to what is in a cell** is only followed where that stays there: in a cell behind
+  a `&` that the function was given, with no `enum` and no other cell around it, and to read. In
+  any other cell the value can be moved, freed or replaced before the pointer is used, so the
+  function is `incomplete`. The same goes for a `&` that a `transmute` makes live longer.
+- Loops need nothing written over them for most of what they do to a cell, as for a variable.
+- Which cells can be one is said by their types, too. A `Cell<u8>` can be a part of a `Cell<[u8;
+  4]>`, since `as_array_of_cells` gives those out, but not of a `Cell<Option<u8>>`. A `RefCell` is
+  taken to be borrowed fewer than 2<sup>62</sup> times.
+- The [`invariant:` of a struct](#what-is-always-true-of-a-struct) cannot be about what is in a
+  cell.
+
+Not known are a cell of a slice or a `Vec` that the function is given, one in a `static`,
+`Rc<Cell<T>>`, `Cell::from_mut`, `as_ptr` and `OnceCell`.
 
 ## Reading a report
 
@@ -1341,8 +1412,8 @@ A function in the crate with one of these names is run, and is not taken for the
 What a raw pointer leads to that a function is given, as long as no [`valid(p,
 n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`,
 atomics that nobody else has, threads that a function starts, `async`, `HashMap` and the other
-collections, `Rc`, `Cell`, `RefCell`, files and time, the text that a width or `{:?}` of a text
-gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
+collections, `Rc`, `UnsafeCell` and `OnceCell`, files and time, the text that a width or `{:?}` of a
+text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
 
 A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,
 is not checked: the MIR has one name for both.

@@ -538,8 +538,7 @@ impl<'a> Machine<'_, 'a> {
     /// Whether an argument is a `&` that nothing known can be changed through.
     ///
     /// A type that is not known, such as a type parameter, can be written through a `&` of
-    /// it if there is a cell in it. The value of a cell is never known here, so what
-    /// matters is that no known value has such a type.
+    /// it if there is a cell in it. What is in a cell is not known any more after the call.
     fn only_read(&self, st: &State, arg: &Value, ty: &Ty) -> bool {
         let Shape::Pointer { to, mutable: false, .. } = self.cx.layouts.shape(ty) else {
             return false;
@@ -558,6 +557,9 @@ impl<'a> Machine<'_, 'a> {
     fn unchanging_value(&self, st: &State, v: &Value, ty: &Ty, depth: usize) -> bool {
         match (self.cx.layouts.shape(ty), v) {
             (Shape::Opaque(_), Value::Unknown | Value::Brought(_)) => true,
+            (Shape::Opaque(_), Value::Cell(_)) => {
+                self.cx.layouts.cell(ty).is_some_and(|c| self.only_shares(&c.of))
+            }
             // What stands behind a type parameter or a `dyn` can be known all the same.
             (Shape::Opaque(_) | Shape::Record(_), Value::Record(def, fields)) => fields
                 .iter()
@@ -614,6 +616,7 @@ impl<'a> Machine<'_, 'a> {
             }
             values.insert(param.clone(), arg);
         }
+        self.look_in_all(&mut st, &c.args);
         let none = BTreeMap::new();
         let mut says = promises.ensures.iter().filter(|c| c.expr.counts_steps());
         let taken = says.next().map(|_| self.cx.hidden(64));
@@ -683,6 +686,7 @@ impl<'a> Machine<'_, 'a> {
         for (i, arg) in c.args.iter().enumerate() {
             st.mem.free(self.cx, arg, c.tys.get(i), smt::truth(true), false);
         }
+        self.others_run(&mut st, &c.args, false);
         for (param, at) in &written {
             let old = st.mem.read_target(self.cx, at);
             let owned = st.mem.held_target(self.cx, at);
@@ -702,6 +706,7 @@ impl<'a> Machine<'_, 'a> {
                 .write_target(self.cx, at, any)
                 .map_err(|_| format!("call to `{name}`: `{param}` could not be followed"))?;
         }
+        self.look_in_all(&mut st, &c.args);
         let ret = format!("{}(..)", Self::short_name(name));
         let ret = self.cx.any_at(&c.ret, &ret, None, by);
         let (post, needs) = self
@@ -712,7 +717,7 @@ impl<'a> Machine<'_, 'a> {
         if measure.is_none() {
             // A postcondition nothing satisfies says the callee does not return, and
             // everything after the call would hold because it is never reached.
-            let after = self.find(smt::and(st.path, post.yes));
+            let after = self.find_any(smt::and(st.path, post.yes));
             match after {
                 Verdict::Unsat if self.never(st.path) => return Ok(Vec::new()),
                 Verdict::Unsat => {

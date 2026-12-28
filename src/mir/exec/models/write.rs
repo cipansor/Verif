@@ -30,7 +30,7 @@ pub(super) const PRINTS: [(&str, &str); 9] = [
 
 impl Machine<'_, '_> {
     /// A method of a `Formatter`, or of what its `debug_struct` and the like give.
-    pub(super) fn formatter(&mut self, st: State, c: &StdCall<'_>) -> Model {
+    pub(super) fn formatter(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let head = type_head(type_name(c.path.self_ty.as_ref()?)?);
         let name = std_path(head).unwrap_or(head);
         let name = name.strip_prefix("fmt::").unwrap_or(name);
@@ -55,7 +55,7 @@ impl Machine<'_, '_> {
         }
         let runs = match c.method() {
             "write_str" | "write_char" | "pad" | "pad_integral" if !of_a_part => Vec::new(),
-            "write_fmt" if !of_a_part => match self.printed(&st, c) {
+            "write_fmt" if !of_a_part => match self.printed(&mut st, c) {
                 Ok(runs) => runs,
                 Err(why) => return Some(Err(why)),
             },
@@ -108,17 +108,18 @@ impl Machine<'_, '_> {
     }
 
     /// Something is printed that the caller made with `format_args!`.
-    pub(super) fn prints_brought(&mut self, label: &str) {
+    pub(super) fn prints_brought(&mut self, st: &mut State, label: &str) {
+        self.others_run(st, &[], false);
         let label = label.replace(GUESSED, "");
         self.report.brought.insert(format!("the printing of `{label}`"));
     }
 
     /// What `write_fmt` runs to print its argument.
-    fn printed(&mut self, st: &State, c: &StdCall<'_>) -> Result<Vec<Printed>, Stuck> {
+    fn printed(&mut self, st: &mut State, c: &StdCall<'_>) -> Result<Vec<Printed>, Stuck> {
         match self.follow(st, &c.arg(1)) {
             Value::Message(m) if m.runs.is_some() => Ok(m.runs.clone().unwrap_or_default()),
             Value::Brought(label) => {
-                self.prints_brought(&label);
+                self.prints_brought(st, &label);
                 Ok(Vec::new())
             }
             _ => Err(c.refuse("of values that are not known")),
@@ -151,7 +152,7 @@ impl Machine<'_, '_> {
 
     fn write_often(
         &mut self,
-        st: State,
+        mut st: State,
         c: &StdCall<'_>,
         methods: &[Call],
     ) -> Result<Returns, Stuck> {
@@ -164,7 +165,7 @@ impl Machine<'_, '_> {
                 }
             }
         }
-        let runs = self.printed(&st, c)?;
+        let runs = self.printed(&mut st, c)?;
         let by = format!("`{}`", c.name());
         let mut out = Vec::new();
         for mut st in self.print_all(st, &runs, &c.call.ret, c.call.depth)? {

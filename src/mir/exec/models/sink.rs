@@ -217,7 +217,7 @@ impl Machine<'_, '_> {
                 let m = match self.follow(&st, &c.arg(1)) {
                     Value::Message(m) => m,
                     Value::Brought(label) => {
-                        self.prints_brought(&label);
+                        self.prints_brought(&mut st, &label);
                         let done = self.writes(&mut st, &at, None);
                         return Some(done.and_then(|()| self.ended(c, vec![(st, false)])));
                     }

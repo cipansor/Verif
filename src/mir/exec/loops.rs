@@ -328,6 +328,8 @@ impl<'a> Machine<'_, 'a> {
         let asked = |turned: &[(Loc, Asked)], loc: &Loc| {
             turned.iter().find(|(l, _)| l == loc).map_or(Asked::InFront, |(_, asked)| *asked)
         };
+        // Which cells may have been written where they are another one, at the head of any round.
+        let mut shaken = None;
         // Those in which something need not have been written, and was before.
         let mut emptied: Vec<Loc> = Vec::new();
         let mut freed: Vec<Slot> = Vec::new();
@@ -348,6 +350,8 @@ impl<'a> Machine<'_, 'a> {
             self.report.obligations.truncate(marks.0);
             self.report.unknown_paths.truncate(marks.1);
             let mut head = flow.state.clone();
+            head.mem.shaken = shaken.clone().unwrap_or(head.mem.shaken);
+            let cells = self.cx.given_out_by_now();
             for slot in &freed {
                 head.mem.forget_heap(*slot);
             }
@@ -357,7 +361,7 @@ impl<'a> Machine<'_, 'a> {
                 let of_iter = |(_, iter): &&(String, _)| loc.slot == frame.local(*iter).slot;
                 let label = match contract.counter.as_ref().filter(of_iter) {
                     Some((name, _)) if frame.call == 0 => name.clone(),
-                    _ => self.place_name(frame, loc),
+                    _ => self.place_name(frame, &before.mem, loc),
                 };
                 // What it owns can be somewhere else by then, or freed.
                 let any = head.mem.whole(self.cx, &now);
@@ -465,6 +469,12 @@ impl<'a> Machine<'_, 'a> {
                 let gone: Vec<Slot> = head.mem.heap().filter(gone).collect();
                 settled &= gone.is_empty();
                 freed.extend(gone);
+                if !st.mem.is_shaken_as(self.cx, &head.mem) || self.cx.given_out_since(&cells) {
+                    let mut now = head.mem.clone();
+                    now.shaken = shaken.clone().unwrap_or(now.shaken);
+                    shaken = Some(Memory::both_shaken(self.cx, &now, &st.mem));
+                    settled = false;
+                }
                 let lost = head.mem.spare_lost_in(&st.mem);
                 settled &= lost.is_empty();
                 overwritten.extend(lost);
@@ -475,7 +485,7 @@ impl<'a> Machine<'_, 'a> {
                         strayed.push(loc.clone());
                     }
                 }
-                for loc in st.mem.changes_since(self.cx, &head.mem) {
+                for loc in st.mem.changes_since(self.cx, &head.mem, Some(cells.0)) {
                     // What a `&mut` of this loop leads to is another place in the next round.
                     let is_lent = self.cx.lent_at.borrow().get(&loc.slot) == Some(&lent);
                     if is_lent || loc.slot == Slot::Steps && !own {
@@ -884,13 +894,28 @@ impl<'a> Machine<'_, 'a> {
                     && matches!(self.cx.force(&mem.held(self.cx, &at)), Value::Ref(Target::At(at)) if at == *loc);
                 is_it.then(|| (**to).clone())
             }),
+            (Slot::Cell(_), None) => self.cx.type_in(loc.slot),
+            (Slot::Lent(_), None) => Some(Ty::Usize),
             _ => None,
         }
     }
 
     /// The source name of a place, for a counterexample.
-    fn place_name(&self, frame: &Frame<'a>, loc: &Loc) -> String {
+    fn place_name(&self, frame: &Frame<'a>, mem: &Memory, loc: &Loc) -> String {
         match loc.slot {
+            // What is in a cell goes by the name of the cell.
+            Slot::Cell(_) if frame.call == 0 && self.cx.is_all_of_a_cell(loc) => {
+                let label = self.cx.cell_label(loc.slot);
+                if !label.is_empty() {
+                    return format!("what is in `{label}` by then");
+                }
+                let is_it = |local: &&u32| {
+                    let has = mem.held(self.cx, &frame.local(**local));
+                    matches!(has, Value::Cell(Target::At(at)) if at == Loc::slot(loc.slot))
+                };
+                let of = frame.f.local_names.keys().find(is_it);
+                of.map_or_else(String::new, |of| frame.f.name_of(*of))
+            }
             Slot::Local { call: 0, local } if frame.f.local_names.contains_key(&local) => {
                 frame.f.name_of(local)
             }

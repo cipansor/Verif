@@ -67,6 +67,11 @@ needs. A number that is too large for any memory is something else: `Vec::with_c
 `reserve(n)`, `vec![0; n]` and `(0..n).collect()` panic for one, and that is checked. No single
 value takes more than 4 GiB.
 
+**Cells.** A write in a `Cell` or a `RefCell` is one in each other cell that can be the same, as far
+as `src/mir/exec/cells.rs` knows: two that the function was given, of the same type, or of types of
+which safe code gives out the one as a part of the other. Those of other types are taken to be
+apart, as references are, and a `RefCell` to be borrowed fewer than 2<sup>62</sup> times.
+
 **Raw pointers that are given.** `valid(p, n)` is believed, as every `requires` is, and with it that
 nothing else leads there, as `slice::from_raw_parts` asks for.
 
@@ -85,7 +90,7 @@ expressions with Rust's types, and what `rustc` would reject in one is refused.
 ## What is refused
 
 A raw pointer that is made of a number, or that a function is given without a `valid(p, n)`, when
-something is read there, cells, locks and threads, a call without a body, contract or model, and
+something is read there, locks and threads, a call without a body, contract or model, and
 targets whose pointers do not have 64 bits. A function that needs one of these on some path is
 reported as incomplete with the reason. That is no proof, and `cargo verif` fails on it.
 

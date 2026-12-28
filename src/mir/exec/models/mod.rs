@@ -6,6 +6,7 @@
 //! crate's own `Vec` or `max` has a body, and that is what runs.
 
 mod atomic;
+mod cell;
 mod convert;
 mod convey;
 mod enums;
@@ -33,6 +34,7 @@ use crate::mir::exec::destructor::FREED;
 use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
+pub(crate) use crate::mir::exec::models::cell::CHANGES;
 use crate::mir::exec::models::numeric::enum_def;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
@@ -82,6 +84,9 @@ impl<'a> Machine<'_, 'a> {
         let c = StdCall { call, path: CalleeName::parse(&call.name) };
         if c.path.trait_path.is_some() {
             return self.trait_call(st, &c);
+        }
+        if let Some(done) = self.cell_function(st.clone(), &c) {
+            return Some(done);
         }
         if let Some(done) = self.formatter(st.clone(), &c) {
             return Some(done);
@@ -331,7 +336,8 @@ impl<'a> Machine<'_, 'a> {
             return Ok(value);
         }
         let is_same = one.path == before && !one.mem.freed_since(&st.mem);
-        if is_same && one.mem.changes_since(self.cx, &st.mem).is_empty() {
+        let is_same = is_same && one.mem.is_shaken_like(&st.mem);
+        if is_same && one.mem.changes_since(self.cx, &st.mem, None).is_empty() {
             return Ok(value);
         }
         let mut outside = st.clone();

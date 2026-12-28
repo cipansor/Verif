@@ -218,6 +218,19 @@ by going round until there is no new one. That the two are one place is forgotte
 because nothing reads the one while the other is in use. Only a raw pointer can, so a write through
 the `&mut` makes the places arbitrary again.
 
+**A cell is a place of its own, and its value says which one.** A `&Cell<T>`, a struct with a cell
+in it and a `Ref` lead to the same place, `Slot::Cell`, so no copy of what is in it is left that a
+write does not reach (`src/mir/exec/cells.rs`). Two places can be one cell, though: two arguments,
+or one that other code gave back. Which can be is said by where each comes from and by its type, and
+for two that can there is a variable that says whether they are. A write in the one is then one in
+the other where the variable is true. After code that is not here ran, what is in a cell that it can
+get at is not known, and is made up when it is read next. So that no such cell is missed, everything
+that such code was given is gone through, and what is in the cells there as well. It is only a
+counterexample if the made up value can be there: what a closure left is, what a method of a trait
+left may not be. And as nothing here knows how `a.x` and `b.x` come to be one cell, a counterexample
+has to hold with the two apart. While the function has a `Ref`, what is in the cell stays as it is,
+so those that it has are counted beside it.
+
 **What gets less with each call of a function to itself is guessed and then proved**, in
 `src/mir/exec/induction.rs`: each number and each length, the distance or the sum of two, or an
 argument that is a tree. With one of them the function is run as if a `decreases` clause named it.

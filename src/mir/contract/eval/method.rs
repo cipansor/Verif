@@ -6,11 +6,12 @@ use crate::mir::contract::eval::range::iterates;
 use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show, single};
 use crate::mir::exec::float::Float;
 use crate::mir::exec::{
-    EnumDef, EnumValue, Index, Seq, Shape, Target, Text, Trust, Value, compare, constant,
+    CHANGES, EnumDef, EnumValue, Index, Seq, Shape, Target, Text, Trust, Value, compare, constant,
 };
 use crate::mir::intrinsics::{self, BoolKind, Intrinsic, Outcome};
 use crate::mir::parse::{BinOp, Int, Num, Ty};
 use crate::smt;
+use std::collections::BTreeMap;
 
 /// The methods whose answer is a [`Truth`]: they ask something of what a value holds.
 pub(super) fn is_question(m: &str) -> bool {
@@ -111,6 +112,7 @@ impl Eval<'_, '_> {
             Value::Unknown => Err(self.not_a(e, &Value::Unknown, "")),
             // What a reference or a copy of a value stands for is the value.
             v if args.is_empty()
+                && !matches!(v, Value::Cell(_))
                 && matches!(
                     m,
                     "clone" | "to_owned" | "borrow" | "as_ref" | "as_deref" | "copied" | "cloned"
@@ -140,6 +142,7 @@ impl Eval<'_, '_> {
             Value::Word(x, int) => self.of_number(e, m, args, &k, (x, int)),
             Value::Float(x) => self.of_float(e, m, args, &k, &x),
             Value::Ptr(at) => self.of_pointer(e, m, args, &k, &at),
+            Value::Cell(at) if args.is_empty() => self.of_cell(m, &k, &at)?.ok_or_else(refuse),
             Value::Seq(_) if m == "as_ptr" || m == "as_mut_ptr" => {
                 match self.s.cx.first_in(self.memory(), &k.value) {
                     Some(at) => Ok(k.part(Value::Ptr(at))),
@@ -200,6 +203,44 @@ impl Eval<'_, '_> {
             }
         };
         Ok(Known { given: smt::and(k.given, y.given), ..Known::plain(value) })
+    }
+
+    /// What is in a cell. A method that changes that has no place in a contract.
+    fn of_cell(&self, m: &str, k: &Known, at: &Target) -> Result<Option<Known>, String> {
+        let (cx, mem) = (self.s.cx, self.memory());
+        if cx.stays.get() {
+            return Err(format!("`{m}` {CHANGES}"));
+        }
+        let Some(first) = at.cases().first().map(|(_, loc)| loc.slot) else { return Ok(None) };
+        let Some(of) = cx.cell_in(first) else { return Ok(None) };
+        let has = match mem.is_any_stale(cx, at) {
+            true => cx.any_in(mem, first).ok_or("what is in a cell is not known")?,
+            false => mem.held_target(cx, at),
+        };
+        let has = cx.force(&has);
+        if !of.counts {
+            let is_one = m == "into_inner" || m == "get" && cx.is_copy(&of.of);
+            return Ok(is_one.then(|| k.part(has)));
+        }
+        let Value::Record(_, parts) = &has else { return Ok(None) };
+        let mutable = matches!(m, "borrow_mut" | "try_borrow_mut");
+        let Some(can) = cx.can_borrow(&has, mutable) else { return Ok(None) };
+        Ok(match m {
+            "into_inner" => Some(k.part(parts[1].clone())),
+            "borrow" => {
+                Some(Known { given: smt::and(k.given, can), ..Known::plain(parts[1].clone()) })
+            }
+            // What it gives is of no use here, but for whether it does.
+            "try_borrow" | "try_borrow_mut" => {
+                let guard = format!("std::cell::{}<'_, _>", if mutable { "RefMut" } else { "Ref" });
+                let def = EnumDef::result(Ty::Other(guard), Ty::Other("_".into()));
+                let tag = Some(smt::ite(can, smt::word(0, 1), smt::word(1, 1)));
+                let lost = vec![Value::Unknown];
+                let payload = BTreeMap::from([(0, lost.clone()), (1, lost)]);
+                Some(k.part(Value::Enum(EnumValue { def, tag, payload })))
+            }
+            _ => None,
+        })
     }
 
     fn of_pointer(

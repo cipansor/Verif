@@ -6,6 +6,7 @@
 //! something: see [`Machine::reach`].
 
 use crate::mir::exec::arith::compare;
+use crate::mir::exec::cells::MOVES;
 use crate::mir::exec::layout::{Aligned, Shape};
 use crate::mir::exec::machine::{Machine, Stuck, UNDEFINED};
 use crate::mir::exec::memory::{Freed, Memory, set_element};
@@ -1050,19 +1051,50 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// The elements that a raw pointer to a sequence points at the first one of.
-    pub(crate) fn first_of(&self, st: &mut State, at: &Target) -> Target {
+    pub(crate) fn first_of(&mut self, st: &mut State, at: &Target) -> Option<Target> {
         let at = st.mem.pointed(self.cx, at, true);
-        self.expose(&at);
-        at.map(&mut |loc| Target::At(first_element(loc)))
+        self.expose(&at).then(|| at.map(&mut |loc| Target::At(first_element(loc))))
     }
 
-    /// Note that there is a raw pointer to a variable.
-    pub(crate) fn expose(&self, at: &Target) {
+    /// Note that there is a raw pointer to a variable. `false` where nothing is known through it.
+    pub(crate) fn expose(&mut self, at: &Target) -> bool {
         at.each(&mut |loc| {
             if matches!(loc.slot, Slot::Local { .. }) {
                 self.cx.exposed.borrow_mut().insert(loc.slot);
             }
         });
+        self.outlives(at)
+    }
+
+    /// Something leads to a place that the compiler does not see to it that it is still there.
+    /// `false` where it need not be.
+    pub(crate) fn outlives(&mut self, at: &Target) -> bool {
+        let stays = at.cases().iter().all(|(_, loc)| self.cx.stays_in_a_cell(loc));
+        if !stays {
+            self.unknown(MOVES);
+        }
+        stays
+    }
+
+    /// The same for all that a value of this type leads to.
+    pub(crate) fn all_outlive(&mut self, v: &Value, ty: Option<&Ty>) -> bool {
+        if let Value::Ref(at) = v {
+            return match ty.map(|ty| self.cx.layouts.bare(ty)) {
+                Some(Ty::Ref { mutable: false, to }) => {
+                    self.outlives(&at.granted(self.cx.layouts.behind_shared(&to)))
+                }
+                _ => self.outlives(at),
+            };
+        }
+        let is_plain = |s: &Shape| {
+            !matches!(s, Shape::Pointer { raw: false, .. } | Shape::Opaque(_) | Shape::Iter { .. })
+        };
+        let leads = |ty| !self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &is_plain);
+        let stays = self.cx.how_many_cells() == 0 || !ty.is_none_or(leads);
+        if !stays {
+            self.unknown(MOVES);
+        }
+        stays
     }
 
     /// What is at the end of a raw pointer, to be put elsewhere. Both own the same then.

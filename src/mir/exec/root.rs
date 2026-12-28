@@ -276,6 +276,7 @@ impl<'a> Machine<'_, 'a> {
             }
             self.root.params.insert(name.to_string(), value);
         }
+        locals.iter().for_each(|(_, v)| self.cx.finds_cells(v, 0));
         // The type of what is returned has a size too, and that is known before it is.
         let types = locals.iter().filter_map(|(l, _)| f.ty_of(*l)).map(|t| (t, true));
         let room = types.chain([(&f.ret_ty, false)]).map(|(t, there)| self.cx.has_room(t, there));
@@ -429,6 +430,8 @@ impl<'a> Machine<'_, 'a> {
         let ret = Loc::slot(Slot::Local { call: 0, local: 0 });
         let ret = st.mem.read(self.cx, &ret);
         st.absorb(self.cx);
+        let asked: Vec<Value> = self.root.args.values().chain([&ret]).cloned().collect();
+        self.look_in_all(&mut st, &asked);
         let entry = self.root.entry.clone();
         let none = BTreeMap::new();
         let names = Names { steps: st.mem.steps(), ..self.root_names(&none, Some(&entry)) };

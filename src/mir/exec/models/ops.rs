@@ -22,6 +22,9 @@ impl<'a> Machine<'_, 'a> {
         if !c.path.is_std_trait(self.env, &name) {
             return None;
         }
+        if let Some(done) = self.cell_trait(st.clone(), c, &name) {
+            return Some(done);
+        }
         match (name.as_str(), c.method()) {
             ("PartialEq", "eq" | "ne") if self.are_plain(c) => {
                 let what = format!("whether two values of `{}` are the same", c.of());

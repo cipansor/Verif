@@ -322,7 +322,7 @@ impl Machine<'_, '_> {
             // Nobody asks what it was.
             Value::Message(m) if m.is_plain() && c.call.ret == Ty::Unit => None,
             Value::Brought(label) => {
-                self.prints_brought(label);
+                self.prints_brought(&mut st, label);
                 None
             }
             v => {

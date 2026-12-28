@@ -7,6 +7,7 @@ use crate::mir::parse::{Len, Real, Ty};
 use crate::mir::spec::Specs;
 use crate::mir::spec::krate::{Owner, SourceFn, TraitId, TraitRef};
 use crate::mir::verify::report::{FileReport, FnOutcome};
+use std::collections::BTreeSet;
 
 /// Emit a `#[test]` that calls a function on the input that makes it panic.
 ///
@@ -40,10 +41,20 @@ pub fn emit_test_source(
     }
     let input = Input { layouts: Layouts::new(&specs.krate), values: assignments(detail) };
     let (f, call) = called(specs, &input.layouts, name)?;
-    let mut args = Vec::new();
+    let (mut args, mut before) = (Vec::new(), String::new());
     for p in f.params.as_deref().ok_or("its parameters could not be read")? {
         let what = p.name.as_ref().ok_or("a parameter without a name has no value to look up")?;
-        args.push(input.write(&p.ty, what)?);
+        args.push(match input.same_as(what) {
+            // It is one cell, which is there before the call.
+            Some(first) => {
+                if first == *what {
+                    let of = input.write(p.ty.referent(), what)?;
+                    before += &format!("let the_{what} = {of};\n    ");
+                }
+                format!("&the_{first}")
+            }
+            None => input.write(&p.ty, what)?,
+        });
     }
     let args = args.join(", ");
     if let Some(what) = [&call, &args].into_iter().find_map(|text| out_of_reach(specs, text)) {
@@ -62,7 +73,7 @@ pub fn emit_test_source(
          // function and it passes.\n    \
          // Replay it with `cargo test --profile {profile}`: the profile decides whether\n    \
          // the panic exists.\n    \
-         let _ = {call}({args});\n}}\n"
+         {before}let _ = {call}({args});\n}}\n"
     ))
 }
 
@@ -150,6 +161,12 @@ fn assignments(detail: &str) -> Vec<(&str, &str)> {
     detail.split(", ").filter_map(one).collect()
 }
 
+/// The two that `` `a` and `b` are one `` is about.
+fn pair(label: &str) -> Option<[&str; 2]> {
+    let (a, b) = label.strip_prefix('`')?.strip_suffix("` are one")?.split_once("` and `")?;
+    Some([a, b])
+}
+
 /// The most elements that a test writes down.
 const MAX_WRITTEN: u64 = 256;
 
@@ -163,6 +180,20 @@ struct Input<'a> {
 impl Input<'_> {
     fn value(&self, label: &str) -> Option<&str> {
         self.values.iter().find(|(n, _)| *n == label).map(|(_, v)| *v)
+    }
+
+    /// The first of the arguments that are a `&` to the same cell as this one, if there is
+    /// another one.
+    fn same_as<'n>(&'n self, name: &'n str) -> Option<&'n str> {
+        let known = self.values.iter().filter(|(_, v)| *v == "true");
+        let pairs: Vec<[&str; 2]> = known.filter_map(|(label, _)| pair(label)).collect();
+        let mut all = BTreeSet::from([name]);
+        for _ in &pairs {
+            let with = pairs.iter().filter(|p| p.iter().any(|n| all.contains(n)));
+            let with: Vec<&str> = with.flatten().copied().collect();
+            all.extend(with);
+        }
+        all.first().copied().filter(|_| all.len() > 1)
     }
 
     /// The part `label` of the arguments, as an expression of type `ty`.
@@ -219,8 +250,27 @@ impl Input<'_> {
                     _ => format!("{mark}{}", self.write(&to, label)?),
                 }
             }
-            Shape::Slice(_) | Shape::Str | Shape::Array(..) | Shape::Opaque(_) => return cannot(),
+            Shape::Opaque(_) => match self.layouts.cell(ty) {
+                Some(of) if of.counts => self.ref_cell(&of.of, label)?,
+                Some(of) => format!("core::cell::Cell::new({})", self.write(&of.of, label)?),
+                None => return cannot(),
+            },
+            Shape::Slice(_) | Shape::Str | Shape::Array(..) => return cannot(),
         })
+    }
+
+    /// A `RefCell`, which can be borrowed already. How often does not matter: a function that is
+    /// given a `&` to it cannot tell, and gives none of those borrows back.
+    fn ref_cell(&self, of: &Ty, label: &str) -> Result<String, String> {
+        let new = format!("core::cell::RefCell::new({})", self.write(of, label)?);
+        let is_mut = self.value(&format!("`{label}` is borrowed as mutable")) == Some("true");
+        let times = self.value(&format!("how often `{label}` is borrowed")).unwrap_or("0");
+        let borrow = match (is_mut, times) {
+            (false, "0") => return Ok(new),
+            (false, _) => "borrow",
+            (true, _) => "borrow_mut",
+        };
+        Ok(format!("{{ let cell = {new}; core::mem::forget(cell.{borrow}()); cell }}"))
     }
 
     fn fields(

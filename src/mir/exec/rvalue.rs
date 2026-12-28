@@ -7,7 +7,7 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::pointer::NOWHERE;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{
-    EnumValue, Grant, Index, Loc, Message, Owner, Seq, Slot, Step, Target, Value,
+    EnumValue, Grant, Index, Loc, Message, Owner, Seq, Slot, Step, Target, Value, constant,
 };
 use crate::mir::parse::captures::LEFT_OUT;
 use crate::mir::parse::path::{tail, type_head};
@@ -19,6 +19,9 @@ use std::rc::Rc;
 
 /// The longest `[value; n]` or byte literal kept element by element.
 const MAX_LITERAL: u64 = 4096;
+
+/// The longest array of cells that `[C; N]` makes here.
+const MAX_CELLS: u64 = 64;
 
 impl<'a> Machine<'_, 'a> {
     /// The type of a place, or `None` when a step goes into a type whose parts the
@@ -203,7 +206,10 @@ impl<'a> Machine<'_, 'a> {
                     None => self.read_place(frame, st, p),
                 }
             }
-            Operand::Const(c) => self.constant(c),
+            Operand::Const(c) => {
+                let v = self.constant(c);
+                self.cx.anew(v)
+            }
         }
     }
 
@@ -314,7 +320,7 @@ impl<'a> Machine<'_, 'a> {
     /// need of a place on the heap. Any other one still points at what it did when the box is
     /// moved.
     fn out_of_box(
-        &self,
+        &mut self,
         frame: &Frame<'a>,
         st: &mut State,
         dest: &Place,
@@ -330,18 +336,23 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// A raw pointer to a place where a `to` is. `shared` is whether it is made of a `&`.
-    pub(crate) fn pointer_of(&self, st: &mut State, at: &Target, shared: bool, to: &Ty) -> Value {
-        match self.raw(st, at) {
-            Value::Ptr(at) if shared => Value::Ptr(at.granted(self.cx.layouts.behind_shared(to))),
-            v => v,
+    pub(crate) fn pointer_of(
+        &mut self,
+        st: &mut State,
+        at: &Target,
+        shared: bool,
+        to: &Ty,
+    ) -> Value {
+        match shared {
+            true => self.raw(st, &at.clone().granted(self.cx.layouts.behind_shared(to))),
+            false => self.raw(st, at),
         }
     }
 
     /// A raw pointer to a place, which allows what the place does.
-    pub(crate) fn raw(&self, st: &mut State, at: &Target) -> Value {
+    pub(crate) fn raw(&mut self, st: &mut State, at: &Target) -> Value {
         let at = st.mem.pointed(self.cx, at, false);
-        self.expose(&at);
-        Value::Ptr(at)
+        if self.expose(&at) { Value::Ptr(at) } else { Value::Unknown }
     }
 
     fn is_box(&self, frame: &Frame<'a>, p: &Place) -> bool {
@@ -475,7 +486,15 @@ impl<'a> Machine<'_, 'a> {
                     _ => Ty::Other("_".into()),
                 };
                 let n = self.cx.array_len(n).ok_or("an array of an unknown length")?;
-                Value::Seq(Seq::filled(elem, n, self.operand(frame, st, o)))
+                let v = self.operand(frame, st, o);
+                if self.cx.layouts.has_a_cell(&elem) {
+                    // Each of them is another one.
+                    let n = constant(n).filter(|n| *n <= MAX_CELLS);
+                    let n = n.ok_or("an array of more cells than are followed")?;
+                    let all = (0..n).map(|_| st.mem.whole(self.cx, &v));
+                    return Ok(Value::array(elem, all.collect()));
+                }
+                Value::Seq(Seq::filled(elem, n, v))
             }
             Rvalue::Tuple(ops) => Value::tuple(self.operands(frame, st, ops)),
             // An older compiler's `vec![..]`: a box around memory that is not written yet.
@@ -514,9 +533,9 @@ impl<'a> Machine<'_, 'a> {
                     Some(at) if raw => {
                         let to = self.place_ty(frame, dest);
                         let is_const = matches!(to, Some(Ty::Ptr { mutable: false, .. }));
-                        match (self.raw(st, &at), self.grant(frame, p, is_const)) {
-                            (Value::Ptr(at), Some(grant)) => Value::Ptr(at.granted(grant)),
-                            (v, _) => v,
+                        match self.grant(frame, p, is_const) {
+                            Some(grant) => self.raw(st, &at.granted(grant)),
+                            None => self.raw(st, &at),
                         }
                     }
                     Some(at) => {
@@ -691,6 +710,9 @@ impl<'a> Machine<'_, 'a> {
             matches!(v, Value::Ref(_) | Value::Ptr(_)) && Int::of(ty) == Some(Int::Usize);
         let to_raw = matches!(self.cx.layouts.shape(ty), Shape::Pointer { raw: true, .. });
         if kind == "Transmute" && !is_address && !to_raw {
+            if !self.all_outlive(&v, was) {
+                return Value::Unknown;
+            }
             return self.transmuted(st, v, was, ty);
         }
         if let Some(int) = Int::of(ty) {

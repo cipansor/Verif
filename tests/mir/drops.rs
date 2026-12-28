@@ -388,8 +388,6 @@ fn an_unmodelled_drop_is_refused_not_assumed_away() {
         "std::rc::Rc<#>",
         "std::sync::Arc<#>",
         "std::rc::Weak<#>",
-        "std::cell::RefCell<#>",
-        "std::cell::Cell<#>",
         "std::sync::Mutex<#>",
         "std::sync::RwLock<Vec<#>>",
         "std::borrow::Cow<'_, #>",
@@ -402,6 +400,12 @@ fn an_unmodelled_drop_is_refused_not_assumed_away() {
         assert!(free.is_verified(), "{ty}: {free}");
         let bomb = of(&ty.replace('#', "Bomb")).unwrap();
         assert!(matches!(bomb, FnOutcome::Incomplete { .. }), "{ty}: {bomb}");
+    }
+    // What is in a cell is known, and that it is dropped with it.
+    for ty in ["std::cell::RefCell<#>", "std::cell::Cell<#>", "std::cell::RefCell<Option<#>>"] {
+        assert!(of(&ty.replace('#', "u8")).unwrap().is_verified(), "{ty}");
+        let bomb = of(&ty.replace('#', "Bomb")).unwrap();
+        assert!(matches!(bomb, FnOutcome::Failed { .. }), "{ty}: {bomb}");
     }
     // What is behind a `dyn` can be anything, and what these do when they go is more.
     for ty in

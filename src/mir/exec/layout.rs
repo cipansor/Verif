@@ -196,6 +196,24 @@ impl EnumDef {
     }
 }
 
+/// A `Cell<T>` or a `RefCell<T>`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CellOf {
+    /// Whether it counts who has borrowed what is in it.
+    pub(crate) counts: bool,
+    pub(crate) of: Ty,
+}
+
+impl CellOf {
+    /// The type of all that is in it.
+    pub(crate) fn content(&self) -> Ty {
+        match self.counts {
+            true => Ty::Tuple(vec![Ty::parse("isize"), self.of.clone()]),
+            false => self.of.clone(),
+        }
+    }
+}
+
 /// What a type is, as far as a value of it can be modelled.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
@@ -236,6 +254,8 @@ pub(crate) struct Layouts<'a> {
     with: RefCell<BTreeMap<(bool, String), bool>>,
     /// Whether a value of a type can have another one of that type in it.
     nested: RefCell<BTreeMap<String, bool>>,
+    /// Which types a cell is in, or behind a reference in them.
+    reach: RefCell<BTreeMap<String, bool>>,
     /// The one struct whose invariant counts, where not all do.
     pub(crate) only: Option<usize>,
     /// Whether the function is only asked whether it keeps a guess. What is written is for the
@@ -301,6 +321,7 @@ impl<'a> Layouts<'a> {
             memo: RefCell::default(),
             with: RefCell::default(),
             nested: RefCell::default(),
+            reach: RefCell::default(),
             only: None,
             guesses: false,
             has_defaults,
@@ -387,6 +408,101 @@ impl<'a> Layouts<'a> {
             }
             _ => None,
         }
+    }
+
+    /// What a `Cell` or a `RefCell` of the library is of.
+    pub(crate) fn cell(&self, ty: &Ty) -> Option<CellOf> {
+        let (counts, of) = match self.in_cell(ty)? {
+            ("Cell", of) => (false, of),
+            ("RefCell", of) => (true, of),
+            _ => return None,
+        };
+        Some(CellOf { counts, of })
+    }
+
+    /// Whether a type is `RefMut<'_, T>` or `Ref<'_, T>`, and what `T` is.
+    pub(crate) fn guard(&self, ty: &Ty) -> Option<(bool, Ty)> {
+        match self.in_cell(ty)? {
+            ("Ref", of) => Some((false, of)),
+            ("RefMut", of) => Some((true, of)),
+            _ => None,
+        }
+    }
+
+    /// The name and the argument of a type of `std::cell`. The dump leaves the module out when
+    /// nothing shares the name.
+    fn in_cell<'t>(&self, ty: &'t Ty) -> Option<(&'t str, Ty)> {
+        let Ty::Other(name) = ty else { return None };
+        let head = type_head(name);
+        let path = std_path(head).map_or(Some(head), |path| path.strip_prefix("cell::"))?;
+        let of = match type_args(name).as_slice() {
+            [of] if !path.contains("::") && !self.declares(head) => of.clone(),
+            _ => return None,
+        };
+        Some((path, of))
+    }
+
+    /// Whether there is a cell in a value of a type, and not only behind a pointer in it.
+    pub(crate) fn has_a_cell(&self, ty: &Ty) -> bool {
+        let is_none = |s: &Shape| match s {
+            Shape::Opaque(name) => self.cell(&Ty::Other(name.clone())).is_none(),
+            _ => true,
+        };
+        !self.holds_only(ty, &mut BTreeSet::new(), &is_none)
+    }
+
+    /// Whether a value of one of two types can be the other, or a part of it that somebody can
+    /// have a `&Cell` of: an element of an array.
+    pub(crate) fn may_overlap(&self, a: &Ty, b: &Ty) -> bool {
+        let (a, b) = (self.normal(a), self.normal(b));
+        let has = |all: &Ty, part: &Ty| {
+            let mut all = all;
+            loop {
+                if self.may_be(all, part) {
+                    return true;
+                }
+                let (Ty::Array(of, _) | Ty::Slice(of)) = all else { return false };
+                all = of;
+            }
+        };
+        has(&a, &b) || has(&b, &a)
+    }
+
+    /// The same as [`Self::has_a_cell`], or behind the references in it.
+    pub(crate) fn reaches_a_cell(&self, ty: &Ty) -> bool {
+        let label = ty_label(ty);
+        if let Some(known) = self.reach.borrow().get(&label) {
+            return *known;
+        }
+        let reaches = self.finds_a_cell(ty);
+        self.reach.borrow_mut().insert(label, reaches);
+        reaches
+    }
+
+    fn finds_a_cell(&self, ty: &Ty) -> bool {
+        let left = RefCell::new(vec![ty.clone()]);
+        let mut seen = BTreeSet::new();
+        let is_none = |s: &Shape| match s {
+            Shape::Opaque(name) => self.cell(&Ty::Other(name.clone())).is_none(),
+            Shape::Pointer { to, .. } => {
+                left.borrow_mut().push(to.clone());
+                true
+            }
+            _ => true,
+        };
+        loop {
+            let Some(ty) = left.borrow_mut().pop() else { return false };
+            if !self.holds_only(&ty, &mut seen, &is_none) {
+                return true;
+            }
+        }
+    }
+
+    /// Whether what a value of a type leads to can have a cell in it.
+    pub(crate) fn may_lead_to_a_cell(&self, ty: &Ty) -> bool {
+        let has_none =
+            |s: &Shape| !matches!(s, Shape::Opaque(_) | Shape::Pointer { .. } | Shape::Iter { .. });
+        !self.holds_only(ty, &mut BTreeSet::new(), &has_none)
     }
 
     /// Whether a value of a type stays as it is as long as there are only `&` to it, atomics

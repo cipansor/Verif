@@ -342,7 +342,10 @@ pub(crate) fn sorted(source: &str) {
     if rustc().is_none() {
         return;
     }
-    let files = Files::new(&[("f.rs", &format!("{SPEC}{source}"))]);
+    // A feature is asked for in front of everything.
+    let begin = source.strip_prefix("#![").and_then(|s| s.find('\n')).map_or(0, |end| end + 3);
+    let (asks, rest) = source.split_at(begin);
+    let files = Files::new(&[("f.rs", &format!("{asks}{SPEC}{rest}"))]);
     let report = files.verify("f.rs", &MirOptions { all_functions: true, jobs: 4, ..probe_opts() });
     assert!(report.outcomes.len() > 1, "{report}");
     for (name, o) in &report.outcomes {

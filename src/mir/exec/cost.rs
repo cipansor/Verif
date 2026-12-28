@@ -177,6 +177,18 @@ impl<'a> Machine<'_, 'a> {
         if self.cx.layouts.atomic(ty).is_some() {
             return Some(Work::Nothing);
         }
+        if let Some(of) = self.cx.layouts.cell(ty) {
+            return match c.method() {
+                // What was there is dropped.
+                "set" if self.glue(&of.of, 0) == Glue::Long => None,
+                // It is given a function, or makes a value of its own.
+                "update" | "replace_with" | "take" => Some(Work::Calls),
+                _ => Some(Work::Nothing),
+            };
+        }
+        if self.cx.layouts.guard(ty).is_some() {
+            return Some(Work::Calls);
+        }
         match self.cx.layouts.shape(ty) {
             Shape::Pointer { raw: true, .. } => match c.method() {
                 "copy_from" | "copy_from_nonoverlapping" | "copy_to" | "copy_to_nonoverlapping" => {
@@ -703,6 +715,10 @@ impl<'a> Machine<'_, 'a> {
                 let mut held = def.variants.iter().flat_map(|v| &v.payload.fields);
                 held.all(|f| self.is_plain(&f.ty, depth + 1))
             }
+            Shape::Opaque(_) => {
+                let of = self.cx.layouts.cell(ty);
+                of.is_some_and(|of| self.is_plain(&of.of, depth + 1))
+            }
             _ => false,
         }
     }
@@ -982,6 +998,12 @@ impl<'a> Machine<'_, 'a> {
         }
         if depth > MAX_DEPTH {
             return Glue::Long;
+        }
+        if self.cx.layouts.guard(ty).is_some() {
+            return Glue::Constant;
+        }
+        if let Some(of) = self.cx.layouts.cell(ty) {
+            return self.glue(&of.of, depth + 1);
         }
         let of = |t: &Ty| self.glue(t, depth + 1);
         let own = |name: &str| match self.needs_drop_of_its_own(name) {

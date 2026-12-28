@@ -51,7 +51,7 @@ impl Symbols<'_> {
         for (case, loc) in at.cases() {
             let there = match loc.slot {
                 Slot::Nowhere(_) if self.given.borrow().contains(&loc.slot) => continue,
-                Slot::Nowhere(_) | Slot::Steps => return None,
+                Slot::Nowhere(_) | Slot::Steps | Slot::Cell(_) | Slot::Lent(_) => return None,
                 Slot::Local { .. } | Slot::Heap(_) => mem.holds(&loc.slot),
                 Slot::Outside(_) => true,
             };

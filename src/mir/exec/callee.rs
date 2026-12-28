@@ -531,6 +531,13 @@ impl<'a> Linked<'a> {
             || self.is_unread(method)
     }
 
+    /// Whether the crate says that a type of it is `Copy`.
+    pub(crate) fn copies_itself(&self, name: &str) -> bool {
+        let krate = &self.specs.krate;
+        let known = krate.impls_for(ImplOf::Another("Copy"), &Ty::Other(name.to_string()));
+        !known.is_empty()
+    }
+
     /// Whether an `impl` can be for a type, by what it asks of its parameters.
     fn may_be_for(&self, layouts: &Layouts<'_>, b: &ImplDef, ty: &Ty, more: usize) -> bool {
         let Some(bound) = layouts.bound_by(b, ty) else { return false };

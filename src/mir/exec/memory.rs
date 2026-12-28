@@ -1,5 +1,6 @@
 //! What every place holds on one path.
 
+use crate::mir::exec::cells::Shaken;
 use crate::mir::exec::layout::Field;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
@@ -64,6 +65,8 @@ pub(crate) struct Memory {
     /// The variables that were in the place of another one of theirs, which is gone, by a
     /// number that no other has.
     lives: Rc<BTreeMap<Slot, u32>>,
+    /// Which cells may have been written where they are another one.
+    pub(super) shaken: Rc<Shaken>,
 }
 
 /// Why a write could not be carried out.
@@ -79,6 +82,7 @@ impl Memory {
             && self.owner == other.owner
             && self.spare == other.spare
             && self.lives == other.lives
+            && self.shaken == other.shaken
             && self.slots.len() == other.slots.len()
             && self
                 .slots
@@ -151,6 +155,24 @@ impl Memory {
         matches!(v, Value::Lazy(_)).then_some(v)
     }
 
+    /// What was written to a slot on this path.
+    pub(super) fn there(&self, slot: Slot) -> Option<&Value> {
+        self.slots.get(&slot).map(|v| &**v)
+    }
+
+    /// The cells of which the function has, or had, a `Ref`.
+    pub(super) fn lent_slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.slots.keys().filter_map(|s| match s {
+            Slot::Lent(n) => Some(*n),
+            _ => None,
+        })
+    }
+
+    /// Say what is in a cell.
+    pub(super) fn set_cell(&mut self, slot: Slot, has: Value) {
+        self.slots.insert(slot, Rc::new(has));
+    }
+
     fn root(&self, cx: &Symbols<'_>, slot: Slot) -> Value {
         match self.slots.get(&slot) {
             Some(v) => (**v).clone(),
@@ -185,6 +207,7 @@ impl Memory {
         let each = |vs: &[Value]| vs.iter().map(|v| self.whole(cx, v)).collect();
         match v {
             Value::Owned(..) => self.whole(cx, &self.opened(cx, v.clone())),
+            Value::Cell(at) => cx.cell_again(self, at),
             Value::Boxed(v) => Value::Boxed(Rc::new(self.whole(cx, v))),
             Value::Held(written, v) => Value::Held(*written, Box::new(self.whole(cx, v))),
             Value::Record(def, vs) => Value::Record(def.clone(), each(vs)),
@@ -390,6 +413,16 @@ impl Memory {
                     }
                 }
                 Value::Boxed(v) => all.push((Rc::unwrap_or_clone(v), inner, when, certain)),
+                Value::Cell(at) if self.is_any_stale(cx, &at) => {
+                    let ty = at.cases().first().and_then(|(_, loc)| cx.type_in(loc.slot));
+                    all.push((Value::Unknown, ty, when, false));
+                }
+                Value::Cell(at) => {
+                    for (case, loc) in at.cases() {
+                        let when = smt::and(when, case);
+                        all.push((self.held(cx, loc), cx.type_in(loc.slot), when, certain));
+                    }
+                }
                 Value::Held(written, v) => {
                     let when = smt::and(when, smt::not(written.no));
                     let certain = certain && written.yes == smt::not(written.no);
@@ -763,7 +796,7 @@ impl Memory {
         let there = |s: Slot| match s {
             Slot::Outside(_) => true,
             Slot::Local { .. } | Slot::Heap(_) => self.slots.contains_key(&s),
-            Slot::Nowhere(_) | Slot::Steps => false,
+            Slot::Nowhere(_) | Slot::Steps | Slot::Cell(_) | Slot::Lent(_) => false,
         };
         // What is moved to a call can stay where it was, and what it returns can be put
         // where the caller wants it.
@@ -889,7 +922,8 @@ impl Memory {
             };
             slots.insert(*slot, merged);
         }
-        Memory { slots, freed, room, owner, spare, lives }
+        let shaken = Memory::both_shaken(cx, a, b);
+        Memory { slots, freed, room, owner, spare, lives, shaken }
     }
 
     /// A reference to a whole sequence as one to the part that is all of it, where the other one
@@ -909,10 +943,18 @@ impl Memory {
 
     /// Every place whose value differs from what `before` held, as narrowly as the
     /// two values show. A slot `before` does not have is not listed: nothing that
-    /// started there could name it.
-    pub(crate) fn changes_since(&self, cx: &Symbols<'_>, before: &Memory) -> Vec<Loc> {
+    /// started there could name it, and neither is a cell that was made when so many were there.
+    pub(crate) fn changes_since(
+        &self,
+        cx: &Symbols<'_>,
+        before: &Memory,
+        cells: Option<u32>,
+    ) -> Vec<Loc> {
         let mut out = Vec::new();
         for (slot, now) in &self.slots {
+            if cells.is_some_and(|there| cx.is_made_after(*slot, there)) {
+                continue;
+            }
             let old = before.slots.get(slot).cloned().or_else(|| cx.at_entry(*slot).map(Rc::new));
             let Some(old) = old else { continue };
             if !Rc::ptr_eq(&old, now) {
@@ -925,7 +967,7 @@ impl Memory {
     /// The `Vec`s whose elements got a place of their own since another memory was as it is, and
     /// were changed there.
     pub(crate) fn placed_since(&self, cx: &Symbols<'_>, before: &Memory) -> Vec<Loc> {
-        let mut all = self.changes_since(cx, before);
+        let mut all = self.changes_since(cx, before, None);
         let vec_of = |v: &Value| matches!(v, Value::Seq(s) if s.growable);
         all.retain(|at| {
             matches!(self.held(cx, at), Value::Owned(_, Owner::Vec(_)))

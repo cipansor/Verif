@@ -73,6 +73,10 @@ impl Symbols<'_> {
             Shape::Enum(def) if self.is_option_of_pointer(def) => {
                 return self.size_of(&def.variants[1].payload.fields[0].ty);
             }
+            // It has the same layout as what is in it.
+            Shape::Opaque(_) if self.layouts.cell(ty).is_some_and(|of| !of.counts) => {
+                return self.size_of(&self.layouts.cell(ty)?.of);
+            }
             _ if !self.is_one_type(ty) || !self.has_size(ty) => return None,
             Shape::Record(def) => {
                 if let Some(known) = self.size_in_order(def) {

@@ -4,6 +4,7 @@
 //! and merging a value are each one recursion over that tree, so no part of an
 //! aggregate can be left behind by an operation that did not know about it.
 
+use crate::mir::exec::cells::Home;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{EnumDef, RecordDef};
 use crate::mir::exec::memory::Memory;
@@ -41,6 +42,11 @@ pub(crate) enum Value {
     /// or a copy that rustc made of it. Like in the program, it is only a pointer then, and
     /// moving it moves nothing of what is there.
     Owned(Target, Owner),
+    /// A `Cell` or a `RefCell`, by the place that what it has is in. That is a place of its own,
+    /// so whoever has the value has the same cell, and nobody finds in it what was there before.
+    Cell(Target),
+    /// What borrows from a `RefCell`.
+    Guard(Rc<Guard>),
     /// The result of `discriminant(place)`: which variant of this enum it is.
     Tag(Rc<EnumDef>, Var),
     /// A function item, by its printed path. It has no size and no state.
@@ -477,6 +483,16 @@ impl PartialEq for Each {
     }
 }
 
+/// A `Ref` or a `RefMut`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Guard {
+    /// The content of the `RefCell` that it is of.
+    pub(crate) cell: Target,
+    /// What it leads to.
+    pub(crate) value: Target,
+    pub(crate) mutable: bool,
+}
+
 /// A local of one call. Each call gets a number of its own, so a recursive call's
 /// `_1` is a different place from its caller's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -494,6 +510,11 @@ pub(crate) enum Slot {
     Nowhere(u32),
     /// The number of steps that were taken by now. Nothing leads there.
     Steps,
+    /// What is in a [`Value::Cell`].
+    Cell(u32),
+    /// How many `Ref`s of the cell with this number the function has, or [`u64::MAX`] for a
+    /// `RefMut`. Nothing leads there.
+    Lent(u32),
 }
 
 /// One step from a value to a part of it.
@@ -1302,12 +1323,21 @@ pub(crate) struct Maker {
     /// Whether it is what an earlier round of a loop left, so that nothing is found to be wrong
     /// because of a value that no program can make.
     pub(crate) round: bool,
+    /// Which others the cells in it can be.
+    pub(crate) home: Home,
 }
 
 impl Maker {
     /// A callee, or an earlier round of a loop.
-    pub(crate) const ANYWHERE: Maker =
-        Maker { alone: false, kept: false, there: None, outside: false, lent: None, round: false };
+    pub(crate) const ANYWHERE: Maker = Maker {
+        alone: false,
+        kept: false,
+        there: None,
+        outside: false,
+        lent: None,
+        round: false,
+        home: Home::Own,
+    };
     /// An earlier round of a loop.
     pub(crate) const ROUND: Maker = Maker { round: true, ..Maker::ANYWHERE };
     /// A callee that is known to keep the invariants, or whoever has what it returned.
@@ -1417,7 +1447,7 @@ impl Value {
     pub(crate) fn owns(&self) -> bool {
         let any = |vs: &[Value]| vs.iter().any(Value::owns);
         match self {
-            Value::Owned(..) => true,
+            Value::Owned(..) | Value::Cell(_) => true,
             Value::Record(_, vs) | Value::Closure(_, vs) => any(vs),
             Value::Enum(e) => e.payload.values().any(|vs| any(vs)),
             Value::Boxed(v) => v.owns(),

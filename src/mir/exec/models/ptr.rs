@@ -37,7 +37,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// The raw pointer that an argument of a `*const T` is, where a reference was given.
-    pub(super) fn as_pointer(&self, st: &mut State, v: &Value) -> Option<Target> {
+    pub(super) fn as_pointer(&mut self, st: &mut State, v: &Value) -> Option<Target> {
         match self.cx.force(v) {
             Value::Ptr(at) => Some(at),
             Value::Ref(at) => match self.raw(st, &at) {
@@ -90,6 +90,10 @@ impl<'a> Machine<'_, 'a> {
         }
         self.reach(st, at, usize_word(1), false);
         let at = self.need_written(st, &at.landed(), ty);
+        // There would be two, each with a content of its own.
+        if self.cx.layouts.has_a_cell(ty) {
+            return Value::Unknown;
+        }
         self.read_out(st, &at, ty)
     }
 
@@ -167,6 +171,9 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Value, Stuck> {
         if self.is_empty_type(ty) || constant(n) == Some(0) {
             return Ok(Value::unit());
+        }
+        if self.cx.layouts.has_a_cell(ty) {
+            return Err("a copy of the bytes of a cell is not modelled".into());
         }
         // Both would own what was copied.
         if self.cx.layouts.owns_heap(ty) && constant(n) != Some(1) {
@@ -546,6 +553,13 @@ impl<'a> Machine<'_, 'a> {
                 Some(one(st, v))
             }
             ("ptr" | "", "eq" | "addr_eq") => {
+                if let Some(of) = self.cx.layouts.cell(ty.as_ref()?) {
+                    let (a, b) = (self.cell_of(&st, &c.arg(0))?, self.cell_of(&st, &c.arg(1))?);
+                    // What takes no space can be where another one is.
+                    self.cx.layouts.takes_space(&of.content()).then_some(())?;
+                    let same = self.cx.is_the_same_cell(&a, &b)?;
+                    return Some(one(st, Value::Bool(same)));
+                }
                 let (a, b) = (pointer!(0), pointer!(1));
                 if c.method() == "eq" && a != b && !self.cx.layouts.is_sized(&ty?) {
                     return None;
@@ -704,6 +718,7 @@ impl<'a> Machine<'_, 'a> {
             m @ ("assume_init_ref" | "assume_init_mut" | "assume_init_read") => {
                 let at = self.need_written(&st, &at, &held);
                 let v = match m {
+                    "assume_init_read" if self.cx.layouts.has_a_cell(&held) => Value::Unknown,
                     "assume_init_read" => self.read_out(&mut st, &at, &held),
                     _ => Value::Ref(at),
                 };
@@ -815,20 +830,18 @@ impl<'a> Machine<'_, 'a> {
     ) -> Option<Result<Value, Stuck>> {
         let len = self.cx.settled(s.len);
         match c.method() {
-            "as_ptr" | "as_mut_ptr" => {
-                let first = self.first_of(st, at);
-                // Nothing may be written through what `as_ptr` gives, not even for a `&mut`.
-                Some(Ok(Value::Ptr(match c.method() {
-                    "as_ptr" => first.granted(self.cx.layouts.behind_shared(&s.elem)),
-                    _ => first,
-                })))
-            }
-            "as_ptr_range" | "as_mut_ptr_range" => {
-                let first = self.first_of(st, at);
-                let first = match c.method() {
-                    "as_ptr_range" => first.granted(self.cx.layouts.behind_shared(&s.elem)),
-                    _ => first,
+            // Nothing may be written through what `as_ptr` gives, not even for a `&mut`.
+            m @ ("as_ptr" | "as_mut_ptr" | "as_ptr_range" | "as_mut_ptr_range") => {
+                let at = match m {
+                    "as_ptr" | "as_ptr_range" => {
+                        &at.clone().granted(self.cx.layouts.behind_shared(&s.elem))
+                    }
+                    _ => at,
                 };
+                let Some(first) = self.first_of(st, at) else { return Some(Ok(Value::Unknown)) };
+                if !m.ends_with("_range") {
+                    return Some(Ok(Value::Ptr(first)));
+                }
                 let by = Moved { back: false, signed: false, wrapping: false };
                 let size = self.cx.layouts.size(&self.cx.layouts.bare(&s.elem)).map(|s| s.0);
                 let end = match self.moved_by(st, &first, len, by, size) {
@@ -879,14 +892,14 @@ impl<'a> Machine<'_, 'a> {
                     st.assume(smt::ule(room, self.cx.most_of(&s.elem)));
                     return Some(Ok(Value::usize(room)));
                 }
-                let first = self.first_of(st, at);
+                let first = self.first_of(st, at)?;
                 let Target::At(loc) = &first else { return None };
                 let room = st.mem.room(loc.slot)?;
                 Some(Ok(Value::usize(room)))
             }
             "set_len" if s.growable => {
                 let new = self.word_of(&c.arg(1))?;
-                let first = self.first_of(st, at);
+                let first = self.first_of(st, at)?;
                 let Target::At(Loc { slot, .. }) = &first else { return None };
                 let room = st.mem.room(*slot)?;
                 let past = smt::ult(room, new);

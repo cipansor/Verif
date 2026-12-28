@@ -21,7 +21,7 @@ const MAX_DROPPED: u64 = 16;
 
 /// The standard library's types that own nothing but their arguments. Dropping one
 /// drops those and does nothing else.
-const TRANSPARENT: [&str; 49] = [
+const TRANSPARENT: [&str; 59] = [
     "slice::Iter",
     "slice::IterMut",
     "slice::Chunks",
@@ -71,6 +71,16 @@ const TRANSPARENT: [&str; 49] = [
     "num::TryFromIntError",
     "char::CharTryFromError",
     "char::ParseCharError",
+    "char::TryFromCharError",
+    "char::DecodeUtf16Error",
+    "string::FromUtf16Error",
+    "cell::BorrowError",
+    "cell::BorrowMutError",
+    "alloc::LayoutError",
+    "net::AddrParseError",
+    "time::SystemTime",
+    "time::SystemTimeError",
+    "time::TryFromFloatSecsError",
     "convert::Infallible",
 ];
 
@@ -201,6 +211,7 @@ impl<'a> Machine<'_, 'a> {
             }
             // A function, or a pointer to one.
             Shape::Opaque(name) if is_function(&name) => Ok(Runs::Nothing),
+            Shape::Opaque(_) if self.cx.layouts.guard(ty).is_some() => Ok(Runs::Something),
             // `<S<T> as Tr>::Item` where that is `T`.
             Shape::Opaque(name) if self.is_brought(&Ty::Other(name.clone())) => Ok(Runs::Brought),
             // The value has to say what is there. An `impl Tr` is an argument's type or that of
@@ -416,6 +427,18 @@ impl<'a> Machine<'_, 'a> {
                 for st in states {
                     match self.cx.force(&st.mem.read_target(self.cx, at)) {
                         Value::Brought(_) => out.push(self.drop_brought(st, ty)),
+                        Value::Guard(g) => {
+                            let mut st = st;
+                            self.gives_back(&mut st, &g)?;
+                            out.push(st);
+                        }
+                        Value::Cell(at) => {
+                            let of = self.cx.layouts.cell(ty).map(|c| c.content());
+                            let lost = || format!("drop of `{name}` is not modelled");
+                            let (mut st, of) = (st, of.ok_or_else(lost)?);
+                            self.look_in(&mut st, &at).ok_or_else(lost)?;
+                            out.extend(self.drop_value(st, &at, &of, depth)?);
+                        }
                         v if self.inert(&v) => out.push(st),
                         Value::Closure(..) => out.extend(self.drop_closure(st, at, depth)?),
                         Value::Iter(it) => out.extend(self.drop_items(st, &it, &name, depth)?),

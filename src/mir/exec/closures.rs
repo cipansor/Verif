@@ -18,7 +18,7 @@ use std::borrow::Cow;
 
 /// The functions that put a value somewhere or give it back as it is, by the type or module
 /// they are in. Every other one that is given a closure calls it, and then drops it.
-const STORES: [(&str, &[&str]); 8] = [
+const STORES: [(&str, &[&str]); 10] = [
     ("Box", &["new"]),
     ("Vec", &["push", "insert"]),
     ("Option", &["insert", "replace", "get_or_insert"]),
@@ -27,11 +27,13 @@ const STORES: [(&str, &[&str]); 8] = [
     ("mem", &["drop", "forget", "replace"]),
     ("iter", &["once"]),
     ("ptr", &["write"]),
+    ("Cell", &["new", "set", "replace"]),
+    ("RefCell", &["new", "replace"]),
 ];
 
 /// Those that do so with a value which is no closure, and those whose model drops what it does
 /// not keep. Every other one that is given a value with a destructor is taken to drop it.
-const KEEPS: [(&str, &[&str]); 11] = [
+const KEEPS: [(&str, &[&str]); 13] = [
     ("Box", &["pin", "into_raw", "leak", "into_inner"]),
     ("Vec", &["into_boxed_slice", "leak"]),
     ("String", &["into_bytes", "into_boxed_str", "from_utf8", "from_utf8_unchecked"]),
@@ -43,6 +45,8 @@ const KEEPS: [(&str, &[&str]); 11] = [
     ("mem", &["swap", "transmute"]),
     ("convert", &["identity"]),
     ("hint", &["black_box"]),
+    ("Ref", &["map"]),
+    ("RefMut", &["map"]),
 ];
 
 /// The traits whose methods hand on what they get, or give it to an iterator, which says itself

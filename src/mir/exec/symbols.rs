@@ -1,6 +1,7 @@
 //! Making symbolic values, reading parts of them, and merging two of them.
 
 use crate::mir::exec::agree::Learnt;
+use crate::mir::exec::cells::{Alike, Home, Kept};
 use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
@@ -45,6 +46,16 @@ pub(crate) struct Symbols<'a> {
     elements: RefCell<Vec<Origin>>,
     /// What each [`Slot::Outside`] held at entry.
     outside: RefCell<Vec<Value>>,
+    /// The cells, by the number of the [`Slot::Cell`] that what they have is in.
+    pub(super) cells: RefCell<Vec<Kept>>,
+    /// Which of them may be one.
+    pub(super) alike: RefCell<Vec<Alike>>,
+    /// Whether something is asked that has to stay as it is behind a `&`, as an invariant has.
+    pub(crate) stays: Cell<bool>,
+    /// How many `&` there are behind which there can be one.
+    pub(super) homes: Cell<u32>,
+    /// Those of them that code was shown which nobody here has. `None` where it can be any.
+    pub(super) given_out: RefCell<Option<BTreeSet<Slot>>>,
     /// What the program asked of the processor, and whether it is there. It is the same each time.
     pub(super) detected: RefCell<BTreeMap<String, Pred>>,
     /// The inputs that are one of two others.
@@ -236,7 +247,7 @@ const NAMED: char = '\u{1}';
 /// something of it. A counterexample that is about one may be none.
 pub(super) const GUESSED: char = '\u{2}';
 
-fn plain(label: &str) -> String {
+pub(super) fn plain(label: &str) -> String {
     label.replace([NAMED, GUESSED], "")
 }
 
@@ -250,6 +261,11 @@ impl<'a> Symbols<'a> {
             layouts,
             elements: RefCell::default(),
             outside: RefCell::default(),
+            cells: RefCell::default(),
+            alike: RefCell::default(),
+            stays: Cell::new(false),
+            homes: Cell::new(0),
+            given_out: RefCell::new(Some(BTreeSet::new())),
             detected: RefCell::default(),
             eithers: RefCell::default(),
             born: RefCell::default(),
@@ -557,6 +573,8 @@ impl<'a> Symbols<'a> {
         match slot {
             Slot::Outside(n) => self.outside.borrow().get(n as usize).cloned(),
             Slot::Heap(n) => self.born.borrow().get(&n).cloned(),
+            Slot::Cell(n) => self.cell_at_entry(n),
+            Slot::Lent(_) => Some(Value::usize(smt::word(0, USIZE_WIDTH))),
             Slot::Local { .. } | Slot::Nowhere(_) | Slot::Steps => None,
         }
     }
@@ -727,7 +745,8 @@ impl<'a> Symbols<'a> {
                 // What is behind a `&mut` can be written, and it is written in one place.
                 // An element that another index names is then no longer the same.
                 let place = at("*").filter(|_| !mutable);
-                let value = self.any_at(&to, label, place, Maker { lent: None, ..by });
+                let home = if mutable { by.home } else { self.home_of(&by) };
+                let value = self.any_at(&to, label, place, Maker { lent: None, home, ..by });
                 let slot = self.lent_by(by, value);
                 match (mutable, by.lent) {
                     (true, None) => drop(self.alone.borrow_mut().insert(slot)),
@@ -761,7 +780,25 @@ impl<'a> Symbols<'a> {
                 let guessed = if label.contains(GUESSED) { GUESSED.to_string() } else { "".into() };
                 Value::Brought((guessed + &plain(label)).into())
             }
-            Shape::Opaque(name) => self.any_items(&name, label, by).unwrap_or(Value::Unknown),
+            Shape::Opaque(name) => match self.layouts.cell(ty) {
+                // Which one an element is depends on the index.
+                Some(_) if place.is_some() => Value::Unknown,
+                // It is only shown to be true of what is given to somebody, and not of what is
+                // left in a cell that somebody has.
+                Some(of) if self.layouts.owes_invariant(&of.of) => Value::Unknown,
+                Some(of) => {
+                    let home = match by.home {
+                        Home::Own if !by.alone => self.home_of(&by),
+                        home => home,
+                    };
+                    let guessed = if label.contains(GUESSED) { "\u{2}" } else { "" };
+                    let which = format!("{guessed}`{}`", plain(label));
+                    let first = self.any_content(&of, label, &which, by);
+                    let slot = self.new_cell(home, first, &of, label);
+                    Value::Cell(Target::At(Loc::slot(slot)))
+                }
+                None => self.any_items(&name, label, by).unwrap_or(Value::Unknown),
+            },
         }
     }
 
@@ -1341,13 +1378,15 @@ impl<'a> Symbols<'a> {
         if let Some(known) = eithers.iter().find(is_it) {
             return known.clone();
         }
+        let is_one = Maker { home: a.by.home, ..b.by } == a.by;
         let by = Maker {
             alone: a.by.alone && b.by.alone,
             // Of the two, one can have been changed through what leads to it.
-            kept: a.by == b.by && a.by.kept && !self.layouts.can_write_through(&a.ty),
-            there: a.by.there.filter(|_| a.by == b.by),
+            kept: is_one && a.by.kept && !self.layouts.can_write_through(&a.ty),
+            there: a.by.there.filter(|_| is_one),
             outside: a.by.outside && b.by.outside,
-            lent: a.by.lent.filter(|_| a.by == b.by),
+            lent: a.by.lent.filter(|_| is_one),
+            home: a.by.home,
             round: a.by.round || b.by.round,
         };
         let either = Some(Rc::new((c, a.clone(), b.clone())));
@@ -1414,6 +1453,9 @@ impl<'a> Symbols<'a> {
             (Value::Ref(x), Value::Ref(y)) => Value::Ref(Target::which(c, x, y)),
             (Value::Ptr(x), Value::Ptr(y)) => Value::Ptr(Target::either(c, x, y)),
             (Value::Boxed(x), Value::Boxed(y)) => Value::Boxed(Rc::new(self.select(c, &x, &y))),
+            (Value::Cell(x), Value::Cell(y)) if x.places() + y.places() <= MAX_PLACES => {
+                Value::Cell(Target::either(c, x, y))
+            }
             (Value::Owned(x, k), Value::Owned(y, l)) if k == l => {
                 Value::Owned(Target::Either(c, Rc::new(x), Rc::new(y)), k)
             }
@@ -1600,6 +1642,8 @@ impl<'a> Symbols<'a> {
             (Value::Held(_, any), now) => self.stands_for(any, &now),
             (Value::Boxed(any), Value::Boxed(now)) => self.stands_for(any, &now),
             (Value::Boxed(any), _) => self.stands_for(any, &Value::Unknown),
+            (Value::Cell(any), now) => matches!(now, Value::Cell(now) if *any == now),
+            (Value::Guard(any), now) => matches!(now, Value::Guard(now) if *any == now),
             (Value::Seq(any), now) if any.growable => {
                 !any.is_text() || matches!(now, Value::Seq(now) if now.is_text())
             }
@@ -1734,6 +1778,8 @@ impl<'a> Symbols<'a> {
                 self.held(self.maybe_written(label), v)
             }
             Value::Lazy(l) => given(&l.ty),
+            // Another cell.
+            Value::Cell(_) => ty.map_or(Value::Unknown, given),
             Value::Iter(_) if whole => Value::Unknown,
             Value::Iter(it) => match self.havoc_iter(it, label, keeps) {
                 Some(it) => Value::Iter(Box::new(it)),
@@ -1774,6 +1820,7 @@ impl<'a> Symbols<'a> {
             // is more than this can say.
             Value::Ptr(_)
             | Value::Owned(..)
+            | Value::Guard(_)
             | Value::Tag(..)
             | Value::Fn(_)
             | Value::Closure(..)

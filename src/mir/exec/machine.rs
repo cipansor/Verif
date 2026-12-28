@@ -315,17 +315,24 @@ impl<'m, 'a> Machine<'m, 'a> {
     /// Nor may it be about what a method gave that nobody here has.
     fn vouched(
         &self,
-        path: Pred,
+        mut path: Pred,
         wrong: Pred,
         ask: &dyn Fn(Pred) -> Verdict,
         good: &dyn Fn(&Verdict) -> bool,
     ) -> Verdict {
-        let answer = ask(path);
+        let mut answer = ask(path);
         if good(&answer) || answer == Verdict::Unknown {
             return answer;
         }
         if self.cx.left_some_out() || self.cx.is_about_a_guess(wrong) {
             return Verdict::Unknown;
+        }
+        if let Some(apart) = self.cx.when_apart() {
+            path = smt::and(path, apart);
+            answer = ask(path);
+            if good(&answer) {
+                return Verdict::Unknown;
+            }
         }
         let mut open = self.cx.off_the_page(wrong);
         open.extend(self.unsaid.iter().map(|(when, _)| *when));
@@ -340,12 +347,14 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     /// An input that takes `path`.
     pub(crate) fn find(&self, path: Pred) -> Verdict {
+        self.vouched(path, path, &|path| self.find_any(path), &|v| *v == Verdict::Unsat)
+    }
+
+    /// The same, where it does not matter whether there is such an input with every library.
+    pub(crate) fn find_any(&self, path: Pred) -> Verdict {
         let deadline = self.clock.map(|c| c.deadline());
-        let ask = |path| {
-            let ask = |known| smt::until::find_model(smt::and(path, known), deadline);
-            self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
-        };
-        self.vouched(path, path, &ask, &|v| *v == Verdict::Unsat)
+        let ask = |known| smt::until::find_model(smt::and(path, known), deadline);
+        self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
     }
 
     /// Whether a path need not be followed, because no input takes it.
@@ -492,7 +501,8 @@ impl<'m, 'a> Machine<'m, 'a> {
             || self.unclear.as_ref().is_some_and(|all| all.len() > since.unclear)
             || self.report.obligations[since.obligations..].iter().any(|o| !o.is_discharged())
             || owed.any(|reached| self.find(reached) != Verdict::Unsat)
-            || !st.mem.changes_since(self.cx, before).is_empty()
+            || !st.mem.is_shaken_like(before)
+            || !st.mem.changes_since(self.cx, before, None).is_empty()
     }
 
     /// Whether to stop here, saying so in the report the first time.
