@@ -171,6 +171,8 @@ pub(crate) struct Symbols<'a> {
     /// question hung on.
     made_up: RefCell<BTreeMap<u32, String>>,
     pub(super) hung_on: RefCell<Option<String>>,
+    /// Which part of an element the reference is that leads to a place.
+    pub(super) spots: RefCell<BTreeMap<Slot, Place>>,
     /// The places that others may read as well, so that nobody may write there.
     pub(super) frozen: RefCell<BTreeSet<Slot>>,
     /// Whether something was written to one of these.
@@ -322,6 +324,7 @@ impl<'a> Symbols<'a> {
             lenders: RefCell::default(),
             lent_at: RefCell::default(),
             given: RefCell::default(),
+            spots: RefCell::default(),
             frozen: RefCell::default(),
             thawed: Cell::new(false),
             lent_open: RefCell::default(),
@@ -661,7 +664,7 @@ impl<'a> Symbols<'a> {
     /// Note that a variable is part of an element, so that it is the same as that part of
     /// the element at any index that turns out to be the same. [`Symbols::decide`] says
     /// so when a query is about both.
-    fn place(&self, var: Var, place: Option<Place>) -> Var {
+    pub(super) fn place(&self, var: Var, place: Option<Place>) -> Var {
         if let Some(place) = place.filter(|_| smt::is_var(var)) {
             let numbers = place.at.iter().map(|i| match i {
                 Index::At(k) => Some(*k),
@@ -749,8 +752,12 @@ impl<'a> Symbols<'a> {
                 // An element that another index names is then no longer the same.
                 let place = at("*").filter(|_| !mutable);
                 let home = if mutable { by.home } else { self.home_of(&by) };
-                let value = self.any_at(&to, label, place, Maker { lent: None, home, ..by });
+                let value =
+                    self.any_at(&to, label, place.clone(), Maker { lent: None, home, ..by });
                 let slot = self.lent_by(by, value);
+                if let Some(place) = place {
+                    self.spots.borrow_mut().insert(slot, place);
+                }
                 match (mutable, by.lent) {
                     (true, None) => drop(self.alone.borrow_mut().insert(slot)),
                     (true, Some(n)) => drop(self.lent_at.borrow_mut().insert(slot, n)),

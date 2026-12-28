@@ -902,3 +902,59 @@ fn two_references_can_lead_to_one_place() {
         "#,
     );
 }
+
+/// `a[i]` is `a[j]` where `i` is `j`, and so it leads where that leads.
+#[test]
+fn an_element_leads_where_it_leads_by_any_index() {
+    sorted(
+        r#"
+        pub struct P { x: u8, y: u32 }
+
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn refs(a: &[&u8], i: usize, j: usize) -> bool {
+            i != j || std::ptr::eq(a[i], a[j])
+        }
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn refs_cannot_prove_this(a: &[&u8], i: usize, j: usize) -> bool {
+            i == j || !std::ptr::eq(a[i], a[j])
+        }
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn others_cannot_prove_this(a: &[&u8], i: usize, j: usize) -> bool {
+            i == j || std::ptr::eq(a[i], a[j])
+        }
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn values(a: &[&u8], i: usize, j: usize) -> bool {
+            !std::ptr::eq(a[i], a[j]) || *a[i] == *a[j]
+        }
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn numbers(a: &[&u8], i: usize, j: usize) -> bool {
+            i != j || a[i] as *const u8 as usize == a[j] as *const u8 as usize
+        }
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn rows(a: &[&[u8]], i: usize, j: usize) -> bool {
+            i != j || a[i].as_ptr() == a[j].as_ptr()
+        }
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn rows_cannot_prove_this(a: &[&[u8]], i: usize, j: usize) -> bool {
+            i == j || a[i].as_ptr() == a[j].as_ptr()
+        }
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn fields(a: &[&P], i: usize, j: usize) -> bool {
+            i != j || std::ptr::eq(&a[i].y, &a[j].y)
+        }
+        /// requires: i < a.len() && j < a.len()
+        /// ensures: ret
+        pub fn fields_cannot_prove_this(a: &[&P], i: usize, j: usize) -> bool {
+            i == j || std::ptr::eq(&a[i].y, &a[j].y)
+        }
+        "#,
+    );
+}

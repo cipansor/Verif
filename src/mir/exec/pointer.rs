@@ -16,7 +16,7 @@ use crate::mir::exec::sight::Sight;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Contents, Cursor, Grant, Index, Loc, Owner, Rest, Seq, Slot, Step, Target, Value, View,
+    Contents, Cursor, Grant, Index, Loc, Owner, Place, Rest, Seq, Slot, Step, Target, Value, View,
     constant,
 };
 use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
@@ -385,6 +385,7 @@ impl Symbols<'_> {
             Some(v) => v,
             None => {
                 let v = self.hidden(USIZE_WIDTH);
+                let v = self.place(v, self.spot_of(&loc));
                 self.bases.borrow_mut().push((loc.clone(), life, v));
                 if !loc.path.is_empty() {
                     self.adrift.borrow_mut().insert(smt::index(v));
@@ -401,6 +402,17 @@ impl Symbols<'_> {
             self.unaligned.borrow_mut().insert(smt::index(v), v);
         }
         v
+    }
+
+    /// Which part of an element an address is, where a reference in one leads to this place. The
+    /// same one at another index leads there as well, if that is the same index.
+    fn spot_of(&self, loc: &Loc) -> Option<Place> {
+        let spots = self.spots.borrow();
+        let spot = spots.get(&loc.slot)?.then("@");
+        loc.path.iter().try_fold(spot, |spot, step| match step {
+            Step::Field(i) => Some(spot.then(&format!(".{i}"))),
+            _ => None,
+        })
     }
 
     /// The address of an element, or of a field of a struct whose fields are where the source has
