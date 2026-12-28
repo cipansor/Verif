@@ -226,6 +226,7 @@ programs that were wrong for one reason.
 | 184 | "as long as what is in `c` by then does not panic" was `verified` of a function that puts a closure of its own in a `Cell` that it is given, runs code that it is given, and calls what is in the cell | false proof | `what_the_function_left_in_a_cell_is_its_own` (`tests/mir/brought.rs`) | `9403d08` | 2026-12-28 |
 | 185 | `steps: 10 * y.len() + 10` was `verified` of `x.iter().map(id).zip(y).rev().count()`, which calls `id` for all of `x` | false proof | `what_is_asked_for_and_not_given_takes_time` (`tests/mir/steps.rs`) | `50f1e9a` | 2026-12-28 |
 | 186 | `steps: 2 * x.len()` was `FAILED` of a loop over `x.iter().map(id)`, for a call of `id` was counted where nothing is left | false refutation | `what_is_asked_for_and_not_given_takes_time` (`tests/mir/steps.rs`) | `50f1e9a` | 2026-12-28 |
+| 187 | `x.iter().filter(f).chain(x).next()`, where `f` keeps none, was `verified` to take fewer steps than it calls `f` | false proof | `what_a_chain_begins_with_and_finds_nothing_in_is_counted` (`tests/mir/steps.rs`) | `df3f5e8` | 2026-12-28 |
 
 ## What this says about a proof
 
