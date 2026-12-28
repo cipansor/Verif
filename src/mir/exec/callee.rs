@@ -604,6 +604,7 @@ impl<'a> Linked<'a> {
                 return self.definition(layouts, i, Bindings::new()).map(Some);
             }
             Res::Item(_) => return Ok(None),
+            _ if krate.is_in_a_module(scope, path) => return Err(()),
             _ => {}
         }
         let Some((ty, item)) = path.rsplit_once("::") else { return Ok(None) };

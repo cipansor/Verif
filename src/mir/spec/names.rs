@@ -113,6 +113,12 @@ impl Crate {
         self.path(scope, &segments, space, false, None)
     }
 
+    /// Whether a path leads into a module of the crate, such as one that is called `u8`.
+    pub(crate) fn is_in_a_module(&self, scope: ScopeId, path: &str) -> bool {
+        let of = path.rsplit_once("::").map(|(of, _)| self.resolve(scope, of, Space::Types));
+        matches!(of, Some(Res::Item(Item::Module(_))))
+    }
+
     /// What an import by name brings in.
     pub(super) fn import(&self, scope: ScopeId, u: &Use, space: Space) -> Res {
         let path: Vec<&str> = u.path.iter().map(String::as_str).collect();
@@ -731,21 +737,21 @@ impl Arithmetic<'_> {
         if path.is_empty() || self.params.iter().any(|p| p.name == path) {
             return None;
         }
-        if let Some((ty, item)) = path.split_once("::") {
-            if let Some(int) = Int::of(&Ty::parse(ty)) {
-                return match item {
-                    "MAX" => int.number(int.max()),
-                    "MIN" => int.number(int.min()),
-                    "BITS" => Some(i128::from(int.width())),
-                    _ => None,
-                };
-            }
-        }
         match self.krate.resolve(self.scope, &path, Space::Values) {
             Res::Item(Item::Const(i)) => {
                 let c = &self.krate.consts[i];
-                self.krate.evaluate_at(c.init.as_ref()?, c.scope, &[], self.depth + 1)
+                return self.krate.evaluate_at(c.init.as_ref()?, c.scope, &[], self.depth + 1);
             }
+            Res::Item(_) => return None,
+            _ if self.krate.is_in_a_module(self.scope, &path) => return None,
+            _ => {}
+        }
+        let (ty, item) = path.split_once("::")?;
+        let int = Int::of(&Ty::parse(ty))?;
+        match item {
+            "MAX" => int.number(int.max()),
+            "MIN" => int.number(int.min()),
+            "BITS" => Some(i128::from(int.width())),
             _ => None,
         }
     }

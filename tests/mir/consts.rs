@@ -868,3 +868,102 @@ pub fn either_cannot_prove_this(x: Option<&u8>) -> bool { one::alike(x) || two::
 "#;
     sorted(source);
 }
+
+/// A module can be called like a type, and what is in it is not what the type has: `u8::BITS` is
+/// the constant of the module, in a body, in a contract and in the length of an array.
+#[test]
+fn a_module_that_is_called_like_a_type_has_constants_of_its_own() {
+    sorted(
+        r#"
+pub mod u8 { pub const MIN: u32 = 9; pub const BITS: u32 = 3; }
+pub mod f64 { pub const EPSILON: core::primitive::f64 = 3.0; }
+pub mod m {
+pub mod u16 { pub const BITS: u32 = 3; } pub use u16 as i64;
+pub mod n {
+/// ensures: ret == u16::BITS
+pub fn n1() -> u32 { 16 }
+/// ensures: ret == super::u16::BITS
+pub fn n2() -> u32 { 3 }
+/// ensures: ret == super::u16::BITS
+pub fn n2_cannot_prove_this() -> u32 { 16 }
+}
+/// ensures: ret == u16::BITS
+pub fn n3() -> u32 { 3 }
+/// ensures: ret == u16::BITS
+pub fn n3_cannot_prove_this() -> u32 { 16 }
+/// ensures: ret == i64::BITS
+pub fn n4() -> u32 { 3 }
+/// ensures: ret == i64::BITS
+pub fn n4_cannot_prove_this() -> u32 { 64 }
+}
+/// ensures: ret == u8::BITS
+pub fn a() -> u32 { 3 }
+/// ensures: ret == u8::BITS
+pub fn a_cannot_prove_this() -> u32 { 8 }
+pub mod char { pub const MIN: u32 = 5; }
+/// ensures: ret == 9
+pub fn low() -> u32 { u8::MIN }
+/// ensures: ret == 0
+pub fn low_cannot_prove_this() -> u32 { u8::MIN }
+/// ensures: ret == 3
+pub fn b() -> u32 { u8::BITS }
+/// ensures: ret == 8
+pub fn b_cannot_prove_this() -> u32 { u8::BITS }
+/// ensures: ret == 5
+pub fn first() -> u32 { char::MIN }
+/// ensures: ret == 0
+pub fn first_cannot_prove_this() -> u32 { char::MIN }
+/// ensures: ret == f64::EPSILON
+pub fn c() -> core::primitive::f64 { 3.0 }
+/// ensures: ret == f64::EPSILON
+pub fn c_cannot_prove_this() -> core::primitive::f64 { core::f64::EPSILON }
+/// ensures: ret == u8::BITS as u8
+pub fn d() -> core::primitive::u8 { 3 }
+pub struct A { x: [core::primitive::u8; u8::BITS as usize] }
+/// ensures: ret == 3
+pub fn e(a: &A) -> usize { a.x.len() }
+/// ensures: ret == 8
+pub fn e_cannot_prove_this(a: &A) -> usize { a.x.len() }
+pub mod i32 { pub fn wrapping_add(x: u32, _: u32) -> u32 { x } pub fn from(_: u32) -> u32 { 7 } }
+/// ensures: ret == i32::wrapping_add(x, y)
+pub fn g(x: u32, y: u32) -> u32 { x }
+/// ensures: ret == i32::wrapping_add(x, y)
+pub fn g_cannot_prove_this(x: u32, y: u32) -> u32 { x.wrapping_add(y) }
+/// ensures: ret == i32::from(x)
+pub fn h(x: u32) -> u32 { 7 }
+/// ensures: ret == i32::from(x)
+pub fn h_cannot_prove_this(x: u32) -> u32 { x }
+/// ensures: ret == u32::MAX
+pub fn j() -> u32 { 4294967295 }
+pub enum E { A = u8::BITS as isize, B }
+/// ensures: ret == 4
+pub fn k() -> isize { E::B as isize }
+/// ensures: ret == 9
+pub fn k_cannot_prove_this() -> isize { E::B as isize }
+"#,
+    );
+    // Whether there is one in it is not known.
+    none_is_proved(
+        r#"
+macro_rules! more { () => { pub const LOW: u32 = 3; } }
+pub mod usize { more!(); }
+/// ensures: ret == usize::BITS
+pub fn bits() -> u32 { 64 }
+"#,
+    );
+}
+
+/// rustc prints `u8::MAX` for the number 255, and for the `MAX` of a module `u8` too.
+#[test]
+fn a_constant_that_prints_like_a_number_is_not_taken_for_one() {
+    for source in [
+        "mod i8 { pub const MIN: i32 = 5; }\n/// ensures: ret == -128\n\
+         pub fn f() -> i32 { i8::MIN }\n",
+        "mod u8 { pub const MAX: u32 = 5; }\n/// ensures: ret == 255\n\
+         pub fn f() -> u32 { u8::MAX }\n",
+        "fn u16() -> u32 { const MAX: u32 = 5; MAX }\n/// ensures: ret == 65535\n\
+         pub fn f() -> u32 { u16() }\n",
+    ] {
+        none_is_proved(source);
+    }
+}

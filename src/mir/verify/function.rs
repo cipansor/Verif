@@ -47,7 +47,7 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
     // the engine questions too.
     let options = of.options();
     let skip = |reason: String| FnOutcome::Skipped { reason };
-    if let Some(reason) = env.specs.unreadable() {
+    if let Some(reason) = env.unreadable() {
         return skip(reason);
     }
     let claim = match env.claim(of.body) {

@@ -1,5 +1,6 @@
 //! One test per printed shape: assertions, tuples, switches, calls, drops, downcasts.
 
+use crate::mir::parse::constant::parse_const;
 use crate::mir::parse::ir::{BinOp, Callee, Const, Operand, Place, Proj, Rvalue, Stmt, Term};
 use crate::mir::parse::program::parse_program;
 use crate::mir::parse::statement::parse_rvalue;
@@ -465,5 +466,21 @@ fn slice_patterns_have_projections_of_their_own() {
     for rest in ["&(*_1)[1:]", "&(*_1)[1:-1]", "&(*_1)[1..3]"] {
         let p = place(rest);
         assert!(matches!(p[..], [Proj::Deref, Proj::Subslice { .. }]), "`{rest}` is {p:?}");
+    }
+}
+
+/// rustc prints the first and the last number of a type by its name. What else has a name like
+/// that is a constant of a module that is called like the type.
+#[test]
+fn a_number_that_is_printed_by_a_name() {
+    let number = |s: &str| match parse_const(s) {
+        Const::UInt(v, ty) => Some((v, ty)),
+        _ => None,
+    };
+    assert_eq!(number("u8::MAX"), Some((255, Some(Ty::U8))));
+    assert_eq!(number("i8::MIN"), Some((128, Some(Ty::I8))));
+    assert_eq!(number("i8::MAX"), Some((127, Some(Ty::I8))));
+    for path in ["u8::MIN", "u8::BITS", "char::MAX", "bool::MAX", "m::u8::MAX", "u8::MAX::MAX"] {
+        assert_eq!(number(path), None, "{path}");
     }
 }

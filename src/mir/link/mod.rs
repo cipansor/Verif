@@ -251,6 +251,16 @@ impl<'a> Linked<'a> {
         Linked { prog, specs, pairs: Arc::new(Pairs::new(prog, specs)), facts: Mutex::default() }
     }
 
+    /// Why nothing can be said of this crate: something in it that a dump does not tell apart
+    /// from what the language has.
+    pub(crate) fn unreadable(&self) -> Option<String> {
+        let number = || {
+            let name = self.prog.like_a_number()?;
+            Some(format!("the crate has a constant `{name}`, which prints like that number"))
+        };
+        self.specs.unreadable().or_else(number)
+    }
+
     /// The same crate, of whose structs something else is said.
     pub(crate) fn with<'b>(&self, specs: &'b Specs) -> Linked<'b>
     where

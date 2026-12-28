@@ -18,7 +18,9 @@ A clause that cannot be read is an error, however small it is.
 **A name stood for the wrong thing.** Two functions called `f` in two modules, a trait method
 beside one of the type, a constant inside another function, a crate's own `Vec`, `Range` or
 `wrapping_add`. A name is matched by its whole path, and two candidates are a refusal. What the
-crate declares comes before what is known of the standard library.
+crate declares comes before what is known of the standard library. Where rustc prints two things
+alike, the crate is refused: a type of its own called `u8`, or a module `u8` with a `MAX`, which
+prints like 255 does.
 
 **A number was read with another type.** `0xFF` as decimal, `-1` for a `u8` as 255, `128` for an
 `i8` as −128, `!0` as whatever width was at hand. A literal gets its type the way Rust gives it

@@ -528,7 +528,7 @@ fn guesses(layouts: &Layouts<'_>, item: &StructDef) -> Vec<Guess> {
 fn keeps(env: &Linked<'_>, how: Check) -> Kept {
     smt::with_fresh(|| {
         let nothing = Kept::default();
-        if env.specs.unreadable().is_some() {
+        if env.unreadable().is_some() {
             return nothing;
         }
         let Ok(claim) = env.claim(how.body) else { return nothing };

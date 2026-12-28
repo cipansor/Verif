@@ -37,6 +37,14 @@ impl Eval<'_, '_> {
             self.computed.set(true);
             return Ok(Known::plain(ret.clone()));
         }
+        // One of the crate goes before that of a type: there can be a module `u8`.
+        if let Some(v) = self.s.words.consts.get(n) {
+            if let Some(compiles) = self.s.words.compiles.get(n) {
+                self.need(*compiles, format!("`{n}` to compile"), false);
+            }
+            let exact = v.word().is_some_and(|x| smt::const_of(x).is_some());
+            return Ok(Known { exact, ..Known::plain(v.clone()) });
+        }
         if let Some((ty, item)) = n.rsplit_once("::") {
             if let Some(k) = type_constant(ty, item) {
                 return Ok(k);
@@ -45,13 +53,6 @@ impl Eval<'_, '_> {
             if let Some(v) = self.s.cx.float_constant(ty, item) {
                 return Ok(Known::plain(v));
             }
-        }
-        if let Some(v) = self.s.words.consts.get(n) {
-            if let Some(compiles) = self.s.words.compiles.get(n) {
-                self.need(*compiles, format!("`{n}` to compile"), false);
-            }
-            let exact = v.word().is_some_and(|x| smt::const_of(x).is_some());
-            return Ok(Known { exact, ..Known::plain(v.clone()) });
         }
         if let Some((def, k)) = self.variant(n)? {
             let tag = smt::word(k.into(), def.tag_width());

@@ -1,5 +1,6 @@
 //! The IR a dump is read into: types, places, statements, terminators, functions.
 
+use crate::mir::parse::constant::printed_bound;
 use crate::mir::parse::path::{is_path_suffix, split_last, tail, type_head, without_arguments};
 use crate::mir::parse::ty::{Len, Num, Real, Ty};
 use std::collections::BTreeMap;
@@ -787,6 +788,13 @@ pub struct MirProgram {
 }
 
 impl MirProgram {
+    /// A constant of the crate that is printed like a number is: `u8::MAX`, for 255 and for the
+    /// `MAX` of a module `u8`.
+    pub(crate) fn like_a_number(&self) -> Option<&str> {
+        let names = self.consts.iter().map(|c| c.name.as_str());
+        names.into_iter().find(|name| printed_bound(name).is_some())
+    }
+
     /// The body of the `static` that a constant is the address of: `{alloc1: &T}`, or
     /// `<static(DefId(0:6 ~ name[e670]::PATH))>` where rustc has put it in another place.
     ///

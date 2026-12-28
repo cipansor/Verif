@@ -2,7 +2,7 @@
 
 use crate::mir::parse::ir::Const;
 use crate::mir::parse::place::type_in_impl_path;
-use crate::mir::parse::ty::{Real, Ty};
+use crate::mir::parse::ty::{Int, Real, Ty};
 use crate::smt::mask;
 
 /// Parse a Rust string literal exactly as the MIR has it.
@@ -262,18 +262,24 @@ pub(crate) fn parse_const(s: &str) -> Const {
             return Const::Float(bits, real);
         }
     }
-    // Associated constants. rustc prints these two ways: the long form
-    // `core::num::<impl u16>::MAX`, and the short `i8::MIN` when the type is a
-    // primitive. Both name an integer bound, and the value is recovered from the
-    // type rather than guessed. Only the standard integer types are recognized;
-    // anything else stays `Other` and becomes unknown downstream.
-    if let Some((prefix, name)) = t.rsplit_once("::") {
-        let ty = type_in_impl_path(t).unwrap_or_else(|| Ty::parse(prefix));
-        if let Some(bound) = type_bound(&ty, name) {
-            return bound;
-        }
-    }
-    Const::Other(t.to_string())
+    // An associated constant is printed by its path, `core::num::<impl u16>::MAX`. The value is
+    // recovered from the type rather than guessed. Only the standard integer types are
+    // recognized; anything else stays `Other` and becomes unknown downstream.
+    let bound = t.rsplit_once("::").and_then(|(_, name)| type_bound(&type_in_impl_path(t)?, name));
+    bound.or_else(|| printed_bound(t)).unwrap_or_else(|| Const::Other(t.to_string()))
+}
+
+/// The first or the last number of a type, for which rustc prints `i8::MIN` or `u8::MAX`
+/// whatever the source has there.
+///
+/// It prints a constant `MAX` of a module `u8` in the same way, see
+/// [`MirProgram::like_a_number`](crate::mir::parse::MirProgram::like_a_number).
+pub(super) fn printed_bound(t: &str) -> Option<Const> {
+    let (ty, name) = t.split_once("::")?;
+    let is_it = |int: &Int| *int != Int::Char && int.name() == ty;
+    let int = Int::of(&Ty::parse(ty)).filter(is_it)?;
+    let is_printed = name == "MAX" || name == "MIN" && int.is_signed();
+    is_printed.then(|| type_bound(&int.ty(), name))?
 }
 
 /// `MIN`, `MAX` or `BITS` of an integer type or `char`.
