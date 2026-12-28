@@ -998,17 +998,45 @@ pub(crate) struct Queue {
     pub(crate) gone: Option<Gone>,
 }
 
-/// The positions that items were found at, in 128 bits.
+/// The steps that it takes to come to the items.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Gone {
-    pub(crate) all: Var,
-    /// How many are gone over with each item, from the front.
-    pub(crate) with: Vec<Var>,
-    /// How many were by now, from either end.
-    pub(crate) front: Var,
-    pub(crate) back: Var,
-    /// What the closures take for each.
-    pub(crate) each: u64,
+    pub(crate) all: Went,
+    /// Until each item, from the front.
+    pub(crate) with: Vec<Went>,
+    /// By now, from either end.
+    pub(crate) front: Went,
+    pub(crate) back: Went,
+    /// The most that it takes for one of those that are gone over. `None` where it takes longer to
+    /// ask for them from behind.
+    pub(crate) one: Option<u64>,
+}
+
+/// How far an iterator went, in 128 bits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Went {
+    pub(crate) steps: Var,
+    /// How many items it went over that were given on.
+    pub(crate) items: Var,
+}
+
+impl Went {
+    pub(crate) fn nowhere() -> Went {
+        let none = smt::word(0, 128);
+        Went { steps: none, items: none }
+    }
+
+    /// How far it is from here on.
+    pub(crate) fn beyond(self, from: Went) -> Went {
+        Went { steps: smt::sub(self.steps, from.steps), items: smt::sub(self.items, from.items) }
+    }
+
+    pub(crate) fn or_else(self, some: Pred, other: Went) -> Went {
+        Went {
+            steps: smt::ite(some, self.steps, other.steps),
+            items: smt::ite(some, self.items, other.items),
+        }
+    }
 }
 
 impl Iter {

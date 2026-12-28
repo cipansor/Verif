@@ -905,6 +905,8 @@ What the number means:
   that it gives, so a loop over all of them is linear. `format!` counts for what it writes.
 - `next` and `nth` of a `filter`, and of what else leaves items out, count for all that they go
   over, and `step_by` for those between, unless it is a slice or a range that it steps through.
+- What an iterator is asked for and does not give counts as well: `x.iter().map(f).zip(y).rev()`
+  calls `f` for all of `x`, however short `y` is, and `map(f).take(2).next_back()` for all but one.
 - `push` counts for nothing, and neither does allocating. A `Vec` moves its elements when it
   grows, which is as much work as the elements that were added, all of them together.
 - Whatever the types say is a constant: copying a `[u8; 4096]` is one thing to do. In

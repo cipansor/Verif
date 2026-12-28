@@ -47,18 +47,20 @@ closures and iterators too, `borrowers.rs` those that write in a cell and read i
 with cells that are the same and such that are not, and with other code in between that does
 nothing, or a lot, `sharers.rs` those that make, keep and drop `Rc`s, `Arc`s and `Weak`s, and ask
 how many there are, `cursors.rs` those that walk through memory with raw pointers, `rounds.rs` those
-with loops, whose steps are counted as they run, `throwers.rs` those that give a `Vec` to the
-library, which has to drop what nobody asks for, `keepers.rs` those that change a struct with an
-`invariant`, on every value that it can have, `secrets.rs` those with a struct that nobody wrote
-anything about, in every state that its methods can bring it to, those after a panic included,
-`kinds.rs` generic ones, with every type that has the trait they ask for, `orders.rs` those that
-compare, with types within types that derive their order or write it, `words.rs` those that look for
-things in a text and cut it up, `spans.rs` those with a loop that makes a slice shorter, on every
-short input, `limits.rs` those that compute with a `Duration`, and `vectors.rs` those with each
-function that is modelled for the vectors of SSE2 up to AVX2, as far as the processor it runs on has
-them. The true contract must not be refuted, and that it returns something else must not be proved.
-Neither may a program of `cursors.rs` that ends with something undefined, nor one of `owners.rs`
-that reads a box which the allocator got back. Most of what was wrong lately was found this way.
+with loops, whose steps are counted as they run, `askers.rs` those that ask an iterator for items,
+from either end, whose closures count how often they are called, `throwers.rs` those that give a
+`Vec` to the library, which has to drop what nobody asks for, `keepers.rs` those that change a
+struct with an `invariant`, on every value that it can have, `secrets.rs` those with a struct that
+nobody wrote anything about, in every state that its methods can bring it to, those after a panic
+included, `kinds.rs` generic ones, with every type that has the trait they ask for, `orders.rs`
+those that compare, with types within types that derive their order or write it, `words.rs` those
+that look for things in a text and cut it up, `spans.rs` those with a loop that makes a slice
+shorter, on every short input, `limits.rs` those that compute with a `Duration`, and `vectors.rs`
+those with each function that is modelled for the vectors of SSE2 up to AVX2, as far as the
+processor it runs on has them. The true contract must not be refuted, and that it returns something
+else must not be proved. Neither may a program of `cursors.rs` that ends with something undefined,
+nor one of `owners.rs` that reads a box which the allocator got back. Most of what was wrong lately
+was found this way.
 
 **The compiler says what a macro expands to.** `tests/mir/macros.rs` makes macros at random and
 compares, token for token, what is read of them with what `rustc` prints. It also hands rules for an

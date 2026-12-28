@@ -17,11 +17,13 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::seq::needs_length;
 use crate::mir::exec::models::{Model, StdCall};
+use crate::mir::exec::over::Over;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Chars, Elements, EnumValue, Gone, Iter, Perhaps, Queue, Seq, Step, Target, Value, constant,
+    Chars, Elements, EnumValue, Gone, Iter, Perhaps, Queue, Seq, Step, Target, Value, Went,
+    constant,
 };
 use crate::mir::parse::path::std_path;
 use crate::mir::parse::{BinOp, Int, Real, Ty};
@@ -40,7 +42,7 @@ pub(super) struct Pulled {
     pub(super) some: Pred,
     pub(super) item: Value,
     /// How many positions are left behind it, where steps are counted and it is known.
-    left: Option<Var>,
+    left: Option<Over>,
 }
 
 impl Pulled {
@@ -852,7 +854,7 @@ impl<'a> Machine<'_, 'a> {
                 Some(_) => self.pull(st, &mut next, depth, name)?,
                 None => self.ask_where(st, goes_on, &mut next, depth, name)?,
             };
-            p.left = st.mem.steps().and_then(|_| self.positions_left(st, &next));
+            p.left = st.mem.steps().and_then(|_| self.asked(st, &next, false, None));
             *it = match smt::truth_of(goes_on) {
                 Some(true) => next.clone(),
                 _ => self.moved(goes_on, next.clone(), it),
@@ -1321,6 +1323,12 @@ impl<'a> Machine<'_, 'a> {
         })
     }
 
+    /// How far it is to the end, where steps are counted and it is known.
+    fn goes_to(&self, st: &State, it: &Iter, back: bool) -> Option<Went> {
+        st.mem.steps()?;
+        Some(self.asked(st, it, back, None)?.went())
+    }
+
     /// Work out every item now. That is only the same thing as working them out when
     /// they are asked for if doing it early cannot be noticed. From the `back`, items are
     /// thrown away that would never come from the front, so the closures run on all there are.
@@ -1332,6 +1340,7 @@ impl<'a> Machine<'_, 'a> {
         depth: u32,
         name: &str,
     ) -> Result<(), Stuck> {
+        let asked = self.goes_to(st, it, back);
         if back {
             for inner in it.asks_mut().into_iter().flatten() {
                 if self.remaining(inner).is_none() && !matches!(inner, Iter::Queue(_)) {
@@ -1340,14 +1349,16 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         let (mark, before, all) = (self.mark(), st.clone(), it.clone());
-        let takes = st.mem.steps().and(self.positions_left(st, it)).zip(self.closures_take(st, it));
+        let one = self.closures_take(st, it).map(|each| each + 1);
+        let one = one.filter(|_| self.goes_to(st, it, true) == self.goes_to(st, it, false));
+        let all_of_it = self.goes_to(st, it, false).filter(|all| Some(*all) == asked);
         let kept = self.attempt(|m| m.items(st, it, false, depth, name));
         let (items, left) = kept.map_err(|(why, _)| why)?;
         if !self.is_noticed(&mark, &before.mem, st) {
-            let gone = takes.and_then(|(all, each)| {
-                let with = left.into_iter().map(|left| Some(smt::sub(all, left?)));
-                let (front, back) = (smt::word(0, 128), smt::word(0, 128));
-                Some(Gone { all, with: with.collect::<Option<_>>()?, front, back, each })
+            let gone = all_of_it.and_then(|all| {
+                let with = left.into_iter().map(|left| Some(all.beyond(left?)));
+                let (front, back) = (Went::nowhere(), Went::nowhere());
+                Some(Gone { all, with: with.collect::<Option<_>>()?, front, back, one })
             });
             *it = Iter::Queue(Queue { items, gone });
             return Ok(());
@@ -1363,7 +1374,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Every item of an iterator that drops some, each with whether it is there, or those up
-    /// to the `first` that is. Then how many positions are left behind each.
+    /// to the `first` that is. Then how far it is to the end from behind each.
     fn items(
         &mut self,
         st: &mut State,
@@ -1371,12 +1382,21 @@ impl<'a> Machine<'_, 'a> {
         first: bool,
         depth: u32,
         name: &str,
-    ) -> Result<(Vec<Perhaps>, Vec<Option<Var>>), Stuck> {
+    ) -> Result<(Vec<Perhaps>, Vec<Option<Went>>), Stuck> {
         let (mut kept, mut left) = (Vec::new(), Vec::new());
         let mut any = smt::truth(false);
-        let mut keep = |there: Pred, item: Value, behind: Option<Var>| {
+        let own = match &*it {
+            Iter::Filter(_, f) | Iter::FilterMap(_, f) | Iter::SkipWhile(_, f, _) => {
+                self.one_call(st, f)
+            }
+            _ => Some(0),
+        };
+        let mut keep = |there: Pred, item: Value, behind: Option<Over>| {
             kept.push((there, item));
-            left.push(behind);
+            left.push(behind.zip(own).map(|(mut o, own)| {
+                o.calls(o.gives, own);
+                o.went()
+            }));
             any = smt::or(any, there);
             if first { any } else { smt::truth(false) }
         };
@@ -1416,26 +1436,32 @@ impl<'a> Machine<'_, 'a> {
     fn take_first(&self, q: &mut Queue, back: bool) -> Pulled {
         let mut some = smt::truth(false);
         let mut item = Value::Unknown;
-        let mut with = smt::word(0, 128);
+        let mut with = Went::nowhere();
         let n = q.items.len();
         for k in 0..n {
             let k = if back { n - 1 - k } else { k };
             let (is, v) = &mut q.items[k];
             item = self.cx.select(some, &item, v);
             if let Some(gone) = &q.gone {
-                with = smt::ite(some, with, gone.with[k]);
+                with = with.or_else(some, gone.with[k]);
             }
             let earlier = some;
             some = smt::or(some, *is);
             *is = smt::and(*is, earlier);
         }
+        if back && q.gone.as_ref().is_some_and(|gone| gone.one.is_none()) {
+            q.gone = None;
+        }
         if let Some(gone) = &mut q.gone {
             // Where there is none they went over all that were left.
             if back {
-                let from = smt::add(smt::sub(gone.all, with), smt::word(1, 128));
-                gone.back = smt::ite(some, from, smt::sub(gone.all, gone.front));
+                let from = gone.all.beyond(with);
+                let steps = smt::add(from.steps, smt::word(gone.one.unwrap_or(0).into(), 128));
+                let from = Went { steps, items: smt::add(from.items, smt::word(1, 128)) };
+                let most = gone.all.beyond(gone.front);
+                gone.back = from.or_else(smt::and(some, smt::ult(steps, most.steps)), most);
             } else {
-                gone.front = smt::ite(some, with, smt::sub(gone.all, gone.back));
+                gone.front = with.or_else(some, gone.all.beyond(gone.back));
             }
         }
         Pulled::new(some, item)

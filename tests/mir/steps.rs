@@ -1006,3 +1006,62 @@ pub fn text(d: &(&str, u8)) -> String { format!("{:?}", d) }
 "#
     ));
 }
+
+/// Where `take(n)` and `zip` are asked from behind, what they do not give is asked for first, and
+/// thrown away. `step_by` goes on to the end behind the last one that it gives. At the end nothing
+/// is given to a closure any more.
+#[test]
+fn what_is_asked_for_and_not_given_takes_time() {
+    told_apart(
+        r#"
+fn id(x: &u8) -> u8 { *x }
+
+/// steps: 3 * x.len() + 3 * y.len()
+pub fn shorter(x: &[u8], y: &[u8]) -> usize { x.iter().map(id).zip(y).rev().count() }
+/// steps: 10 * y.len() + 10
+pub fn shorter_cannot_prove_this(x: &[u8], y: &[u8]) -> usize { x.iter().map(id).zip(y).rev().count() }
+/// requires: x.len() == 12
+/// steps: 24
+pub fn few(x: &[u8]) -> Option<u8> { x.iter().map(id).take(2).rev().next() }
+/// requires: x.len() == 12
+/// steps: 10
+pub fn few_cannot_prove_this(x: &[u8]) -> Option<u8> { x.iter().map(id).take(2).rev().next() }
+/// requires: x.len() == 12
+/// steps: 3
+pub fn last(x: &[u8]) -> Option<u8> { x.iter().map(id).take(12).next_back() }
+/// requires: x.len() == 12
+/// steps: 0
+pub fn last_cannot_prove_this(x: &[u8]) -> Option<u8> { x.iter().map(id).take(12).next_back() }
+/// requires: x.len() == 12
+/// steps: 30
+pub fn kept(x: &[u8]) -> bool { x.iter().map(id).take(2).rev().filter(|a| *a == 1).next().is_some() }
+/// requires: x.len() == 9 && x[0] == 1
+/// steps: 45
+pub fn tail(x: &[u8]) -> u8 {
+    let mut t = 0;
+    for a in x.iter().map(id).step_by(10).skip_while(|a| id(a) < 2) { t ^= a; }
+    t
+}
+/// requires: x.len() == 9 && x[0] == 1
+/// steps: 9
+pub fn tail_cannot_prove_this(x: &[u8]) -> u8 {
+    let mut t = 0;
+    for a in x.iter().map(id).step_by(10).skip_while(|a| id(a) < 2) { t ^= a; }
+    t
+}
+/// steps: 2 * x.len()
+pub fn at_its_end(x: &[u8]) -> u8 { let mut t = 0; for a in x.iter().map(id) { t ^= a; } t }
+/// requires: x.len() > 0
+/// steps: 2 * x.len() - 1
+pub fn at_its_end_cannot_prove_this(x: &[u8]) -> u8 { let mut t = 0; for a in x.iter().map(id) { t ^= a; } t }
+"#,
+    );
+    none_is_proved(
+        r#"
+fn id(x: &u8) -> u8 { *x }
+/// requires: x.len() == 12
+/// steps: 11
+pub fn kept_cannot_prove_this(x: &[u8]) -> bool { x.iter().map(id).take(2).rev().filter(|a| *a == 1).next().is_some() }
+"#,
+    );
+}

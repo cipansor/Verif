@@ -41,12 +41,12 @@ cargo run --release --features std --bin cargo-verif -- verif probe.rs --edition
   (`numbers::`), floating point (`floats::`), chains of iterators (`chains::`), loops over them
   (`laps::`), loops that do something to all elements (`sofar::`), moves of elements (`arrays::`,
   `vecs::`), heaps (`heaps::`), who frees a box (`owners::`), cells (`borrowers::`), what is shared
-  (`sharers::`), raw pointers (`cursors::`), running time (`rounds::`, `throwers::`), structs with
-  an invariant (`keepers::`) and those that one has to be found for (`secrets::`), generic functions
-  (`kinds::`), comparisons (`orders::`), texts (`words::`), slices that a loop shortens (`spans::`),
-  times (`limits::`), the vectors of x86-64 (`vectors::`) and what a macro expands to (`macros::`)
-  further than the suite does. Do that after a change to `src/mir/exec/`, `src/mir/contract/` or
-  `src/mir/spec/`; it has found more than any review.
+  (`sharers::`), raw pointers (`cursors::`), running time (`rounds::`, `askers::`, `throwers::`),
+  structs with an invariant (`keepers::`) and those that one has to be found for (`secrets::`),
+  generic functions (`kinds::`), comparisons (`orders::`), texts (`words::`), slices that a loop
+  shortens (`spans::`), times (`limits::`), the vectors of x86-64 (`vectors::`) and what a macro
+  expands to (`macros::`) further than the suite does. Do that after a change to `src/mir/exec/`,
+  `src/mir/contract/` or `src/mir/spec/`; it has found more than any review.
 - `VERIF_TIME_BUDGET_MS=0` takes the time limit away.
 
 ## Where a change goes
