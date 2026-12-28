@@ -96,15 +96,159 @@ pub fn one_of(xs: &[AtomicU32], i: usize) -> u32 { xs[i % xs.len()].load(Orderin
 pub fn one_of_cannot_prove_this(xs: &[AtomicU32], i: usize) -> u32 { xs[i].load(Ordering::SeqCst) }
 "#,
     );
-    // Nobody else has these, so to say that they can be anything would be wrong as well.
+}
+
+/// What a function made, was given by value or has a `&mut` to is an atomic that no other thread
+/// has, until such code is given a `&` to it.
+#[test]
+fn what_is_in_an_atomic_that_nobody_else_has_is_known() {
+    sorted(
+        r#"
+use std::sync::atomic::*;
+/// ensures: ret == 3
+pub fn counted() -> u32 { let a = AtomicU32::new(1); a.fetch_add(2, Ordering::Relaxed); a.load(Ordering::SeqCst) }
+/// ensures: ret == 2
+pub fn counted_cannot_prove_this() -> u32 { let a = AtomicU32::new(1); a.fetch_add(2, Ordering::Relaxed); a.load(Ordering::SeqCst) }
+fn next(a: &AtomicU32) -> u32 { a.fetch_add(1, Ordering::Relaxed) }
+/// ensures: ret == 1
+pub fn by_callee() -> u32 { let a = AtomicU32::new(0); next(&a); next(&a) }
+/// ensures: ret == n
+pub fn in_a_loop(n: u32) -> u32 { let a = AtomicU32::new(0); let mut i = 0; while i < n { next(&a); i += 1; } a.into_inner() }
+/// ensures: ret == n + 1
+pub fn in_a_loop_cannot_prove_this(n: u32) -> u32 { let a = AtomicU32::new(0); let mut i = 0; while i < n { next(&a); i += 1; } a.into_inner() }
+/// ensures: ret == 0
+pub fn shown_is_not_known(f: impl Fn(&AtomicU32)) -> u32 { let a = AtomicU32::new(0); f(&a); a.load(Ordering::SeqCst) }
+/// ensures: ret == 0
+pub fn shown_later(f: impl Fn(&AtomicU32)) -> u32 { let a = AtomicU32::new(0); let r = a.load(Ordering::SeqCst); f(&a); r }
+/// ensures: ret == 0
+pub fn stored_after_is_not_known(f: impl Fn(&AtomicU32)) -> u32 { let a = AtomicU32::new(0); f(&a); a.store(0, Ordering::Relaxed); a.load(Ordering::SeqCst) }
+/// ensures: ret == 0
+pub fn not_shown(f: impl Fn(u32)) -> u32 { let a = AtomicU32::new(0); f(3); a.load(Ordering::SeqCst) }
+pub struct Counter { n: AtomicUsize, most: usize }
+/// ensures: ret == (5, 5, -7, 9, 1)
+pub fn all_of_them() -> (i32, i32, i32, i32, i32) {
+    let a = AtomicI32::new(5);
+    let b = a.swap(-7, Ordering::AcqRel);
+    let c = a.fetch_max(9, Ordering::AcqRel);
+    let d = a.fetch_min(1, Ordering::AcqRel);
+    (b, 5, c, d, a.load(Ordering::Acquire))
+}
+/// ensures: ret == (Ok(5), Err(6), 6)
+pub fn exchanged() -> (Result<i32, i32>, Result<i32, i32>, i32) {
+    let a = AtomicI32::new(5);
+    let x = a.compare_exchange(5, 6, Ordering::SeqCst, Ordering::Relaxed);
+    let y = a.compare_exchange(5, 7, Ordering::SeqCst, Ordering::Relaxed);
+    (x, y, a.into_inner())
+}
+/// ensures: ret.is_ok()
+pub fn weakly_cannot_prove_this() -> Result<i32, i32> {
+    let a = AtomicI32::new(5);
+    a.compare_exchange_weak(5, 6, Ordering::SeqCst, Ordering::Relaxed)
+}
+/// ensures: ret == 6 || ret == 5
+pub fn weakly() -> i32 {
+    let a = AtomicI32::new(5);
+    let _ = a.compare_exchange_weak(5, 6, Ordering::SeqCst, Ordering::Relaxed);
+    a.into_inner()
+}
+/// ensures: ret == ((x & y) | z) ^ !(x & z)
+pub fn bits(x: u8, y: u8, z: u8) -> u8 {
+    let a = AtomicU8::new(x);
+    a.fetch_and(y, Ordering::Relaxed); a.fetch_or(z, Ordering::Relaxed);
+    let b = AtomicU8::from(x);
+    b.fetch_nand(z, Ordering::Relaxed);
+    a.fetch_xor(b.load(Ordering::Relaxed), Ordering::Relaxed);
+    a.load(Ordering::Relaxed)
+}
+/// ensures: ret == !(x && y)
+pub fn flags(x: bool, y: bool) -> bool {
+    let a = AtomicBool::new(x);
+    a.fetch_nand(y, Ordering::Relaxed);
+    a.load(Ordering::Relaxed)
+}
+/// ensures: ret == 0
+pub fn by_default() -> usize { AtomicUsize::default().into_inner() }
+pub fn wrong_order_cannot_prove_this(b: bool) -> u8 { AtomicU8::new(1).load(if b { Ordering::Release } else { Ordering::Acquire }) }
+const C: AtomicU32 = AtomicU32::new(7);
+/// ensures: ret == 14
+pub fn of_a_constant() -> u32 { C.fetch_add(1, Ordering::Relaxed); C.load(Ordering::Relaxed) + C.load(Ordering::Relaxed) }
+/// ensures: ret == 0
+pub fn stored_away_is_not_known(p: &AtomicPtr<AtomicU32>) -> u32 {
+    let a = AtomicU32::new(0);
+    p.store(&a as *const AtomicU32 as *mut AtomicU32, Ordering::Release);
+    a.load(Ordering::SeqCst)
+}
+/// ensures: ret == 5
+pub fn of_a_pointer() -> u32 {
+    let mut x = 5; let a = AtomicPtr::new(&raw mut x);
+    unsafe { *a.load(Ordering::Relaxed) }
+}
+/// ensures: ret == 5
+pub fn of_a_pointer_swapped() -> u32 {
+    let (mut x, mut y) = (5, 6); let a = AtomicPtr::new(&raw mut y);
+    let was = a.swap(&raw mut x, Ordering::Relaxed);
+    unsafe { *was = 9; *a.load(Ordering::Relaxed) }
+}
+/// ensures: ret == 0
+pub fn a_row(i: usize) -> u32 {
+    let a = [const { AtomicU32::new(0) }; 4];
+    if i >= 4 { return 0; }
+    a[i].load(Ordering::Relaxed)
+}
+/// ensures: ret == v.len()
+pub fn counts(v: &[u32]) -> usize { let a = AtomicUsize::new(0); v.iter().for_each(|_| { a.fetch_add(1, Ordering::Relaxed); }); a.into_inner() }
+/// ensures: ret == 3
+pub fn through_mut(mut x: AtomicU32) -> u32 { *x.get_mut() = 3; let y = &x; y.load(Ordering::Relaxed) }
+/// ensures: ret == 1
+pub fn swapped() -> u32 { let mut a = AtomicU32::new(0); let mut b = AtomicU32::new(1); std::mem::swap(&mut a, &mut b); b.store(9, Ordering::Relaxed); a.into_inner() }
+fn make() -> AtomicU32 { AtomicU32::new(4) }
+/// ensures: ret == 4
+pub fn made() -> u32 { make().load(Ordering::Relaxed) }
+/// ensures: ret == 0
+pub fn first_or_second_cannot_prove_this(b: bool) -> u32 {
+    let (x, y) = (AtomicU32::new(0), AtomicU32::new(0));
+    let r = if b { &x } else { &y };
+    r.store(4, Ordering::Relaxed);
+    x.load(Ordering::Relaxed)
+}
+/// ensures: ret == if b { 4 } else { 0 }
+pub fn first_or_second(b: bool) -> u32 {
+    let (x, y) = (AtomicU32::new(0), AtomicU32::new(0));
+    let r = if b { &x } else { &y };
+    r.store(4, Ordering::Relaxed);
+    x.load(Ordering::Relaxed)
+}
+/// ensures: ret == 4
+pub fn one_shown_is_not_known(b: bool, f: impl Fn(&AtomicU32)) -> u32 {
+    let (x, y) = (AtomicU32::new(4), AtomicU32::new(4));
+    f(&y);
+    let r = if b { &x } else { &y };
+    r.load(Ordering::Relaxed)
+}
+/// ensures: ret == 0
+pub fn threads_is_not_known() -> u32 { let a = AtomicU32::new(0); std::thread::scope(|s| { s.spawn(|| a.store(3, Ordering::Relaxed)); }); a.into_inner() }
+/// ensures: a.load(Ordering::Relaxed) <= old(a.load(Ordering::Relaxed)) + 1
+/// requires: a.load(Ordering::Relaxed) < 100
+pub fn at_most(a: &mut AtomicU32, b: bool) { if b { a.fetch_add(1, Ordering::Relaxed); } }
+/// ensures: ret <= 1
+pub fn at_most_used() -> u32 { let mut a = AtomicU32::new(0); at_most(&mut a, true); a.into_inner() }
+/// ensures: ret == 0
+pub fn by_closure_is_not_known(f: impl Fn(&dyn Fn())) -> u32 { let a = AtomicU32::new(0); f(&|| { a.fetch_add(1, Ordering::Relaxed); }); a.into_inner() }
+/// ensures: ret == 1
+pub fn leaked_is_not_known(f: impl Fn(&'static AtomicU32)) -> u32 { let a: &'static AtomicU32 = Box::leak(Box::new(AtomicU32::new(1))); f(a); f(a); a.load(Ordering::Relaxed) }
+/// ensures: ret == 0
+pub fn elements_is_not_known(v: &mut [AtomicU32]) -> u32 { if v.is_empty() { return 0; } v[0].store(0, Ordering::Relaxed); v[0].load(Ordering::Relaxed) }
+"#,
+    );
     none_is_proved(
         r#"
 use std::sync::atomic::{AtomicU32, Ordering};
-pub struct Own { n: AtomicU32 }
-/// ensures: ret == 5
-pub fn own() -> u32 { let a = AtomicU32::new(6); a.load(Ordering::Relaxed) }
-/// ensures: ret == 1
-pub fn alone(o: &mut Own) -> u32 { *o.n.get_mut() = 0; o.n.load(Ordering::SeqCst) }
+/// ensures: a.load(Ordering::Relaxed) == 1
+pub fn shared(a: &AtomicU32) { a.store(1, Ordering::Relaxed); }
+/// ensures: !std::ptr::eq(a, b)
+pub fn apart(a: &AtomicU32, b: &AtomicU32) {}
+/// ensures: ret
+pub fn are_apart(a: &AtomicU32, b: &AtomicU32) -> bool { !std::ptr::eq(a, b) }
 "#,
     );
 }
@@ -427,6 +571,45 @@ pub fn by_a_store_is_not_known(f: impl Fn(), k: u32) -> u32 {
     f();
     x
 }
+"#,
+    );
+}
+
+/// The same as for a `Cell`: after a loop a reference can lead to each atomic that there is.
+#[test]
+fn a_reference_that_a_loop_replaced_leads_to_any_atomic() {
+    sorted(
+        r#"
+use std::sync::atomic::{AtomicU32, Ordering};
+/// ensures: ret == 0
+pub fn moved_at_cannot_prove_this(n: u32) -> u32 {
+    let a = AtomicU32::new(0); let b = AtomicU32::new(0);
+    let mut r = &b; let mut i = 0;
+    while i < n { r = if i % 2 == 0 { &a } else { &b }; i += 1; }
+    r.store(1, Ordering::Relaxed);
+    a.load(Ordering::Relaxed)
+}
+/// ensures: ret == 0
+pub fn moved_at_2_cannot_prove_this(n: u32) -> u32 {
+    let a = AtomicU32::new(0); let b = AtomicU32::new(0);
+    let mut v = vec![&b]; let mut i = 0;
+    while i < n { v.push(&a); i += 1; }
+    let k = v.len() - 1;
+    v[k].store(1, Ordering::Relaxed);
+    a.load(Ordering::Relaxed)
+}
+/// ensures: ret == 0
+pub fn moved_at_3_cannot_prove_this(n: u32) -> u32 {
+    let a = AtomicU32::new(0); let b = AtomicU32::new(0);
+    let mut v = [&b, &b]; let mut i = 0;
+    while i < n { v[(i % 2) as usize] = &a; i += 1; }
+    v[1].store(1, Ordering::Relaxed);
+    a.load(Ordering::Relaxed)
+}
+/// decreases: n
+fn pick_at_is_not_known<'a>(a: &'a AtomicU32, b: &'a AtomicU32, n: u32) -> &'a AtomicU32 { if n == 0 { a } else { pick_at_is_not_known(b, a, n - 1) } }
+/// ensures: ret == 0
+pub fn picked_at_cannot_prove_this(n: u32) -> u32 { let (a, b) = (AtomicU32::new(0), AtomicU32::new(0)); pick_at_is_not_known(&a, &b, n).store(1, Ordering::Relaxed); a.load(Ordering::Relaxed) }
 "#,
     );
 }

@@ -155,9 +155,7 @@ impl Uses<'_, '_> {
         let root = Root::new(None, Default::default(), Memory::default());
         let mut m = Machine::new(self.env, &cx, root, options.clock, options.overflow_checks);
         let (v, _) = m.run_constant(self.env.at(self.env.number_of_static(self.number)))?;
-        let Value::Record(_, parts) = v else { return None };
-        let [v] = parts.as_slice() else { return None };
-        Some((m.put(v)?, BTreeSet::new()))
+        Some((m.put(&cx.first_in_atomic(&v)?)?, BTreeSet::new()))
     }
 
     /// The type of the pointers that are made of a function, where they are all of one.

@@ -251,6 +251,7 @@ impl Input<'_> {
                 }
             }
             Shape::Opaque(_) => match self.layouts.cell(ty) {
+                Some(of) if of.atomic => return cannot(),
                 Some(of) if of.counts => self.ref_cell(&of.of, label)?,
                 Some(of) => format!("core::cell::Cell::new({})", self.write(&of.of, label)?),
                 None => return cannot(),

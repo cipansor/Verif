@@ -139,7 +139,7 @@ impl Machine<'_, '_> {
     }
 
     /// The same, and give back what was there.
-    fn exchanged(
+    pub(super) fn exchanged(
         &mut self,
         mut st: State,
         place: &Target,
@@ -436,7 +436,7 @@ impl Machine<'_, '_> {
 
 impl crate::mir::exec::symbols::Symbols<'_> {
     /// A new cell with a value in it.
-    fn a_cell(&self, of: &CellOf, v: Value) -> Value {
+    pub(super) fn a_cell(&self, of: &CellOf, v: Value) -> Value {
         let has = match of.counts {
             true => Value::tuple(vec![Value::Word(count(0), Int::Isize), v]),
             false => v,

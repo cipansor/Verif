@@ -556,7 +556,8 @@ impl<'a> Machine<'_, 'a> {
                 Some(one(st, v))
             }
             ("ptr" | "", "eq" | "addr_eq") => {
-                if let Some(of) = self.cx.layouts.cell(ty.as_ref()?) {
+                let of = self.cx.layouts.cell(ty.as_ref()?);
+                if let Some(of) = of.filter(|of| !of.atomic) {
                     let (a, b) = (self.cell_of(&st, &c.arg(0))?, self.cell_of(&st, &c.arg(1))?);
                     // What takes no space can be where another one is.
                     self.cx.layouts.takes_space(&of.content()).then_some(())?;

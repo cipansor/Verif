@@ -94,6 +94,7 @@ pub(crate) struct Kept {
     /// Whether it has a number in it, or a `bool`.
     simple: bool,
     counts: bool,
+    atomic: bool,
 }
 
 /// Whether two cells can be the same, as far as their types say.
@@ -185,6 +186,9 @@ pub(crate) struct Shaken {
 impl Symbols<'_> {
     /// A new cell, with what was in it at first.
     pub(crate) fn new_cell(&self, home: Home, first: Value, of: &CellOf, label: &str) -> Slot {
+        if of.atomic && matches!(home, Home::Round(_)) {
+            self.gives_out_all();
+        }
         let mut cells = self.cells.borrow_mut();
         cells.push(Kept {
             home,
@@ -197,6 +201,7 @@ impl Symbols<'_> {
                 Shape::Int(_) | Shape::Float(_) | Shape::Bool
             ),
             counts: of.counts,
+            atomic: of.atomic,
         });
         Slot::Cell(cells.len() as u32 - 1)
     }
@@ -257,7 +262,7 @@ impl Symbols<'_> {
             Ty::Tuple(parts) if cell.counts => parts.get(1)?.clone(),
             ty => ty.clone(),
         };
-        Some(CellOf { counts: cell.counts, of })
+        Some(CellOf { counts: cell.counts, atomic: cell.atomic, of })
     }
 
     /// Whether two cells can be one, as far as homes and types say.
@@ -274,6 +279,10 @@ impl Symbols<'_> {
         let (Some(x), Some(y)) = (cells.get(x as usize), cells.get(y as usize)) else {
             return Alikeness::Part;
         };
+        // What is in an atomic is only known while no other can be the same.
+        if x.atomic || y.atomic {
+            return Alikeness::Apart;
+        }
         // Nobody gives back what nobody was shown.
         let unseen = |slot: Slot, home: Home, other: Home| {
             home == Home::Own && !matches!(other, Home::Round(_)) && !self.is_given_out(slot)
@@ -417,8 +426,20 @@ impl Symbols<'_> {
     }
 
     /// Whether nobody but the function has a way to a cell.
-    fn is_ours(&self, slot: Slot) -> bool {
+    pub(crate) fn is_ours(&self, slot: Slot) -> bool {
         self.home(slot) == Home::Own && !self.is_given_out(slot)
+    }
+
+    /// Everybody can have a way to any of them.
+    pub(crate) fn gives_out_all(&self) {
+        *self.given_out.borrow_mut() = None;
+    }
+
+    /// Everybody can have a way to those that were made after so many were there.
+    pub(crate) fn gives_out_after(&self, there: u32) {
+        if let Some(out) = self.given_out.borrow_mut().as_mut() {
+            out.extend((there..self.how_many_cells()).map(Slot::Cell));
+        }
     }
 
     /// The cells that there are, and those that such code may have seen.

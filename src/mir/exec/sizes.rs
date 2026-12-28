@@ -74,7 +74,7 @@ impl Symbols<'_> {
                 return self.size_of(&def.variants[1].payload.fields[0].ty);
             }
             // It has the same layout as what is in it.
-            Shape::Opaque(_) if self.layouts.cell(ty).is_some_and(|of| !of.counts) => {
+            Shape::Opaque(_) if self.layouts.cell(ty).is_some_and(|c| !c.counts && !c.atomic) => {
                 return self.size_of(&self.layouts.cell(ty)?.of);
             }
             _ if !self.is_one_type(ty) || !self.has_size(ty) => return None,

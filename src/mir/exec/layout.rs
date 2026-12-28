@@ -196,11 +196,13 @@ impl EnumDef {
     }
 }
 
-/// A `Cell<T>` or a `RefCell<T>`.
+/// A `Cell<T>`, a `RefCell<T>` or an atomic.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CellOf {
     /// Whether it counts who has borrowed what is in it.
     pub(crate) counts: bool,
+    /// Whether another thread that has a `&` to it can write in it at any time.
+    pub(crate) atomic: bool,
     pub(crate) of: Ty,
 }
 
@@ -410,14 +412,17 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    /// What a `Cell` or a `RefCell` of the library is of.
+    /// What a `Cell`, a `RefCell` or an atomic of the library is of.
     pub(crate) fn cell(&self, ty: &Ty) -> Option<CellOf> {
+        if let Some(of) = self.atomic(ty) {
+            return Some(CellOf { counts: false, atomic: true, of });
+        }
         let (counts, of) = match self.in_cell(ty)? {
             ("Cell", of) => (false, of),
             ("RefCell", of) => (true, of),
             _ => return None,
         };
-        Some(CellOf { counts, of })
+        Some(CellOf { counts, atomic: false, of })
     }
 
     /// Whether a type is `RefMut<'_, T>` or `Ref<'_, T>`, and what `T` is.

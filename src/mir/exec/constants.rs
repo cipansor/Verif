@@ -163,7 +163,9 @@ impl<'a> Machine<'_, 'a> {
         if !self.cx.layouts.is_fixed(&body.ret_ty) {
             return None;
         }
+        let there = self.cx.how_many_cells();
         let first = self.run_constant(body).map_or(Value::Unknown, |(v, _)| v);
+        self.cx.gives_out_after(there);
         let slot = self.cx.fixed(first);
         self.statics.insert(slot, body.name.clone());
         Some(Value::Ref(Target::At(Loc::slot(slot))))

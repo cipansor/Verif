@@ -168,7 +168,7 @@ impl<'a> Machine<'_, 'a> {
 
     fn glue_of(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> Result<Runs, Stuck> {
         // What is in a `ManuallyDrop` or a `MaybeUninit` is not dropped with it.
-        if self.cx.layouts.wrapped(ty).is_some() {
+        if self.cx.layouts.wrapped(ty).is_some() || self.cx.layouts.atomic(ty).is_some() {
             return Ok(Runs::Nothing);
         }
         // A recursive type owns nothing its first occurrence does not.

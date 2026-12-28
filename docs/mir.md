@@ -1164,8 +1164,31 @@ pub fn days(month: usize) -> u8 {
 
 `load`, `store`, `swap`, `compare_exchange`, and `fetch_add` and the like are modelled, and an
 `Ordering` that they panic for is found. What goes wrong only for another value than the one that
-a `static` starts with is `incomplete`, and not a counterexample. An atomic that a function made
-itself, or has by `&mut`, is not modelled, and neither is a `static mut` or a cell in a `static`.
+a `static` starts with is `incomplete`, and not a counterexample. A `static mut` and a cell in a
+`static` are not modelled.
+
+No other thread has an atomic that the function made, that it was given by value, or that it has a
+`&mut` to. So what is in it is known, as in a variable, and a contract can say what `x.load(order)`
+is. That ends where code that is not here is given a `&` to it.
+
+```rust
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// ensures: ret == words.len()
+pub fn count(words: &[&str]) -> usize {
+    let seen = AtomicUsize::new(0);
+    words.iter().for_each(|_| {
+        seen.fetch_add(1, Ordering::Relaxed);
+    });
+    seen.into_inner()
+}
+
+/// ensures: hits.load(Ordering::Relaxed) == 0
+/// ensures: ret == old(hits.load(Ordering::Relaxed))
+pub fn take(hits: &mut AtomicUsize) -> usize {
+    std::mem::take(hits.get_mut())
+}
+```
 
 Of a `static` that nobody outside the crate can name it is known what there can be in it, if all
 that the crate does with it is to `load` it and to `store` a constant there, or one for each way
@@ -1420,10 +1443,10 @@ A function in the crate with one of these names is run, and is not taken for the
 ## What is not modelled
 
 What a raw pointer leads to that a function is given, as long as no [`valid(p,
-n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`,
-atomics that nobody else has, threads that a function starts, `async`, `HashMap` and the other
-collections, `Rc`, `UnsafeCell` and `OnceCell`, files and time, the text that a width or `{:?}` of a
-text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
+n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, an
+atomic in a row of them that nobody else has, threads that a function starts, `async`, `HashMap` and
+the other collections, `Rc`, `UnsafeCell` and `OnceCell`, files and time, the text that a width or
+`{:?}` of a text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
 
 A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,
 is not checked: the MIR has one name for both.

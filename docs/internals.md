@@ -159,7 +159,8 @@ one, or shorter, takes that with it.
 and each `fetch_add` a value that nothing is known of. That is right for a proof whoever else
 writes there. A counterexample could need a value that nobody writes, and for an atomic in a
 `static` that can be told from the one it starts with: a failure that needs another one, or that
-comes after a write, is reported as undecided.
+comes after a write, is reported as undecided. As long as nobody else has a way to an atomic, it is
+a cell like that of a `Cell` (`src/mir/exec/cells.rs`).
 
 **What there can be in a `static` is found out before any function is checked**, for those that
 nobody else can write to. Each body of the dump that names the `static` may only have it as what

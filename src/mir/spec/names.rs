@@ -576,12 +576,41 @@ fn harmless(glob: &str, name: &str) -> bool {
     glob.contains("::prelude") || (is_std(glob) && known)
 }
 
-/// Whether a module of the library certainly has this name in it. What begins like this is only
-/// the names of vectors and of what is done with them.
+/// Whether a module of the library certainly has this name in it.
 fn brings(glob: &str, name: &str) -> bool {
-    let of_vectors = std_path(glob).is_some_and(|m| matches!(m, "arch::x86_64" | "arch::x86"));
-    of_vectors && name.starts_with("__m")
+    match std_path(glob) {
+        // What begins like this is only the names of vectors and of what is done with them.
+        Some("arch::x86_64" | "arch::x86") => name.starts_with("__m"),
+        Some(module) => HAS.iter().any(|(m, names)| *m == module && names.contains(&name)),
+        None => false,
+    }
 }
+
+/// Some of what the modules have that are often imported as a whole.
+const HAS: [(&str, &[&str]); 5] = [
+    ("cell", &["Cell", "Ref", "RefCell", "RefMut", "UnsafeCell"]),
+    ("collections", &["BTreeMap", "BTreeSet", "BinaryHeap", "HashMap", "HashSet", "VecDeque"]),
+    ("rc", &["Rc", "Weak"]),
+    ("sync", &["Arc", "Mutex", "Once", "RwLock", "Weak"]),
+    (
+        "sync::atomic",
+        &[
+            "AtomicBool",
+            "AtomicI16",
+            "AtomicI32",
+            "AtomicI64",
+            "AtomicI8",
+            "AtomicIsize",
+            "AtomicPtr",
+            "AtomicU16",
+            "AtomicU32",
+            "AtomicU64",
+            "AtomicU8",
+            "AtomicUsize",
+            "Ordering",
+        ],
+    ),
+];
 
 /// A reader of constant expressions.
 struct Arithmetic<'a> {

@@ -55,11 +55,12 @@ everything is decided. The gap is in what can be read and not in what can be pro
    `String`, and that a number of more than 8 bits comes back from its text: `x.to_string().parse()
    == Ok(x)`. *Done when* `percent-encoding` and `semver` are decided.
 6. **More of [cells](docs/mir.md#cell-and-refcell).** Those in a slice, a `Vec` or a `static`, in an
-   `Rc`, a clone of a `Vec` of them, `Cell::from_mut`, `UnsafeCell`, `OnceCell`, and an atomic that
-   a function made itself. In a loop that writes in one cell of two that can be one, what is in the
-   other is not found out, and neither is what has been pushed so far on a `Vec` in a `RefCell`. A
-   raw pointer into a cell that the function made is not followed. That a private `RefCell` is not
-   borrowed between two calls is an invariant that nobody finds yet, and one that nobody can write.
+   `Rc`, a clone of a `Vec` of them, `Cell::from_mut`, `UnsafeCell` and `OnceCell`. The same goes
+   for an atomic in a slice that a function has a `&mut` to. In a loop that writes in one cell of
+   two that can be one, what is in the other is not found out, and neither is what has been pushed
+   so far on a `Vec` in a `RefCell`. A raw pointer into a cell that the function made is not
+   followed. That a private `RefCell` is not borrowed between two calls is an invariant that nobody
+   finds yet, and one that nobody can write.
 7. **Sorting any number of elements**: the result is in order and has the same elements. Today
    `sort` is followed for up to eight.
 8. **More of lists and trees**, by loops and by [functions that call

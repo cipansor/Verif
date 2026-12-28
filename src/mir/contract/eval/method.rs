@@ -9,6 +9,7 @@ use crate::mir::exec::{
     CHANGES, EnumDef, EnumValue, Index, Seq, Shape, Target, Text, Trust, Value, compare, constant,
 };
 use crate::mir::intrinsics::{self, BoolKind, Intrinsic, Outcome};
+use crate::mir::parse::path::tail;
 use crate::mir::parse::{BinOp, Int, Num, Ty};
 use crate::smt;
 use std::collections::BTreeMap;
@@ -142,7 +143,9 @@ impl Eval<'_, '_> {
             Value::Word(x, int) => self.of_number(e, m, args, &k, (x, int)),
             Value::Float(x) => self.of_float(e, m, args, &k, &x),
             Value::Ptr(at) => self.of_pointer(e, m, args, &k, &at),
-            Value::Cell(at) if args.is_empty() => self.of_cell(m, &k, &at)?.ok_or_else(refuse),
+            Value::Cell(at) if args.is_empty() || m == "load" => {
+                self.of_cell(m, args, &k, &at)?.ok_or_else(refuse)
+            }
             Value::Seq(_) if m == "as_ptr" || m == "as_mut_ptr" => {
                 match self.s.cx.first_in(self.memory(), &k.value) {
                     Some(at) => Ok(k.part(Value::Ptr(at))),
@@ -206,13 +209,35 @@ impl Eval<'_, '_> {
     }
 
     /// What is in a cell. A method that changes that has no place in a contract.
-    fn of_cell(&self, m: &str, k: &Known, at: &Target) -> Result<Option<Known>, String> {
+    fn of_cell(
+        &self,
+        m: &str,
+        args: &[Expr],
+        k: &Known,
+        at: &Target,
+    ) -> Result<Option<Known>, String> {
         let (cx, mem) = (self.s.cx, self.memory());
         if cx.stays.get() {
             return Err(format!("`{m}` {CHANGES}"));
         }
         let Some(first) = at.cases().first().map(|(_, loc)| loc.slot) else { return Ok(None) };
         let Some(of) = cx.cell_in(first) else { return Ok(None) };
+        if of.atomic {
+            let is_one = match (m, args) {
+                ("into_inner", []) => true,
+                ("load", [by]) => {
+                    matches!(by, Expr::Name(p) if ["Relaxed", "Acquire", "SeqCst"].contains(&tail(p)))
+                }
+                _ => false,
+            };
+            if is_one && !at.cases().iter().all(|(_, loc)| cx.is_ours(loc.slot)) {
+                return Err("another thread can write in an atomic that it has a `&` to".into());
+            }
+            return Ok(is_one.then(|| k.part(cx.force(&mem.held_target(cx, at)))));
+        }
+        if !args.is_empty() {
+            return Ok(None);
+        }
         let has = match mem.is_any_stale(cx, at) {
             true => cx.any_in(mem, first).ok_or("what is in a cell is not known")?,
             false => mem.held_target(cx, at),
