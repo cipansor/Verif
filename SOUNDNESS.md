@@ -227,6 +227,8 @@ programs that were wrong for one reason.
 | 185 | `steps: 10 * y.len() + 10` was `verified` of `x.iter().map(id).zip(y).rev().count()`, which calls `id` for all of `x` | false proof | `what_is_asked_for_and_not_given_takes_time` (`tests/mir/steps.rs`) | `50f1e9a` | 2026-12-28 |
 | 186 | `steps: 2 * x.len()` was `FAILED` of a loop over `x.iter().map(id)`, for a call of `id` was counted where nothing is left | false refutation | `what_is_asked_for_and_not_given_takes_time` (`tests/mir/steps.rs`) | `50f1e9a` | 2026-12-28 |
 | 187 | `x.iter().filter(f).chain(x).next()`, where `f` keeps none, was `verified` to take fewer steps than it calls `f` | false proof | `what_a_chain_begins_with_and_finds_nothing_in_is_counted` (`tests/mir/steps.rs`) | `df3f5e8` | 2026-12-28 |
+| 188 | a `chain` or a `zip` over a `step_by`, a `take_while` or the characters of a text was `verified` to take fewer steps than it does | false proof | `an_iterator_with_fewer_items_than_places_is_asked_no_less` (`tests/mir/steps.rs`) | `f3f868c` | 2026-12-28 |
+| 189 | `x.iter().step_by(2).map(f).count()` was `FAILED` for calling `f` with every element, and it calls it with every other one | false refutation | `an_iterator_with_fewer_items_than_places_is_asked_no_less` (`tests/mir/steps.rs`) | `f3f868c` | 2026-12-28 |
 
 ## What this says about a proof
 
