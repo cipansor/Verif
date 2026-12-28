@@ -12,6 +12,7 @@ use crate::mir::exec::pointer::UNSAID;
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::untouched::Fields;
 use crate::mir::exec::value::{Iter, Loc, Slot, Target, Value, constant};
 use crate::mir::link::{Linked, library};
 use crate::mir::parse::{At, Block, Int, Len, MirFn, Rvalue, Stmt, Term};
@@ -62,6 +63,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) called_loops: BTreeMap<*const MirFn, LoopContracts>,
     /// The constants that numbers of a body may stay inside of.
     pub(super) bounds: BTreeMap<*const MirFn, Bounds>,
+    /// Which fields a function can change of what an argument leads to, where that was asked.
+    pub(super) changed: RefCell<BTreeMap<(*const MirFn, usize), Option<Fields>>>,
     /// True while a constant is worked out. A loop on the way is run to its end then,
     /// whatever contract it has: an invariant says less than the value.
     pub(crate) exact: bool,
@@ -149,6 +152,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             frames: BTreeMap::new(),
             called_loops: BTreeMap::new(),
             bounds: BTreeMap::new(),
+            changed: RefCell::default(),
             exact: false,
             clock,
             blocks_run: 0,

@@ -190,6 +190,11 @@ impl<'p> Search<'p> {
                 }
                 continue;
             }
+            // Whoever took one that is freed to keep the guess is looked at again.
+            let is_new = |f: &usize| !self.specs.krate.fns[*f].loosens.iter().any(|p| p == path);
+            if free.iter().any(is_new) {
+                kept.retain(|_, k| !k.leans);
+            }
             for f in free {
                 self.loosen(f, path);
                 misgiven.insert(f);
@@ -221,13 +226,18 @@ impl<'p> Search<'p> {
                 in_parallel(&now, self.jobs, &|b: &usize| keeps(&env, Check { body: *b, ..how }));
             let mut gone: BTreeSet<String> = BTreeSet::new();
             let mut unknown = Vec::new();
+            let before = freed.len();
             for (&b, k) in now.iter().zip(results) {
                 if k.broken.as_ref().is_some_and(BTreeSet::is_empty) {
                     kept.insert(b, k);
                     continue;
                 }
                 let asks = env.source(b).filter(|f| env.can_ask_its_caller(f));
-                if let Some(f) = asks {
+                let is_kept = k
+                    .broken
+                    .as_ref()
+                    .is_some_and(|broken| asks_too_much(&env, b, broken.iter().cloned()));
+                if let Some(f) = asks.filter(|_| !is_kept) {
                     freed.extend(self.specs.krate.fns.iter().position(|g| std::ptr::eq(f, g)));
                     continue;
                 }
@@ -247,6 +257,9 @@ impl<'p> Search<'p> {
                     }
                 }
             }
+            if freed.len() > before {
+                kept.retain(|_, k| !k.leans);
+            }
             for f in &freed {
                 self.loosen(*f, path);
             }
@@ -256,7 +269,9 @@ impl<'p> Search<'p> {
             }
         }
         // One of which nobody here makes a value has none, and anything is true of it.
-        let made = kept.values().any(|k| !k.relied.contains(path));
+        let env = self.env();
+        let one = Touches::of_one(&env, &self.bodies, of, None);
+        let made = kept.iter().any(|(b, k)| !k.relied.contains(path) || one.makes_one(*b));
         if guesses.is_empty() || !made {
             self.forget(of);
             return nothing(settled);
@@ -290,6 +305,7 @@ impl<'p> Search<'p> {
                 continue;
             }
             let f = env.source(*to).filter(|f| env.can_ask_its_caller(f));
+            let f = f.filter(|_| !asks_too_much(&env, *to, broken.clone()));
             let at = |f: &SourceFn| self.specs.krate.fns.iter().position(|g| std::ptr::eq(f, g));
             match f.and_then(at) {
                 Some(f) => drop(free.insert(f)),
@@ -361,6 +377,13 @@ impl<'p> Search<'p> {
     }
 }
 
+/// Whether a function is better kept to a guess without these clauses than freed of all of it. One
+/// that is freed is run in each call to it, which a large one is too large for, and these are
+/// those that seldom hold.
+fn asks_too_much(env: &Linked<'_>, body: usize, mut gone: impl Iterator<Item = String>) -> bool {
+    exec::is_large(env.at(body)) && gone.all(|g| g.contains(" != 0") || g.contains(" < "))
+}
+
 /// Take clauses out, and those that mean nothing without them.
 fn strike(guesses: &mut Vec<Guess>, mut gone: BTreeSet<String>) {
     // Each needs only what is before it.
@@ -405,6 +428,7 @@ fn guesses(layouts: &Layouts<'_>, item: &StructDef) -> Vec<Guess> {
     let mut numbers: Vec<(String, String)> = Vec::new();
     // How many elements there are, and whether they are of a kind that need not be written.
     let mut rows: Vec<(String, bool)> = Vec::new();
+    let mut texts: Vec<String> = Vec::new();
     for (i, f) in def.fields.iter().enumerate() {
         let name = f.name.clone().unwrap_or(i.to_string());
         if item.open.contains(&name) {
@@ -416,6 +440,9 @@ fn guesses(layouts: &Layouts<'_>, item: &StructDef) -> Vec<Guess> {
             Shape::Str | Shape::String => Some(false),
             _ => None,
         };
+        if matches!(layouts.shape(f.ty.referent()), Shape::Str | Shape::String) {
+            texts.push(it.clone());
+        }
         match layouts.shape(&f.ty) {
             Shape::Int(int) if !int.is_signed() && int.width() <= 64 => {
                 numbers.push((it, int.name().to_string()));
@@ -453,6 +480,11 @@ fn guesses(layouts: &Layouts<'_>, item: &StructDef) -> Vec<Guess> {
         }
         for (_, m) in pairs(i).filter(|(_, m)| m.1 == n.1) {
             add(format!("{} <= {}", n.0, m.0), &[]);
+        }
+    }
+    for it in &texts {
+        for n in numbers.iter().filter(|n| n.1 == "usize") {
+            add(format!("{it}.is_char_boundary({})", n.0), &[]);
         }
     }
     for (it, _) in rows.iter().filter(|(_, open)| *open) {
@@ -517,10 +549,12 @@ fn keeps(env: &Linked<'_>, how: Check) -> Kept {
             broken: Some(BTreeSet::new()),
             misgiven: BTreeMap::new(),
             relied: whole.relied.clone(),
+            leans: whole.leans,
         };
         for c in &choices {
             let one = run(&Subject::with(env, how.body, c));
             all.relied.extend(one.relied);
+            all.leans |= one.leans;
             for (to, broken) in one.misgiven {
                 all.misgiven.entry(to).or_default().extend(broken);
             }

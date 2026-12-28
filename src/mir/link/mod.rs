@@ -16,7 +16,7 @@ mod pairing;
 #[cfg(test)]
 mod tests;
 
-use crate::mir::exec::Facts;
+use crate::mir::exec::{Below, Facts};
 use crate::mir::link::instances::{Instances, fill};
 use crate::mir::link::pairing::{Places, invert, pair};
 use crate::mir::parse::path::{split_last, tail, type_head, without_arguments};
@@ -112,6 +112,8 @@ pub(crate) struct Pairs<'a> {
     values: OnceLock<BTreeSet<String>>,
     /// For each file the dump names, the files of the source it can be.
     files: Vec<Vec<usize>>,
+    /// How much there is to run in each function that was asked about, by the number of its body.
+    pub(crate) below: Mutex<BTreeMap<usize, Below>>,
     /// Copies of generic bodies with their parameters filled in.
     instances: Instances,
     /// The same of those of the [library].
@@ -215,6 +217,7 @@ impl<'a> Pairs<'a> {
             widths_are_u16: OnceLock::new(),
             values: OnceLock::new(),
             instances: Instances::new(prog.fns.len()),
+            below: Mutex::default(),
             of_library: Instances::new(library::bodies().len()),
             closed: OnceLock::new(),
             drops: OnceLock::new(),

@@ -282,6 +282,21 @@ impl<'e, 'a> Touches<'e, 'a> {
         self.layouts.with_invariant(type_head(name)).is_some()
     }
 
+    /// Whether a body makes such a struct out of its fields.
+    pub(super) fn makes_one(&self, body: usize) -> bool {
+        let f = self.env.at(body);
+        let makes = |s: &Stmt| match s {
+            Stmt::Assign(_, Rvalue::Adt(name, _)) => self.makes(name),
+            _ => false,
+        };
+        let calls = |t: &Term| match t {
+            Term::Call { callee: Callee::Name(name), .. } => self.makes(name),
+            _ => false,
+        };
+        let mut all = self.env.closures_in(f).chain([f]).flat_map(|f| &f.blocks);
+        all.any(|b| b.stmts.iter().any(makes) || calls(&b.term))
+    }
+
     /// Whether a place is in a field that an invariant is about.
     fn reaches(&self, f: &MirFn, p: &Place) -> bool {
         let mut hit = false;

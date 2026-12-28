@@ -132,6 +132,10 @@ pub(super) enum Fact {
     /// What it has left on its way down, or up, is no more than at first. One in a variant that
     /// is not there has nothing left.
     Left(Number, bool),
+    /// The sum of the first two is no more than the other one.
+    Together([Number; 2], Number),
+    /// The sum of these is where a character of the text there begins, or its end.
+    Begins(Vec<Number>, Loc),
     /// The value there has the invariant of its type.
     Holds(Loc),
     /// This part of the row there was written.
@@ -181,6 +185,8 @@ impl Fact {
             Fact::Left(x, up) => Fact::Left(n(x), *up),
             Fact::Under(x, c) => Fact::Under(n(x), *c),
             Fact::Over(x, c) => Fact::Over(n(x), *c),
+            Fact::Together(both, end) => Fact::Together(both.each_ref().map(n), n(end)),
+            Fact::Begins(of, text) => Fact::Begins(of.iter().map(n).collect(), loc(text)),
             Fact::Holds(at) => Fact::Holds(loc(at)),
             Fact::Written(at, part) => Fact::Written(
                 loc(at),
@@ -564,6 +570,7 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         all.extend(shared(&mine, guesses));
+        all.extend(self.guess_joint(frame, before, (&mine, &near), guesses));
         let next = mine.iter().map(|n| Number { of: Of::Next, ..n.clone() });
         let next: Vec<Number> = next.filter(|n| self.number_in(before, n).is_some()).collect();
         let near: Vec<&Number> = near.iter().chain(&next).collect();
@@ -789,6 +796,10 @@ impl<'a> Machine<'_, 'a> {
         let two = |n: &Number| Some((self.number_in(first, n)?, self.number_in(now, n)?));
         Some(match fact {
             Fact::Holds(at) => self.cx.keeps_its_own(&now.mem, at)?,
+            Fact::Together(both, end) => {
+                smt::ule(self.sum_of(now, both)?, self.number_in(now, end)?)
+            }
+            Fact::Begins(of, text) => self.begins_there(now, of, text)?,
             Fact::Written(at, part) => self.is_filled_to(now, at, part)?,
             Fact::Spare(..) => return None,
             Fact::Said(said) => smt::all(&self.says_of(said, first, now)?),

@@ -2,6 +2,7 @@
 
 use crate::mir::contract::{Clause, Words};
 use crate::mir::exec::attempts::Depth;
+use crate::mir::exec::below::{Below, is_large};
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::closed::Written;
@@ -14,6 +15,7 @@ use crate::mir::exec::span::Keeps;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::{number, plus};
 use crate::mir::exec::symbols::GUESSED;
+use crate::mir::exec::untouched::{self, Fields};
 use crate::mir::exec::value::{Loc, Maker, Step, Target, Value};
 use crate::mir::link::{Bindings, library};
 use crate::mir::parse::path::{split_as, split_last, type_head};
@@ -21,7 +23,6 @@ use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
 use crate::mir::spec::FnContract;
 use crate::mir::spec::krate::SourceFn;
 use crate::smt::{self, Verdict};
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -373,7 +374,7 @@ impl<'a> Machine<'_, 'a> {
         Some(self.assume_contract(
             st.clone(),
             c,
-            &promises,
+            (&promises, Some(f)),
             &words,
             &params,
             Why::ByInduction(measure),
@@ -394,6 +395,8 @@ impl<'a> Machine<'_, 'a> {
         if !is_asked || self.root.f.is_some_and(is_it) {
             return None;
         }
+        let is_active = self.active.iter().any(|n| self.frames.get(n).is_some_and(|g| is_it(g)));
+        let is_a_part = !is_active && self.mode.by_parts && self.is_a_part(body);
         let timed = st.mem.steps().is_some();
         let any = About { body, with: Bindings::new(), timed };
         let these = self.are_known(&bindings).then(|| About { with: bindings, ..any.clone() });
@@ -402,23 +405,38 @@ impl<'a> Machine<'_, 'a> {
                 Some(Some(fact)) => {
                     let fact = Arc::clone(fact);
                     let source = self.env.source(body)?;
-                    self.enters_body(st, f);
-                    let done = self.promised(st.clone(), c, f, source, &fact.contract);
+                    let answer = |m: &mut Self| {
+                        m.enters_body(st, f);
+                        m.promised(st.clone(), c, f, source, &fact.contract)
+                    };
+                    let done = match is_a_part {
+                        // One that can also be run.
+                        true => Ok(self.attempt(answer).ok()?),
+                        false => answer(self),
+                    };
                     self.report.relied.extend(fact.relied.iter().cloned());
                     return Some(done);
                 }
                 Some(None) => {}
                 None => {
-                    if !self.active.iter().any(|n| self.frames.get(n).is_some_and(|g| is_it(g))) {
+                    if !is_active && !is_a_part {
                         return None;
                     }
                     self.report.asks_about = Some(of);
                     self.halted = true;
-                    return Some(Err(format!("`{}` calls itself", f.name)));
+                    return Some(Err(format!("what is known of `{}` is not said yet", f.name)));
                 }
             }
         }
         None
+    }
+
+    /// Whether a function is one to be shown alone, and not by what is being shown right now.
+    fn is_a_part(&self, body: usize) -> bool {
+        let circle = Below::of(self.env, body).circle;
+        let is_around =
+            |f| self.env.number(f).map(|of| Below::of(self.env, of).circle) == Some(circle);
+        is_large(self.env.at(body)) && !(circle.is_some() && self.root.f.is_some_and(is_around))
     }
 
     /// Whether these types are some, and none is a parameter of the function that is verified.
@@ -456,7 +474,7 @@ impl<'a> Machine<'_, 'a> {
         // It was shown to end.
         promises.decreases = None;
         let words = self.words_of_a_callee(&promises, &params, source)?;
-        self.assume_contract(st, c, &promises, &words, &params, Why::Shown)
+        self.assume_contract(st, c, (&promises, Some(f)), &words, &params, Why::Shown)
     }
 
     fn words_of_a_callee(
@@ -508,7 +526,47 @@ impl<'a> Machine<'_, 'a> {
             ));
         }
         let words = self.words_of_a_callee(&promises, &params, f)?;
-        self.assume_contract(st, c, &promises, &words, &params, Why::Said)
+        self.assume_contract(st, c, (&promises, None), &words, &params, Why::Said)
+    }
+
+    /// The fields that a body can change of the struct that an argument leads to. `None` where
+    /// that can be all of it.
+    fn changed_by(&self, f: &MirFn, arg: usize) -> Option<Fields> {
+        let key = (std::ptr::from_ref(f), arg);
+        if let Some(known) = self.changed.borrow().get(&key) {
+            return known.clone();
+        }
+        let of = self.env.number(f).zip(f.arg_locals.get(arg));
+        let changed =
+            of.and_then(|(body, arg)| untouched::changed(self.env, &self.cx.layouts, body, *arg));
+        self.changed.borrow_mut().insert(key, changed.clone());
+        changed
+    }
+
+    /// A struct with some of its fields from `any` value of its type, and what was in these
+    /// before, with their types.
+    fn but_for(
+        &self,
+        changed: &Fields,
+        old: &Value,
+        any: &Value,
+    ) -> Option<(Vec<(Value, Ty)>, Value)> {
+        let (Value::Record(was, before), Value::Record(def, mut parts)) =
+            (self.cx.force(old), self.cx.force(any))
+        else {
+            return None;
+        };
+        if was.name != def.name || before.len() != parts.len() || changed.len() >= parts.len() {
+            return None;
+        }
+        let mut gone = Vec::new();
+        for (i, (part, before)) in parts.iter_mut().zip(before).enumerate() {
+            match changed.contains(&(i as u32)) {
+                true => gone.push((before, def.fields.get(i)?.ty.clone())),
+                false => *part = before,
+            }
+        }
+        Some((gone, Value::Record(def, parts)))
     }
 
     /// Whether everything a callee can write through this type is what one `&mut` in
@@ -516,31 +574,14 @@ impl<'a> Machine<'_, 'a> {
     fn writes_through(&self, ty: &Ty) -> Option<bool> {
         match self.cx.layouts.shape(ty) {
             Shape::Pointer { to, mutable: true, raw: false } => {
-                self.owns_no_pointer(&to).then_some(true)
+                self.only_shares(&to).then_some(true)
             }
             _ => self.only_shares(ty).then_some(false),
         }
     }
 
-    /// Whether every pointer in a value of this type, however deep, is a `&` through which
-    /// nothing can be written.
     fn only_shares(&self, ty: &Ty) -> bool {
-        let mut seen = BTreeSet::new();
-        let left = RefCell::new(vec![ty.clone()]);
-        let shares = |s: &Shape| match s {
-            Shape::Pointer { to, mutable: false, raw: false } => {
-                left.borrow_mut().push(to.clone());
-                true
-            }
-            Shape::Pointer { .. } | Shape::Iter { mutable: true, .. } | Shape::Opaque(_) => false,
-            _ => true,
-        };
-        loop {
-            let Some(ty) = left.borrow_mut().pop() else { return true };
-            if !self.cx.layouts.holds_only(&ty, &mut seen, &shares) {
-                return false;
-            }
-        }
+        self.cx.layouts.only_shares(ty)
     }
 
     /// Whether an argument is a `&` that nothing known can be changed through.
@@ -629,12 +670,13 @@ impl<'a> Machine<'_, 'a> {
             || c.args.first().is_some_and(|v| self.given_code(st, v).is_some())
     }
 
-    /// Assume what a contract promises of a call, having shown what it asks for.
+    /// Assume what a contract promises of a call, having shown what it asks for. What the `body`
+    /// of the function leaves as it was is known besides, where there is one.
     fn assume_contract(
         &mut self,
         mut st: State,
         c: &Call,
-        promises: &Promises,
+        (promises, body): (&Promises, Option<&MirFn>),
         words: &Words,
         params: &[(String, Ty)],
         why: Why,
@@ -644,7 +686,7 @@ impl<'a> Machine<'_, 'a> {
         let given = self.code_given_on(&st, c);
         let mut values = BTreeMap::new();
         let mut written = Vec::new();
-        for ((param, ty), arg) in params.iter().zip(&c.args) {
+        for (i, ((param, ty), arg)) in params.iter().zip(&c.args).enumerate() {
             let read = || self.only_read(&st, arg, ty).then_some(false);
             let mutable = self.writes_through(ty).or_else(read).ok_or_else(|| {
                 format!(
@@ -660,7 +702,7 @@ impl<'a> Machine<'_, 'a> {
                 ));
             }
             if let (true, Value::Ref(at)) = (mutable, &arg) {
-                written.push((param.clone(), at.clone()));
+                written.push((i, at.clone()));
             }
             values.insert(param.clone(), arg);
         }
@@ -735,24 +777,35 @@ impl<'a> Machine<'_, 'a> {
             st.mem.free(self.cx, arg, c.tys.get(i), smt::truth(true), false);
         }
         self.others_run(&mut st, &c.args, false);
-        for (param, at) in &written {
+        for (i, at) in &written {
+            let (param, ty) = &params[*i];
             let old = st.mem.read_target(self.cx, at);
             let owned = st.mem.held_target(self.cx, at);
-            let ty = params.iter().find(|(name, _)| name == param).map(|(_, ty)| ty);
-            st.mem.free(self.cx, &owned, ty.map(Ty::referent), smt::truth(true), false);
             // The callee can put another value there. Only a slice keeps its length.
-            let any = match params.iter().find(|(name, _)| name == param) {
-                Some((_, Ty::Ref { to, .. })) if !matches!(**to, Ty::Slice(_)) => {
+            let any = match ty {
+                Ty::Ref { to, .. } if !matches!(**to, Ty::Slice(_)) => {
                     self.cx.any_at(to, param, None, by)
                 }
-                other => {
-                    let old = self.cx.as_seen_by(old, other.map(|(_, ty)| ty.referent()));
+                _ => {
+                    let old = self.cx.as_seen_by(old, Some(ty.referent()));
                     self.cx.havoc(&old, None, param, Keeps::Shape(&st.mem))
                 }
             };
+            let changed = body.and_then(|f| self.changed_by(f, *i));
+            let left = changed.and_then(|changed| self.but_for(&changed, &owned, &any));
+            let is_left = left.is_some();
+            let (gone, now) = left.unwrap_or((vec![(owned, ty.referent().clone())], any));
+            for (gone, ty) in gone {
+                st.mem.free(self.cx, &gone, Some(&ty), smt::truth(true), false);
+            }
             st.mem
-                .write_target(self.cx, at, any)
+                .write_target(self.cx, at, now)
                 .map_err(|_| format!("call to `{name}`: `{param}` could not be followed"))?;
+            if let (true, Target::At(at)) = (is_left && by.kept, at) {
+                // It was shown to keep that of the whole.
+                let keeps = self.cx.keeps_its_own(&st.mem, at);
+                keeps.into_iter().for_each(|keeps| st.assume(keeps));
+            }
         }
         self.look_in_all(&mut st, &c.args);
         // The contract does not say who got to know where these are.

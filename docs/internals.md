@@ -188,7 +188,10 @@ listed, and a write through three references and a `push` is found as an assignm
 numbers that a loop changes and everything simple that could be true of them: that one only goes up,
 is less than another one or at most as much, is never the same as another one, goes as fast, gets
 what another one loses, shares with another one what a third one does, goes by a multiple of what it
-is moved by, or stops at a constant that the function compares something with. The number in a
+is moved by, or stops at a constant that the function compares something with. That two of them
+together are not more than a third one, and that one, or the sum of two that the function adds, is
+a place in a text between two of its characters, are such guesses as well (`joint.rs`): a parser goes
+over the bytes of a `&str` and cuts it where it stopped. The number in a
 `Some` is one as well, for as long as it is there, and so is the one that `enumerate` gives next.
 How many elements are in front of a raw pointer is such a number, so that `while p < end` stays
 inside of the slice. A slice has two, how long it is and how much is in front of it, for a loop that
@@ -250,6 +253,21 @@ What was shown is kept once for the whole run of `verif`, and it is all that a c
 function gets to know: it ends, does not panic, takes no longer than a bound that was found, and may
 have written whatever its arguments lead to. When it does call itself in one place only and a caller
 needs more than that, it is run after all, as deep as it takes to go through the digits of a number.
+
+**A caller of large functions is proved by what was shown of each of them.** The paths of one call
+after another multiply, so a function with ten calls of a helper with a loop had more than there is
+time for, and one more call below doubled that. `below.rs` counts the blocks of all that is called
+below a function. Where running it all stops for want of paths or of time, or could only do so, each
+call of one that has a loop or many blocks is answered by what was shown of that one alone, with its
+own contract, as a call of a function to itself is. Each of these is proved once for the whole run
+of `verif`, so what a function needs grows with its own text and not with all that is below it.
+Only a proof counts, for what goes wrong may do so only for something that the helper never gives.
+
+What a helper is not known to do to what it was given a `&mut` to must not be more than it can do.
+`untouched.rs` goes through its body, and through those that it passes the reference on to, for the
+fields that it assigns to, borrows or gives away. The others are as they were. That is only said of
+a struct with no pointer in it but `&`, for through another one there can be a second way to a
+field, and not where the reference gets anywhere that is not followed.
 
 **What a contract says of all elements is guessed of those that the loop is done with.** A loop that
 fills a slice up to `i` has made `(0..a.len()).all(|k| a[k] == v)` true of the first `i`, so the

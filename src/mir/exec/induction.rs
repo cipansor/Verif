@@ -10,6 +10,7 @@
 
 use crate::mir::contract::{Expr, Measure};
 use crate::mir::exec::attempts::verify_fn;
+use crate::mir::exec::below::Below;
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::closed::Subject;
 use crate::mir::exec::layout::{Layouts, Shape};
@@ -299,6 +300,16 @@ fn prove(env: &Linked<'_>, of: &About, options: RunOptions) -> Option<Fact> {
             let report = verify_fn(env, &subject, Some(c), options.again()).ok()?;
             let report = Some(report).filter(MirReport::is_proved)?;
             Found { contract: c.contract.clone(), size: None, report }
+        }
+        _ if Below::of(env, body).circle.is_none() => {
+            let mut contract = claim.as_ref().map(|c| c.contract.clone()).unwrap_or_default();
+            if contract.ensures.is_empty() {
+                contract.ensures.push("true".into());
+            }
+            let claim = Claim { contract: &contract, source: env.source(body)?, inherited: false };
+            let report = verify_fn(env, &subject, Some(&claim), options.again()).ok()?;
+            let report = Some(report).filter(MirReport::is_proved)?;
+            Found { contract, size: None, report }
         }
         _ => find(env, &subject, body, claim.as_ref(), options)?,
     };

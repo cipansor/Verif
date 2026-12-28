@@ -47,6 +47,9 @@ pub(crate) const ROUNDS_PER_BLOCK: [usize; 2] = [2, 16];
 /// decides the same five of 93 at either bound, in 31 s instead of 245 s.
 pub const DEFAULT_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How that begins.
+pub(crate) const OUT_OF_TIME: &str = "time budget exhausted";
+
 /// One clock per function, owned by the caller that holds the budget.
 ///
 /// The deadline is created *before* the contract's solver calls, not at the first
@@ -92,7 +95,7 @@ impl TimeBudget {
     /// The hint leads, because it is what the reader can do.
     pub fn reason(&self, paths: usize) -> String {
         format!(
-            "time budget exhausted (VERIF_TIME_BUDGET_MS=0 disables it); stopped after \
+            "{OUT_OF_TIME} (VERIF_TIME_BUDGET_MS=0 disables it); stopped after \
              {paths} paths, {} ms allowed",
             self.total.as_millis()
         )

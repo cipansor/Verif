@@ -69,6 +69,17 @@ pub fn collatz_is_not_known(n: u32) -> u32 {
 fn functions_that_call_one_another_end_when_what_they_pass_on_gets_less() {
     sorted(
         r#"
+pub fn up(s: &[u8], n: u32) -> u32 {
+    let mut k = 0u32;
+    for x in s { if *x == 7 { k ^= n } }
+    if n == 0 { k } else { down(s, n - 1) }
+}
+pub fn down(s: &[u8], n: u32) -> u32 {
+    let mut k = 1u32;
+    for x in s { if *x == 9 { k ^= n } }
+    if n == 0 { k } else { up(s, n - 1) }
+}
+pub fn down_cannot_prove_this(s: &[u8]) -> u8 { s[down(s, 0) as usize] }
 pub fn even(n: u32) -> bool { if n == 0 { true } else { odd(n - 1) } }
 pub fn odd(n: u32) -> bool { if n == 0 { false } else { even(n - 1) } }
 pub fn both(n: u32, m: u32) -> bool { even(n) && odd(m) }

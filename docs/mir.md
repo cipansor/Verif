@@ -622,6 +622,47 @@ the same, or that two sorts in a row leave what one does.
 How long a sort takes the library says as `O(n log n)`, and that is no number. So a function that
 sorts a slice of any length has no bound on its [steps](#running-time), and none that is linear.
 
+### A function that calls many others
+
+A call of a function of the crate is run like the rest, so nothing has to be written over a helper
+for its callers to know what it does. Where that makes more paths than are followed, each large
+function that is called, one with a loop or with many blocks, is proved once by itself, with its own
+contract, and its callers are told what was shown: that it ends and does not panic, what its
+contract says and how long it takes. So this is proved, though the seven calls have more paths
+together than anybody can go through:
+
+```rust
+fn field(s: &[u8], at: usize) -> Result<usize, u8> {
+    let mut i = at;
+    while i < s.len() {
+        match s[i] {
+            b'0'..=b'9' | b'.' => i += 1,
+            b'\\' if i + 1 < s.len() => i += 2,
+            b',' | b' ' => return Ok(i + 1),
+            c => return Err(c),
+        }
+    }
+    Ok(i)
+}
+
+/// ensures: true
+pub fn record(s: &[u8]) -> Result<usize, u8> {
+    let name = field(s, 0)?;
+    let from = field(s, name)?;
+    let to = field(s, from)?;
+    let price = field(s, to)?;
+    let tax = field(s, price)?;
+    let sum = field(s, tax)?;
+    field(s, sum)
+}
+```
+
+What the function gives is anything then that its contract does not rule out, and so is what it can
+write. Of a struct behind a `&mut` that is only the fields that it can write to: a scanner that a
+method moves on still goes over the same text. A `struct` has [what is always true of
+it](#what-is-always-true-of-a-struct) afterwards. A caller that needs more than that is
+`incomplete`, and an `ensures` over the helper says it.
+
 ### Recursion
 
 A function that calls itself needs nothing written over it when something gets smaller with each
@@ -656,7 +697,8 @@ pub fn sum(s: &[u8]) -> u32 {
 ```
 
 That shows that such a function ends and does not panic, and it is what a caller knows of it. What
-it gives is anything then, and so is what it can write. A `decreases` clause and an `ensures` say
+it gives is anything then, and so are the places and the fields that it can write to. A `decreases`
+clause and an `ensures` say
 more. The call has the contract and not the body, there and in every caller:
 
 ```rust
@@ -838,7 +880,8 @@ Where a function is not verified that is given a struct, or that gives one to co
 as `&mut`, clauses are guessed of the fields that are
 not `pub` and that hold a number without a sign or a row of elements: that a number is at most as
 large as a row is long, or smaller, or as another number at most, or not 0, that a row is as long as
-another one, and of a `[MaybeUninit<T>; N]` how much of it was written. They are taken to be true
+another one, that a number is a place in a text between two of its characters, and of a
+`[MaybeUninit<T>; N]` how much of it was written. They are taken to be true
 wherever such a value is, as an `invariant` that is written would be. Those that some function does
 not keep are struck out, until each that is left is kept by all that could break one. The report
 says which these are:
