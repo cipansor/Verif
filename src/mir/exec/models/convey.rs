@@ -8,7 +8,7 @@ use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::symbols::Symbols;
+use crate::mir::exec::symbols::{NOT_SHOWN, Symbols};
 use crate::mir::exec::text::encoded;
 use crate::mir::exec::value::{
     Contents, EnumValue, Iter, Printed, Seq, Step, Target, Value, constant,
@@ -32,16 +32,18 @@ const NOT_SAID: &str = "gives a text that is not described here";
 impl Machine<'_, '_> {
     /// Any text there can be, for a function that is documented to give one and not to panic,
     /// where which one it is is not described here.
-    pub(super) fn some_text(&mut self, st: &State, c: &StdCall<'_>) -> Result<Value, Stuck> {
-        self.any_of(st, c, &c.call.ret, NOT_SAID)
+    pub(super) fn some_text(&mut self, c: &StdCall<'_>) -> Result<Value, Stuck> {
+        self.any_of(c, &c.call.ret, NOT_SAID)
     }
 
-    fn any_of(&mut self, st: &State, c: &StdCall<'_>, ty: &Ty, why: &str) -> Result<Value, Stuck> {
+    fn any_of(&mut self, c: &StdCall<'_>, ty: &Ty, why: &str) -> Result<Value, Stuck> {
         if !self.chooses() {
             return Err(c.refuse(why));
         }
-        self.unsaid.push((st.path, c.refuse(why)));
-        Ok(self.cx.given(ty, &format!("{}(..)", c.method())))
+        // What is wrong whatever it is is wrong.
+        self.cx.begins_to_guess();
+        self.unsaid.push((smt::truth(false), c.refuse(why)));
+        Ok(self.cx.given(ty, &format!("{NOT_SHOWN}{}(..)", c.method())))
     }
 
     /// The functions that are about text and are in no type: `format`, which `format!` calls,
@@ -149,7 +151,7 @@ impl Machine<'_, '_> {
                 ok_if(def, smt::truth(true), same)
             }
             Shape::Float(_) => {
-                let any = self.any_of(&st, c, &c.call.ret, "gives a number that is not known");
+                let any = self.any_of(c, &c.call.ret, "gives a number that is not known");
                 match any {
                     Ok(v) => v,
                     Err(why) => return Some(Err(why)),
@@ -271,7 +273,7 @@ impl Machine<'_, '_> {
                     continue;
                 }
                 let Some(text) = text else {
-                    let v = self.some_text(&st, c)?;
+                    let v = self.some_text(c)?;
                     out.push((st, v));
                     continue;
                 };
@@ -362,7 +364,7 @@ impl Machine<'_, '_> {
         let mut out = Vec::new();
         for (st, failed, text) in all {
             let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
-            let more = match text.map_or_else(|| self.any_text(&st, c), Ok) {
+            let more = match text.map_or_else(|| self.any_text(c), Ok) {
                 Ok(text) => text,
                 Err(why) => return Some(Err(why)),
             };
@@ -378,8 +380,8 @@ impl Machine<'_, '_> {
         Some(Ok(out))
     }
 
-    fn any_text(&mut self, st: &State, c: &StdCall<'_>) -> Result<Seq, Stuck> {
-        let v = self.any_of(st, c, &Ty::Other("std::string::String".into()), NOT_SAID)?;
+    fn any_text(&mut self, c: &StdCall<'_>) -> Result<Seq, Stuck> {
+        let v = self.any_of(c, &Ty::Other("std::string::String".into()), NOT_SAID)?;
         match self.cx.force(&v) {
             Value::Seq(text) => Ok(text),
             _ => Err(c.refuse(NOT_SAID)),
@@ -456,7 +458,7 @@ impl Machine<'_, '_> {
         match all {
             Ok(after) => {
                 *st = after;
-                self.some_text(st, c)
+                self.some_text(c)
             }
             Err(_) => {
                 self.report.obligations.extend(found);

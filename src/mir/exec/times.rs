@@ -12,6 +12,7 @@ use crate::mir::exec::root::RunOptions;
 use crate::mir::link::{Claim, Linked};
 use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::FnContract;
+use std::collections::BTreeSet;
 
 /// How often each part of the size, and how many besides. The first that holds is reported.
 const LINES: [(u64, u64); 2] = [(2, 16), (16, 256)];
@@ -118,6 +119,9 @@ pub(crate) fn takes_at_most(bound: &str) -> String {
     format!("steps() <= {bound}")
 }
 
+/// A bound that a function keeps, and the code of which each call was counted as one step.
+pub(crate) type Timed = (String, BTreeSet<String>);
+
 /// The times that are tried for a function, the shortest first.
 #[derive(Debug)]
 pub(crate) struct Times {
@@ -153,14 +157,15 @@ impl Times {
         contract
     }
 
-    /// The first that the function keeps, or the report of the last that it was not shown to.
+    /// The first that the function keeps, with the code of which each call was counted as one step,
+    /// or the report of the last that it was not shown to.
     pub(crate) fn first(
         &self,
         env: &Linked<'_>,
         subject: &Subject<'_>,
         claim: &Claim<'_>,
         options: RunOptions,
-    ) -> Result<Result<String, Option<MirReport>>, String> {
+    ) -> Result<Result<Timed, Option<MirReport>>, String> {
         // A call to itself is answered by all that is promised, so each is asked alone.
         let at_once = if claim.contract.decreases.is_empty() { self.all.len() } else { 1 };
         let mut last = None;
@@ -170,7 +175,7 @@ impl Times {
             contract.ensures.extend(clauses.iter().cloned());
             let claim = Claim { contract: &contract, ..claim.clone() };
             match find_bound(env, subject, &claim, options.again(), &clauses)? {
-                Ok(i) => return Ok(Ok(set[i].clone())),
+                Ok((i, one_each)) => return Ok(Ok((set[i].clone(), one_each))),
                 Err(report) => last = Some(report),
             }
         }

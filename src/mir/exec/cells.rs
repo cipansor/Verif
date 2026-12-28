@@ -1087,9 +1087,15 @@ impl Memory {
         }
     }
 
+    /// Whether there can be a function of the crate in a value of a type, or behind it. What is in
+    /// a cell is looked at by itself.
+    pub(super) fn is_ours(&self, cx: &Symbols<'_>, v: &Value, ty: &Ty) -> bool {
+        self.is_code_of_ours(cx, v, ty, &mut { MAX_LOOKED })
+    }
+
     fn has_code_of_ours(&self, cx: &Symbols<'_>, slot: Slot) -> bool {
         let has = self.held(cx, &Loc::slot(slot));
-        cx.type_in(slot).is_none_or(|ty| self.is_code_of_ours(cx, &has, &ty, &mut { MAX_LOOKED }))
+        cx.type_in(slot).is_none_or(|ty| self.is_ours(cx, &has, &ty))
     }
 
     /// Whether a value of a type has a function of the crate in it, or leads to one: there can be

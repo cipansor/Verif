@@ -79,7 +79,7 @@ impl<'a> Machine<'_, 'a> {
             match c.method() {
                 "parse" => return self.parse(st, c),
                 "to_uppercase" | "to_lowercase" => {
-                    return Some(self.some_text(&st, c).map(|v| vec![(st, v)]));
+                    return Some(self.some_text(c).map(|v| vec![(st, v)]));
                 }
                 _ => {}
             }

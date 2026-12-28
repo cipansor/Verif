@@ -63,6 +63,23 @@ pub(crate) fn variables(roots: &[Term]) -> std::vec::Vec<u32> {
     })
 }
 
+/// The variables of what has to hold for `p` to, besides what `known` says.
+#[cfg(feature = "std")]
+pub(crate) fn variables_besides(p: Pred, known: &[Pred]) -> std::vec::Vec<u32> {
+    with_engine(|e| {
+        let mut parts = |p: &Pred| {
+            let p = e.terms.open(p.0);
+            e.terms.conjuncts(p)
+        };
+        let all: std::collections::BTreeSet<Id> = known.iter().flat_map(&mut parts).collect();
+        let mut left = parts(&p);
+        left.retain(|part| !all.contains(part));
+        e.cone.collect(&e.terms, left.into_iter());
+        let nodes = e.cone.ids().iter().map(|id| e.terms.node(*id));
+        nodes.filter(|n| n.op == Op::Var).map(|n| n.a).collect()
+    })
+}
+
 /// The index of every variable that a formula depends on, with whether the formula can need
 /// it to be true and whether it can need it to be false. Of a variable of one bit that only
 /// connectives lead to, often just one of the two. Those of the numbers in `also` are there too,

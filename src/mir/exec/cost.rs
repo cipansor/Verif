@@ -16,7 +16,8 @@ use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::over::{Asked, looks_for};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::{narrow, number, plus, times};
-use crate::mir::exec::value::{Index, Iter, Piece, Value, constant};
+use crate::mir::exec::symbols::GUESSED;
+use crate::mir::exec::value::{Elements, Index, Iter, Value, constant};
 use crate::mir::parse::path::{std_path, tail, type_args, type_head};
 use crate::mir::parse::{Block, Callee, Len, MirFn, Place, Rvalue, Stmt, Term, Ty};
 use crate::smt::{self, Var};
@@ -30,6 +31,9 @@ const MAX_SORTED: u64 = 64;
 
 /// The most elements of which it is asked one by one what it takes to drop them.
 const MAX_DROPPED: u64 = 8;
+
+/// The trait and its method by which the library finds that two values are the same.
+const SAME: (&str, &str) = ("PartialEq", "eq");
 
 /// How deep functions that an iterator calls are looked into, and types that are dropped.
 pub(super) const MAX_DEPTH: u32 = 8;
@@ -61,13 +65,15 @@ const MAX_BLOCKS: usize = 512;
 
 /// What a call takes.
 #[derive(Clone, Debug, PartialEq)]
-enum Work {
+pub(super) enum Work {
     /// The same for every input.
     Nothing,
     /// What the functions take that it calls, and they are counted while they run.
     Calls,
     /// So many steps.
     Is(Var),
+    /// So many steps, and what the functions take that it calls.
+    And(Var),
     /// What an iterator goes over while it looks for the next item, and what it calls.
     Next(Box<Iter>, Asked),
 }
@@ -91,7 +97,7 @@ impl<'a> Machine<'_, 'a> {
         let work = self.work(&st, &c);
         // The closures that are called once are run, and counted there. The others were
         // counted with the call, and not all of their runs are seen.
-        let runs = matches!(work, Some(Work::Calls | Work::Nothing) | None);
+        let runs = matches!(work, Some(Work::Calls | Work::Nothing | Work::And(_)) | None);
         self.quiet += u32::from(!runs);
         let done = self.model(st.clone(), call);
         self.quiet -= u32::from(!runs);
@@ -99,7 +105,7 @@ impl<'a> Machine<'_, 'a> {
             for (now, gave) in &mut ways {
                 match &work {
                     Some(Work::Nothing | Work::Calls) => {}
-                    Some(Work::Is(n)) => self.takes(now, *n),
+                    Some(Work::Is(n) | Work::And(n)) => self.takes(now, *n),
                     Some(Work::Next(it, how)) => {
                         let n = self.next_takes((&st, now), it, *how, (&c.arg(0), gave));
                         let n = n.map(|(n, is_known)| match is_known {
@@ -178,24 +184,25 @@ impl<'a> Machine<'_, 'a> {
                 return self.len_of(st, &c.arg(0)).map(Work::Is);
             }
             ("fmt" | "", "format") => {
-                let Value::Message(m) = self.follow(st, &c.arg(0)) else { return None };
-                // The library prints all of it, also what `#[derive]` made a `fmt` for.
-                let pieces = m.pieces.as_ref().filter(|_| m.is_plain())?;
-                let value = |piece: &Piece| match piece {
-                    Piece::Text(v) => v.clone(),
-                    Piece::Run(p) => p.at.clone(),
-                };
-                let all: Vec<Value> = pieces.iter().map(value).collect();
-                return self.written_takes(st, &all, 0).map(Work::Is);
+                return self.text_takes(st, &c.arg(0));
+            }
+            ("io" | "io::stdio" | "", "_print" | "_eprint") => {
+                return self.text_takes(st, &c.arg(0));
             }
             _ => {}
         }
-        if type_name(&c.call.ret).is_some_and(|t| t.contains("fmt::") && t.contains("Argument"))
+        // What `format!` is made of. What is printed is counted where that is.
+        let makes = type_name(&c.call.ret).unwrap_or_default();
+        if makes.contains("fmt::rt::")
+            || makes.contains("fmt::") && makes.contains("Argument")
             || is_vector_function(c)
         {
             return Some(Work::Nothing);
         }
         let ty = c.path.self_ty.as_ref()?;
+        if let Some(way) = self.way_of_printing(c) {
+            return self.formatter_work(st, c, way);
+        }
         if self.cx.layouts.wrapped(ty).is_some() {
             return (!moves_many(c.method())).then_some(Work::Nothing);
         }
@@ -294,6 +301,20 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// What the library's comparison of two values takes.
+    pub(super) fn parts_take(&self, st: &State, c: &Call, path: &CalleeName) -> Option<Var> {
+        let name = path.trait_path.as_deref().map(|tr| tail(type_head(tr)))?;
+        if matches!(path.method.as_str(), "fmt" | "hash") {
+            return self.prints_or_hashes(st, c, path);
+        }
+        asked_by(name)?;
+        match self.trait_work(st, &StdCall { call: c, path: path.clone() }, name)? {
+            Work::Nothing => Some(number(0)),
+            Work::Is(n) => Some(n),
+            Work::Calls | Work::And(_) | Work::Next(..) => None,
+        }
+    }
+
     fn trait_work(&self, st: &State, c: &StdCall<'_>, name: &str) -> Option<Work> {
         let ty = c.path.self_ty.as_ref()?;
         let held = ty.referent();
@@ -304,6 +325,9 @@ impl<'a> Machine<'_, 'a> {
                 Vec(_) | Slice(_) | Str | String | Array(_, Len::Param(_))
             )
         };
+        if let ("Write", Some(way)) = (name, self.way_of_printing(c)) {
+            return self.formatter_work(st, c, way);
+        }
         match (name, c.method()) {
             // There is one more, and what it is of is not cloned.
             ("Clone", "clone") if self.cx.layouts.counted(ty).is_some() => Some(Work::Nothing),
@@ -323,6 +347,12 @@ impl<'a> Machine<'_, 'a> {
             ("ToOwned" | "ToString", _) if long(held) => {
                 self.each_clone(self.len_of(st, &c.arg(0))?, &self.element(held)?)
             }
+            // What the crate has for it is run.
+            ("ToString", _) if !self.is_plain(held, 0) => Some(Work::Calls),
+            ("Write", "write_fmt") if long(held) => self.text_takes(st, &c.arg(1)),
+            ("Write", "write_str") if long(held) => self.len_of(st, &c.arg(1)).map(Work::Is),
+            ("Write", "write_char") if long(held) => Some(Work::Nothing),
+            (_, "fmt" | "hash") => self.prints_or_hashes(st, c.call, &c.path).map(Work::Is),
             ("FromStr", "from_str") => match self.is_plain(ty, 0) {
                 true => Some(Work::Is(self.len_of(st, &c.arg(0))?)),
                 false => Some(Work::Calls),
@@ -331,8 +361,13 @@ impl<'a> Machine<'_, 'a> {
                 self.each_clone(self.len_of(st, &c.arg(0))?, &self.element(held)?)
             }
             ("Clone" | "ToOwned", "clone" | "to_owned") => {
-                let of_iter = matches!(self.follow(st, &c.arg(0)), Value::Iter(_));
-                (of_iter || self.is_plain(held, 0)).then_some(Work::Nothing)
+                if matches!(self.follow(st, &c.arg(0)), Value::Iter(_)) {
+                    return Some(Work::Nothing);
+                }
+                Some(match self.clone_takes(held)? {
+                    0 => Work::Nothing,
+                    n => Work::Is(number(n)),
+                })
             }
             ("From" | "Into" | "TryFrom" | "TryInto", _) => {
                 let (from, to) = match c.method() {
@@ -340,6 +375,11 @@ impl<'a> Machine<'_, 'a> {
                     "into" => (ty, &c.call.ret),
                     _ => (ty, c.path.trait_args.first()?),
                 };
+                // Only how long it is is looked at.
+                let is_array = |ty: &Ty| ty.is_ref() && matches!(ty.referent(), Ty::Array(..));
+                if from.is_ref() && long(from.referent()) && is_array(to) {
+                    return Some(Work::Nothing);
+                }
                 match (self.element(to), from) {
                     // What is owned is taken as it is, but for the room it has too much.
                     (Some(elem), Ty::Ref { to: held, .. }) if long(held) => {
@@ -387,7 +427,9 @@ impl<'a> Machine<'_, 'a> {
             | "take_while" | "len" | "is_empty" | "size_hint" => Some(Work::Nothing),
             "cloned" => {
                 let args = type_args(&ty_label(c.path.self_ty.as_ref()?));
-                self.is_plain(args.last()?.referent(), 0).then_some(Work::Nothing)
+                let is_plain = args.last().is_some_and(|ty| self.is_plain(ty.referent(), 0));
+                // It is counted with each item that it gives.
+                (is_plain || self.copies_take(st, &it(self)?).is_some()).then_some(Work::Nothing)
             }
             "next" => Some(Work::Next(Box::new(it(self)?), Asked::Next)),
             "next_back" => Some(Work::Next(Box::new(it(self)?), Asked::Back)),
@@ -396,19 +438,19 @@ impl<'a> Machine<'_, 'a> {
             | "max_by" | "max_by_key" | "min_by" | "min_by_key" | "position" | "product"
             | "sum" | "collect" => {
                 let it = it(self)?;
-                let plain = !matches!(c.method(), "max" | "min") || {
-                    let ty = type_args(&ty_label(&c.call.ret)).first().cloned();
-                    ty.is_some_and(|t| self.is_plain(&t, 0))
-                };
                 let own = match c.method() {
-                    "count" | "last" | "max" | "min" | "product" | "sum" | "collect" => 0,
+                    "count" | "last" | "product" | "sum" | "collect" => 0,
+                    "max" | "min" => {
+                        let ty = type_args(&ty_label(&c.call.ret)).first().cloned();
+                        self.compared_takes(&ty?, ("Ord", "cmp"), 0)?
+                    }
                     "fold" => self.one_call(st, &c.arg(2))?,
                     // Each is compared once, and has its key made once.
                     _ => self.one_call(st, &c.arg(1))?,
                 };
                 let mut all = self.asked(st, &it, false, None)?;
                 all.calls(all.gives, own);
-                plain.then(|| Work::Is(all.steps()))
+                Some(Work::Is(all.steps()))
             }
             _ => None,
         }
@@ -572,9 +614,13 @@ impl<'a> Machine<'_, 'a> {
             "reserve" | "reserve_exact" | "shrink_to_fit" | "into_boxed_slice"
             | "into_boxed_str" | "reverse" | "rotate_left" | "rotate_right" | "copy_within"
             | "swap_with_slice" => Some(Work::Is(len(0)?)),
-            "contains" | "is_sorted" if plain => Some(Work::Is(len(0)?)),
-            "starts_with" | "ends_with" | "strip_prefix" | "strip_suffix" if plain => {
-                Some(Work::Is(len(1)?))
+            "contains" => Some(Work::Is(times(len(0)?, 1 + self.compared_takes(elem, SAME, 0)?))),
+            "is_sorted" => {
+                let each = self.compared_takes(elem, ("PartialOrd", "partial_cmp"), 0)?;
+                Some(Work::Is(times(len(0)?, 1 + each)))
+            }
+            "starts_with" | "ends_with" | "strip_prefix" | "strip_suffix" => {
+                Some(Work::Is(times(len(1)?, 1 + self.compared_takes(elem, SAME, 0)?)))
             }
             "to_vec" | "to_owned" | "to_string" => self.each_clone(len(0)?, elem),
             "extend_from_slice" | "push_str" => self.each_clone(len(1)?, elem),
@@ -609,7 +655,10 @@ impl<'a> Machine<'_, 'a> {
                 Some(Work::Is(number(n * n * (each + 1))))
             }
             "retain" if glue != Glue::Long => self.for_each_of(st, len(0)?, Some(&c.arg(1))),
-            "binary_search" if plain => Some(Work::Is(number(HALVES))),
+            "binary_search" => {
+                let each = self.compared_takes(elem, ("Ord", "cmp"), 0)?;
+                Some(Work::Is(number(HALVES * (1 + each))))
+            }
             "binary_search_by" | "binary_search_by_key" | "partition_point" => {
                 let f = c.arg(if c.method() == "binary_search_by_key" { 2 } else { 1 });
                 Some(Work::Is(number(HALVES * (1 + self.one_call(st, &f)?))))
@@ -630,10 +679,62 @@ impl<'a> Machine<'_, 'a> {
 
     /// The most that cloning a value of this type takes.
     fn clone_takes(&self, ty: &Ty) -> Option<u64> {
+        self.cloned_takes(ty, 0)
+    }
+
+    fn cloned_takes(&self, ty: &Ty, depth: u32) -> Option<u64> {
         if self.is_plain(ty, 0) {
             return Some(0);
         }
-        self.one_named(&format!("<{} as std::clone::Clone>::clone", ty_label(ty)), None, 0)
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let each = |t: &Ty| self.cloned_takes(t, depth + 1);
+        let all = |def: &RecordDef| {
+            let mut fields = def.fields.iter();
+            fields.try_fold(0u64, |all, f| all.checked_add(each(&f.ty)?))
+        };
+        let name = format!("<{} as std::clone::Clone>::clone", ty_label(ty));
+        if self.is_brought(ty) {
+            return Some(self.one_step(&format!("`<{} as Clone>::clone`", ty_label(ty))));
+        }
+        match self.cx.layouts.shape(ty) {
+            Shape::Pointer { mutable: false, raw: false, .. } => Some(0),
+            Shape::Array(t, Len::Is(n)) => each(&t)?.checked_add(1)?.checked_mul(n),
+            Shape::Box(t) => each(&t),
+            Shape::Record(def) if def.name.is_empty() => all(&def),
+            Shape::Enum(def) if def.is_std() => {
+                let mut variants = def.variants.iter();
+                variants.try_fold(0u64, |most, v| Some(most.max(all(&v.payload)?)))
+            }
+            _ => self.one_named(&name, None, depth + 1),
+        }
+    }
+
+    /// What it takes to clone an item of an iterator over elements that are somewhere. `None`
+    /// where it goes over something else.
+    pub(super) fn copies_take(&self, st: &State, it: &Iter) -> Option<u64> {
+        Some(match it {
+            Iter::Elements { of: Elements::Borrowed(at), .. } => {
+                match self.follow(st, &Value::Ref(at.clone())) {
+                    Value::Seq(s) if self.copies(&s.elem) => 0,
+                    Value::Seq(s) => self.clone_takes(&s.elem)?,
+                    _ => return None,
+                }
+            }
+            Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
+                Value::Iter(it) => self.copies_take(st, &it)?,
+                _ => return None,
+            },
+            Iter::Rev(i) | Iter::Skip(i, _) | Iter::Take(i, _) | Iter::StepBy(i, ..) => {
+                self.copies_take(st, i)?
+            }
+            Iter::Filter(i, _) | Iter::TakeWhile(i, ..) | Iter::SkipWhile(i, ..) => {
+                self.copies_take(st, i)?
+            }
+            Iter::Chain(a, b) => self.copies_take(st, a)?.max(self.copies_take(st, b)?),
+            _ => return None,
+        })
     }
 
     /// The most that a comparison of two values of this type takes.
@@ -649,6 +750,10 @@ impl<'a> Machine<'_, 'a> {
         }
         if depth > MAX_DEPTH {
             return None;
+        }
+        if self.is_brought(ty) {
+            let name = format!("`<{} as {}>::{}`", ty_label(ty), by.0, by.1);
+            return Some(self.one_step(&name));
         }
         let each = |t: &Ty| self.compared_takes(t, by, depth + 1);
         let all = |def: &RecordDef| {
@@ -674,7 +779,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// How many elements a sequence has, behind whatever it stands behind.
-    fn len_of(&self, st: &State, v: &Value) -> Option<Var> {
+    pub(super) fn len_of(&self, st: &State, v: &Value) -> Option<Var> {
         match self.follow(st, v) {
             Value::Seq(s) => Some(self.cx.settled(s.len)),
             Value::Boxed(held) => self.len_of(st, &held),
@@ -694,7 +799,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// What it takes to write some values: as many steps as the texts in them are long. A number
     /// has only so many digits, and a type only so many names.
-    fn written_takes(&self, st: &State, all: &[Value], depth: u32) -> Option<Var> {
+    pub(super) fn written_takes(&self, st: &State, all: &[Value], depth: u32) -> Option<Var> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -702,7 +807,10 @@ impl<'a> Machine<'_, 'a> {
         for v in all {
             let n = match self.follow(st, v) {
                 Value::Word(..) | Value::Bool(_) | Value::Float(_) => continue,
-                Value::Seq(s) if s.is_text() => self.cx.settled(s.len),
+                Value::Seq(s) if s.is_text() || self.is_plain(&s.elem, 0) => self.cx.settled(s.len),
+                Value::Boxed(held) => {
+                    self.written_takes(st, std::slice::from_ref(&*held), depth + 1)?
+                }
                 Value::Record(_, fields) => self.written_takes(st, &fields, depth + 1)?,
                 Value::Enum(e) => {
                     let mut n = number(0);
@@ -725,7 +833,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// Whether the size of all that a value of this type leads to is fixed by the type, and
     /// the library compares and copies it.
-    fn is_plain(&self, ty: &Ty, depth: u32) -> bool {
+    pub(super) fn is_plain(&self, ty: &Ty, depth: u32) -> bool {
         if depth > MAX_DEPTH {
             return false;
         }
@@ -838,6 +946,9 @@ impl<'a> Machine<'_, 'a> {
     /// more than the function.
     pub(super) fn one_call(&self, st: &State, f: &Value) -> Option<u64> {
         match self.follow(st, f) {
+            Value::Brought(label) => {
+                Some(self.one_step(&format!("`{}`", label.replace(GUESSED, ""))))
+            }
             Value::Fn(name) => self.one_named(&name, None, 0),
             Value::Closure(ty, _) => self.one_body(self.env.closure_body(&ty).ok()?, 0),
             _ => None,
@@ -845,6 +956,12 @@ impl<'a> Machine<'_, 'a> {
     }
 
     fn one_named(&self, name: &str, tys: Option<&[Option<Ty>]>, depth: u32) -> Option<u64> {
+        let path = CalleeName::parse(name);
+        if let (Some(of), Some(_)) = (&path.self_ty, &path.trait_path) {
+            if self.is_brought(of.referent()) {
+                return self.is_one_call(&path).then(|| self.one_step(&format!("`{name}`")));
+            }
+        }
         match self.env.resolve(&self.cx.layouts, name) {
             Resolved::Body(i, bound) => self.one_body(self.env.instance(i, bound), depth + 1),
             Resolved::Unsure(_) => None,
@@ -856,7 +973,6 @@ impl<'a> Machine<'_, 'a> {
                     depth: 0,
                     tys: Vec::new(),
                 };
-                let path = CalleeName::parse(name);
                 let of = path.trait_path.as_deref().map(tail).and_then(asked_by);
                 if let (Some(by), Some(ty)) = (of, &path.self_ty) {
                     // One of them is dropped.
@@ -865,6 +981,14 @@ impl<'a> Machine<'_, 'a> {
                         return None;
                     }
                     return self.compared_takes(ty.referent(), by, depth + 1);
+                }
+                if let (Some("Clone"), "clone", Some(ty)) =
+                    (path.trait_path.as_deref().map(tail), path.method.as_str(), &path.self_ty)
+                {
+                    return match self.cx.layouts.counted(ty) {
+                        Some(_) => Some(0),
+                        None => self.cloned_takes(ty, depth + 1),
+                    };
                 }
                 if self.may_throw_long(&call, tys) {
                     return None;
@@ -1038,6 +1162,8 @@ impl<'a> Machine<'_, 'a> {
                 }
                 Some(sum)
             }
+            // Whoever brought it answers for what it does when it is dropped.
+            (_, Value::Brought(_)) => Some(number(0)),
             (_, Value::Closure(name, held)) => self.closure_drop(st, &name, &held),
             (_, Value::Iter(it)) => self.iter_drop(st, &it),
             _ => None,
@@ -1090,6 +1216,8 @@ impl<'a> Machine<'_, 'a> {
                 held.map(|f| of(&f.ty)).fold(own(&def.name), Glue::max)
             }
             Shape::Opaque(name) if is_function(&name) => Glue::Nothing,
+            // It is code that is not here, and so takes as long as it may.
+            Shape::Opaque(_) if self.is_brought(ty) => Glue::Constant,
             Shape::Opaque(name) if name.starts_with(CLOSURE) => match self.captured(&name) {
                 Some(held) => held.iter().map(of).fold(Glue::Nothing, Glue::max),
                 None => Glue::Long,

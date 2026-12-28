@@ -1,9 +1,9 @@
 //! How many steps a function takes, for `steps()` in a contract.
 //!
-//! A step is one round of a loop, one call of a function that has a body or a contract here, or
-//! one element that a function of the library goes over. What lies between two steps is at most
-//! the text of the program, so a bound on their number is one on the time but for a constant
-//! factor. The number is kept in the memory of a path, in a place of its own.
+//! A step is one round of a loop, one call of a function that has a body or a contract here, one
+//! of code that the caller brings, or one element that a function of the library goes over. What
+//! lies between two steps is at most the text of the program, so a bound on their number is one on
+//! the time but for a constant factor, and for what the caller brings. The number is kept in the memory of a path, in a place of its own.
 //!
 //! A number that is not known exactly is taken from above. Where that is what a bound fails for,
 //! it is reported as not known and not as broken, and what cannot be bounded at all never meets

@@ -251,6 +251,10 @@ impl<'a> Machine<'_, 'a> {
                     return None;
                 }
                 let path = std_path(head).unwrap_or(head);
+                // What `format!` is made of, which borrows what is printed.
+                if path.starts_with("fmt::rt::") {
+                    return Some(Vec::new());
+                }
                 let known = [&TRANSPARENT[..], &HOLDERS, &PLAIN].iter().any(|t| is_among(t, path));
                 known.then(|| {
                     let mut args = type_args(name);

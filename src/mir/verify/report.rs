@@ -39,6 +39,9 @@ pub enum FnOutcome {
         /// here, such as `<T as Add>::add`. The proof is for whatever it does, but that it does
         /// not panic is for whoever brings it to see to.
         as_long_as: Vec<String>,
+        /// That of it of which each call was counted as one step, whatever it does, where the
+        /// contract says how many `steps` there are.
+        one_step_each: Vec<String>,
         /// The structs, by their paths, of which something was found to be always true that the
         /// proof rests on. What that is says [`FileReport::found`].
         given: Vec<String>,
@@ -75,6 +78,25 @@ pub enum FnOutcome {
 /// How much of the code that a proof hangs on is named in a line. The JSON has all of it.
 const MAX_NAMED: usize = 4;
 
+/// Some names in a sentence, the first few of them.
+fn listed(names: &[String]) -> String {
+    let some = &names[..names.len().min(MAX_NAMED)];
+    match (some, names.len() - some.len()) {
+        ([], _) => String::new(),
+        ([one], _) => one.clone(),
+        ([some @ .., last], 0) => format!("{} and {last}", some.join(", ")),
+        (some, more) => format!("{} and {more} more", some.join(", ")),
+    }
+}
+
+/// What the steps say that were counted: such code can do anything.
+fn each_is_one(f: &mut fmt::Formatter<'_>, names: &[String]) -> fmt::Result {
+    match names {
+        [] => Ok(()),
+        names => write!(f, ", where each call of {} is one step", listed(names)),
+    }
+}
+
 impl FnOutcome {
     /// True only for [`FnOutcome::Verified`]. `Incomplete` is not a pass.
     pub fn is_verified(&self) -> bool {
@@ -86,7 +108,12 @@ impl fmt::Display for FnOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FnOutcome::Verified {
-                obligations, panics_ruled_out, as_long_as, processor, ..
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                processor,
+                ..
             } => {
                 write!(
                     f,
@@ -96,20 +123,11 @@ impl fmt::Display for FnOutcome {
                     let before = if i == 0 { ", on a processor with" } else { " and" };
                     write!(f, "{before} `{name}`")?;
                 }
-                let (first, more) = match as_long_as.as_slice() {
-                    [] => return Ok(()),
-                    [one] => return write!(f, ", as long as {one} does not panic"),
-                    [first, more @ ..] => (first, more),
-                };
-                write!(f, ", as long as {first}")?;
-                let last = more.len() - 1;
-                for (i, name) in more.iter().enumerate().take(MAX_NAMED - 1) {
-                    write!(f, "{} {name}", if i == last { " and" } else { "," })?;
+                let does = if as_long_as.len() == 1 { "does" } else { "do" };
+                if !as_long_as.is_empty() {
+                    write!(f, ", as long as {} {does} not panic", listed(as_long_as))?;
                 }
-                if more.len() >= MAX_NAMED {
-                    write!(f, " and {} more", more.len() + 1 - MAX_NAMED)?;
-                }
-                write!(f, " do not panic")
+                each_is_one(f, one_step_each)
             }
             FnOutcome::Failed { kind, detail, clause, .. } => {
                 write!(f, "FAILED: {kind}")?;
@@ -145,7 +163,7 @@ pub struct FileReport {
     pub places: BTreeMap<String, Site>,
     /// The most steps that some of them take, as a clause says it, where a bound was looked
     /// for and is proved.
-    pub bounds: BTreeMap<String, String>,
+    pub bounds: BTreeMap<String, Bound>,
     /// Contracts that were checked on nothing. A non-empty list means the run covered
     /// less than the source asked for.
     pub missing: Vec<Unchecked>,
@@ -159,6 +177,22 @@ pub struct FileReport {
     pub not_run: Vec<String>,
     /// What was found to be true of every value of some structs, where a proof rests on it.
     pub found: Vec<Found>,
+}
+
+/// A bound that was found on the steps of a function.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bound {
+    /// The most steps that it takes, as a clause says it.
+    pub most: String,
+    /// The code that is not here of which each call was counted as one step, whatever it does.
+    pub one_step_each: Vec<String>,
+}
+
+impl fmt::Display for Bound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.most)?;
+        each_is_one(f, &self.one_step_each)
+    }
 }
 
 /// What was found to be true of every value of a struct that nobody wrote an `invariant:` for.

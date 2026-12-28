@@ -76,8 +76,12 @@ impl<'a> Machine<'_, 'a> {
                 }
                 _ => is_itself.then(|| vec![Piece::Text(v)]),
             };
-            let runs = run.map(|(is_known, run)| if is_known { Vec::new() } else { vec![run] });
-            let one = Message { text: String::new(), runs, pieces };
+            let split = run.map(|(is_known, run)| match is_known {
+                true => (Vec::new(), vec![run]),
+                false => (vec![run], Vec::new()),
+            });
+            let (runs, by_library) = split.unzip();
+            let one = Message { text: String::new(), runs, by_library, pieces };
             return Some(Ok(Value::Message(Rc::new(one))));
         }
         if ret.contains("fmt::rt::Placeholder") && c.method() == "new" && c.call.args.len() == 6 {
@@ -142,6 +146,10 @@ impl<'a> Machine<'_, 'a> {
         let Some(Template { pieces, order, is_plain }) = template else {
             return Some(Ok(Value::Unknown));
         };
+        // One that says how wide another one is has no value of its own.
+        let own = |m: &Option<Rc<Message>>| m.as_ref()?.by_library.clone();
+        let by_library =
+            written.iter().map(own).collect::<Option<Vec<_>>>().map(|all| all.concat());
         let count = order.len();
         let fits = (count..=count + 1).contains(&pieces.len());
         let written = order.iter().map(|&k| written.get(k)?.clone());
@@ -173,7 +181,7 @@ impl<'a> Machine<'_, 'a> {
             Some(all)
         });
         let text = join_format_pieces(&pieces, count);
-        Some(Ok(Value::Message(Rc::new(Message { text, runs, pieces: all }))))
+        Some(Ok(Value::Message(Rc::new(Message { text, runs, by_library, pieces: all }))))
     }
 
     /// What a value is as a text, or all that a message is made of.

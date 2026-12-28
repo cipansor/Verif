@@ -9,6 +9,7 @@ use crate::mir::exec::layout::{ty_label, type_name};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::machine::Stuck;
 use crate::mir::exec::models::{Model, StdCall};
+use crate::mir::exec::printing::Way;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::GUESSED;
 use crate::mir::exec::value::{Index, Piece, Printed, Value, constant};
@@ -33,21 +34,16 @@ impl Machine<'_, '_> {
     pub(super) fn formatter(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let head = type_head(type_name(c.path.self_ty.as_ref()?)?);
         let name = std_path(head).unwrap_or(head);
-        let name = name.strip_prefix("fmt::").unwrap_or(name);
-        if name == "Arguments" && c.method() == "as_str" && !self.cx.layouts.declares(head) {
+        if name.strip_prefix("fmt::").unwrap_or(name) == "Arguments"
+            && c.method() == "as_str"
+            && !self.cx.layouts.declares(head)
+        {
             // Whether there is one is for the compiler to choose.
             self.cx.begins_to_guess();
             let v = self.cx.given(&c.call.ret, &format!("{GUESSED}as_str()"));
             return Some(Ok(vec![(st, v)]));
         }
-        if name.contains("::") || self.cx.layouts.declares(head) {
-            return None;
-        }
-        let of_a_part =
-            matches!(name, "DebugStruct" | "DebugTuple" | "DebugList" | "DebugSet" | "DebugMap");
-        if name != "Formatter" && !of_a_part {
-            return None;
-        }
+        let of_a_part = self.way_of_printing(c)? == Way::Part;
         if let Some(to) = self.sink_of(&st, &c.arg(0)) {
             if let Some(done) = self.formatter_of_a_text(st.clone(), c, to) {
                 return Some(done);
@@ -182,7 +178,7 @@ impl Machine<'_, '_> {
     }
 
     /// What is given as a `&dyn Debug`, or in a `&[&dyn Debug]`.
-    pub(super) fn shown(&self, st: &State, c: &StdCall<'_>) -> Result<Vec<Printed>, Stuck> {
+    pub(crate) fn shown(&self, st: &State, c: &StdCall<'_>) -> Result<Vec<Printed>, Stuck> {
         let is_shown = |ty: &Ty| {
             let Ty::Ref { to, .. } = ty else { return false };
             matches!(&**to, Ty::Other(name) if tail(name) == "Debug" && name.starts_with("dyn "))

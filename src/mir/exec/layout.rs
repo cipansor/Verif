@@ -10,7 +10,7 @@
 //! out of an opaque value.
 
 use crate::mir::exec::callee::CalleeName;
-use crate::mir::exec::destructor::is_function;
+use crate::mir::exec::destructor::{CLOSURE, is_function};
 use crate::mir::exec::models::vector::is_module_of_vectors;
 use crate::mir::exec::promised::Promised;
 use crate::mir::exec::symbols::is_code;
@@ -569,7 +569,7 @@ impl<'a> Layouts<'a> {
         if let Some(known) = self.runs.borrow().get(&label) {
             return *known;
         }
-        let is_code = |s: &Shape| matches!(s, Shape::Opaque(name) if is_code(name));
+        let is_code = |s: &Shape| matches!(s, Shape::Opaque(name) if is_code(name) || name.starts_with(CLOSURE));
         let leads = self.reaches(ty, &is_code);
         self.runs.borrow_mut().insert(label, leads);
         leads

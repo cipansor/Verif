@@ -413,27 +413,159 @@ pub fn passed_on<G: Fn(fn(u8) -> u8) -> u8>(g: G) -> u8 { g(boom) }
     );
 }
 
-/// How long it takes is not known either.
+/// What a report counts as one step.
+fn counted(outcomes: &[(String, FnOutcome)], name: &str) -> Vec<String> {
+    match pick(outcomes, name) {
+        FnOutcome::Verified { one_step_each, .. } => one_step_each.clone(),
+        o => panic!("`{name}` has to be verified, got: {o}"),
+    }
+}
+
+/// How long it takes is for whoever brings it, and how often it is called is for the function.
 #[test]
-fn no_bound_is_proved_over_code_that_is_not_here() {
+fn a_call_of_code_that_is_not_here_is_one_step() {
+    told_apart(
+        r#"
+use std::ops::Add;
+/// steps: 1
+pub fn called<F: Fn(u8) -> u8>(x: u8, f: &F) -> u8 { f(x) }
+/// steps: 0
+pub fn called_cannot_prove_this<F: Fn(u8) -> u8>(x: u8, f: &F) -> u8 { f(x) }
+/// steps: 1
+pub fn mapped<F: Fn(u8) -> u8>(x: Option<u8>, f: F) -> Option<u8> { x.map(f) }
+/// steps: if x.is_some() { 0 } else { 1 }
+pub fn mapped_cannot_prove_this<F: Fn(u8) -> u8>(x: Option<u8>, f: F) -> Option<u8> { x.map(f) }
+/// steps: 2 * xs.len()
+pub fn copied<T: Clone>(xs: &[T]) -> Vec<T> { xs.to_vec() }
+/// requires: xs.len() > 0
+/// steps: 2 * xs.len() - 1
+pub fn copied_cannot_prove_this<T: Clone>(xs: &[T]) -> Vec<T> { xs.to_vec() }
+/// steps: old(xs.len())
+pub fn cleared<T>(xs: &mut Vec<T>) { xs.clear() }
+/// requires: xs.len() > 0
+/// steps: old(xs.len()) - 1
+pub fn cleared_cannot_prove_this<T>(xs: &mut Vec<T>) { xs.clear() }
+/// steps: 0
+pub fn dropped<T>(_x: T) {}
+/// steps: 0
+pub fn replaced<T>(x: &mut T, y: T) { *x = y }
+/// steps: 0
+pub fn thrown_away<T>(x: Option<T>, y: T) -> T { x.unwrap_or(y) }
+/// steps: 2 * s.len()
+pub fn sum<T: Add<Output = T> + Copy>(s: &[T], z: T) -> T {
+    let mut t = z;
+    for x in s { t = t + *x; }
+    t
+}
+/// requires: s.len() > 0
+/// steps: 2 * s.len() - 1
+pub fn sum_cannot_prove_this<T: Add<Output = T> + Copy>(s: &[T], z: T) -> T {
+    let mut t = z;
+    for x in s { t = t + *x; }
+    t
+}
+/// steps: 2 * a.len()
+pub fn same<T: PartialEq>(a: &Vec<T>, b: &Vec<T>) -> bool { a == b }
+/// steps: 10
+pub fn same_cannot_prove_this<T: PartialEq>(a: &Vec<T>, b: &Vec<T>) -> bool { a == b }
+/// steps: 2
+pub fn pair<T: Clone>(a: &(T, Option<T>)) -> (T, Option<T>) { a.clone() }
+/// steps: 1
+pub fn pair_cannot_prove_this<T: Clone>(a: &(T, Option<T>)) -> (T, Option<T>) { a.clone() }
+/// steps: 2 * s.len()
+pub fn each<T: Clone>(s: &[T]) -> Vec<T> { s.iter().rev().cloned().collect() }
+/// requires: s.len() > 0
+/// steps: 2 * s.len() - 1
+pub fn each_cannot_prove_this<T: Clone>(s: &[T]) -> Vec<T> { s.iter().rev().cloned().collect() }
+"#,
+    );
+    let src = r#"
+pub trait Pin { fn set(&mut self, on: bool); }
+/// steps: 2 * s.len() + 1
+pub fn send<P: Pin>(p: &mut P, s: &[bool], done: &dyn Fn()) { for x in s { p.set(*x); } done() }
+/// steps: v.len()
+pub fn eats<T>(v: Vec<T>) -> usize { v.len() }
+/// ensures: true
+pub fn untimed(done: &dyn Fn()) { done() }
+"#;
+    let Some(outcomes) = verify_all_src(src) else { return };
+    assert_eq!(counted(&outcomes, "send"), ["`<P as Pin>::set`", "`done`"]);
+    assert_eq!(counted(&outcomes, "eats"), ["`<T as Drop>::drop`"]);
+    assert!(counted(&outcomes, "untimed").is_empty());
+    let text = pick(&outcomes, "send").to_string();
+    assert!(
+        text.ends_with(", where each call of `<P as Pin>::set` and `done` is one step"),
+        "{text}"
+    );
+}
+
+/// A method that its trait has a body for goes on for as long as that does. What the function
+/// wraps the code in that it was given, or gives on with a type, is its own: a contract that counts
+/// the calls of it does not say how long they take.
+#[test]
+fn one_step_is_only_what_somebody_else_answers_for() {
     none_is_proved(
         r#"
 /// steps: 1000
-pub fn called<F: Fn(u8) -> u8>(x: u8, f: &F) -> u8 { f(x) }
+pub fn all<I: Iterator<Item = u8>>(it: I) -> usize { it.count() }
+pub trait Has {
+    fn n(&self) -> usize;
+    fn each(&self) -> usize { let mut t = 0; for _ in 0..self.n() { t += 1; } t }
+}
 /// steps: 1000
-pub fn mapped<F: Fn(u8) -> u8>(x: Option<u8>, f: F) -> Option<u8> { x.map(f) }
-/// steps: 1000 * xs.len() + 1000
-pub fn copied<T: Clone>(xs: &[T]) -> Vec<T> { xs.to_vec() }
-/// steps: 1000 * xs.len() + 1000
-pub fn filled<T: Clone>(xs: &mut [T], t: T) { xs.fill(t) }
-/// steps: 1000 * xs.len() + 1000
-pub fn cleared<T>(xs: &mut Vec<T>) { xs.clear() }
+pub fn by_the_trait<T: Has>(t: &T) -> usize { t.each() }
+/// decreases: n
+/// ensures: true
+/// steps: 2 * (n as usize) + 9
+pub fn wrapped(g: &dyn Fn(u8) -> u8, n: u32) -> u8 {
+    if n == 0 { g(0) } else { wrapped(&|x| g(g(x)), n - 1) }
+}
+"#,
+    );
+    let slow = r#"
+pub trait Go {
+    /// ensures: true
+    /// steps: 5
+    fn go(&self, f: &dyn Fn(&[u8]) -> u8, s: &[u8]) -> u8;
+    /// ensures: true
+    /// steps: 5
+    fn twice<T: Clone>(&self, t: &T);
+}
+pub struct Slow(Vec<u8>);
+impl Clone for Slow { fn clone(&self) -> Slow { Slow(self.0.clone()) } }
 /// steps: 1000
-pub fn dropped<T>(_x: T) {}
+pub fn with_a_function<G: Go>(g: &G, s: &[u8]) -> u8 {
+    g.go(&|s| { let mut t = 0; for x in s { t ^= *x; } t }, s)
+}
 /// steps: 1000
-pub fn replaced<T>(x: &mut T, y: T) { *x = y }
-/// steps: 1000
-pub fn thrown_away<T>(x: Option<T>, y: T) -> T { x.unwrap_or(y) }
+pub fn with_a_type<G: Go>(g: &G, s: &Slow) { g.twice(s) }
+"#;
+    none_is_proved(slow);
+    told_apart(
+        r#"
+pub trait Go {
+    /// ensures: true
+    /// steps: 5
+    fn go(&self, f: &dyn Fn(&[u8]) -> u8, s: &[u8]) -> u8;
+    /// ensures: true
+    /// steps: 5
+    fn twice<T: Clone>(&self, t: &T);
+}
+pub struct Two;
+impl Go for Two {
+    fn go(&self, f: &dyn Fn(&[u8]) -> u8, s: &[u8]) -> u8 { f(s) ^ f(&[]) }
+    fn twice<T: Clone>(&self, t: &T) { let _ = (t.clone(), t.clone()); }
+}
+/// steps: 6
+pub fn given_on<G: Go>(g: &G, f: &dyn Fn(&[u8]) -> u8, s: &[u8]) -> u8 { g.go(f, s) }
+/// steps: 5
+pub fn given_on_cannot_prove_this<G: Go>(g: &G, f: &dyn Fn(&[u8]) -> u8, s: &[u8]) -> u8 { g.go(f, s) }
+/// steps: 6
+pub fn with_its_type<G: Go, T: Clone>(g: &G, t: &T) { g.twice(t) }
+/// decreases: n
+/// ensures: true
+/// steps: 2 * (n as usize) + 9
+pub fn down(g: &dyn Fn(u8) -> u8, n: u32) -> u8 { if n == 0 { g(0) } else { g(1); down(g, n - 1) } }
 "#,
     );
 }

@@ -12,7 +12,8 @@ use crate::mir::exec::obligation::{Divergence, ObligationKind};
 use crate::mir::exec::root::{Names, Promises, Whose};
 use crate::mir::exec::span::Keeps;
 use crate::mir::exec::state::{Frame, State};
-use crate::mir::exec::steps::plus;
+use crate::mir::exec::steps::{number, plus};
+use crate::mir::exec::symbols::GUESSED;
 use crate::mir::exec::value::{Loc, Maker, Step, Target, Value};
 use crate::mir::link::{Bindings, library};
 use crate::mir::parse::path::{split_as, split_last, type_head};
@@ -586,6 +587,44 @@ impl<'a> Machine<'_, 'a> {
         })
     }
 
+    /// Whether a call hands code on that this function was not given itself: in an argument, or
+    /// with a type.
+    fn gives_code_of_its_own(&self, st: &State, c: &Call, params: &[(String, Ty)]) -> bool {
+        if self.counting(st).is_none() {
+            return false;
+        }
+        let tys = params.iter().map(|(_, ty)| ty);
+        let tys = tys.enumerate().map(|(i, ty)| c.tys.get(i).unwrap_or(ty));
+        self.names_code_of_the_crate(&CalleeName::parse(&c.name))
+            || c.args.iter().zip(tys).any(|(v, ty)| st.mem.is_ours(self.cx, v, ty))
+    }
+
+    /// Whether a function is called for a type whose methods can be code of the crate: it is asked
+    /// of a type parameter how long they take, and here they are not what somebody brings.
+    pub(super) fn names_code_of_the_crate(&self, path: &CalleeName) -> bool {
+        let mut types = path.generics.iter().chain(&path.trait_args);
+        types.any(|ty| self.has_code_of_the_crate(ty, 0))
+    }
+
+    /// The code that this function was given and gives to one that it calls, as a report names it.
+    fn code_given_on(&self, st: &State, c: &Call) -> Vec<String> {
+        let given = c.args.iter().filter_map(|v| self.given_code(st, v));
+        let mut out: Vec<String> =
+            given.map(|label| format!("`{}`", label.replace(GUESSED, ""))).collect();
+        let path = CalleeName::parse(&c.name);
+        let types = path.generics.iter().chain(&path.trait_args).map(Ty::referent);
+        let types = types.filter(|ty| self.is_brought(ty));
+        out.extend(types.map(|ty| format!("a method of `{}`", ty_label(ty))));
+        out
+    }
+
+    /// Whether the code of a method came with a type, or with the value that it is called on.
+    fn brings_it(&self, st: &State, c: &Call) -> bool {
+        let of = CalleeName::parse(&c.name).self_ty;
+        of.is_some_and(|ty| self.is_brought(ty.referent()))
+            || c.args.first().is_some_and(|v| self.given_code(st, v).is_some())
+    }
+
     /// Assume what a contract promises of a call, having shown what it asks for.
     fn assume_contract(
         &mut self,
@@ -597,6 +636,8 @@ impl<'a> Machine<'_, 'a> {
         why: Why,
     ) -> Result<Returns, Stuck> {
         let name = &c.name;
+        let gives_code = self.gives_code_of_its_own(&st, c, params);
+        let given = self.code_given_on(&st, c);
         let mut values = BTreeMap::new();
         let mut written = Vec::new();
         for ((param, ty), arg) in params.iter().zip(&c.args) {
@@ -743,8 +784,29 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         st.assume(post.yes);
+        // It says how many calls it makes of the code that it is given, and not how long they
+        // take. Of what is given to this function that is just what is counted.
+        let gives_code = gives_code || st.mem.is_code_of_ours_out();
         match taken {
-            Some(n) => self.takes(&mut st, plus(n, smt::word(1, 64))),
+            Some(_) if gives_code => {
+                let f = Self::short_name(name);
+                self.takes_unknown(
+                    &mut st,
+                    format!(
+                        "`{f}` is given code of the crate, and how often it calls that is not known"
+                    ),
+                );
+            }
+            Some(n) => {
+                for name in given {
+                    self.one_step(&name);
+                }
+                self.takes(&mut st, plus(n, smt::word(1, 64)));
+            }
+            None if self.brings_it(&st, c) && self.is_one_call(&CalleeName::parse(name)) => {
+                let one = number(self.one_step(&format!("`{name}`")));
+                self.takes(&mut st, one);
+            }
             None => {
                 let f = Self::short_name(name);
                 self.takes_unknown(

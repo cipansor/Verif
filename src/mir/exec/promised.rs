@@ -10,7 +10,7 @@ use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::closed::{Param, Subject, is_blanket};
 use crate::mir::exec::layout::{Layouts, Named};
 use crate::mir::link::Linked;
-use crate::mir::parse::path::{std_path, type_args, type_head};
+use crate::mir::parse::path::{std_path, tail, type_args, type_head};
 use crate::mir::parse::{Ty, split_top_level};
 use crate::mir::spec::bounds::Bound;
 use crate::mir::spec::krate::{Owner, TraitId, Where};
@@ -147,7 +147,13 @@ impl Layouts<'_> {
                 all.iter().any(|b| want.is(&b.id) && b.args == path.trait_args)
             }
             Named::External(name) => {
-                let is = |name: &str| want.is(&TraitId::External(name.into()));
+                // One that is alone with its name is printed without a path in the type, and has
+                // one here.
+                let is_short = |have: &str| match &want {
+                    Named::External(want) if !have.contains("::") => tail(want) == have,
+                    _ => false,
+                };
+                let is = |name: &str| want.is(&TraitId::External(name.into())) || is_short(name);
                 let errors = ["std::fmt::Debug", "std::fmt::Display"];
                 is(name) || std_path(name) == Some("error::Error") && errors.into_iter().any(is)
             }

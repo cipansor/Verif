@@ -297,14 +297,18 @@ fn prove(env: &Linked<'_>, of: &About, options: RunOptions) -> Option<Fact> {
         }
         _ => find(env, &subject, body, claim.as_ref(), options)?,
     };
-    if !report.brought.is_empty() || !report.processor.is_empty() {
+    let hangs = !report.brought.is_empty() || !report.one_step_each.is_empty();
+    if hangs || !report.processor.is_empty() {
         return None;
     }
     if of.timed && !contract.ensures.iter().any(|e| e.contains("steps()")) {
         let source = env.source(body)?;
         let claim = Claim { contract: &contract, source, inherited: false };
         let times = Times::of(env, &subject, &claim, size.as_ref());
-        let bound = times.first(env, &subject, &claim, options).ok()?.ok()?;
+        let (bound, one_each) = times.first(env, &subject, &claim, options).ok()?.ok()?;
+        if !one_each.is_empty() {
+            return None;
+        }
         contract.ensures.push(takes_at_most(&bound));
     }
     Some(Fact { contract, relied: report.relied })

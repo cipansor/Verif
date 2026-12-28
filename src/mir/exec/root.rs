@@ -196,6 +196,7 @@ pub(crate) fn run_fn(
     m.verify(of, claim)?;
     m.sound_invariants()?;
     m.report.relied.extend(cx.relied.take().into_keys());
+    m.report.one_step_each.extend(m.one_each.take());
     Ok(m.report)
 }
 

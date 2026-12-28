@@ -4,7 +4,7 @@
 //! None of it changes what it looks at or panics by itself, so it matters what of the parts is
 //! run. Where that is only code that came with a type, it can do what such code does.
 
-use crate::mir::exec::brought::Visit;
+use crate::mir::exec::brought::{Lasts, Visit};
 use crate::mir::exec::call::{Call, Returns};
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::destructor::{Runs, is_function};
@@ -12,7 +12,7 @@ use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::GUESSED;
-use crate::mir::exec::value::{Loc, Printed, Target, Value};
+use crate::mir::exec::value::{Loc, Printed, Step, Target, Value};
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::{std_path, tail, type_args, type_head};
 use crate::smt;
@@ -177,6 +177,20 @@ impl<'a> Machine<'_, 'a> {
         type_args(name).get(..*n).map(<[Ty]>::to_vec)
     }
 
+    /// Whether a method of a type can be code of the crate, or of somebody who is not known. That
+    /// of a type parameter is for whoever brings it.
+    pub(super) fn has_code_of_the_crate(&self, ty: &Ty, depth: u32) -> bool {
+        !self.is_brought(ty)
+            && (depth > MAX_DEPTH
+                || !self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &|s| match s {
+                    Shape::Record(def) => def.name.is_empty() || def.is_std(),
+                    Shape::Enum(def) => def.is_std(),
+                    Shape::Pointer { to, .. } => !self.has_code_of_the_crate(to, depth + 1),
+                    Shape::Opaque(name) => self.is_brought(&Ty::Other(name.clone())),
+                    _ => true,
+                }))
+    }
+
     /// Whether there is a type of the crate in values of this one, or one that is not known.
     fn has_own(&self, ty: &Ty, depth: u32) -> bool {
         depth > MAX_DEPTH
@@ -227,29 +241,43 @@ impl<'a> Machine<'_, 'a> {
                 if is_asked && self.prints_by_a_body(ty.referent(), tr) {
                     most = Runs::Something;
                 } else {
-                    return Some(self.library_to(st.clone(), c, tr, to));
+                    let mut st = st.clone();
+                    let takes = self.counting(&st).and_then(|_| self.parts_take(&st, c, &path));
+                    self.takes_or_not_known(&mut st, takes, c);
+                    return Some(self.library_to(st, c, tr, to));
                 }
             }
         }
         let method = path.method.as_str();
-        if let (Runs::Something, "fmt" | "hash", Ty::Ref { to, .. }) = (most, method, ty) {
-            // A reference does as what it points at.
+        let to = match (ty, self.cx.layouts.shape(ty)) {
+            (Ty::Ref { to, .. }, _) => Some((**to).clone()),
+            (_, Shape::Box(to)) => Some(to),
+            _ => None,
+        };
+        if let (Runs::Something, "fmt" | "hash", Some(to)) = (most, method, to) {
+            // A reference does as what it points at, and so does a `Box`.
             let Value::Ref(at) = self.cx.force(c.args.first()?) else { return None };
             let (_, rest) = c.name.split_once(" as ").filter(|_| *tr != "Pointer")?;
-            let mut c = Call { name: format!("<{} as {rest}", ty_label(to)), ..c.clone() };
-            *c.args.first_mut()? = st.mem.read_target(self.cx, &at);
-            *c.tys.first_mut()? = ty.clone();
+            let mut c = Call { name: format!("<{} as {rest}", ty_label(&to)), ..c.clone() };
+            (*c.args.first_mut()?, *c.tys.first_mut()?) = match ty {
+                Ty::Ref { .. } => (st.mem.read_target(self.cx, &at), ty.clone()),
+                _ => {
+                    let to = Ty::Ref { to: Box::new(to), mutable: false };
+                    (Value::Ref(at.step(Step::Unbox)), to)
+                }
+            };
             return Some(self.dispatch(st.clone(), &c));
         }
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
+        let takes = match most {
+            Runs::Something => None,
+            _ => self.counting(st).and_then(|_| self.parts_take(st, c, &path)),
+        };
         match most {
             Runs::Something => None,
             Runs::Nothing => {
                 let mut st = st.clone();
-                self.takes_unknown(
-                    &mut st,
-                    format!("how many steps `{}` takes is not known", c.name),
-                );
+                self.takes_or_not_known(&mut st, takes, c);
                 self.cx.begins_to_guess();
                 let ret = self.cx.given(&c.ret, &label);
                 st.absorb(self.cx);
@@ -259,7 +287,8 @@ impl<'a> Machine<'_, 'a> {
                 let (ty, _) = run.iter().find(|(_, runs)| *runs == Runs::Brought)?;
                 let tr = if Some(*ty) == path.generics.first() { "Hasher" } else { tr };
                 let name = format!("the `{tr}` of `{}`", ty_label(ty));
-                let visit = Visit { name: &name, label, args: &c.args, tys: &c.tys, ret: &c.ret };
+                let (args, tys, ret, lasts) = (&c.args, &c.tys, &c.ret, Lasts::Steps(takes));
+                let visit = Visit { name: &name, label, args, tys, ret, lasts };
                 let done = self.visit(st.clone(), &visit);
                 self.notes_what_is_not_printed(&path, &done);
                 Some(done)

@@ -366,7 +366,8 @@ fn a_linear_bound_is_found_for_each_type() {
     let of = |name: &str| report.outcomes.iter().find(|(n, _)| n == name).map(|(_, o)| o);
     assert!(of("sum").is_some_and(FnOutcome::is_verified), "{report}");
     let bound = &report.bounds["sum"];
-    assert!(bound.contains("N + 16") && bound.contains("with `R` = `u8`"), "{bound}");
+    let most = &bound.most;
+    assert!(most.contains("N + 16") && most.contains("with `R` = `u8`"), "{bound}");
     let Some(FnOutcome::Incomplete { reasons }) = of("square") else { panic!("{report}") };
     assert!(reasons.iter().any(|r| r.why.contains("with `R` = `u8`")), "{report}");
 }

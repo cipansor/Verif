@@ -581,7 +581,7 @@ crate does, so it may only be given a value for which that holds.
 
 Such code can reach what it is given and nothing else. A call that gives it a raw pointer, or a
 closure or a function of the crate, is refused: that one would be run in there. How long it takes is
-not known, so no `steps` is proved over it.
+for whoever brings it to say, so [each call of it is one step](#running-time).
 
 ### Recursion
 
@@ -887,9 +887,9 @@ proves it:
 ```
 
 A function that has a reason to take longer says so with a `steps` of its own, and is measured
-by that. With `--all-functions` it is every function of the crate. A generic function that is
-checked [for each of a few types](#a-type-parameter-with-few-types) has a bound for each, if there
-is none for all of them.
+by that. With `--all-functions` it is every function of the crate, with what a `derive` or
+another macro wrote. A generic function that is checked [for each of a few
+types](#a-type-parameter-with-few-types) has a bound for each, if there is none for all of them.
 
 What the number means:
 
@@ -903,12 +903,30 @@ What the number means:
 - A function of a text counts for each byte that it looks at, and for each call of a closure that
   it is given: `find`, `trim`, `parse`, `chars().count()`. `next` of a `split` counts for the piece
   that it gives, so a loop over all of them is linear. `format!` counts for what it writes.
+- To print a number counts for nothing, and a text or a `Vec` for what is in it. A `fmt` of the
+  crate is run, and its rounds are counted. What a `Formatter` writes to came with it, so each call
+  of a method of one that a function is given is a step besides, and so is `write!` to a `W: Write`
+  that the caller brings. `write!` to a writer of the crate is followed where its text is known, and
+  has no number of steps otherwise.
 - `next` and `nth` of a `filter`, and of what else leaves items out, count for all that they go
   over, also where they find none and a `chain` goes on with its second part. So does a `step_by`,
   for the item that it gives and those in front of it, unless it is a slice or a range that it
   steps through.
 - What an iterator is asked for and does not give counts as well: `x.iter().map(f).zip(y).rev()`
   calls `f` for all of `x`, however short `y` is, and `map(f).take(2).next_back()` for all but one.
+- A call of [code that the caller brings](#code-that-the-caller-brings) is one step, whatever it
+  does, and the report says of what that is so:
+
+  ```text
+    any         verified (1 obligation(s), 0 panic(s) ruled out), steps() <= 2 * s.len() + 1, where
+                each call of `f` is one step
+  ```
+
+  So the number says how often a function calls what it is given. That is `f(x)`, a `clone`, an
+  `==` or an `add` of a `T`, and `next` of an iterator. A method that has a body in its trait, as
+  `count` has, goes on for as long as that does, and is not known. Nor is it known how often such
+  code calls a closure or a function of the crate that it is given in turn. A `T` that is dropped is
+  nothing by itself, and one step for each in a `Vec<T>`.
 - `push` counts for nothing, and neither does allocating. A `Vec` moves its elements when it
   grows, which is as much work as the elements that were added, all of them together.
 - Whatever the types say is a constant: copying a `[u8; 4096]` is one thing to do. In
@@ -1366,7 +1384,7 @@ invariant says too little. `--emit-test` writes the ones that panic as a `#[test
 
 A `verified` that ends in `as long as …` hangs on [code that the caller
 brings](#code-that-the-caller-brings), and names it. With `--format json` it is the list
-`as_long_as`.
+`as_long_as`. That of which each call is [one step](#running-time) is the list `one_step_each`.
 
 A line ``every `Stack` has …`` below the functions says what was [found to be true of a
 struct](#where-none-is-written) and that a proof above rests on it. With JSON it is the list
@@ -1442,7 +1460,8 @@ included. A call to one that is not on this list is `incomplete`.
 - **`format!`, `to_string` and `write!` to a `String`**, with `{}`, `{name}` and `{0}`: the text of
   texts, characters, `bool`s and integers, and what the `Display` of a type of the crate writes. So
   too for `{:?}` of integers, `bool`s, and types with a `Debug` that somebody wrote or that is
-  derived. What a width, a `#`, or `{:?}` of a text or a list makes of it can be any text. A
+  derived. What a width, a `#`, or `{:?}` of a text or a list makes of it can be any text, and what
+  goes wrong only for some of those leaves a function `incomplete`. A
   `String` takes all that is written to it. So a `fmt` that gives an error makes one up, and then
   `format!`, `to_string` and `println!` panic, and `write!` gives that error. A width or a precision
   that is given as a number, as in `{:1$}`, panics for more than 65535. Versions of Rust that may do

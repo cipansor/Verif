@@ -1233,6 +1233,9 @@ pub(crate) struct Message {
     /// Those arguments that something else than the library prints. `None` where they are not
     /// known.
     pub(crate) runs: Option<Vec<Printed>>,
+    /// The other arguments, whatever they are printed with. `None` where they are not known, or a
+    /// width is.
+    pub(crate) by_library: Option<Vec<Printed>>,
     /// What it is made of from the first to the last, where all of that is known.
     pub(crate) pieces: Option<Vec<Piece>>,
 }
@@ -1260,7 +1263,8 @@ pub(crate) struct Sink {
 
 impl Message {
     pub(crate) fn text(text: impl Into<String>) -> Value {
-        Value::Message(Rc::new(Message { text: text.into(), runs: Some(Vec::new()), pieces: None }))
+        let (runs, by_library) = (Some(Vec::new()), Some(Vec::new()));
+        Value::Message(Rc::new(Message { text: text.into(), runs, by_library, pieces: None }))
     }
 
     /// What it is made of, where only the library prints that.

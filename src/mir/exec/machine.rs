@@ -17,6 +17,7 @@ use crate::mir::link::{Linked, library};
 use crate::mir::parse::{At, Block, Int, Len, MirFn, Rvalue, Stmt, Term};
 use crate::smt::until::Effort;
 use crate::smt::{self, Pred, Verdict};
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -102,6 +103,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) quiet: u32,
     /// The closures whose bodies got all that they hold, by type, and where they were called.
     pub(crate) spent: Vec<(String, Pred)>,
+    /// The code that is not here of which a call was counted as one step.
+    pub(crate) one_each: RefCell<BTreeSet<String>>,
     pub(crate) mode: Mode,
     pub(crate) given_up: GivenUp,
     /// Whether what is being run can do nothing undefined by itself, where that is asked for.
@@ -168,6 +171,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             layout: None,
             quiet: 0,
             spent: Vec::new(),
+            one_each: RefCell::default(),
             mode: Mode::default(),
             given_up: GivenUp::default(),
             careful: false,

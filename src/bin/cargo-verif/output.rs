@@ -82,6 +82,7 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
                     obligations,
                     panics_ruled_out,
                     as_long_as,
+                    one_step_each,
                     given,
                     processor,
                 } => {
@@ -89,6 +90,7 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
                         ("obligations", Json::from(*obligations)),
                         ("panics_ruled_out", (*panics_ruled_out).into()),
                         ("as_long_as", list(as_long_as)),
+                        ("one_step_each", list(one_step_each)),
                         ("given", list(given)),
                         ("processor", list(processor)),
                     ];
@@ -121,7 +123,9 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
             fields.extend(place(report, report.places.get(name)));
             fields.append(&mut detail);
             if let Some(bound) = report.bounds.get(name) {
-                fields.push(("steps", bound.as_str().into()));
+                fields.retain(|(name, _)| *name != "one_step_each");
+                fields.push(("steps", bound.most.as_str().into()));
+                fields.push(("one_step_each", list(&bound.one_step_each)));
             }
             Json::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
         });

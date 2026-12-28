@@ -316,7 +316,12 @@ impl Machine<'_, '_> {
         }
         pieces.push(say(if is_struct { " }" } else { ")" }));
         let whole = !shown.is_empty() && names.next().is_none();
-        whole.then(|| Message { text: String::new(), runs: None, pieces: Some(pieces) })
+        whole.then(|| Message {
+            text: String::new(),
+            runs: None,
+            by_library: None,
+            pieces: Some(pieces),
+        })
     }
 
     /// Print some values with something around each that is not described here.
@@ -328,7 +333,12 @@ impl Machine<'_, '_> {
         c: &Call,
     ) -> Result<Ends, Stuck> {
         self.writes(&mut st, at, None)?;
-        let m = Message { text: String::new(), runs: Some(all.to_vec()), pieces: None };
+        let m = Message {
+            text: String::new(),
+            runs: Some(all.to_vec()),
+            by_library: None,
+            pieces: None,
+        };
         self.message_to(st, &m, at, c)
     }
 

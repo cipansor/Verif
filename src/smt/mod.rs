@@ -80,7 +80,7 @@ pub use engine::{
 };
 pub use eval::{depends_on, evaluate, evaluate_pred, var_width};
 #[cfg(feature = "std")]
-pub(crate) use eval::{needs, variables};
+pub(crate) use eval::{needs, variables, variables_besides};
 pub use limits::{CAP, MAX_CEX, MAX_VARS};
 pub(crate) use ops::has_meaning;
 pub use ops::{

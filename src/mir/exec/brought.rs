@@ -19,11 +19,13 @@ use crate::mir::exec::destructor::Runs;
 use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
+use crate::mir::exec::steps::number;
 use crate::mir::exec::symbols::{GUESSED, Kind, Show};
 use crate::mir::exec::value::{Elements, Iter, Maker, Sink, Target, Value};
 use crate::mir::parse::path::{split_as, split_last, tail, type_args, type_head};
 use crate::mir::parse::{Int, Real, Ty};
-use crate::smt;
+use crate::mir::spec::krate::Owner;
+use crate::smt::{self, Var};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -49,7 +51,60 @@ pub(super) struct Visit<'c> {
     pub(super) args: &'c [Value],
     pub(super) tys: &'c [Ty],
     pub(super) ret: &'c Ty,
+    pub(super) lasts: Lasts,
 }
+
+/// How many steps a call of it is.
+#[derive(Clone, Copy)]
+pub(super) enum Lasts {
+    /// One, for it is one call of code that is not here.
+    Once,
+    /// The library makes any number of such calls, and with what it does itself takes so many.
+    /// `None` where that is not known.
+    Steps(Option<Var>),
+}
+
+/// Methods that a trait of the library leaves to whoever has the type, and those that it gives and
+/// that call one of these a few times at most. It gives others as well, which go on until something
+/// is done, as `count` does. Of a trait that is not here there are none.
+const ONCE: [(&[&str], &[&str]); 6] = [
+    (
+        &["Iterator", "DoubleEndedIterator", "ExactSizeIterator"],
+        &[
+            "next",
+            "next_back",
+            "size_hint",
+            "len",
+            "by_ref",
+            "map",
+            "filter",
+            "filter_map",
+            "enumerate",
+            "peekable",
+            "skip_while",
+            "take_while",
+            "skip",
+            "take",
+            "step_by",
+            "chain",
+            "zip",
+            "rev",
+            "copied",
+            "cloned",
+            "cycle",
+            "fuse",
+            "inspect",
+            "scan",
+            "flat_map",
+            "flatten",
+        ],
+    ),
+    (&["Read"], &["read", "by_ref"]),
+    (&["BufRead"], &["fill_buf", "consume"]),
+    (&["Write"], &["write", "flush", "write_str", "write_char", "by_ref"]),
+    (&["Hash"], &["hash"]),
+    (&["BuildHasher"], &["build_hasher"]),
+];
 
 impl<'a> Machine<'_, 'a> {
     /// Whether a type is one that only whoever calls the function knows: a type parameter of
@@ -116,10 +171,40 @@ impl<'a> Machine<'_, 'a> {
         }
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
         let name = format!("`{}`", c.name);
-        let visit = Visit { name: &name, label, args: &c.args, tys: &c.tys, ret: &c.ret };
+        let is_one = self.is_one_call(&path) && !self.names_code_of_the_crate(&path);
+        let lasts = match () {
+            () if is_one => Lasts::Once,
+            () if is(&["Write"]) && path.method == "write_fmt" && self.counting(st).is_some() => {
+                Lasts::Steps(self.is_written_by_the_library(st, c))
+            }
+            () => Lasts::Steps(None),
+        };
+        let (args, tys, ret) = (&c.args, &c.tys, &c.ret);
+        let visit = Visit { name: &name, label, args, tys, ret, lasts };
         let done = self.visit(st.clone(), &visit);
         self.notes_what_is_not_printed(&path, &done);
         Some(done)
+    }
+
+    /// Whether a method that somebody brought along is one thing to call, and all that it does is
+    /// for them to answer for. One that has a body in its trait can be that.
+    pub(super) fn is_one_call(&self, path: &CalleeName) -> bool {
+        let Some(tr) = &path.trait_path else { return false };
+        let method = path.method.as_str();
+        let krate = &self.env.specs.krate;
+        let own = krate.traits_ending(tr);
+        if !own.is_empty() {
+            let declared = |t: &usize| krate.fn_in(Owner::Trait(*t), method);
+            return own.iter().all(|t| declared(t).is_some_and(|f| !krate.fns[f].has_body));
+        }
+        let mut of = ONCE.iter().filter(|(traits, _)| traits.contains(&tail(type_head(tr))));
+        of.next().is_none_or(|(_, methods)| methods.contains(&method))
+    }
+
+    /// One step, for a call of code that is not here.
+    pub(super) fn one_step(&self, name: &str) -> u64 {
+        self.one_each.borrow_mut().insert(name.to_string());
+        1
     }
 
     /// Call a function of another crate, of which nothing is said but that it is safe to call.
@@ -128,7 +213,8 @@ impl<'a> Machine<'_, 'a> {
     pub(super) fn call_outside(&mut self, st: State, c: &Call) -> Result<Returns, Stuck> {
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
         let name = format!("`{}`", c.name);
-        self.visit(st, &Visit { name: &name, label, args: &c.args, tys: &c.tys, ret: &c.ret })
+        let (args, tys, ret) = (&c.args, &c.tys, &c.ret);
+        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts: Lasts::Steps(None) })
     }
 
     /// A call with what is known of a value whose type came with the caller: that nothing got
@@ -160,7 +246,7 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Returns, Stuck> {
         let label = format!("{name}(..)");
         let name = format!("`{}`", name.replace(GUESSED, ""));
-        self.visit(st, &Visit { name: &name, label, args, tys, ret })
+        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts: Lasts::Once })
     }
 
     /// What a report calls a function that is a value of a type parameter: the name of the only
@@ -229,7 +315,22 @@ impl<'a> Machine<'_, 'a> {
         let left = format!("what {} leaves", v.label);
         self.leaves_any(&mut st, open, &left)
             .map_err(|()| format!("what {name} leaves behind could not be followed"))?;
-        self.takes_unknown(&mut st, format!("how many steps {name} takes is not known"));
+        match v.lasts {
+            _ if self.counting(&st).is_none() => {}
+            // It can call what this function put where it is found.
+            _ if st.mem.is_code_of_ours_out() => {
+                let why = format!("{name} can call code of the crate, and how often is not known");
+                self.takes_unknown(&mut st, why);
+            }
+            Lasts::Once => {
+                let one = number(self.one_step(name));
+                self.takes(&mut st, one);
+            }
+            Lasts::Steps(Some(n)) => self.takes(&mut st, n),
+            Lasts::Steps(None) => {
+                self.takes_unknown(&mut st, format!("how many steps {name} takes is not known"));
+            }
+        }
         if self.cx.layouts.has_no_value(v.ret) {
             // It does not come back.
             return Ok(Vec::new());
@@ -438,15 +539,26 @@ impl<'a> Machine<'_, 'a> {
         st
     }
 
-    /// The library runs code that came with a type, for the parts of a value of this one.
+    /// The library runs code that came with a type, for the parts of a value of this one. How
+    /// long that takes was counted with what it does there.
     fn runs_inside(&mut self, st: &mut State, what: &str, ty: &Ty) {
+        if what == "drop" && self.counting(st).is_some() {
+            // It takes no longer than what else there is to do for a value.
+            self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &|s| {
+                if let Shape::Opaque(name) = s {
+                    if self.is_brought(&Ty::Other(name.clone())) {
+                        self.one_step(&format!("`<{name} as Drop>::drop`"));
+                    }
+                }
+                true
+            });
+        }
         let ty = without_modules(&ty_label(ty));
         self.report.brought.insert(format!("the {what} of `{ty}`"));
         // A `Clone` promises something.
         self.others_run(st, &[], what == "drop");
         self.seen_after_a_panic(st, st.path);
         self.at_start = false;
-        self.takes_unknown(st, format!("how many steps the {what} of a `{ty}` takes is not known"));
     }
 
     /// Whether a clone of a value of this type has the same in it here: when it certainly is the

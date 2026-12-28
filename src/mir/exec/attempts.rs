@@ -121,18 +121,22 @@ pub(crate) fn verify_fn(
     Attempts { env, of, claim, options, any_of: &[] }.run()
 }
 
-/// The first of some clauses that holds whenever the function returns, or what there is to
-/// say when none was shown to. The contract has them all, and none of them may be assumed.
+/// The first of some clauses that holds whenever the function returns, with the code of which each
+/// call was counted as one step, or what there is to say when none was shown to. The contract has
+/// them all, and none of them may be assumed.
 pub(crate) fn find_bound(
     env: &Linked<'_>,
     of: &Subject<'_>,
     claim: &Claim<'_>,
     options: RunOptions,
     clauses: &[String],
-) -> Result<Result<usize, MirReport>, String> {
+) -> Result<Result<(usize, BTreeSet<String>), MirReport>, String> {
     let attempts = Attempts { env, of, claim: Some(claim), options, any_of: clauses };
     let report = attempts.run()?;
-    Ok(attempts.first_that_holds(&report).ok_or(report))
+    Ok(match attempts.first_that_holds(&report) {
+        Some(i) => Ok((i, report.one_step_each)),
+        None => Err(report),
+    })
 }
 
 /// An input of a few that is given more steps than the contract says, as a report shows it.

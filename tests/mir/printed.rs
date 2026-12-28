@@ -1,7 +1,7 @@
 //! What `write!`, a `Formatter` and what `#[derive(Debug)]` calls run: the `fmt` of each value,
 //! one after another, for as long as nothing goes wrong.
 
-use crate::support::{none_is_proved, pick, told_apart, verify_all_src};
+use crate::support::{none_is_proved, pick, sorted, told_apart, verify_all_src};
 use verif::mir::verify::FnOutcome;
 
 /// Types whose `fmt` can be told by what it leaves behind.
@@ -159,9 +159,9 @@ pub fn to_a_writer_of_the_crate(x: u8) {
     none_is_proved(&format!("{MARKS}{source}"));
 }
 
-/// Printing takes as long as what is printed is long, which is not counted.
+/// Printing takes as long as what is printed is long, whoever it is printed to.
 #[test]
-fn how_long_printing_takes_is_not_known() {
+fn printing_takes_as_long_as_what_is_printed() {
     none_is_proved(
         r#"
 use std::fmt::{self, Debug, Formatter};
@@ -648,4 +648,63 @@ pub fn by_number_cannot_prove_this() -> String {
 }
 "#,
     );
+}
+
+/// What is wrong whatever a text is that is not described here is wrong. What is wrong only for
+/// some texts is left open, for that text may never be written.
+#[test]
+fn a_text_that_is_not_described_hides_nothing_else() {
+    let source = r#"
+/// ensures: n < 7
+pub fn dropped_cannot_prove_this(s: &str, n: u32) { let _ = format!("{s:?}"); }
+/// ensures: n < 7
+pub fn given_cannot_prove_this(s: &str, n: u32) -> String { format!("{s:?}{n:>9}") }
+/// ensures: ret == (n < 7 && !ret)
+pub fn after_it_cannot_prove_this(s: &str, n: u32) -> bool { let t = format!("{s:?}"); drop(t); n < 7 }
+/// ensures: ret.len() <= isize::MAX as usize
+pub fn no_longer_than_there_is(s: &str) -> String { format!("{s:?}") }
+/// ensures: ret.len() > 1
+pub fn how_long_is_not_known(s: &str) -> String { format!("{s:?}") }
+/// ensures: ret < 100
+pub fn asked_how_long_is_not_known(s: &str) -> usize { format!("{s:?}").len() }
+/// ensures: true
+pub fn a_panic_is_not_known(s: &str) { if format!("{s:?}").is_empty() { panic!() } }
+/// ensures: n < 7
+pub fn behind_it_is_not_known(s: &str, n: u32) { if !format!("{s:?}").is_empty() { loop {} } }
+"#;
+    sorted(source);
+    let Some(outcomes) = verify_all_src(source) else { return };
+    let why = pick(&outcomes, "given_cannot_prove_this").to_string();
+    assert!(why.contains("n = ") && !why.contains("format"), "{why}");
+}
+
+/// What a `Box` or a `&dyn Debug` leads to is what prints itself.
+#[test]
+fn a_box_and_a_dyn_print_as_what_is_in_them() {
+    let source = r#"
+use std::fmt::{self, Debug, Display, Formatter};
+pub struct A(pub u8);
+impl Debug for A { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { f.write_str("ab") } }
+impl Display for A {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0 == 77 { panic!() }
+        f.write_str("abc")
+    }
+}
+/// ensures: ret.len() == 2
+pub fn a_debug(x: &A) -> String { let d: &dyn Debug = x; format!("{d:?}") }
+/// ensures: ret.len() == 3
+pub fn a_debug_cannot_prove_this(x: &A) -> String { let d: &dyn Debug = x; format!("{d:?}") }
+/// requires: x.0 != 77
+/// ensures: ret.len() == 3
+pub fn a_display(x: &A) -> String { let d: &dyn Display = x; format!("{d}") }
+/// ensures: ret.len() == 3
+pub fn a_display_cannot_prove_this(x: &A) -> String { let d: &dyn Display = x; format!("{d}") }
+/// requires: x.0 != 77
+/// ensures: ret.len() == 3
+pub fn a_box(x: &A) -> String { let d: Box<&A> = Box::new(x); d.to_string() }
+/// ensures: ret.len() == 3
+pub fn a_box_cannot_prove_this(x: Box<A>) -> String { format!("{x}") }
+"#;
+    told_apart(source);
 }

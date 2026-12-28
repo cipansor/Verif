@@ -543,19 +543,29 @@ impl Find for Slow {
 }
 "#,
     );
-    let quiet = said(
-        r#"
-pub trait Quiet { spec! { ensures: true } fn look(&self, s: &[u8]) -> bool; }
+    // Of one that says nothing of it a call is one step, if it is for others to say more.
+    let quiet = r#"
+pub trait Quiet {
+    spec! { ensures: true }
+    fn look(&self, s: &[u8]) -> bool;
+    spec! { ensures: true }
+    fn all(&self, s: &[u8]) -> bool { let mut t = true; for i in 0..s.len() { t &= self.look(&s[i..]); } t }
+}
+unsafe extern "C" { spec! { ensures: true } safe fn outside(n: usize) -> usize; }
+
+spec! { steps: 1 }
+pub fn brought<F: Quiet>(f: &F, s: &[u8]) -> bool { f.look(s) }
 
 spec! { steps: 1000 }
-pub fn untold<F: Quiet>(f: &F, s: &[u8]) -> bool { f.look(s) }
+pub fn given<F: Quiet>(f: &F, s: &[u8]) -> bool { f.all(s) }
 
 spec! { steps: 1000 }
-pub fn given<F: Fn(u8) -> u8>(f: F, x: u8) -> u8 { f(x) }
-"#,
-    );
-    for (name, o) in quiet {
-        assert!(matches!(o, FnOutcome::Incomplete { .. }), "nothing is known of `{name}`: {o}");
+pub fn untold(n: usize) -> usize { outside(n) }
+"#;
+    for (name, o) in said(quiet) {
+        let is_one = name == "brought" && o.is_verified();
+        let is_open = matches!(o, FnOutcome::Incomplete { .. });
+        assert!(is_one || is_open || name.contains("all"), "`{name}`: {o}");
     }
 }
 
@@ -770,7 +780,7 @@ pub fn slow_twice(n: u32) -> u32 { if n == 0 { 0 } else { slow_twice(n - 1) + sl
     let opts = MirOptions { linear: true, all_functions: true, jobs: 4, ..probe_opts() };
     let report = files.verify("f.rs", &opts);
     let found: Vec<(&str, &str)> =
-        report.bounds.iter().map(|(n, b)| (n.as_str(), b.as_str())).collect();
+        report.bounds.iter().map(|(n, b)| (n.as_str(), b.most.as_str())).collect();
     let want = [
         ("both", "2 * (s.len() + t.len()) + 16"),
         ("clear", "2 * old(self.items.len()) + 16"),
@@ -792,6 +802,62 @@ pub fn slow_twice(n: u32) -> u32 { if n == 0 { 0 } else { slow_twice(n - 1) + sl
             );
         }
     }
+}
+
+/// What a `derive` or a macro of the crate wrote has no source to be read, and takes time as well.
+#[test]
+fn a_linear_bound_is_found_for_what_a_macro_wrote() {
+    if rustc().is_none() {
+        return;
+    }
+    let source = r#"
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Named { name: String, bytes: Vec<u8>, n: u32 }
+#[derive(Clone, Debug)]
+pub struct Of<T> { t: T }
+macro_rules! once { ($name:ident) => {
+    pub fn $name(a: &[u8]) -> u32 {
+        let mut n = 0u32;
+        for x in a { n = n.wrapping_add(*x as u32); }
+        n
+    }
+} }
+once!(summed);
+macro_rules! twice { ($name:ident) => {
+    pub fn $name(a: &[u8]) -> u32 {
+        let mut n = 0u32;
+        for x in a { for y in a { if x == y { n = n.wrapping_add(1); } } }
+        n
+    }
+} }
+twice!(slow_pairs);
+"#;
+    let files = Files::new(&[("f.rs", source)]);
+    let opts = MirOptions { linear: true, all_functions: true, jobs: 4, ..probe_opts() };
+    let report = files.verify("f.rs", &opts);
+    let found = |name: &str| {
+        let one = report.bounds.iter().find(|(n, _)| n.as_str() == name);
+        let (_, b) = one.unwrap_or_else(|| panic!("no bound of `{name}`:\n{report}"));
+        (b.most.as_str(), b.one_step_each.join(" and "))
+    };
+    let of_self = "2 * (self.name.len() + self.bytes.len()) + 16";
+    let writer = "a method of `Formatter`";
+    assert_eq!(found("summed"), ("2 * a.len() + 16", String::new()));
+    assert_eq!(found("Named::clone"), (of_self, String::new()));
+    assert_eq!(found("Named::fmt"), (of_self, writer.into()));
+    let both = "2 * (self.name.len() + self.bytes.len() + other.name.len() + other.bytes.len())";
+    assert_eq!(found("eq"), (format!("{both} + 16").as_str(), String::new()));
+    assert_eq!(found("hash"), (of_self, "`<__H as Hasher>::write`".into()));
+    assert_eq!(found("Of::clone"), ("16", "`<T as Clone>::clone`".into()));
+    let (most, each) = found("Of::fmt");
+    assert_eq!(most, "16");
+    assert!(each.contains("<T as") && each.contains(writer), "{each}");
+    for (name, o) in &report.outcomes {
+        assert_eq!(o.is_verified(), !name.starts_with("slow"), "{name}: {o}");
+    }
+    let slow = report.outcomes.iter().find(|(name, _)| name == "slow_pairs");
+    let slow = slow.map(|(_, o)| o.to_string()).unwrap_or_default();
+    assert!(slow.contains("it can take more than 2 * a.len() + 16"), "{slow}");
 }
 
 /// None of these may be verified, and each looks as if it could.
@@ -1182,6 +1248,255 @@ pub fn every_other_cannot_prove_this(s: &[u8]) -> usize { s.iter().step_by(2).ma
 pub fn seventh(s: &[u8]) -> usize { s.iter().step_by(7).map(|x| *x as usize).last().unwrap_or(0) }
 /// steps: 2 * s.len() / 7
 pub fn seventh_cannot_prove_this(s: &[u8]) -> usize { s.iter().step_by(7).map(|x| *x as usize).last().unwrap_or(0) }
+"#,
+    );
+}
+
+/// What is asked of a type is not asked of it again: a `Box` is cloned as what is in it. To see a
+/// slice as an array only its length is looked at.
+#[test]
+fn a_clone_takes_what_is_in_it_and_an_array_of_a_slice_nothing() {
+    told_apart(
+        r#"
+use std::rc::Rc;
+/// steps: 0
+pub fn boxed(a: &Option<Box<u8>>) -> Option<Box<u8>> { a.clone() }
+/// steps: 3
+pub fn pairs(a: &[Box<u8>; 3]) -> [Box<u8>; 3] { a.clone() }
+/// steps: 2
+pub fn pairs_cannot_prove_this(a: &[Box<u8>; 3]) -> [Box<u8>; 3] { a.clone() }
+/// steps: 2
+pub fn counted(a: &(Rc<Vec<u8>>, [Rc<u8>; 2])) -> (Rc<Vec<u8>>, [Rc<u8>; 2]) { a.clone() }
+/// requires: a.len() == 8
+/// steps: 0
+pub fn seen(a: &mut [u8]) -> &mut [u8; 8] { a.try_into().unwrap() }
+/// requires: a.len() == 8
+/// steps: 8
+pub fn taken(a: &[u8]) -> [u8; 8] { a.try_into().unwrap() }
+/// requires: a.len() == 8
+/// steps: 7
+pub fn taken_cannot_prove_this(a: &[u8]) -> [u8; 8] { a.try_into().unwrap() }
+"#,
+    );
+    none_is_proved(
+        r#"
+use std::rc::Rc;
+/// steps: 1
+pub fn counted(a: &(Rc<u8>, [Rc<u8>; 2])) -> (Rc<u8>, [Rc<u8>; 2]) { a.clone() }
+/// steps: 9
+pub fn long(a: &Option<Box<Vec<u8>>>) -> Option<Box<Vec<u8>>> { a.clone() }
+"#,
+    );
+}
+
+/// To print something takes what there is of it: the text, the elements, and what a `fmt` of the
+/// crate goes round. What a `Formatter` or another writer does that somebody brings is one step
+/// each time.
+#[test]
+fn what_is_printed_takes_time() {
+    let types = r#"
+use std::fmt::{self, Debug, Display, Write};
+#[derive(Debug)]
+pub struct P { a: u8, b: Option<u32> }
+#[derive(Debug)]
+pub struct Q { a: String, v: Vec<u8>, p: P }
+pub struct D(Vec<u8>);
+impl Display for D {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for x in &self.0 { write!(f, "{x:02x}")?; }
+        Ok(())
+    }
+}
+"#;
+    let pairs = r#"
+/// steps: s.len() + 1
+pub fn at_once(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result { f.write_str(s) }
+/// steps: s.len()
+pub fn at_once_cannot_prove_this(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
+    f.write_str(s)
+}
+/// steps: s.len() + 1
+pub fn padded(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result { f.pad(s) }
+/// steps: 5
+pub fn padded_cannot_prove_this(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result { f.pad(s) }
+/// steps: s.len() + 1
+pub fn both(f: &mut fmt::Formatter<'_>, s: &str, n: u32) -> fmt::Result {
+    write!(f, "{s} and {n:>08x}")
+}
+/// steps: 5
+pub fn both_cannot_prove_this(f: &mut fmt::Formatter<'_>, s: &str, n: u32) -> fmt::Result {
+    write!(f, "{s} and {n:>08x}")
+}
+/// steps: prefix.len() + 2
+pub fn number(f: &mut fmt::Formatter<'_>, prefix: &str) -> fmt::Result {
+    f.pad_integral(true, prefix, "5")
+}
+/// steps: 5
+pub fn number_cannot_prove_this(f: &mut fmt::Formatter<'_>, prefix: &str) -> fmt::Result {
+    f.pad_integral(true, prefix, "5")
+}
+/// steps: 5
+pub fn derived(p: &P, f: &mut fmt::Formatter<'_>) -> fmt::Result { p.fmt(f) }
+/// steps: q.a.len() + q.v.len() + 5
+pub fn long(q: &Q, f: &mut fmt::Formatter<'_>) -> fmt::Result { q.fmt(f) }
+/// steps: 5
+pub fn long_cannot_prove_this(q: &Q, f: &mut fmt::Formatter<'_>) -> fmt::Result { q.fmt(f) }
+/// steps: 2 * d.0.len() + 9
+pub fn own(d: &D, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "<{d}>") }
+/// steps: 9
+pub fn own_cannot_prove_this(d: &D, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "<{d}>")
+}
+/// steps: 2
+pub fn brought<T: Display>(t: &T, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "<{t}>") }
+/// steps: 1
+pub fn brought_cannot_prove_this<T: Display>(t: &T, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "<{t}>")
+}
+/// steps: s.len() + 1
+pub fn to_another<W: Write>(w: &mut W, s: &str) -> fmt::Result { write!(w, "<{s}>") }
+/// steps: 9
+pub fn to_another_cannot_prove_this<W: Write>(w: &mut W, s: &str) -> fmt::Result {
+    write!(w, "<{s}>")
+}
+/// requires: d.0.len() == 2
+/// steps: 3
+pub fn as_text(d: &D) -> String { d.to_string() }
+/// steps: s.len() + 2
+pub fn behind(t: &mut String, s: &str) { let _ = write!(t, "a {s}"); }
+/// steps: 9
+pub fn behind_cannot_prove_this(t: &mut String, s: &str) { let _ = write!(t, "a {s}"); }
+/// steps: s.len() + 3
+pub fn out(s: &str) { println!("a {s}") }
+/// steps: 9
+pub fn out_cannot_prove_this(s: &str) { println!("a {s}") }
+"#;
+    told_apart(&format!("{types}{pairs}"));
+    let open = r#"
+struct Mine(u64);
+impl Write for Mine {
+    fn write_str(&mut self, s: &str) -> fmt::Result { for _ in s.bytes() { self.0 ^= 1; } Ok(()) }
+}
+/// steps: 9
+pub fn mine(s: &str) -> u64 { let mut m = Mine(0); let _ = write!(m, "{s}, {}", 5); m.0 }
+/// steps: 9
+pub fn mine_and_own(s: &D) -> u64 { let mut m = Mine(0); let _ = write!(m, "{s}"); m.0 }
+/// requires: d.0.len() == 2
+/// steps: 2
+pub fn as_text(d: &D) -> String { d.to_string() }
+/// steps: 9
+pub fn quoted(p: &Q) -> String { format!("{p:?}") }
+/// steps: 9
+pub fn as_wide_as(s: &str, k: usize) -> String { format!("{:k$}", s) }
+/// steps: 9
+pub fn given_on<W: Write>(w: &mut W, s: &D) -> fmt::Result { write!(w, "<{s}>") }
+"#;
+    none_is_proved(&format!("{types}{open}"));
+}
+
+/// A width in the text of the program is a constant, and one that is given is not.
+#[test]
+fn a_width_that_is_given_takes_time() {
+    sorted(
+        r#"
+use std::fmt;
+/// steps: s.len() + 1
+pub fn eight(f: &mut fmt::Formatter<'_>, s: &str, n: u32) -> fmt::Result {
+    write!(f, "{s:>8} {n:08x}")
+}
+/// steps: 5
+pub fn eight_cannot_prove_this(f: &mut fmt::Formatter<'_>, s: &str, n: u32) -> fmt::Result {
+    write!(f, "{s:>8} {n:08x}")
+}
+/// requires: n <= 60000
+/// steps: s.len() + 1
+pub fn wide_is_not_known(f: &mut fmt::Formatter<'_>, s: &str, n: usize) -> fmt::Result {
+    write!(f, "{s:>n$}")
+}
+/// requires: n <= 60000
+/// steps: 10
+pub fn text_is_not_known(s: u32, n: usize) -> String { format!("{s:0n$}") }
+"#,
+    );
+}
+
+/// A contract of a generic function counts the calls of what comes with the type. Where the type is
+/// known, what is called is, and how long that takes.
+#[test]
+fn a_contract_that_counts_calls_says_nothing_of_a_type_that_is_known() {
+    told_apart(
+        r#"
+use std::fmt::{self, Display, Formatter};
+use std::hash::{Hash, Hasher};
+/// ensures: true
+/// steps: 1
+pub fn copied<T: Clone>(t: &T) -> T { t.clone() }
+/// steps: 9
+pub fn copied_cannot_prove_this(d: &Vec<u8>) -> Vec<u8> { copied(d) }
+/// ensures: true
+/// steps: 1
+pub fn called<F: Fn(&str) -> String>(f: &F, s: &str) -> String { f(s) }
+/// steps: 9
+pub fn a_function_cannot_prove_this(d: &str) -> String { called(&str::to_string, d) }
+/// steps: 9
+pub fn a_closure_cannot_prove_this(d: &str) -> String { called(&|s| s.to_string(), d) }
+/// ensures: true
+/// steps: 1
+pub fn seen(f: &dyn Fn(&str) -> String, s: &str) -> String { f(s) }
+/// steps: 9
+pub fn behind_a_dyn_cannot_prove_this(d: &str) -> String { seen(&str::to_string, d) }
+/// ensures: true
+/// steps: 1
+pub fn same<T: PartialEq>(a: &T, b: &T) -> bool { a == b }
+/// steps: 9
+pub fn same_cannot_prove_this(a: &str, b: &str) -> bool { same(&a, &b) }
+/// ensures: true
+/// steps: 1
+pub fn next<I: Iterator<Item = u8>>(a: &mut I) -> Option<u8> { a.next() }
+/// steps: 9
+pub fn next_cannot_prove_this(a: &[u8]) -> Option<u8> {
+    next(&mut a.iter().copied().filter(|x| *x == 3))
+}
+/// ensures: true
+/// steps: 1
+pub fn shown<T: Display>(a: &T, f: &mut Formatter<'_>) -> fmt::Result { a.fmt(f) }
+/// steps: 9
+pub fn shown_cannot_prove_this(a: &String, f: &mut Formatter<'_>) -> fmt::Result { shown(a, f) }
+/// ensures: true
+/// steps: 1
+pub fn hashed<T: Hash, H: Hasher>(a: &T, h: &mut H) { a.hash(h) }
+/// steps: 9
+pub fn hashed_cannot_prove_this<H: Hasher>(a: &Vec<u8>, h: &mut H) { hashed(a, h) }
+"#,
+    );
+}
+
+/// The library calls a `Hasher` as often as there are parts, and once for all bytes in a row.
+#[test]
+fn each_call_of_a_hasher_is_a_step() {
+    told_apart(
+        r#"
+use std::hash::{Hash, Hasher};
+/// steps: a.len() + 2
+pub fn bytes<H: Hasher>(a: &[u8], h: &mut H) { a.hash(h) }
+/// steps: a.len()
+pub fn bytes_cannot_prove_this<H: Hasher>(a: &[u8], h: &mut H) { a.hash(h) }
+/// steps: 3 * a.len() + 2
+pub fn pairs<H: Hasher>(a: &[(u8, u32)], h: &mut H) { a.hash(h) }
+/// steps: 2 * a.len() + 9
+pub fn pairs_cannot_prove_this<H: Hasher>(a: &[(u8, u32)], h: &mut H) { a.hash(h) }
+/// steps: s.len() + 2
+pub fn text<H: Hasher>(s: &str, h: &mut H) { s.hash(h) }
+/// steps: s.len()
+pub fn text_cannot_prove_this<H: Hasher>(s: &str, h: &mut H) { s.hash(h) }
+/// steps: 4
+pub fn parts<H: Hasher>(p: &(u8, Option<(u8, u8)>), h: &mut H) { p.hash(h) }
+/// steps: 1
+pub fn parts_cannot_prove_this<H: Hasher>(p: &(u8, Option<(u8, u8)>), h: &mut H) { p.hash(h) }
+/// steps: 2 * a.len() + 2
+pub fn brought<T: Hash, H: Hasher>(a: &[T], h: &mut H) { a.hash(h) }
+/// steps: a.len()
+pub fn brought_cannot_prove_this<T: Hash, H: Hasher>(a: &[T], h: &mut H) { a.hash(h) }
 "#,
     );
 }

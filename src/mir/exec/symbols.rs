@@ -70,6 +70,8 @@ pub(crate) struct Symbols<'a> {
     /// Facts true of every input that the current step relied on: a tag is one of
     /// the enum's variants, one index has one element. The path takes them up.
     facts: RefCell<Vec<Pred>>,
+    /// The facts that some path took up since there is something that was made up.
+    true_of_guesses: RefCell<Vec<Pred>>,
     /// Variables the precondition fixes to a constant.
     pins: RefCell<BTreeMap<u32, u128>>,
     /// Set once inputs may no longer be named after a declared argument.
@@ -267,6 +269,9 @@ const NAMED: char = '\u{1}';
 /// something of it. A counterexample that is about one may be none.
 pub(super) const GUESSED: char = '\u{2}';
 
+/// The same, for one that is never shown: what fails does not hang on it.
+pub(super) const NOT_SHOWN: &str = "\u{2}\u{2}";
+
 pub(super) fn plain(label: &str) -> String {
     label.replace([NAMED, GUESSED], "")
 }
@@ -291,6 +296,7 @@ impl<'a> Symbols<'a> {
             born: RefCell::default(),
             names: RefCell::default(),
             facts: RefCell::default(),
+            true_of_guesses: RefCell::default(),
             pins: RefCell::default(),
             next_named: Cell::new(first_free),
             placed: RefCell::default(),
@@ -400,6 +406,15 @@ impl<'a> Symbols<'a> {
         let _ = l.cell.set((made, facts));
     }
 
+    /// The facts since the last time, which hold on every path.
+    pub(crate) fn facts_for_a_path(&self) -> Vec<Pred> {
+        let facts = self.take_facts();
+        if self.guessed_from.get().is_some() {
+            self.true_of_guesses.borrow_mut().extend(&facts);
+        }
+        facts
+    }
+
     pub(crate) fn take_facts(&self) -> Vec<Pred> {
         std::mem::take(&mut self.facts.borrow_mut())
     }
@@ -484,6 +499,9 @@ impl<'a> Symbols<'a> {
     /// How the input the last query found calls a variable: with the number of each index
     /// in it. `None` for an element that this input does not have.
     fn found_label(&self, var: u32, label: &str, input: &BTreeMap<u32, u128>) -> Option<String> {
+        if label.contains(NOT_SHOWN) {
+            return None;
+        }
         let placed = self.placed.borrow().get(&var).cloned();
         let Some(Placed { place, .. }) = placed else { return Some(plain(label)) };
         let number = |v: Var| smt::evaluate(v, |i| Some(input.get(&i).copied().unwrap_or(0)));
@@ -1037,7 +1055,10 @@ impl<'a> Symbols<'a> {
         let Some(from) = self.guessed_from.get() else { return false };
         let names = self.names.borrow();
         let guessed = |v: &u32| names.get(v).is_none_or(|(label, _)| label.contains(GUESSED));
-        smt::variables(&[p.0]).iter().any(|v| *v >= from && guessed(v))
+        let is_one = |v: &u32| *v >= from && guessed(v);
+        // What is known of such a value is true of the one that there is.
+        smt::variables(&[p.0]).iter().any(is_one)
+            && smt::variables_besides(p, &self.true_of_guesses.borrow()).iter().any(is_one)
     }
 
     /// What was read of the elements of an input.

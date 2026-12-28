@@ -1,7 +1,7 @@
 //! What a crate declares, as far as its contracts and its layouts need.
 
-use crate::mir::parse::path::std_path;
-use crate::mir::parse::{Int, Ty};
+use crate::mir::parse::path::{split_last, std_path};
+use crate::mir::parse::{Int, LocalIdx, MirFn, Ty};
 pub(crate) use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::index::Index;
@@ -258,6 +258,40 @@ pub(crate) struct SourceFn {
     pub(crate) ret: Ty,
     /// What its `#[target_feature]` says that the processor has.
     pub(crate) needs: Vec<Needed>,
+}
+
+impl SourceFn {
+    /// What there is to say of a function that nobody wrote here, by what the compiler calls its
+    /// parameters.
+    pub(crate) fn of_body(f: &MirFn) -> SourceFn {
+        let param = |l: &LocalIdx| Param {
+            name: f.local_names.get(l).cloned(),
+            ty: f.ty_of(*l).cloned().unwrap_or(Ty::Other("_".into())),
+        };
+        SourceFn {
+            name: split_last(&f.name).1.to_string(),
+            path: f.name.clone(),
+            owner: Owner::Free,
+            scope: 0,
+            at: Place::default(),
+            presence: Presence::Yes,
+            exported: false,
+            is_unsafe: false,
+            loosens: Vec::new(),
+            says_unsafe: false,
+            calls: BTreeSet::new(),
+            contract: None,
+            has_body: true,
+            end: Pos::default(),
+            loops: Vec::new(),
+            generics: Vec::new(),
+            of_self: Vec::new(),
+            wheres: Vec::new(),
+            params: Some(f.arg_locals.iter().map(param).collect()),
+            ret: f.ret_ty.clone(),
+            needs: Vec::new(),
+        }
+    }
 }
 
 /// A feature of a processor that a function is for.

@@ -219,7 +219,13 @@ impl Machine<'_, '_> {
                 _ => Over::of(least(left(it), wanted)?),
             },
             Iter::Rev(i) => self.asked(st, i, !back, wanted)?,
-            Iter::Copied(i) | Iter::Enumerate(i, _) => self.asked(st, i, back, wanted)?,
+            Iter::Enumerate(i, _) => self.asked(st, i, back, wanted)?,
+            // Where the items are to be cloned that is known, or they are plain.
+            Iter::Copied(i) => {
+                let mut o = self.asked(st, i, back, wanted)?;
+                o.calls(o.gives, self.copies_take(st, i).unwrap_or(0));
+                o
+            }
             Iter::Map(i, f) => {
                 let mut o = self.asked(st, i, back, wanted)?;
                 o.calls(o.gives, self.one_call(st, f)?);
@@ -427,8 +433,8 @@ impl Machine<'_, '_> {
             | Iter::FilterMap(i, f)
             | Iter::TakeWhile(i, f, _)
             | Iter::SkipWhile(i, f, _) => self.closures_take(st, i)? + self.one_call(st, f)?,
-            Iter::Copied(i)
-            | Iter::Enumerate(i, _)
+            Iter::Copied(i) => self.closures_take(st, i)? + self.copies_take(st, i).unwrap_or(0),
+            Iter::Enumerate(i, _)
             | Iter::Rev(i)
             | Iter::Skip(i, _)
             | Iter::Take(i, _)

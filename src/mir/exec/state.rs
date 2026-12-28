@@ -38,7 +38,7 @@ impl State {
     /// Take up the facts the last step relied on. They hold on every path, so taking
     /// them up never rules anything out.
     pub(crate) fn absorb(&mut self, cx: &Symbols<'_>) {
-        for fact in cx.take_facts() {
+        for fact in cx.facts_for_a_path() {
             if self.known.insert(fact.0.id()) {
                 self.assume(fact);
             }

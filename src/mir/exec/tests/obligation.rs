@@ -179,18 +179,11 @@ fn the_two_witnessless_failures_are_told_apart() {
 #[test]
 fn a_report_with_an_unknown_path_is_never_proved() {
     let report = MirReport {
-        went_round: false,
-        stored: Vec::new(),
         function: "f".into(),
         obligations: vec![ob(ObligationKind::Postcondition, Verdict::Valid)],
         unknown_paths: vec![Unexplored { why: "loop budget exhausted".into(), at: Vec::new() }],
         returned_paths: 1,
-        brought: Default::default(),
-        processor: Default::default(),
-        broken: Default::default(),
-        relied: Default::default(),
-        misgiven: Default::default(),
-        asks_about: None,
+        ..MirReport::default()
     };
     assert!(!report.is_proved(), "an unexplored path means the verification is incomplete");
 }
@@ -201,8 +194,6 @@ fn a_report_with_an_unknown_path_is_never_proved() {
 fn a_decided_failure_outranks_an_undecided_obligation() {
     let cex = counterexample();
     let report = MirReport {
-        went_round: false,
-        stored: Vec::new(),
         function: "f".into(),
         obligations: vec![
             ob(ObligationKind::Postcondition, Verdict::Unknown),
@@ -210,12 +201,7 @@ fn a_decided_failure_outranks_an_undecided_obligation() {
         ],
         unknown_paths: vec![],
         returned_paths: 1,
-        brought: Default::default(),
-        processor: Default::default(),
-        broken: Default::default(),
-        relied: Default::default(),
-        misgiven: Default::default(),
-        asks_about: None,
+        ..MirReport::default()
     };
 
     let failure = report
@@ -235,8 +221,6 @@ fn a_decided_failure_outranks_an_undecided_obligation() {
 fn panics_ruled_out_counts_only_discharged_panics() {
     let cex = counterexample();
     let report = MirReport {
-        went_round: false,
-        stored: Vec::new(),
         function: "f".into(),
         obligations: vec![
             ob(panic_kind(), Verdict::Unsat),
@@ -245,12 +229,7 @@ fn panics_ruled_out_counts_only_discharged_panics() {
         ],
         unknown_paths: vec![],
         returned_paths: 1,
-        brought: Default::default(),
-        processor: Default::default(),
-        broken: Default::default(),
-        relied: Default::default(),
-        misgiven: Default::default(),
-        asks_about: None,
+        ..MirReport::default()
     };
     assert_eq!(report.panics_ruled_out(), 1);
 }
@@ -260,18 +239,11 @@ fn panics_ruled_out_counts_only_discharged_panics() {
 #[test]
 fn a_vacuous_precondition_is_a_finding_not_a_pass() {
     let report = MirReport {
-        went_round: false,
-        stored: Vec::new(),
         function: "f".into(),
         obligations: vec![ob(ObligationKind::VacuousPrecondition, Verdict::Unsat)],
         unknown_paths: vec![],
         returned_paths: 1,
-        brought: Default::default(),
-        processor: Default::default(),
-        broken: Default::default(),
-        relied: Default::default(),
-        misgiven: Default::default(),
-        asks_about: None,
+        ..MirReport::default()
     };
     assert!(!report.is_proved(), "an unsatisfiable precondition proves nothing");
     let failure = report.first_failure().expect("the vacuity is a decided failure");

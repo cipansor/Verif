@@ -41,7 +41,8 @@ cargo run --release --features std --bin cargo-verif -- verif probe.rs --edition
   (`numbers::`), floating point (`floats::`), chains of iterators (`chains::`), loops over them
   (`laps::`), loops that do something to all elements (`sofar::`), moves of elements (`arrays::`,
   `vecs::`), heaps (`heaps::`), who frees a box (`owners::`), cells (`borrowers::`), what is shared
-  (`sharers::`), raw pointers (`cursors::`), running time (`rounds::`, `askers::`, `throwers::`),
+  (`sharers::`), raw pointers (`cursors::`), running time (`rounds::`, `askers::`, `throwers::`,
+  `printers::`),
   structs with an invariant (`keepers::`) and those that one has to be found for (`secrets::`),
   generic functions (`kinds::`), comparisons (`orders::`), texts (`words::`), slices that a loop
   shortens (`spans::`), times (`limits::`), the vectors of x86-64 (`vectors::`) and what a macro

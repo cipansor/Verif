@@ -40,8 +40,8 @@ everything is decided. The gap is in what can be read and not in what can be pro
 2. **What the traits of the library promise of a type parameter**: that `cmp` is an order and `eq`
    goes with it, that `next` of an `ExactSizeIterator` comes as often as `len` says. Today a method
    of [code that the caller brings](docs/mir.md#code-that-the-caller-brings) can give anything, and
-   a function that needs more is `incomplete`. With it, a `steps` that counts each call of such code
-   once, and says so, and a function that is given and passed on to an iterator: `xs.iter().any(f)`.
+   a function that needs more is `incomplete`. With it, a function that is given and passed on to an
+   iterator: `xs.iter().any(f)`.
 3. **More of a type parameter with [few types](docs/mir.md#a-type-parameter-with-few-types).** A
    private trait with an `impl` for whatever has another one.
    *Done when* `heapless::Vec::push` is decided.
@@ -50,10 +50,11 @@ everything is decided. The gap is in what can be read and not in what can be pro
    needs arithmetic with more than that, the path that leads to it is still read from the start,
    and a loop brings many of those: 64 loops in a row take 0.4 seconds, and 128 of them 1.5. *Done
    when* twice as many take twice as long.
-5. **More of texts.** What a format with a width writes, and `{:?}` of a text or a list,
-   `to_uppercase`, a `split` by a text that is not a constant, `collect` of characters into a
-   `String`, and that a number of more than 8 bits comes back from its text: `x.to_string().parse()
-   == Ok(x)`. *Done when* `percent-encoding` and `semver` are decided.
+5. **More of texts.** What a format with a width writes, and `{:?}` of a text or a list, a `Debug`
+   that somebody wrote for what is in an `Option` or a list, what is printed as a `Box<dyn
+   Display>`, `to_uppercase`, a `split` by a text that is not a constant, `collect` of characters
+   into a `String`, and that a number of more than 8 bits comes back from its text:
+   `x.to_string().parse() == Ok(x)`. *Done when* `percent-encoding` and `semver` are decided.
 6. **More of [cells](docs/mir.md#cell-and-refcell) and of [`Rc`](docs/mir.md#rc-arc-and-weak).**
    Cells in a slice, a `Vec` or a `static`, a clone of a `Vec` of them, `Cell::from_mut`,
    `UnsafeCell::get` and `OnceCell`. The same goes for an atomic in a slice that a function has a

@@ -8,7 +8,7 @@
 //! Only `Verified` and `Failed` are kept. What was not decided might be next time, with more
 //! time for it.
 
-use crate::mir::verify::{FnOutcome, Found, Site};
+use crate::mir::verify::{Bound, FnOutcome, Found, Site};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ pub(crate) enum Cached {
         obligations: usize,
         panics_ruled_out: usize,
         as_long_as: Vec<String>,
+        one_step_each: Vec<String>,
         given: Vec<String>,
         processor: Vec<String>,
     },
@@ -34,9 +35,21 @@ pub(crate) enum Cached {
 impl Cached {
     pub(crate) fn to_outcome(&self) -> FnOutcome {
         match self.clone() {
-            Cached::Verified { obligations, panics_ruled_out, as_long_as, given, processor } => {
-                FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, given, processor }
-            }
+            Cached::Verified {
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                given,
+                processor,
+            } => FnOutcome::Verified {
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                given,
+                processor,
+            },
             Cached::Failed { kind, detail, clause, at } => {
                 FnOutcome::Failed { kind, detail, clause, at }
             }
@@ -46,15 +59,21 @@ impl Cached {
     /// `None` for an outcome that is not kept.
     pub(crate) fn of(outcome: &FnOutcome) -> Option<Cached> {
         match outcome.clone() {
-            FnOutcome::Verified { obligations, panics_ruled_out, as_long_as, given, processor } => {
-                Some(Cached::Verified {
-                    obligations,
-                    panics_ruled_out,
-                    as_long_as,
-                    given,
-                    processor,
-                })
-            }
+            FnOutcome::Verified {
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                given,
+                processor,
+            } => Some(Cached::Verified {
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                given,
+                processor,
+            }),
             FnOutcome::Failed { kind, detail, clause, at } => {
                 Some(Cached::Failed { kind, detail, clause, at })
             }
@@ -68,7 +87,7 @@ impl Cached {
 pub(crate) enum Known {
     Outcome(Cached),
     /// The bound on its steps that was found, or `None` where its contract says one.
-    Bound(Option<String>),
+    Bound(Option<Bound>),
     /// What was found to be true of a struct. It says nothing where that is nothing.
     Found(Found),
 }
@@ -113,12 +132,13 @@ impl Store {
                     obligations,
                     panics_ruled_out,
                     as_long_as,
+                    one_step_each,
                     given,
                     processor,
                 }) => {
                     fields.insert(0, "V".into());
                     fields.extend([obligations.to_string(), panics_ruled_out.to_string()]);
-                    fields.extend(lists([as_long_as, given, processor]));
+                    fields.extend(lists([as_long_as, one_step_each, given, processor]));
                 }
                 Known::Found(Found { of, says, as_long_as, but_for }) => {
                     fields.insert(0, "S".into());
@@ -127,7 +147,8 @@ impl Store {
                 }
                 Known::Bound(bound) => {
                     fields.insert(0, "B".into());
-                    fields.extend(bound.clone());
+                    let all = |b: &Bound| [vec![b.most.clone()], b.one_step_each.clone()].concat();
+                    fields.extend(bound.as_ref().map(all).unwrap_or_default());
                 }
                 Known::Outcome(Cached::Failed { kind, detail, clause, at }) => {
                     fields.insert(0, "F".into());
@@ -154,14 +175,14 @@ impl Store {
 
 /// Some lists in one, with how long each is in front. A line that ends too early must not be a
 /// proof of more.
-fn lists(all: [&Vec<String>; 3]) -> Vec<String> {
+fn lists<const N: usize>(all: [&Vec<String>; N]) -> Vec<String> {
     let sizes = all.iter().map(|l| l.len().to_string());
     sizes.chain(all.iter().flat_map(|l| l.iter().cloned())).collect()
 }
 
-fn listed(fields: &[String]) -> Option<[Vec<String>; 3]> {
-    let (sizes, mut rest) = fields.split_at_checked(3)?;
-    let mut out = [const { Vec::new() }; 3];
+fn listed<const N: usize>(fields: &[String]) -> Option<[Vec<String>; N]> {
+    let (sizes, mut rest) = fields.split_at_checked(N)?;
+    let mut out = [const { Vec::new() }; N];
     for (list, size) in out.iter_mut().zip(sizes) {
         let (these, others) = rest.split_at_checked(size.parse().ok()?)?;
         (*list, rest) = (these.to_vec(), others);
@@ -180,13 +201,14 @@ fn entry(line: &str) -> Option<(String, Known)> {
     let (name, c) = match fields.as_slice() {
         [tag, name, a, b, names @ ..] if tag == "V" => {
             let (obligations, panics_ruled_out) = (a.parse().ok()?, b.parse().ok()?);
-            let [as_long_as, given, processor] = listed(names)?;
+            let [as_long_as, one_step_each, given, processor] = listed(names)?;
             (
                 name,
                 Known::Outcome(Cached::Verified {
                     obligations,
                     panics_ruled_out,
                     as_long_as,
+                    one_step_each,
                     given,
                     processor,
                 }),
@@ -197,7 +219,10 @@ fn entry(line: &str) -> Option<(String, Known)> {
             (name, Known::Found(Found { of: of.clone(), says, as_long_as, but_for }))
         }
         [tag, name] if tag == "B" => (name, Known::Bound(None)),
-        [tag, name, bound] if tag == "B" => (name, Known::Bound(Some(bound.clone()))),
+        [tag, name, most, one_step_each @ ..] if tag == "B" => {
+            let (most, one_step_each) = (most.clone(), one_step_each.to_vec());
+            (name, Known::Bound(Some(Bound { most, one_step_each })))
+        }
         [tag, name, kind, detail, clause, at @ ..] if tag == "F" => {
             let clause = clause.strip_prefix('`').map(str::to_string);
             let at = at.iter().map(site).collect::<Option<_>>()?;
@@ -335,14 +360,20 @@ mod tests {
                 obligations,
                 panics_ruled_out: 1,
                 given: as_long_as.iter().skip(1).cloned().collect(),
+                one_step_each: as_long_as.iter().rev().cloned().collect(),
                 as_long_as,
                 processor,
             })
         };
+        let bound = |most: &str, names: &[&str]| {
+            let one_step_each = names.iter().map(|n| n.to_string()).collect();
+            Known::Bound(Some(Bound { most: most.into(), one_step_each }))
+        };
         let entries: Entries = [
             ("a", proved(3, &[])),
             ("d", proved(0, &["`f`", "the drop of `T`"])),
-            ("steps of a", Known::Bound(Some("2 * s.len() + 16".into()))),
+            ("steps of a", bound("2 * s.len() + 16", &[])),
+            ("steps of c", bound("16", &["`f`", "`clone` of `T`"])),
             ("steps of b", Known::Bound(None)),
             ("what is true of S", Known::Found(Found::default())),
             (
