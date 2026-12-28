@@ -439,6 +439,9 @@ fn a_multifile_method_with_two_contracts_is_refused() {
 /// An argument of each kind of type, as part of a counterexample that has to be written
 /// down whole.
 const ARGUMENTS: &str = r#"
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
 pub struct P { pub a: u8, pub b: (i16, bool) }
 pub struct T(pub u8, pub [u8; 2]);
 pub enum E { A, B(u8, u8), C { x: i32 } }
@@ -479,6 +482,25 @@ pub fn one_cell(a: &std::cell::Cell<u8>, b: &std::cell::Cell<u8>) { a.set(1); b.
 pub fn free_cell(r: &std::cell::RefCell<u8>) { *r.borrow_mut() = 1; assert!(r.replace(2) == 2) }
 pub fn shared_cell(r: &std::cell::RefCell<u8>) { if r.try_borrow().is_ok() { *r.borrow_mut() = 1; } }
 pub fn held_cell(r: &std::cell::RefCell<Vec<u8>>) -> usize { r.borrow().len() }
+
+pub struct Node { pub v: u8, pub next: Option<Rc<Node>> }
+pub fn shared(a: &Rc<u8>) { assert!(**a != 77) }
+pub fn shared_vec(a: Arc<Vec<u8>>) { assert!(a.len() != 2 || a[1] != 77) }
+pub fn shared_text(a: Arc<str>) { assert!(a.len() != 2) }
+pub fn shared_slice(a: &Rc<[u16]>) { assert!(a.len() != 2 || a[0] != 9 || Rc::strong_count(a) != 2) }
+pub fn others(a: Rc<u8>) { assert!(Rc::strong_count(&a) != 3) }
+pub fn weak_ones(mut a: Rc<u8>) { assert!(Rc::get_mut(&mut a).is_some() || Rc::strong_count(&a) > 1) }
+pub fn others_of_next(a: Rc<Node>) {
+    if let Some(n) = &a.next { assert!(n.v != 3 || Rc::strong_count(n) != 2) }
+}
+pub fn one_of_two(a: Rc<Cell<u8>>, b: Rc<Cell<u8>>) { a.set(1); b.set(2); assert!(a.get() == 1) }
+pub fn one_of_three(a: Rc<Cell<u8>>, b: &Rc<Cell<u8>>, c: Rc<Cell<u8>>) {
+    a.set(1);
+    b.set(2);
+    assert!(a.get() == 1 || Rc::strong_count(&a) != 5);
+    c.set(3);
+}
+pub fn one_with_a_cell(a: &Cell<u8>, b: Rc<Cell<u8>>) { a.set(1); b.set(2); assert!(a.get() == 1) }
 "#;
 
 #[test]
@@ -488,7 +510,9 @@ fn a_test_can_have_arguments_of_any_type() {
     let dump = Dump::of_file(&files.path("f.rs"), &probe_opts()).unwrap();
     let specs = dump.specs().unwrap();
     let names = "slice slice_mut array named tuple choice other std_enums vector length text \
-                 nested boxed bump add cell one_cell free_cell shared_cell held_cell";
+                 nested boxed bump add cell one_cell free_cell shared_cell held_cell shared \
+                 shared_vec shared_text shared_slice others weak_ones others_of_next one_of_two \
+                 one_of_three one_with_a_cell";
     let names: Vec<String> = names.split(' ').map(String::from).collect();
     let report = dump.verify(&specs, &names, &MirOptions::default()).unwrap();
     let write = |name: &String| verify::emit_test_source(&specs, &report, name, "dev").unwrap();

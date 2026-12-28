@@ -21,6 +21,7 @@ mod ptr;
 mod range;
 mod search;
 mod seq;
+pub(crate) mod shared;
 mod sink;
 mod slices;
 mod sort;
@@ -88,6 +89,9 @@ impl<'a> Machine<'_, 'a> {
         if let Some(done) = self.cell_function(st.clone(), &c) {
             return Some(done);
         }
+        if let Some(done) = self.shared_function(st.clone(), &c) {
+            return Some(done);
+        }
         if let Some(done) = self.formatter(st.clone(), &c) {
             return Some(done);
         }
@@ -153,8 +157,12 @@ impl<'a> Machine<'_, 'a> {
                 let Value::Word(len, Int::Usize) = self.cx.force(&c.arg(1)) else { return None };
                 let copies = self.clones_with(st, &elem);
                 self.has_to_fit(st, len, &elem);
-                let all = Seq::filled(elem, len, c.arg(0));
-                copies.then(|| self.cx.vec(all))
+                if self.fixed(len) == Some(0) {
+                    self.is_gone(st, c.arg(0), &elem, c.call.depth)?;
+                } else if !copies {
+                    self.so_many_of(st, &c.arg(0), &elem, len)?;
+                }
+                Some(self.cx.vec(Seq::filled(elem, len, c.arg(0))))
             }
             ("mem" | "", m @ ("size_of" | "align_of")) => {
                 let (size, align) = self.cx.size_of(c.path.generics.first()?)?;

@@ -238,6 +238,13 @@ impl Symbols<'_> {
     fn known_as_laid_out_now(&self, shape: &Shape) -> Option<(Var, Var)> {
         match shape {
             Shape::Vec(_) | Shape::String => Some((usize_word(24), usize_word(8))),
+            // A `RefCell` counts in a word how it is borrowed.
+            Shape::Opaque(name) => {
+                let cell = self.layouts.cell(&Ty::Other(name.clone())).filter(|c| c.counts)?;
+                let (size, align) = self.size_of(&cell.of)?;
+                let align = max(align, usize_word(8));
+                Some((up(smt::add(size, usize_word(8)), align), align))
+            }
             Shape::Record(def) => {
                 let repr = self.layouts.repr(&def.name).unwrap_or_default();
                 let mut all = (usize_word(0), usize_word(repr.align.unwrap_or(1)));

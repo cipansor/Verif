@@ -1,7 +1,7 @@
 //! Making symbolic values, reading parts of them, and merging two of them.
 
 use crate::mir::exec::agree::Learnt;
-use crate::mir::exec::cells::{Alike, Home, Kept};
+use crate::mir::exec::cells::{Alike, Home, Kept, Shared, Tally};
 use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
@@ -29,6 +29,8 @@ use std::rc::Rc;
 
 /// How far into a type the arrays of it are looked for.
 const MAX_TYPE_DEPTH: u32 = 8;
+/// How many `Rc`s there can be of one: to count up to 2^62 takes longer than any program runs.
+const COUNT_WIDTH: u8 = 62;
 /// The longest array whose elements a symbolic subscript is compared against one by
 /// one. A longer one still answers, but as an element nothing else is known about.
 const MAX_CHAIN: u64 = 16;
@@ -169,12 +171,18 @@ pub(crate) struct Symbols<'a> {
     pub(super) tags: RefCell<BTreeSet<u32>>,
     /// What is not known here, by the variable that stands for it, and which of these the last
     /// question hung on.
-    made_up: RefCell<BTreeMap<u32, String>>,
+    made_up: RefCell<BTreeMap<u32, LeftOpen>>,
     pub(super) hung_on: RefCell<Option<String>>,
     /// Which part of an element the reference is that leads to a place.
     pub(super) spots: RefCell<BTreeMap<Slot, Place>>,
     /// The places that others may read as well, so that nobody may write there.
     pub(super) frozen: RefCell<BTreeSet<Slot>>,
+    /// Where an `Rc` or an `Arc` has what it is of. That is freed with the last one.
+    counted: RefCell<BTreeSet<Slot>>,
+    /// The cells that say how many there are of one, and whether that was asked.
+    pub(super) tallies: RefCell<BTreeMap<Slot, Tally>>,
+    /// Where one is that was not made here, by the [`Home`] of all that is in it.
+    pub(super) shared: RefCell<BTreeMap<Home, Shared>>,
     /// Whether something was written to one of these.
     pub(super) thawed: Cell<bool>,
     /// The places of values that a pointer to a `MaybeUninit` was made to.
@@ -202,6 +210,14 @@ pub(crate) struct Symbols<'a> {
     guessed_from: Cell<Option<u32>>,
     /// Why an invariant could not be used.
     pub(super) trouble: RefCell<Option<String>>,
+}
+
+/// A value that nobody here can know.
+#[derive(Debug)]
+struct LeftOpen {
+    what: String,
+    /// When it is what it would be if nobody else did anything, which they need not.
+    quiet: Option<Pred>,
 }
 
 #[derive(Clone, Debug)]
@@ -326,6 +342,9 @@ impl<'a> Symbols<'a> {
             given: RefCell::default(),
             spots: RefCell::default(),
             frozen: RefCell::default(),
+            counted: RefCell::default(),
+            tallies: RefCell::default(),
+            shared: RefCell::default(),
             thawed: Cell::new(false),
             lent_open: RefCell::default(),
             left_empty: Cell::new(false),
@@ -611,6 +630,40 @@ impl<'a> Symbols<'a> {
         self.frozen.borrow().contains(&slot)
     }
 
+    /// Note that this is where an `Rc` or an `Arc` has what it is of.
+    pub(crate) fn note_shared(&self, slot: Slot) {
+        self.counted.borrow_mut().insert(slot);
+    }
+
+    /// Where that is, of all that there are.
+    pub(super) fn shared_slots(&self) -> Vec<Slot> {
+        self.counted.borrow().iter().copied().collect()
+    }
+
+    /// Note that such a cell says how many of them there are.
+    pub(crate) fn note_count(&self, cell: &Value, weak: bool) {
+        if let Value::Cell(at) = self.force(cell) {
+            let slots = at.cases().into_iter().map(|(_, loc)| loc.slot);
+            let tally = Tally { weak, asked: false };
+            self.tallies.borrow_mut().extend(slots.map(|slot| (slot, tally)));
+        }
+    }
+
+    pub(crate) fn is_count(&self, slot: Slot) -> bool {
+        self.tallies.borrow().contains_key(&slot)
+    }
+
+    /// Whether a place is in what an `Rc` or an `Arc` is of.
+    pub(crate) fn is_in_shared(&self, at: &Target) -> bool {
+        let counted = self.counted.borrow();
+        !counted.is_empty() && at.cases().iter().any(|(_, loc)| counted.contains(&loc.slot))
+    }
+
+    /// Whether there is an `Rc` or an `Arc` by now.
+    pub(crate) fn has_shared(&self) -> bool {
+        !self.counted.borrow().is_empty()
+    }
+
     /// Whether no other place can be this one, as long as it is there.
     pub(crate) fn is_alone(&self, slot: Slot) -> bool {
         matches!(slot, Slot::Local { .. }) || self.alone.borrow().contains(&slot)
@@ -701,6 +754,40 @@ impl<'a> Symbols<'a> {
             }
             // Not everything that fits in the fields is one that somebody can have made.
             Shape::Record(def) if def.is_walker() && !by.round => Value::Unknown,
+            Shape::Record(def) if def.is_shared() || def.has_counts() => {
+                // What there is behind a `Weak` can be gone, and it is one itself.
+                let is_weak = def.is_shared() && !matches!(def.fields[0].ty, Ty::Ref { .. });
+                let label = &match is_weak && !label.contains(GUESSED) {
+                    true => format!("{GUESSED}{label}"),
+                    false => label.to_string(),
+                };
+                if is_weak {
+                    self.begins_to_guess();
+                }
+                // Whoever calls the function can have made as many as it likes. They are not that
+                // many where two that it is given are one, or where others can change it.
+                let is_free = matches!(by.home, Home::Behind(_)) && place.is_none();
+                let fields = def.fields.iter().enumerate().map(|(i, f)| {
+                    if !matches!(f.name.as_deref(), Some("strong" | "weak")) {
+                        return self.any_at(&f.ty, label, at(&format!(".{i}")), by);
+                    }
+                    let Some(of) = self.layouts.cell(&f.ty) else { return Value::Unknown };
+                    let which = counted_as(f.name.as_deref() == Some("weak"), of.atomic);
+                    let first = match is_free && !label.contains(GUESSED) {
+                        true => self.first_count(which, label),
+                        false => self.any_count(which, label, None),
+                    };
+                    let slot = self.new_cell(by.home, first, &of, label);
+                    let cell = Value::Cell(Target::At(Loc::slot(slot)));
+                    self.note_count(&cell, which == "Weak");
+                    cell
+                });
+                let fields: Vec<Value> = fields.collect();
+                if let Some(shared) = self.shared.borrow_mut().get_mut(&by.home) {
+                    shared.has(&fields, is_free && !label.contains(GUESSED));
+                }
+                Value::Record(def.clone(), fields)
+            }
             Shape::Record(def) => {
                 let fields = def.fields.iter().enumerate().map(|(i, f)| {
                     let name = f.name.clone().unwrap_or_else(|| i.to_string());
@@ -762,6 +849,10 @@ impl<'a> Symbols<'a> {
                     (true, None) => drop(self.alone.borrow_mut().insert(slot)),
                     (true, Some(n)) => drop(self.lent_at.borrow_mut().insert(slot, n)),
                     (false, _) => drop(self.frozen.borrow_mut().insert(slot)),
+                }
+                if matches!(self.layouts.shape(&to), Shape::Record(def) if def.has_counts()) {
+                    self.note_shared(slot);
+                    self.shared.borrow_mut().insert(home, Shared::led_to_from(by.home));
                 }
                 Value::Ref(Target::At(Loc::slot(slot)))
             }
@@ -858,6 +949,55 @@ impl<'a> Symbols<'a> {
             && ty_label(&row.elem) == ty_label(elem)
     }
 
+    /// How many `Rc`s there are, `Arc`s or `Weak`s, of something that others can have too. Nobody need
+    /// have made one or dropped one since there were as many as it `was`, where that is so.
+    pub(super) fn any_count(&self, which: &str, of: &str, was: Option<(Var, Pred)>) -> Value {
+        let of = if of.is_empty() { String::new() } else { format!(" of `{}`", plain(of)) };
+        let v = self.left_open(COUNT_WIDTH, format!("how many `{which}`s there are{of}"));
+        let n = smt::truncate(v, USIZE_WIDTH);
+        if let (Some((was, is_known)), Some(open)) =
+            (was, self.made_up.borrow_mut().get_mut(&smt::index(v)))
+        {
+            open.quiet = Some(smt::and(is_known, smt::eq(n, was)));
+        }
+        Value::usize(n)
+    }
+
+    /// Whether a value hangs on something that is not known here.
+    pub(super) fn is_left_open(&self, v: Var) -> bool {
+        let made_up = self.made_up.borrow();
+        !made_up.is_empty() && smt::variables(&[v.0]).iter().any(|v| made_up.contains_key(v))
+    }
+
+    /// When nobody else did anything of what a condition is about, as far as it is known what
+    /// that comes to, and one thing that somebody can have done.
+    pub(super) fn when_quiet(&self, p: Pred) -> Option<(Pred, String)> {
+        let made_up = self.made_up.borrow();
+        let (mut all, mut what) = (smt::truth(true), None);
+        let mut left = smt::variables(&[p.0]);
+        let mut seen = BTreeSet::new();
+        while let Some(v) = left.pop() {
+            let Some(LeftOpen { what: of, quiet }) = made_up.get(&v) else { continue };
+            if seen.insert(v) {
+                // Of what is open without that nothing is certain to be possible.
+                let quiet = quiet.unwrap_or(smt::truth(false));
+                all = smt::and(all, quiet);
+                left.extend(smt::variables(&[quiet.0]));
+                what.get_or_insert_with(|| of.clone());
+            }
+        }
+        Some((all, what?))
+    }
+
+    /// The same when the function is called, of one that it was given: there is that one, and one
+    /// `Weak` for all the `Rc`s together.
+    fn first_count(&self, which: &str, of: &str) -> Value {
+        let others = if which == "Weak" { "" } else { "other " };
+        let label = format!("how many {others}`{which}`s there are of `{}`", plain(of));
+        let n = self.var(COUNT_WIDTH, &label, Show::Int(Int::U64));
+        Value::usize(smt::add(smt::truncate(n, USIZE_WIDTH), smt::word(1, USIZE_WIDTH)))
+    }
+
     /// Something is made up from now on of which a trait may promise more than is known here.
     pub(super) fn begins_to_guess(&self) {
         if self.guessed_from.get().is_none() {
@@ -869,7 +1009,8 @@ impl<'a> Symbols<'a> {
     /// of it is not known to be wrong.
     pub(super) fn left_open(&self, width: u8, what: String) -> Var {
         let v = self.hidden(width);
-        self.made_up.borrow_mut().insert(smt::index(v), what);
+        let open = LeftOpen { what, quiet: None };
+        self.made_up.borrow_mut().insert(smt::index(v), open);
         v
     }
 
@@ -881,7 +1022,8 @@ impl<'a> Symbols<'a> {
         }
         if !self.made_up.borrow().is_empty() {
             let made_up = self.made_up.borrow();
-            let what = smt::variables(&[p.0]).iter().find_map(|v| made_up.get(v).cloned());
+            let open = |v: &u32| made_up.get(v).filter(|open| open.quiet.is_none());
+            let what = smt::variables(&[p.0]).iter().find_map(open).map(|open| open.what.clone());
             if what.is_some() {
                 *self.hung_on.borrow_mut() = what;
                 return true;
@@ -1917,4 +2059,13 @@ fn table(writes: &mut Vec<(Index, Value)>) -> Option<Vec<(u64, Value)>> {
 /// value.
 fn is_code(name: &str) -> bool {
     is_function(name) || name.starts_with("dyn ") || name.starts_with("impl ")
+}
+
+/// What is counted of an `Rc`, or of an `Arc`, which has to be `atomic` for that.
+pub(super) fn counted_as(is_weak: bool, is_atomic: bool) -> &'static str {
+    match (is_weak, is_atomic) {
+        (true, _) => "Weak",
+        (false, true) => "Arc",
+        (false, false) => "Rc",
+    }
 }

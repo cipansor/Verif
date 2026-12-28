@@ -53,6 +53,12 @@ impl Sizes {
                 self.add(of, &to, &at, left || mutable, deep);
             }
             Shape::Box(to) if deep < DEEP => self.add(of, &to, at, left, deep + 1),
+            Shape::Record(def) if def.is_shared() => {
+                let held = def.args.first().filter(|_| !def.name.ends_with("Weak"));
+                if let Some(to) = held.filter(|_| deep < DEEP) {
+                    self.add(of, to, at, left, deep + 1);
+                }
+            }
             Shape::Record(def) if deep < DEEP => {
                 for (i, f) in def.fields.iter().enumerate() {
                     let name = f.name.clone().unwrap_or(i.to_string());

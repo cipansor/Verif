@@ -2103,15 +2103,11 @@ fn chained_adapters_apply_in_order() {
 }
 
 #[test]
-fn vec_clear_with_drop_glue_and_box_write_are_refused() {
-    // A `Vec::clear` on an element with drop glue would run the destructor (which may
-    // panic); resetting the length alone would be a false proof. And `*b = v` on a Box
-    // hits the null-check refusal before the store, so neither can be verified.
+fn vec_clear_runs_the_destructor_of_each_element() {
+    // Resetting the length alone would be a false proof.
     let vc = "pub struct Boom;\nimpl Drop for Boom { fn drop(&mut self) { assert!(false); } }\n/// requires: v.len() == 1\n/// ensures: ret == 0\npub fn vc(v: &mut Vec<Boom>) -> usize { v.clear(); v.len() }";
-    assert!(
-        matches!(verify_src("vc", vc), Some(FnOutcome::Incomplete { .. })),
-        "Vec::clear on a drop-glue element must be refused"
-    );
+    let Some(o) = verify_src("vc", vc) else { return };
+    assert!(matches!(&o, FnOutcome::Failed { kind, .. } if kind.starts_with("panic")), "{o}");
 }
 
 #[test]

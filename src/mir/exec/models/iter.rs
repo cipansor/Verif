@@ -10,7 +10,7 @@ use crate::mir::exec::call::Passed;
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::later::{is_full, is_plain, less};
-use crate::mir::exec::layout::{EnumDef, FROM_FN, Field, RecordDef, Shape};
+use crate::mir::exec::layout::{EnumDef, FROM_FN, Field, RecordDef, Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Mark, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::models::numeric::{enum_def, one};
@@ -428,11 +428,17 @@ impl<'a> Machine<'_, 'a> {
             "copied" | "cloned" => {
                 // `cloned::<'_, T>` clones each when it is asked for.
                 let copies = c.method() == "copied";
-                if !copies && !c.path.generics.last().is_some_and(|t| self.clones_with(&mut st, t))
-                {
-                    return Ok(None);
+                match c.path.generics.last() {
+                    _ if copies => Some(boxed(Iter::Copied(Box::new(it.clone())))),
+                    Some(t) if self.clones_with(&mut st, t) => {
+                        Some(boxed(Iter::Copied(Box::new(it.clone()))))
+                    }
+                    Some(t) if self.is_cloned_by_counting(t) => {
+                        let clone = Value::Fn(format!("<{} as Clone>::clone", ty_label(t)).into());
+                        Some(boxed(Iter::Map(Box::new(it.clone()), clone)))
+                    }
+                    _ => return Ok(None),
                 }
-                Some(boxed(Iter::Copied(Box::new(it.clone()))))
             }
             "enumerate" => Some(boxed(Iter::Enumerate(Box::new(it.clone()), usize_word(0)))),
             "rev" => Some(boxed(Iter::Rev(Box::new(it.clone())))),

@@ -3,11 +3,13 @@
 use crate::mir::exec::arith::{binary, compare};
 use crate::mir::exec::layout::{EnumDef, REVERSE, Shape};
 use crate::mir::exec::memory::Memory;
+use crate::mir::exec::models::shared::VALUE;
 use crate::mir::exec::quantifier::{Property, Range, Relation};
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{EnumValue, Index, Seq, Target, Value, constant};
+use crate::mir::exec::value::{EnumValue, Index, Loc, Seq, Target, Value, constant};
 use crate::mir::parse::{BinOp, Ty};
 use crate::smt::{self, Pred, Var};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -75,6 +77,10 @@ impl Symbols<'_> {
                 Value::Ref(at) => mem.whole(self, &mem.read_target(self, &at)),
                 Value::Boxed(held) => self.force(&held),
                 Value::Owned(..) => mem.opened(self, v),
+                Value::Record(ref def, _) if def.is_shared() => match self.led_to_by(mem, &v) {
+                    Some(at) => mem.whole(self, &mem.read_target(self, &at.step(VALUE))),
+                    None => return v,
+                },
                 v => return v,
             }
         }
@@ -113,9 +119,62 @@ impl Symbols<'_> {
             && self.layouts.holds_only(&a.ty, &mut BTreeSet::new(), &equals_itself)
     }
 
+    /// Whether two values are `Rc`s that can lead to one place, of a type that somebody wrote a
+    /// `PartialEq` for. The library need not ask that whether the value equals itself.
+    pub(crate) fn may_be_one_shared(&self, mem: &Memory, a: &Value, b: &Value) -> bool {
+        let of = |v: &Value| match self.follow(mem, v) {
+            Value::Record(def, _) if def.is_shared() => def.args.first().cloned(),
+            _ => None,
+        };
+        if of(a).is_none_or(|ty| self.is_compared_by_parts(ty)) {
+            return false;
+        }
+        match (self.led_to_by(mem, a), self.led_to_by(mem, b)) {
+            (Some(p), Some(q)) => {
+                let (p, q) = (p.cases(), q.cases());
+                let is_apart = |x: &Loc| q.iter().all(|(_, y)| mem.are_apart(self, x.slot, y.slot));
+                !p.iter().all(|(_, x)| is_apart(x))
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether nobody wrote how a value of a type is compared, or what is in an `Rc` in it, and it
+    /// is known.
+    fn is_compared_by_parts(&self, ty: Ty) -> bool {
+        let left = RefCell::new(vec![ty]);
+        let is_said = |s: &Shape| match s {
+            Shape::Record(def) => !self.compares_itself(&def.name),
+            Shape::Enum(def) => !self.compares_itself(&def.name),
+            Shape::Pointer { to, raw: false, .. } => match self.layouts.shape(to) {
+                Shape::Record(def) if def.has_counts() => {
+                    left.borrow_mut().extend(def.args.first().cloned());
+                    true
+                }
+                _ => false,
+            },
+            // One of a number is what that is. To compare a `RefCell` can panic.
+            Shape::Opaque(name) => self.layouts.cell(&Ty::Other(name.clone())).is_some_and(|of| {
+                let is_plain = |s: &Shape| matches!(s, Shape::Int(_) | Shape::Bool);
+                !of.counts && !of.atomic && is_plain(&self.layouts.shape(&of.of))
+            }),
+            _ => true,
+        };
+        let mut seen = BTreeSet::new();
+        loop {
+            let Some(ty) = left.borrow_mut().pop() else { return true };
+            if !self.layouts.holds_only(&ty, &mut seen, &is_said) {
+                return false;
+            }
+        }
+    }
+
     fn same_parts(&self, mem: &Memory, a: &Value, b: &Value) -> Option<Pred> {
         if self.is_one_input(a, b) {
             return Some(smt::truth(true));
+        }
+        if self.may_be_one_shared(mem, a, b) {
+            return None;
         }
         let (a, b) = (self.looked_at(mem, a), self.looked_at(mem, b));
         let all = |xs: &[Value], ys: &[Value]| {
@@ -133,9 +192,14 @@ impl Symbols<'_> {
                 if let Some(same) = self.equals_itself(&x.def.ty(), &a, &b, mem).ok()? {
                     return Some(same);
                 }
-                let mut same = smt::eq(x.tag?, y.tag?);
+                let (s, t) = (self.settled(x.tag?), self.settled(y.tag?));
+                let mut same = smt::eq(s, t);
                 for (k, p, q) in in_both(x, y) {
-                    same = smt::and(same, smt::implies(x.is(k)?, all(p?, q?)?));
+                    let is_it = |tag| smt::eq_const(tag, u128::from(k));
+                    let both = smt::and(is_it(s), is_it(t));
+                    if smt::truth_of(both) != Some(false) {
+                        same = smt::and(same, smt::implies(is_it(s), all(p?, q?)?));
+                    }
                 }
                 Some(same)
             }

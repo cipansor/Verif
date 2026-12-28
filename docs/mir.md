@@ -131,7 +131,8 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
 }
 ```
 
-- **A reference is what it points at.** `c` and `*c` are one thing for a `c: &mut u16`. In
+- **A reference is what it points at.** `c` and `*c` are one thing for a `c: &mut u16`, and so are
+  `b`, `*b` and `**b` for a `b: &Box<u8>`. One more `*` is refused, as it is by `rustc`. In
   `ensures`, an argument that is a `&mut` has the value from the end, and `old(…)` the one
   from the start.
 - **Quantifiers** are `all`, `any` and `contains` of a range or a sequence, with `rev`, `zip`,
@@ -1026,9 +1027,10 @@ self.len = 0, written(self.items[0]) = false`. A loop that fills such a row, or 
 `Vec` before a `set_len`, needs nothing written over it when it goes from one end to the other.
 
 Two `&` that a function is given can lead to one place, and where `std::ptr::eq(a, b)` holds, there
-is one value in it. That is known of a whole number, `bool`, struct or enum. Of parts of what the
-function is given, and of what raw pointers lead to, it is not: what is only wrong because two of
-them have something in common is `incomplete`.
+is one value in it. That is known of a whole number, `bool`, struct or enum, of the cells in it, and
+of what the references in it lead to. Of parts of what the function is given, and of what raw
+pointers lead to, it is not: what is only wrong because two of them have something in common is
+`incomplete`.
 
 ### A pointer that a function is given
 
@@ -1269,7 +1271,72 @@ pub fn the_first(a: &Cell<u8>, b: &Cell<u8>) -> u8 {
   cell.
 
 Not known are a cell of a slice or a `Vec` that the function is given, one in a `static`,
-`Rc<Cell<T>>`, `Cell::from_mut`, `as_ptr` and `OnceCell`.
+`Cell::from_mut`, `as_ptr` and `OnceCell`. One in an `Rc` is a cell like any other.
+
+## `Rc`, `Arc` and `Weak`
+
+`verif` counts them. A contract can ask for `Rc::strong_count(&a)`, `Rc::weak_count(&a)` and
+`Rc::ptr_eq(&a, &b)`, and for what is in one with `*a` or `a.field`:
+
+```rust
+use std::rc::{Rc, Weak};
+
+pub struct Node {
+    value: u32,
+    parent: Weak<Node>,
+}
+
+/// ensures: ret == Rc::strong_count(parent)
+pub fn child(parent: &Rc<Node>, value: u32) -> usize {
+    let child = Node { value, parent: Rc::downgrade(parent) };
+    child.parent.strong_count()
+}
+
+/// ensures: *ret == value && Rc::strong_count(&ret) == 1
+pub fn alone(value: u32) -> Rc<u32> {
+    let first = Rc::new(value);
+    let second = first.clone();
+    drop(first);
+    second
+}
+
+/// requires: **at < 1000
+/// ensures: ret == old(**at) + 1 && Rc::strong_count(at) == 1
+pub fn more(at: &mut Rc<u32>) -> u32 {
+    *Rc::make_mut(at) += 1;
+    **at
+}
+
+/// requires: !Rc::ptr_eq(&a, &b)
+/// ensures: ret == old(Rc::strong_count(&b))
+pub fn the_other_stays(a: Rc<u8>, b: Rc<u8>) -> usize {
+    drop(a);
+    Rc::strong_count(&b)
+}
+```
+
+- **How many there are of one that a function is given is not known.** There are as many as the
+  function can see, and up to 2<sup>62</sup> others. A counterexample says how many it takes: `` how
+  many other `Rc`s there are of `a` = 1 ``. `--emit-test` makes them with `clone` and forgets them.
+- **Two that a function is given can be one**, as for [cells](#cell-and-refcell). Without its
+  `requires`, `the_other_stays` is refuted that way.
+- **What is in one is dropped with the last of them**, and its destructor runs there. Where a given
+  one may be the last, what it has goes too, which can be another one that the function has: after
+  `drop(p)` it is only known how many there are of `q` if `p` was not the last one, or if nothing
+  that `p` has can lead to `q`. What hangs on the rest is `incomplete`.
+- **[Code that the caller brings](#code-that-the-caller-brings) can keep an `Rc` that it is given**,
+  and clone one that it is lent. Of an `Arc` that somebody else can have, how many there are can
+  change at any time, so a contract cannot ask for that unless nobody else has one.
+- **Two are equal if what is in them is.** A `PartialEq` that somebody wrote for that is run. Rust
+  does not say whether an `Rc` of what is `Eq` is asked at all when it is compared with itself, so
+  both ways have to be right. Whether `Vec::retain` drops one element before it asks about the next
+  is not said either, and is `incomplete` where that shows.
+
+There are `new`, `from`, `default`, `clone`, `downgrade`, `upgrade`, `get_mut`, `make_mut`,
+`try_unwrap`, `into_inner` and `unwrap_or_clone`, for what has a size and for `Rc<[T]>`, `Rc<str>`
+and `Rc<dyn Trait>`. Not known are `as_ptr`, `into_raw`, `from_raw` and `new_cyclic`, loops that
+drop the `Rc`s in a `Vec` of any length, and [functions that call themselves](#recursion) on what is
+behind an `Rc`.
 
 ## Reading a report
 
@@ -1409,8 +1476,9 @@ included. A call to one that is not on this list is `incomplete`.
   a text that `write!` may never write leaves the function `incomplete`.
 - **What goes over the parts of a value**: `==`, `<`, `cmp`, `hash` and `{:?}` of an `Option`, a
   tuple, a sequence and the like. Where nothing but the library is in it, it does not panic, and
-  with a type parameter in it it does what [such code](#code-that-the-caller-brings) does. With a
-  type of the crate that has a `PartialEq` or a `Debug` that somebody wrote, it is refused in there.
+  with a type parameter in it it does what [such code](#code-that-the-caller-brings) does. A
+  `PartialEq` of the crate that somebody wrote is run for what is in an `Option`, a `Box`, an `Rc`
+  or an `Arc`. In a sequence it is refused, and so is a `Debug` that somebody wrote.
 - **The vectors of x86-64**: what `core::arch::x86_64` has for an `__m128i` in SSE2, SSE3, SSSE3,
   SSE4.1, SSE4.2 and PCLMULQDQ, and for an `__m256i` in AVX and AVX2. That is loads and stores,
   arithmetic, comparisons, shifts, shuffles, blends and conversions, up to `_mm256_movemask_epi8`.
@@ -1445,15 +1513,15 @@ A function in the crate with one of these names is run, and is not taken for the
 What a raw pointer leads to that a function is given, as long as no [`valid(p,
 n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, an
 atomic in a row of them that nobody else has, threads that a function starts, `async`, `HashMap` and
-the other collections, `Rc`, `UnsafeCell` and `OnceCell`, files and time, the text that a width or
-`{:?}` of a text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
+the other collections, `UnsafeCell` and `OnceCell`, files and time, the text that a width or `{:?}`
+of a text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
 
 A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,
 is not checked: the MIR has one name for both.
 
 A function that never looks at such a value can still be checked. It can also drop one, as long as
-nothing in it has a destructor that somebody wrote: that a `HashMap<u8, Vec<u8>>`, an `Rc<str>` or a
-`Mutex<u32>` goes only frees it. And it can compare two values of `Path`, `IpAddr`, `ErrorKind` and
+nothing in it has a destructor that somebody wrote: that a `HashMap<u8, Vec<u8>>` or a `Mutex<u32>`
+goes only frees it. And it can compare two values of `Path`, `IpAddr`, `ErrorKind` and
 what is like them, and ask which variant one is: then both ways are gone, and what goes wrong in one
 of them alone is `incomplete` and not a counterexample.
 

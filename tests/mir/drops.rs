@@ -385,32 +385,39 @@ fn an_unmodelled_drop_is_refused_not_assumed_away() {
         verify_src("owns", &source)
     };
     for ty in [
-        "std::rc::Rc<#>",
-        "std::sync::Arc<#>",
-        "std::rc::Weak<#>",
         "std::sync::Mutex<#>",
         "std::sync::RwLock<Vec<#>>",
         "std::borrow::Cow<'_, #>",
         "std::collections::HashMap<u8, #>",
         "std::collections::BTreeMap<#, u8>",
         "std::collections::VecDeque<Option<#>>",
-        "std::rc::Rc<std::cell::RefCell<Vec<#>>>",
     ] {
         let Some(free) = of(&ty.replace('#', "u8")) else { return };
         assert!(free.is_verified(), "{ty}: {free}");
         let bomb = of(&ty.replace('#', "Bomb")).unwrap();
         assert!(matches!(bomb, FnOutcome::Incomplete { .. }), "{ty}: {bomb}");
     }
-    // What is in a cell is known, and that it is dropped with it.
-    for ty in ["std::cell::RefCell<#>", "std::cell::Cell<#>", "std::cell::RefCell<Option<#>>"] {
+    // What is in a cell is known, and that it is dropped with it. The last `Rc` drops it too.
+    for ty in [
+        "std::cell::RefCell<#>",
+        "std::cell::Cell<#>",
+        "std::cell::RefCell<Option<#>>",
+        "std::rc::Rc<#>",
+        "std::sync::Arc<#>",
+        "std::rc::Rc<std::cell::RefCell<Option<#>>>",
+    ] {
         assert!(of(&ty.replace('#', "u8")).unwrap().is_verified(), "{ty}");
         let bomb = of(&ty.replace('#', "Bomb")).unwrap();
         assert!(matches!(bomb, FnOutcome::Failed { .. }), "{ty}: {bomb}");
     }
-    // What is behind a `dyn` can be anything, and what these do when they go is more.
-    for ty in
-        ["std::rc::Rc<dyn Fn()>", "std::sync::MutexGuard<'_, u8>", "std::cell::RefMut<'_, u8>"]
-    {
+    // A `Weak` drops nothing.
+    assert!(of("std::rc::Weak<Bomb>").unwrap().is_verified());
+    // What is behind a `dyn` can be anything.
+    let o = of("std::rc::Rc<dyn Fn()>").unwrap();
+    let hangs = matches!(&o, FnOutcome::Verified { as_long_as, .. } if !as_long_as.is_empty());
+    assert!(hangs, "{o}");
+    // What these do when they go is more.
+    for ty in ["std::sync::MutexGuard<'_, u8>", "std::cell::RefMut<'_, u8>"] {
         let o = of(ty).unwrap();
         assert!(matches!(o, FnOutcome::Incomplete { .. }), "{ty}: {o}");
     }
@@ -431,7 +438,7 @@ fn the_drop_fixtures_decide_and_the_false_ones_are_refuted() {
         "destructor_panic_guarded",
         "guard_misguarded_cannot_prove_this",
         "destructor_panic_cannot_prove_this",
-        "rc_of_one_with_a_destructor_is_refused",
+        "rc_of_one_with_a_destructor_cannot_prove_this",
     ];
     let Some(report) = verify_realistic(&names) else { return };
 
@@ -439,7 +446,7 @@ fn the_drop_fixtures_decide_and_the_false_ones_are_refuted() {
         let o = outcome(&report, name);
         assert!(o.is_verified(), "`{name}` must verify, got: {o}");
     }
-    for name in ["guard_misguarded_cannot_prove_this", "destructor_panic_cannot_prove_this"] {
+    for name in &names[3..] {
         let o = outcome(&report, name);
         match o {
             FnOutcome::Failed { kind, .. } => assert!(
@@ -451,11 +458,6 @@ fn the_drop_fixtures_decide_and_the_false_ones_are_refuted() {
                  treating the `drop` as a no-op, or dropping the path at it, would hide it"
             ),
         }
-    }
-    // How often what it is of is dropped is not known.
-    match outcome(&report, "rc_of_one_with_a_destructor_is_refused") {
-        FnOutcome::Incomplete { .. } | FnOutcome::Skipped { .. } => {}
-        other => panic!("an `Rc` drop must be refused, got: {other}"),
     }
 }
 

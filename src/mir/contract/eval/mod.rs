@@ -14,7 +14,7 @@ pub(crate) use types::{ByBound, Words};
 
 use crate::mir::contract::ast::{Expr, Pattern};
 use crate::mir::contract::eval::number::{decimal, literal, same_type, takes_the_cast};
-use crate::mir::exec::{Memory, Step, Symbols, Trust, Value, compare, constant, float};
+use crate::mir::exec::{Memory, Step, Symbols, Trust, VALUE, Value, compare, constant, float};
 use crate::mir::parse::{BinOp, Int, Num, Real};
 use crate::smt::{self, Pred, Var};
 use std::cell::{Cell, RefCell};
@@ -521,16 +521,26 @@ impl<'s, 'a> Eval<'s, 'a> {
         entry.unwrap_or(self.s.now)
     }
 
-    fn through(&self, mut v: Value) -> Value {
-        loop {
-            v = match v {
-                Value::Lazy(_) => self.s.cx.force(&v),
-                Value::Ref(at) => self.memory().read_target(self.s.cx, &at),
-                Value::Boxed(v) => self.s.cx.force(&v),
-                Value::Owned(..) => self.memory().opened(self.s.cx, v),
-                v => return v,
-            };
+    fn through(&self, v: Value) -> Value {
+        let mut v = self.s.cx.force(&v);
+        while let Some(held) = self.behind(&v) {
+            v = self.s.cx.force(&held);
         }
+        v
+    }
+
+    /// What a reference, a box or an `Rc` leads to.
+    fn behind(&self, v: &Value) -> Option<Value> {
+        Some(match v {
+            Value::Ref(at) => self.memory().read_target(self.s.cx, at),
+            Value::Boxed(v) => (**v).clone(),
+            Value::Owned(..) => self.memory().opened(self.s.cx, v.clone()),
+            Value::Record(def, _) if def.is_shared() => {
+                let at = self.s.cx.led_to_by(self.memory(), v)?;
+                self.memory().read_target(self.s.cx, &at.step(VALUE))
+            }
+            _ => return None,
+        })
     }
 
     fn term(&self, e: &Expr, want: Option<Num>) -> Result<Term, String> {
@@ -558,7 +568,10 @@ impl<'s, 'a> Eval<'s, 'a> {
                         Known { value: self.settled(&k), fields: false, ..k }
                     }
                     Value::Ptr(at) => self.pointed_at(inner, &at, k.given)?,
-                    _ if self.refers(inner) => k,
+                    Value::Record(def, _) if def.is_shared() => {
+                        Known { value: self.settled(&k), fields: false, ..k }
+                    }
+                    _ if self.refers(inner) || self.leads_on(inner) => k,
                     _ => return Err(format!("`{}` is not a reference", show(inner))),
                 };
                 self.computed.set(outer || self.computed.get());
@@ -694,6 +707,29 @@ impl<'s, 'a> Eval<'s, 'a> {
             Expr::Method(..) => true,
             _ => false,
         }
+    }
+
+    /// Whether there is something behind `*b` too, as for a `b: &Box<u8>`. The value of both is
+    /// what is at the end.
+    fn leads_on(&self, e: &Expr) -> bool {
+        let (mut of, mut left) = (e, 1);
+        while let Expr::Deref(inner) = of {
+            (of, left) = (inner, left + 1);
+        }
+        let mut v = self.place(of).ok().filter(|k| !k.fields).map(|k| self.s.cx.force(&k.value));
+        while let (Some(at), true) = (&v, left > 0) {
+            left -= 1;
+            v = match self.behind(at) {
+                // One that is on the heap is a box before anybody looks into it.
+                Some(held @ Value::Boxed(_)) if matches!(at, Value::Owned(..)) => {
+                    self.behind(&held)
+                }
+                Some(_) if matches!(at, Value::Owned(..)) => None,
+                held => held,
+            };
+            v = v.map(|v| self.s.cx.force(&v));
+        }
+        v.is_some()
     }
 
     /// An expression that names a place, before any reference is followed.

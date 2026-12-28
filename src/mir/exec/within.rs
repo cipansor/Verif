@@ -133,7 +133,12 @@ impl<'a> Machine<'_, 'a> {
                 Shape::Enum(def) if !def.is_std() => written(&def.name),
                 Shape::Pointer { raw: true, .. } => Runs::Nothing,
                 Shape::Pointer { .. } if of.0 == "Pointer" => Runs::Nothing,
-                Shape::Pointer { to, .. } => self.parts_run(to, of, depth + 1),
+                Shape::Pointer { to, .. } => match self.cx.layouts.shape(to) {
+                    Shape::Record(def) if def.has_counts() => {
+                        self.parts_run(&def.args[0], of, depth + 1)
+                    }
+                    _ => self.parts_run(to, of, depth + 1),
+                },
                 Shape::Opaque(name) if is_function(name) => Runs::Nothing,
                 Shape::Opaque(name) if self.is_brought(&Ty::Other(name.clone())) => Runs::Brought,
                 Shape::Opaque(name) if of.1 == "fmt" => match self.prints_with(name) {

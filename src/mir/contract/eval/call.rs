@@ -3,8 +3,8 @@
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::types::declared;
 use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show};
-use crate::mir::exec::{Meant, Target, Value};
-use crate::mir::parse::{Int, MirFn, Ty};
+use crate::mir::exec::{CalleeName, Meant, Target, Value};
+use crate::mir::parse::{BinOp, Int, MirFn, Ty};
 use crate::smt::{self, Pred};
 
 impl<'a> Eval<'_, 'a> {
@@ -15,6 +15,7 @@ impl<'a> Eval<'_, 'a> {
                 Err(_) if matches!(path, "std::ptr::eq" | "core::ptr::eq") => {
                     return self.are_one(path, args);
                 }
+                Err(why) => return self.of_shared(name, args)?.ok_or(why),
                 found => found,
             },
             None if path == "valid" => return self.valid(args),
@@ -69,6 +70,41 @@ impl<'a> Eval<'_, 'a> {
         let same = same.ok_or("whether one of the cells is a part of the other is not known")?;
         self.computed.set(true);
         Ok(Known { given: smt::and(x, y), ..Known::plain(Value::Bool(same)) })
+    }
+
+    /// `Rc::strong_count(&x)`, `Rc::weak_count(&x)` and `Rc::ptr_eq(&x, &y)`, or those of an `Arc`
+    fn of_shared(&self, name: &str, args: &[Expr]) -> Result<Option<Known>, String> {
+        let (cx, path) = (self.s.cx, CalleeName::parse(name));
+        let module = path.qualifier.split_once("::").map_or("", |(_, rest)| rest);
+        if !["rc::Rc", "sync::Arc"].contains(&module) || path.trait_path.is_some() {
+            return Ok(None);
+        }
+        if cx.stays.get() {
+            return Err(format!("`{}` is about how many there are, which changes", path.method));
+        }
+        let one = |e: &Expr| {
+            let k = self.known(e, None)?;
+            let v = cx.follow(self.memory(), &k.value);
+            let is = matches!(&v, Value::Record(def, _) if def.name == format!("alloc::{module}"));
+            let at = cx.led_to_by(self.memory(), &v).filter(|_| is);
+            let at = at.ok_or_else(|| format!("`{}` is no known `{module}`", show(e)))?;
+            Ok::<_, String>((k.given, at))
+        };
+        let (given, value) = match (path.method.as_str(), args) {
+            ("ptr_eq", [a, b]) => {
+                let ((x, a), (y, b)) = (one(a)?, one(b)?);
+                let same = cx.compare_pointers(self.memory(), BinOp::Eq, &a, &b);
+                (smt::and(x, y), Value::Bool(same))
+            }
+            (m @ ("strong_count" | "weak_count"), [a]) => {
+                let (given, at) = one(a)?;
+                let n = cx.count_in(self.memory(), &at, module == "sync::Arc", m == "weak_count");
+                (given, Value::usize(n.ok_or("how many there are is not known")?))
+            }
+            _ => return Ok(None),
+        };
+        self.computed.set(true);
+        Ok(Some(Known { given, ..Known::plain(value) }))
     }
 
     /// `written(x)`

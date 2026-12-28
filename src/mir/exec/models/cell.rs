@@ -151,7 +151,7 @@ impl Machine<'_, '_> {
     }
 
     /// Put a value in a cell of which it is known what is in it.
-    fn put_in(&mut self, st: &mut State, place: &Target, v: Value) -> Result<(), Stuck> {
+    pub(super) fn put_in(&mut self, st: &mut State, place: &Target, v: Value) -> Result<(), Stuck> {
         st.mem
             .put(self.cx, place, v)
             .map_err(|_| "what is put in a cell could not be followed".to_string())?;

@@ -54,13 +54,17 @@ everything is decided. The gap is in what can be read and not in what can be pro
    `to_uppercase`, a `split` by a text that is not a constant, `collect` of characters into a
    `String`, and that a number of more than 8 bits comes back from its text: `x.to_string().parse()
    == Ok(x)`. *Done when* `percent-encoding` and `semver` are decided.
-6. **More of [cells](docs/mir.md#cell-and-refcell).** Those in a slice, a `Vec` or a `static`, in an
-   `Rc`, a clone of a `Vec` of them, `Cell::from_mut`, `UnsafeCell` and `OnceCell`. The same goes
-   for an atomic in a slice that a function has a `&mut` to. In a loop that writes in one cell of
-   two that can be one, what is in the other is not found out, and neither is what has been pushed
-   so far on a `Vec` in a `RefCell`. A raw pointer into a cell that the function made is not
-   followed. That a private `RefCell` is not borrowed between two calls is an invariant that nobody
-   finds yet, and one that nobody can write.
+6. **More of [cells](docs/mir.md#cell-and-refcell) and of [`Rc`](docs/mir.md#rc-arc-and-weak).**
+   Cells in a slice, a `Vec` or a `static`, a clone of a `Vec` of them, `Cell::from_mut`,
+   `UnsafeCell` and `OnceCell`. The same goes for an atomic in a slice that a function has a `&mut`
+   to. In a loop that writes in one cell of two that can be one, what is in the other is not found
+   out, and neither is what has been pushed so far on a `Vec` in a `RefCell`. A raw pointer into a
+   cell that the function made is not followed. That a private `RefCell` is not borrowed between two
+   calls is an invariant that nobody finds yet, and one that nobody can write. Of `Rc` there are
+   left a loop that drops those in a `Vec` of any length, recursion over a list of them, which goes
+   as deep as the limit, a pointer into one, and what goes wrong only when two nodes of one list are
+   the same: that is found, and then `incomplete`, since what follows of it for the rest of the list
+   is not said.
 7. **Sorting any number of elements**: the result is in order and has the same elements. Today
    `sort` is followed for up to eight.
 8. **More of lists and trees**, by loops and by [functions that call

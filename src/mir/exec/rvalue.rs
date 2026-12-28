@@ -1,9 +1,11 @@
 //! Places, operands and the right-hand sides of assignments.
 
 use crate::mir::exec::arith::{binary, overflow_pred};
+use crate::mir::exec::cells::MOVES;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::layout::{EnumDef, RecordDef, Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::models::shared::VALUE;
 use crate::mir::exec::pointer::NOWHERE;
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::value::{
@@ -351,6 +353,10 @@ impl<'a> Machine<'_, 'a> {
 
     /// A raw pointer to a place, which allows what the place does.
     pub(crate) fn raw(&mut self, st: &mut State, at: &Target) -> Value {
+        if self.cx.is_in_shared(at) {
+            self.unknown(MOVES);
+            return Value::Unknown;
+        }
         let at = st.mem.pointed(self.cx, at, false);
         if self.expose(&at) { Value::Ptr(at) } else { Value::Unknown }
     }
@@ -796,6 +802,19 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
             (v @ (Value::Fn(_) | Value::Closure(..)), _) if kind.contains("FnPointer") => v,
+            // `Rc<T>` to `Rc<dyn Tr>`.
+            (Value::Record(have, parts), ty) if have.is_shared() && kind.contains("Unsize") => {
+                let Shape::Record(want) = self.cx.layouts.shape(ty) else { return Value::Unknown };
+                if have.name != want.name {
+                    return Value::Unknown;
+                }
+                if let (Value::Ref(at), true) =
+                    (self.cx.force(&parts[0]), ty_label(&want.args[0]).starts_with("dyn "))
+                {
+                    self.cx.stands_behind(&at.step(VALUE), &have.args[0]);
+                }
+                Value::Record(want, parts)
+            }
             // `Box<[T; N]>` to `Box<[T]>`, and to `Box<dyn Tr>`, which says less of the same value.
             (v @ Value::Boxed(_), ty) if kind.contains("Unsize") => match self.cx.layouts.shape(ty)
             {

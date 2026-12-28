@@ -13978,10 +13978,8 @@ spec! {
     requires: true,
     ensures: ret == 1,
 }
-/// The last `Rc` drops what it is of, and whether this is the last is not known, so
-/// the `drop` is *refused* -- never assumed to be a no-op. (One of a `u8` only frees
-/// it.)
-pub fn rc_of_one_with_a_destructor_is_refused(r: std::rc::Rc<PanicGuard>) -> u8 {
+/// The last `Rc` drops what it is of, and nothing says that this is not the last.
+pub fn rc_of_one_with_a_destructor_cannot_prove_this(r: std::rc::Rc<PanicGuard>) -> u8 {
     let _owned = r;
     1
 }

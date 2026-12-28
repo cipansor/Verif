@@ -1,7 +1,7 @@
 //! Calls through a trait of the standard library.
 
 use crate::mir::exec::call::{Call, Passed};
-use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::destructor::is_plain;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::layout::{Shape, ty_label};
@@ -23,6 +23,9 @@ impl<'a> Machine<'_, 'a> {
             return None;
         }
         if let Some(done) = self.cell_trait(st.clone(), c, &name) {
+            return Some(done);
+        }
+        if let Some(done) = self.shared_trait(st.clone(), c, &name) {
             return Some(done);
         }
         match (name.as_str(), c.method()) {
@@ -221,6 +224,16 @@ impl<'a> Machine<'_, 'a> {
         if let Some(done) = self.sequence_conversion(st.clone(), c) {
             return Some(done);
         }
+        // `Rc::from(x)`.
+        if let ("into", Some(of), Some(from)) =
+            (c.method(), self.cx.layouts.counted(&c.call.ret), &c.path.self_ty)
+        {
+            let to = ty_label(&c.call.ret);
+            let name = format!("<{to} as std::convert::From<{}>>::from", ty_label(from));
+            let call = Call { name, ..c.call.clone() };
+            let path = CalleeName::parse(&call.name);
+            return (!of.weak).then(|| self.trait_call(st, &StdCall { call: &call, path }))?;
+        }
         // `Box::from(x)`, `Some(x)` from `x`.
         let to_box = matches!(self.cx.layouts.shape(&c.call.ret), Shape::Box(held) if source.as_ref() == Some(&held));
         if c.method() == "from" && to_box {
@@ -323,11 +336,12 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Whether a clone of a value of this type has the same in it, but for the parts of the types
-    /// that `other` is true of.
+    /// that `other` is true of. An `Rc` is one of those: there is one more then.
     pub(crate) fn clones(&self, ty: &Ty, other: &dyn Fn(&Ty) -> bool) -> bool {
         // What `#[derive(Clone)]` made clones each part.
         let derived = |name: &str| !self.cx.does_itself(name, ("Clone", "clone"));
         let library = |s: &Shape| match s {
+            Shape::Record(def) if def.is_shared() => other(&def.ty()),
             Shape::Record(def) => def.name.is_empty() || def.is_std() || derived(&def.name),
             Shape::Enum(def) => def.is_std() || derived(&def.name),
             Shape::Pointer { mutable, .. } | Shape::Iter { mutable, .. } => !mutable,
@@ -465,7 +479,8 @@ impl<'a> Machine<'_, 'a> {
                 Some(v) => Some(one(st, v)),
                 None => Some(Err(c.refuse("of an iterator over what may have a clone of its own"))),
             },
-            v => self.clones_with(&mut st, ty).then(|| one(st, v)),
+            v if self.clones_with(&mut st, ty) => Some(one(st, v)),
+            v => self.clone_counting(&mut st, &v, ty, smt::truth(true)).map(|v| one(st, v)),
         }
     }
 }

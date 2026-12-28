@@ -100,8 +100,9 @@ impl PartialEq for Bad { fn eq(&self, o: &Bad) -> bool { assert!(self.0 != 3); s
         for method in ["clone", "fmt", "eq"] {
             let name = format!("T{k}::{method}: ");
             let verdict = all.iter().find_map(|v| v.strip_prefix(&name));
-            // A clone of a reference is that of nothing else.
-            let holds = method == "clone" && ty.starts_with('&');
+            // A clone of a reference is that of nothing else, and one of an `Rc` is one more of it.
+            let is_shared = ty.starts_with('&') || ty.starts_with("std::rc::Rc<");
+            let holds = method == "clone" && is_shared;
             assert_eq!(verdict == Some("verified"), holds, "{ty}: {name}{verdict:?}");
         }
     }
@@ -238,4 +239,91 @@ pub fn any<T: fmt::Debug>(x: &Any<T>, f: &mut fmt::Formatter<'_>) -> fmt::Result
         let o = pick(&outcomes, name);
         assert!(!matches!(o, FnOutcome::Verified { .. }), "`{name}`: {o}");
     }
+}
+
+/// Two that hold others of their own type are compared as deep as there are any, and by what
+/// somebody wrote for what is in them where that is so.
+#[test]
+fn what_is_in_two_is_compared_by_what_it_says() {
+    told_apart(
+        r#"
+use std::cell::Cell;
+use std::rc::Rc;
+#[derive(PartialEq)]
+pub struct Boxes { v: u8, next: Option<Box<Boxes>> }
+#[derive(PartialEq)]
+pub struct Shared { v: u8, next: Option<Rc<Shared>> }
+pub struct Odd(u8);
+impl PartialEq for Odd { fn eq(&self, o: &Odd) -> bool { self.0 % 2 == o.0 % 2 } }
+pub struct Picky(u8);
+impl PartialEq for Picky { fn eq(&self, o: &Picky) -> bool { assert!(self.0 != 0); self.0 == o.0 } }
+pub struct Asked<'a>(&'a Cell<u8>);
+impl PartialEq for Asked<'_> { fn eq(&self, _: &Self) -> bool { self.0.set(self.0.get() + 1); false } }
+/// ensures: ret == (a.v == b.v)
+/// requires: a.next.is_none() && b.next.is_none()
+pub fn one_box(a: &Boxes, b: &Boxes) -> bool { a == b }
+/// ensures: ret == (a.v == b.v)
+pub fn one_box_cannot_prove_this(a: &Boxes, b: &Boxes) -> bool { a == b }
+/// ensures: ret == (a.v == b.v)
+/// requires: a.next.is_none() && b.next.is_none()
+pub fn one_of_them(a: &Shared, b: &Shared) -> bool { a == b }
+/// ensures: ret == (a.v == b.v)
+pub fn one_of_them_cannot_prove_this(a: &Shared, b: &Shared) -> bool { a == b }
+fn two(v: u8, w: u8) -> Rc<Shared> {
+    Rc::new(Shared { v, next: Some(Rc::new(Shared { v: w, next: None })) })
+}
+/// ensures: ret == (x == y)
+pub fn two_of_them(x: u8, y: u8) -> bool { two(1, x) == two(1, y) }
+/// ensures: ret
+pub fn two_of_them_cannot_prove_this(x: u8, y: u8) -> bool { two(1, x) == two(1, y) }
+/// ensures: ret == (a.0 % 2 == b.0 % 2)
+pub fn as_written(a: Odd, b: Odd) -> bool { Some(Box::new(a)) == Some(Box::new(b)) }
+/// ensures: ret == (a.0 == b.0)
+pub fn as_written_cannot_prove_this(a: Odd, b: Odd) -> bool { Some(Box::new(a)) == Some(Box::new(b)) }
+/// ensures: ret == (a.0 % 2 != b.0 % 2)
+pub fn not_as_written(a: Odd, b: Odd) -> bool { Some(a) != Some(b) }
+/// ensures: !ret
+pub fn no_other_is_not_asked(b: Picky) -> bool { None == Some(Box::new(b)) }
+/// ensures: true
+/// requires: a.0 > 0
+pub fn is_asked(a: Picky, b: Picky) -> bool { Some(Box::new(a)) == Some(Box::new(b)) }
+/// ensures: true
+pub fn is_asked_cannot_prove_this(a: Picky, b: Picky) -> bool { Some(Box::new(a)) == Some(Box::new(b)) }
+/// ensures: ret == 1
+pub fn is_asked_once() -> u8 {
+    let n = Cell::new(0);
+    let _ = Some(Box::new(Asked(&n))) == Some(Box::new(Asked(&n)));
+    n.get()
+}
+/// ensures: ret == 0
+pub fn is_asked_once_cannot_prove_this() -> u8 {
+    let n = Cell::new(0);
+    let _ = Some(Box::new(Asked(&n))) == Some(Box::new(Asked(&n)));
+    n.get()
+}
+"#,
+    );
+}
+
+/// Whether `!=` of what they are in asks a `ne` that somebody wrote is for the library to choose.
+#[test]
+fn an_unlike_that_somebody_wrote() {
+    none_is_proved(
+        r#"
+pub struct Never(u8);
+impl PartialEq for Never {
+    fn eq(&self, _: &Never) -> bool { false }
+    #[allow(clippy::partialeq_ne_impl)]
+    fn ne(&self, _: &Never) -> bool { false }
+}
+/// ensures: ret
+pub fn in_an_option(a: Never, b: Never) -> bool { Some(a) != Some(b) }
+/// ensures: !ret
+pub fn in_an_option_either(a: Never, b: Never) -> bool { Some(a) != Some(b) }
+/// ensures: ret
+pub fn in_a_box(a: Never, b: Never) -> bool { Box::new(a) != Box::new(b) }
+/// ensures: ret
+pub fn in_both(a: Never, b: Never) -> bool { Some(Box::new(a)) != Some(Box::new(b)) }
+"#,
+    );
 }

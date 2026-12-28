@@ -24,6 +24,17 @@ use crate::smt::{self, Pred, Shift, Var};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+/// What is said of two places that can be one.
+struct Alike<'k> {
+    mem: &'k Memory,
+    /// When they are.
+    one: Pred,
+    /// Whether that is all there is to be said.
+    is_all: bool,
+    /// The places behind references in them, of which it is not.
+    open: &'k mut Vec<[Slot; 2]>,
+}
+
 /// Two places that can have something in common, of which it is not known what.
 #[derive(Debug, PartialEq)]
 pub(super) struct Near {
@@ -481,57 +492,127 @@ impl Symbols<'_> {
         if x.slot == y.slot || !(is_given(x) || is_given(y)) || !has_a_place(x) || !has_a_place(y) {
             return;
         }
-        let (at, there) = (self.address_of(mem, x), self.address_of(mem, y));
         let is_whole = |l: &Loc| is_given(l) && self.is_frozen(l.slot) && l.path.is_empty();
-        let are_whole = is_whole(x) && is_whole(y);
-        let (a, b) = (mem.held(self, x), mem.held(self, y));
-        let is_scalar = matches!(self.force(&a), Value::Word(..) | Value::Bool(_));
-        let one = (are_whole && (whether || is_scalar)).then(|| self.are_one_value(&a, &b, 0));
-        match one.flatten() {
-            Some(one) => self.assume(smt::implies(smt::eq(at, there), one)),
-            None => {
-                let vars = smt::variables(&[at.0, there.0]).into_iter().collect();
-                let apart = self.when_places_are_apart(mem, x, y);
-                let apart = apart.map(|(whole, apart)| smt::and(whole, apart));
-                let near = Near { vars, slots: [x.slot, y.slot], apart };
-                let mut all = self.near.borrow_mut();
-                if !all.contains(&near) {
-                    all.push(near);
-                }
+        let mut is_known = is_whole(x) && is_whole(y);
+        let mut open = Vec::new();
+        if is_known {
+            let is_scalar =
+                || matches!(self.force(&mem.held(self, x)), Value::Word(..) | Value::Bool(_));
+            is_known = (whether || is_scalar()) && self.are_one_place(mem, x, y, 0, &mut open);
+        }
+        if !is_known {
+            open.push([x.slot, y.slot]);
+        }
+        if open.is_empty() {
+            return;
+        }
+        let (at, there) = (self.address_of(mem, x), self.address_of(mem, y));
+        let vars: BTreeSet<u32> = smt::variables(&[at.0, there.0]).into_iter().collect();
+        let apart = self.when_places_are_apart(mem, x, y);
+        let apart = apart.map(|(whole, apart)| smt::and(whole, apart));
+        let mut all = self.near.borrow_mut();
+        for slots in open {
+            let near = Near { vars: vars.clone(), slots, apart };
+            if !all.contains(&near) {
+                all.push(near);
             }
         }
     }
 
-    /// Whether two values are one value of one type, bit by bit. `None` where there is something
-    /// in them that this is not known of.
-    fn are_one_value(&self, a: &Value, b: &Value, depth: u32) -> Option<Pred> {
+    /// Say of two places that nobody writes in that there is one value where there is one address.
+    /// `false` where there can be more in them than what that says. What there is behind
+    /// references in them can be `open`.
+    fn are_one_place(
+        &self,
+        mem: &Memory,
+        x: &Loc,
+        y: &Loc,
+        depth: u32,
+        open: &mut Vec<[Slot; 2]>,
+    ) -> bool {
+        let one = smt::eq(self.address_of(mem, x), self.address_of(mem, y));
+        let mut known = Alike { mem, one, is_all: true, open };
+        self.are_one_value(&mem.held(self, x), &mem.held(self, y), one, depth, &mut known);
+        known.is_all
+    }
+
+    /// The same of two values of one type, bit by bit, that are one `when` that is so.
+    fn are_one_value(&self, a: &Value, b: &Value, when: Pred, depth: u32, known: &mut Alike<'_>) {
         if depth > MAX_IN {
-            return None;
+            known.is_all = false;
+            return;
         }
-        let all = |xs: &[Value], ys: &[Value]| {
-            let mut pairs = xs.iter().zip(ys);
-            pairs.try_fold(smt::truth(true), |all, (x, y)| {
-                Some(smt::and(all, self.are_one_value(x, y, depth + 1)?))
-            })
-        };
+        let same = |same| self.assume(smt::implies(when, same));
         match (self.force(a), self.force(b)) {
-            (Value::Word(x, s), Value::Word(y, t)) if s == t => Some(smt::eq(x, y)),
-            (Value::Bool(x), Value::Bool(y)) => Some(smt::iff(x, y)),
+            (Value::Word(x, s), Value::Word(y, t)) if s == t => same(smt::eq(x, y)),
+            (Value::Bool(x), Value::Bool(y)) => same(smt::iff(x, y)),
             (Value::Record(d, xs), Value::Record(e, ys)) if d == e && xs.len() == ys.len() => {
-                all(&xs, &ys)
+                for (x, y) in xs.iter().zip(&ys) {
+                    self.are_one_value(x, y, when, depth, known);
+                }
             }
             (Value::Enum(x), Value::Enum(y)) if x.def == y.def => {
-                let mut same = smt::eq(x.tag?, y.tag?);
+                let (Some(tag), Some(other)) = (x.tag, y.tag) else {
+                    known.is_all = false;
+                    return;
+                };
+                same(smt::eq(tag, other));
                 for k in 0..x.def.variants.len() as u32 {
-                    if x.def.payload_len(k) > 0 && x.admits(k) && y.admits(k) {
-                        let held = all(x.payload.get(&k)?, y.payload.get(&k)?)?;
-                        same = smt::and(same, smt::implies(x.is(k)?, held));
+                    if x.def.payload_len(k) == 0 || !x.admits(k) || !y.admits(k) {
+                        continue;
+                    }
+                    let (Some(is), Some(xs), Some(ys)) =
+                        (x.is(k), x.payload.get(&k), y.payload.get(&k))
+                    else {
+                        known.is_all = false;
+                        return;
+                    };
+                    let when = smt::and(when, is);
+                    for (x, y) in xs.iter().zip(ys) {
+                        self.are_one_value(x, y, when, depth, known);
                     }
                 }
-                Some(same)
             }
-            _ => None,
+            // A part is in the same place in both, and so is one the other just when all is.
+            (Value::Cell(x), Value::Cell(y)) => match self.is_the_same_cell(&x, &y) {
+                _ if self.is_atomic(&x) && self.is_atomic(&y) => {}
+                Some(are_one) => {
+                    same(are_one);
+                    self.assume(smt::implies(are_one, known.one));
+                }
+                None => known.is_all = false,
+            },
+            (Value::Ref(Target::At(x)), Value::Ref(Target::At(y))) => {
+                if (x.slot, &x.path) == (y.slot, &y.path) {
+                    return;
+                }
+                same(smt::eq(self.address_of(known.mem, &x), self.address_of(known.mem, &y)));
+                let is_whole = |l: &Loc| self.is_frozen(l.slot) && l.path.is_empty();
+                let is_open = !is_whole(&x)
+                    || !is_whole(&y)
+                    || !self.are_one_place(known.mem, &x, &y, depth + 1, known.open);
+                if is_open {
+                    known.open.push([x.slot, y.slot]);
+                }
+            }
+            _ => known.is_all = false,
         }
+    }
+
+    /// The same of what two `Rc`s lead to that can be one, where that has no references in it.
+    /// Whether there is nothing in them that this does not say.
+    pub(super) fn are_one_content(&self, a: &Value, b: &Value, one: Pred) -> bool {
+        let (mem, mut open) = (Memory::default(), Vec::new());
+        let mut known = Alike { mem: &mem, one, is_all: true, open: &mut open };
+        self.are_one_value(a, b, one, 0, &mut known);
+        known.is_all && open.is_empty()
+    }
+
+    fn is_atomic(&self, at: &Target) -> bool {
+        let of = |loc: &Loc| {
+            !self.is_count(loc.slot) && self.cell_in(loc.slot).is_some_and(|of| of.atomic)
+        };
+        at.cases().iter().all(|(_, loc)| of(loc))
     }
 
     /// When the places are apart whose addresses a condition is about, and what is in them, where
@@ -567,6 +648,10 @@ impl Symbols<'_> {
                 None => return l.either.is_none(),
             },
             Value::Record(_, parts) => return each(&mut parts.iter()),
+            Value::Ref(Target::At(loc)) if loc.path.is_empty() => {
+                let Some(v) = self.at_entry(loc.slot) else { return false };
+                return each(&mut [&v].into_iter());
+            }
             Value::Enum(e) => {
                 let parts = each(&mut e.payload.values().flatten());
                 out.extend(e.tag.iter().flat_map(|tag| smt::variables(&[tag.0])));
@@ -1202,6 +1287,10 @@ impl<'a> Machine<'_, 'a> {
 
     /// The elements that a raw pointer to a sequence points at the first one of.
     pub(crate) fn first_of(&mut self, st: &mut State, at: &Target) -> Option<Target> {
+        if self.cx.is_in_shared(at) {
+            self.unknown(MOVES);
+            return None;
+        }
         let at = st.mem.pointed(self.cx, at, true);
         self.expose(&at).then(|| at.map(&mut |loc| Target::At(first_element(loc))))
     }
@@ -1219,7 +1308,8 @@ impl<'a> Machine<'_, 'a> {
     /// Something leads to a place that the compiler does not see to it that it is still there.
     /// `false` where it need not be.
     pub(crate) fn outlives(&mut self, at: &Target) -> bool {
-        let stays = at.cases().iter().all(|(_, loc)| self.cx.stays_in_a_cell(loc));
+        let stays = !self.cx.is_in_shared(at)
+            && at.cases().iter().all(|(_, loc)| self.cx.stays_in_a_cell(loc));
         if !stays {
             self.unknown(MOVES);
         }
@@ -1328,8 +1418,8 @@ impl<'a> Machine<'_, 'a> {
 
 /// The longest sequence whose elements are looked at one by one.
 const MAX_LOOKED: u64 = 64;
-/// How deep two values are looked into that can be at one place.
-const MAX_IN: u32 = 4;
+/// Through how many references two values are looked into that can be at one place.
+const MAX_IN: u32 = 2;
 /// How deep one is looked into for what was read of it.
 const MAX_READ: u32 = 12;
 /// How many ranges are put together when it is asked whether raw pointers filled a longer one.

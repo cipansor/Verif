@@ -18,7 +18,7 @@ use std::borrow::Cow;
 
 /// The functions that put a value somewhere or give it back as it is, by the type or module
 /// they are in. Every other one that is given a closure calls it, and then drops it.
-const STORES: [(&str, &[&str]); 10] = [
+const STORES: [(&str, &[&str]); 12] = [
     ("Box", &["new"]),
     ("Vec", &["push", "insert"]),
     ("Option", &["insert", "replace", "get_or_insert"]),
@@ -29,11 +29,13 @@ const STORES: [(&str, &[&str]); 10] = [
     ("ptr", &["write"]),
     ("Cell", &["new", "set", "replace"]),
     ("RefCell", &["new", "replace"]),
+    ("Rc", &["new"]),
+    ("Arc", &["new"]),
 ];
 
 /// Those that do so with a value which is no closure, and those whose model drops what it does
 /// not keep. Every other one that is given a value with a destructor is taken to drop it.
-const KEEPS: [(&str, &[&str]); 13] = [
+const KEEPS: [(&str, &[&str]); 15] = [
     ("Box", &["pin", "into_raw", "leak", "into_inner"]),
     ("Vec", &["into_boxed_slice", "leak"]),
     ("String", &["into_bytes", "into_boxed_str", "from_utf8", "from_utf8_unchecked"]),
@@ -47,6 +49,8 @@ const KEEPS: [(&str, &[&str]); 13] = [
     ("hint", &["black_box"]),
     ("Ref", &["map"]),
     ("RefMut", &["map"]),
+    ("Rc", &["try_unwrap", "into_inner", "unwrap_or_clone"]),
+    ("Arc", &["try_unwrap", "into_inner", "unwrap_or_clone"]),
 ];
 
 /// The traits whose methods hand on what they get, or give it to an iterator, which says itself
@@ -423,6 +427,14 @@ impl<'a> Machine<'_, 'a> {
             list.iter().any(|(t, all)| *t == of && all.contains(&method))
         };
         if matches!(of.as_str(), "Option" | "Result") || is_in(&STORES) || is_in(&KEEPS) {
+            return Ok(());
+        }
+        // `vec![x; n]` drops what it is given if there is none of it, and its model does that.
+        let number = |v: &Value| self.cx.force(v).word().map(|n| self.fixed(n));
+        if matches!(of.as_str(), "vec" | "")
+            && matches!(method, "from_elem" | "from_elem_global")
+            && matches!(c.args.get(1).and_then(number), Some(Some(_)))
+        {
             return Ok(());
         }
         for (i, ty) in c.tys.iter().enumerate() {

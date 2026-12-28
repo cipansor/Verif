@@ -922,7 +922,7 @@ impl Memory {
             };
             slots.insert(*slot, merged);
         }
-        let shaken = Memory::both_shaken(cx, a, b);
+        let shaken = Memory::both_shaken(cx, a, b, false);
         Memory { slots, freed, room, owner, spare, lives, shaken }
     }
 

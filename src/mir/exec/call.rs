@@ -175,9 +175,12 @@ impl<'a> Machine<'_, 'a> {
         let known = self.with_code(c);
         let before = self.spent.len();
         let modelled = self.counted_model(st.clone(), &known);
+        let mut why_not = None;
         if !matches!(modelled, Some(Ok(_))) {
-            if let Some(Ok(done)) = self.run_of_library(&st, &known) {
-                return Ok(done);
+            match self.run_of_library(&st, &known) {
+                Some(Ok(done)) => return Ok(done),
+                Some(Err(why)) => why_not = Some(why),
+                None => {}
             }
         }
         if let Some(done) = modelled {
@@ -197,8 +200,7 @@ impl<'a> Machine<'_, 'a> {
             None => match self.call_brought(&st, c, false) {
                 Some(done) => done,
                 None if self.careful && declared.is_none() => self.call_outside(st, c),
-                None => Err(self
-                    .asks_another(c)
+                None => Err((self.asks_another(c).or(why_not))
                     .unwrap_or_else(|| format!("call to unmodelled function `{}`", c.name))),
             },
         }

@@ -163,10 +163,16 @@ impl<'a> Machine<'_, 'a> {
 
     /// What dropping a value of this type runs.
     pub(super) fn dropped(&self, ty: &Ty) -> Result<Runs, Stuck> {
-        self.glue_of(ty, &mut BTreeSet::new())
+        self.glue_of(ty, &mut BTreeSet::new(), false)
     }
 
-    fn glue_of(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> Result<Runs, Stuck> {
+    /// Whether dropping a value of this type does more than to count the `Rc`s in it.
+    pub(super) fn drops_more_than_counts(&self, ty: &Ty) -> Result<bool, Stuck> {
+        self.glue_of(ty, &mut BTreeSet::new(), true).map(|runs| runs != Runs::Nothing)
+    }
+
+    /// `inside` is for what is in an `Rc`, and not for that it is one less then.
+    fn glue_of(&self, ty: &Ty, seen: &mut BTreeSet<String>, inside: bool) -> Result<Runs, Stuck> {
         // What is in a `ManuallyDrop` or a `MaybeUninit` is not dropped with it.
         if self.cx.layouts.wrapped(ty).is_some() || self.cx.layouts.atomic(ty).is_some() {
             return Ok(Runs::Nothing);
@@ -178,13 +184,19 @@ impl<'a> Machine<'_, 'a> {
         let any = |tys: Vec<Ty>, seen: &mut BTreeSet<String>| {
             let mut most = Runs::Nothing;
             for t in tys {
-                most = most.max(self.glue_of(&t, seen)?);
+                most = most.max(self.glue_of(&t, seen, inside)?);
                 if most == Runs::Something {
                     break;
                 }
             }
             Ok(most)
         };
+        match self.cx.layouts.counted(ty) {
+            Some(_) if !inside => return Ok(Runs::Something),
+            Some(of) if of.weak => return Ok(Runs::Nothing),
+            Some(of) => return any(vec![of.of], seen),
+            None => {}
+        }
         if self.is_brought(ty) {
             return Ok(Runs::Brought);
         }
@@ -368,6 +380,9 @@ impl<'a> Machine<'_, 'a> {
             Runs::Brought => return Ok(vec![self.drop_brought(st, ty)]),
             Runs::Something => {}
         }
+        if let Some(of) = self.cx.layouts.counted(ty) {
+            return self.drop_shared(st, at, &of, depth);
+        }
         let mut states = vec![st];
         if let Some((i, bound)) = self.destructor(ty)? {
             let f = self.env.instance(i, bound);
@@ -413,10 +428,18 @@ impl<'a> Machine<'_, 'a> {
             Shape::Array(elem, _) | Shape::Vec(elem) | Shape::Slice(elem) => {
                 let mut out = Vec::new();
                 for st in states {
-                    let len = self.length(&st, at).and_then(|l| constant(self.cx.settled(l)));
-                    let n = len.filter(|n| *n <= MAX_DROPPED).ok_or_else(|| {
-                        format!("drop of `{}` is not modelled at this length", ty_label(ty))
-                    })?;
+                    let len = self.length(&st, at).map(|l| self.cx.settled(l));
+                    let Some(n) = len.and_then(constant).filter(|n| *n <= MAX_DROPPED) else {
+                        if self.drops_more_than_counts(&elem)? {
+                            let ty = ty_label(ty);
+                            return Err(format!("drop of `{ty}` is not modelled at this length"));
+                        }
+                        let mut st = st;
+                        let some = len.map_or(smt::truth(true), |n| smt::not(smt::eq_const(n, 0)));
+                        self.counts_change(&mut st, &[Value::Ref(at.clone())], some);
+                        out.push(st);
+                        continue;
+                    };
                     let each = (0..n).map(|k| (at.step(Step::Elem(Index::At(k))), elem.clone()));
                     out.extend(self.drop_all(vec![st], &each.collect::<Vec<_>>(), depth)?);
                 }
@@ -489,6 +512,7 @@ impl<'a> Machine<'_, 'a> {
         match self.cx.force(v) {
             Value::Word(..) | Value::Float(_) | Value::Bool(_) => true,
             Value::Ref(_) | Value::Fn(_) => true,
+            Value::Record(def, _) if def.is_shared() => false,
             Value::Record(def, vs) => undeclared(&def.name) && vs.iter().all(|v| self.inert(v)),
             Value::Enum(e) => {
                 undeclared(&e.def.name) && e.payload.values().flatten().all(|v| self.inert(v))

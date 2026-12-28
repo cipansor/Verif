@@ -133,7 +133,7 @@ impl Machine<'_, '_> {
         all
     }
 
-    fn vec_at(&self, st: &State, v: &Value) -> Option<(Target, Seq)> {
+    pub(super) fn vec_at(&self, st: &State, v: &Value) -> Option<(Target, Seq)> {
         let Value::Ref(at) = self.cx.force(v) else { return None };
         match st.mem.read_target(self.cx, &at) {
             Value::Seq(s) if s.growable => Some((at, s)),

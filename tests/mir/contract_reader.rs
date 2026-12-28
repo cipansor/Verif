@@ -1,7 +1,8 @@
 //! Reading a contract: literals, widths, signs, precedence, casts.
 
 use crate::support::{
-    assert_refuted, outcome, pick, told_apart, verify_all_src, verify_realistic, verify_src,
+    assert_refuted, none_is_proved, outcome, pick, told_apart, verify_all_src, verify_realistic,
+    verify_src,
 };
 use verif::mir::spec;
 use verif::mir::verify::FnOutcome;
@@ -1544,4 +1545,62 @@ pub fn halved(x: i8) -> i8 { (-1 - x) >> 1 }
         let o = pick(&all, name);
         assert!(o.is_verified(), "`{name}`: {o}");
     }
+}
+
+/// A clause follows a reference, a `Box` and an `Rc` as Rust does, with one `*` each. With one
+/// less it is about the same value, and with one more it is not Rust.
+#[test]
+fn as_many_stars_as_it_takes() {
+    let src = r#"
+use std::rc::Rc;
+
+/// requires: **b < 9
+/// ensures: **b == old(**b) + 1 && ret == **b
+pub fn of_a_box(b: &mut Box<u8>) -> u8 { **b += 1; **b }
+
+/// requires: **b < 9
+/// ensures: **b == old(**b) + 2
+pub fn of_a_box_cannot_prove_this(b: &mut Box<u8>) { **b += 1 }
+
+/// requires: *b < 9
+/// ensures: ret < 9 && ret == **b
+pub fn with_one_less(b: &Box<u8>) -> u8 { **b }
+
+/// requires: **b < 9
+/// ensures: ret == ***c && ret < 9
+/// requires: ***c == **b
+pub fn of_an_rc(b: &Rc<u8>, c: &&Box<u8>) -> u8 { **b }
+
+/// requires: **b < 9
+/// ensures: ret < 8
+pub fn of_an_rc_cannot_prove_this(b: &Rc<u8>) -> u8 { **b }
+
+/// ensures: **b == 9 && **ret == 9
+pub fn of_a_new_one(b: &mut Rc<u8>) -> &mut Rc<u8> { *b = Rc::new(9); b }
+"#;
+    let Some(all) = verify_all_src(src) else { return };
+    for (name, o) in &all {
+        match name.ends_with("cannot_prove_this") {
+            true => assert!(matches!(o, FnOutcome::Failed { .. }), "`{name}`: {o}"),
+            false => assert!(o.is_verified(), "`{name}`: {o}"),
+        }
+    }
+    assert_eq!(all.len(), 6);
+    none_is_proved(
+        r#"
+use std::rc::Rc;
+/// requires: ***b < 9
+/// ensures: ret < 9
+pub fn a_box(b: &Box<u8>) -> u8 { **b }
+/// requires: **b < 9
+/// ensures: ret < 9
+pub fn an_rc(b: Rc<u8>) -> u8 { *b }
+/// requires: **b < 9
+/// ensures: ret < 9
+pub fn a_number(b: &u8) -> u8 { *b }
+/// requires: *b < 9
+/// ensures: **ret < 9
+pub fn a_box_of_its_own(b: Box<u8>) -> Box<u8> { b }
+"#,
+    );
 }

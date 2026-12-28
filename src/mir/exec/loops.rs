@@ -472,7 +472,7 @@ impl<'a> Machine<'_, 'a> {
                 if !st.mem.is_shaken_as(self.cx, &head.mem) || self.cx.given_out_since(&cells) {
                     let mut now = head.mem.clone();
                     now.shaken = shaken.clone().unwrap_or(now.shaken);
-                    shaken = Some(Memory::both_shaken(self.cx, &now, &st.mem));
+                    shaken = Some(Memory::both_shaken(self.cx, &now, &st.mem, true));
                     settled = false;
                 }
                 let lost = head.mem.spare_lost_in(&st.mem);

@@ -177,6 +177,15 @@ impl<'a> Machine<'_, 'a> {
         if self.cx.layouts.atomic(ty).is_some() {
             return Some(Work::Nothing);
         }
+        if let Some(of) = self.cx.layouts.counted(ty) {
+            return match c.method() {
+                // The old one is dropped, or cloned.
+                "make_mut" | "unwrap_or_clone" => (self.is_plain(&of.of, 0)
+                    && self.glue(&of.of, 0) != Glue::Long)
+                    .then_some(Work::Nothing),
+                _ => Some(Work::Nothing),
+            };
+        }
         if let Some(of) = self.cx.layouts.cell(ty) {
             return match c.method() {
                 // What was there is dropped.
@@ -261,6 +270,8 @@ impl<'a> Machine<'_, 'a> {
             )
         };
         match (name, c.method()) {
+            // There is one more, and what it is of is not cloned.
+            ("Clone", "clone") if self.cx.layouts.counted(ty).is_some() => Some(Work::Nothing),
             ("Ord" | "PartialOrd" | "PartialEq", _) => {
                 if self.is_plain(held, 0) {
                     return Some(Work::Nothing);
@@ -563,6 +574,8 @@ impl<'a> Machine<'_, 'a> {
                 Some(Work::Is(narrow(all)))
             }
             "insert" | "remove" => from(1),
+            // What `retain` in `library.mir` does with each once.
+            "taken_out" => Some(Work::Nothing),
             "split_off" => from(1),
             // Those behind it are moved to where it begins, and what is not asked for is
             // dropped.
@@ -638,6 +651,7 @@ impl<'a> Machine<'_, 'a> {
                 let mut variants = def.variants.iter();
                 variants.try_fold(0u64, |most, v| Some(most.max(all(&v.payload)?)))
             }
+            Shape::Record(def) if def.is_shared() => each(def.args.first()?),
             Shape::Record(_) | Shape::Enum(_) => self.one_named(
                 &format!("<{} as std::cmp::{}>::{}", ty_label(ty), by.0, by.1),
                 depth + 1,
@@ -954,6 +968,8 @@ impl<'a> Machine<'_, 'a> {
             Some(sum)
         };
         match (self.cx.layouts.shape(ty), self.cx.force(v)) {
+            // It is for the last one to drop what is in it, and that is not known here.
+            (Shape::Record(def), _) if def.is_shared() => None,
             (Shape::Vec(t) | Shape::Slice(t) | Shape::Array(t, _), Value::Seq(s)) => {
                 (self.glue(&t, 0) != Glue::Long).then(|| self.cx.settled(s.len))
             }
@@ -1024,6 +1040,11 @@ impl<'a> Machine<'_, 'a> {
             },
             Shape::Array(t, Len::Is(_)) => of(&t),
             Shape::Box(t) => of(&t).max(Glue::Constant),
+            // What a `Weak` leads to is dropped by another one.
+            Shape::Record(def) if def.is_shared() => match self.cx.layouts.counted(ty) {
+                Some(shared) if !shared.weak => of(&shared.of).max(Glue::Constant),
+                _ => Glue::Constant,
+            },
             Shape::Record(def) => {
                 let own = if def.name.is_empty() { Glue::Nothing } else { own(&def.name) };
                 def.fields.iter().map(|f| of(&f.ty)).fold(own, Glue::max)

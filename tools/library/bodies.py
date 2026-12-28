@@ -1918,6 +1918,117 @@ body(
     },
 )
 
+# `==` of what is made of another type, where somebody wrote what it means for that one.
+both = [f"&{opt('Item')}"] * 2
+body(
+    "Option::eq",
+    both,
+    "bool",
+    {"d": "isize", "e": "isize", "b": "bool", "x": "&Item", "y": "&Item"},
+    {
+        "start": [
+            "$d = discriminant((*_1))",
+            "$e = discriminant((*_2))",
+            "$b = Eq(copy $d, copy $e)",
+            "switchInt(move $b) -> [0: @other, otherwise: @same]",
+        ],
+        "other": ["_0 = const false", "return"],
+        "same": ["switchInt(copy $d) -> [1: @some, otherwise: @none]"],
+        "none": ["_0 = const true", "return"],
+        "some": [
+            "$x = &(((*_1) as Some).0: Item)",
+            "$y = &(((*_2) as Some).0: Item)",
+            "_0 = <Item as PartialEq>::eq(copy $x, copy $y) " + to("end"),
+        ],
+        "end": ["return"],
+    },
+)
+body(
+    "Option::ne",
+    both,
+    "bool",
+    {"b": "bool"},
+    {
+        "start": [f"$b = <{opt('Item')} as PartialEq>::eq(copy _1, copy _2) " + to("told")],
+        "told": ["_0 = Not(move $b)", "return"],
+    },
+)
+for method in "eq", "ne":
+    body(
+        f"Box::{method}",
+        ["&std::boxed::Box<Item>"] * 2,
+        "bool",
+        {"x": "&Item", "y": "&Item"},
+        {
+            "start": [
+                "$x = &(*(*_1))",
+                "$y = &(*(*_2))",
+                f"_0 = <Item as PartialEq>::{method}(copy $x, copy $y) " + to("end"),
+            ],
+            "end": ["return"],
+        },
+    )
+
+# `retain` of what has a destructor. It is not said whether that runs before the next one is asked
+# about, or after all of them, so where that can be noticed (`_or_later`) it is either. `taken_out`
+# is `remove` for one that is asked about every element anyway, and moves each once for all that go.
+for suffix, lent, by in ("", "&", "Index"), ("_mut", "&mut ", "IndexMut"):
+    for either in "", "_or_later":
+        one = f"<{VI} as {by}<usize>>::{by.lower().replace('xm', 'x_m')}"
+        drops = ["drop($o) " + to("head")]
+        body(
+            f"retain{suffix}{either}",
+            [f"&mut {VI}", "F"],
+            UNIT,
+            {
+                **CALLS,
+                "i": "usize",
+                "n": "usize",
+                "b": "bool",
+                "l": "usize",
+                "q": VI,
+                "w": f"&{VI}",
+                "m": f"{lent}{VI}",
+                "z": f"&mut {VI}",
+                "p": f"{lent}Item",
+                "a": f"({lent}Item,)",
+                "v": "bool",
+                "o": "Item",
+                "u": UNIT,
+            },
+            {
+                "start": ["$i = const 0_usize"]
+                + (["$l = up_to(const 1_usize) " + to("later")] if either else ["goto -> @head"]),
+                **({"later": [f"$q = Vec::<Item>::new() {to('head')}"]} if either else {}),
+                "head": ["$w = &(*_1)", f"$n = Vec::<Item>::len(copy $w) {to('seen')}"],
+                "seen": [
+                    "$b = Lt(copy $i, copy $n)",
+                    "switchInt(move $b) -> [0: @done, otherwise: @item]",
+                ],
+                "item": [f"$m = {lent}(*_1)", f"$p = {one}(move $m, copy $i) {to('ask')}"],
+                "ask": call("_2", ["move $p"], [f"{lent}Item"], "told"),
+                "told": dead("g", "a", "p", "m")
+                + ["switchInt(move $v) -> [0: @gone, otherwise: @stays]"],
+                "stays": ["$i = Add(copy $i, const 1_usize)", "goto -> @head"],
+                "gone": [
+                    "$z = &mut (*_1)",
+                    f"$o = Vec::<Item>::taken_out(move $z, copy $i) {to('taken')}",
+                ],
+                **(
+                    {
+                        "taken": ["switchInt(copy $l) -> [0: @now, otherwise: @keep]"],
+                        "now": drops,
+                        "keep": ["$z = &mut $q", f"$u = Vec::<Item>::push(move $z, move $o) {to('head')}"],
+                        "done": ["drop($q) " + to("let_go")],
+                    }
+                    if either
+                    else {"taken": drops, "done": ["goto -> @let_go"]}
+                ),
+                "let_go": ["drop(_2) " + to("end")],
+                "end": ["_0 = ()", "return"],
+            },
+        )
+
 # Numbers without an end, of which there is none after the last.
 adapter(
     "RangeFrom",

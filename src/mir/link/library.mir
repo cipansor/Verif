@@ -6698,6 +6698,434 @@ fn is_sorted(_1: I) -> bool {
     }
 }
 
+fn Option::eq(_1: &std::option::Option<Item>, _2: &std::option::Option<Item>) -> bool {
+    let mut _0: bool;
+    let mut _3: isize;
+    let mut _4: isize;
+    let mut _5: bool;
+    let mut _6: &Item;
+    let mut _7: &Item;
+
+    bb0: {
+        _3 = discriminant((*_1));
+        _4 = discriminant((*_2));
+        _5 = Eq(copy _3, copy _4);
+        switchInt(move _5) -> [0: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        _0 = const false;
+        return;
+    }
+
+    bb2: {
+        switchInt(copy _3) -> [1: bb4, otherwise: bb3];
+    }
+
+    bb3: {
+        _0 = const true;
+        return;
+    }
+
+    bb4: {
+        _6 = &(((*_1) as Some).0: Item);
+        _7 = &(((*_2) as Some).0: Item);
+        _0 = <Item as PartialEq>::eq(copy _6, copy _7) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        return;
+    }
+}
+
+fn Option::ne(_1: &std::option::Option<Item>, _2: &std::option::Option<Item>) -> bool {
+    let mut _0: bool;
+    let mut _3: bool;
+
+    bb0: {
+        _3 = <std::option::Option<Item> as PartialEq>::eq(copy _1, copy _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = Not(move _3);
+        return;
+    }
+}
+
+fn Box::eq(_1: &std::boxed::Box<Item>, _2: &std::boxed::Box<Item>) -> bool {
+    let mut _0: bool;
+    let mut _3: &Item;
+    let mut _4: &Item;
+
+    bb0: {
+        _3 = &(*(*_1));
+        _4 = &(*(*_2));
+        _0 = <Item as PartialEq>::eq(copy _3, copy _4) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+fn Box::ne(_1: &std::boxed::Box<Item>, _2: &std::boxed::Box<Item>) -> bool {
+    let mut _0: bool;
+    let mut _3: &Item;
+    let mut _4: &Item;
+
+    bb0: {
+        _3 = &(*(*_1));
+        _4 = &(*(*_2));
+        _0 = <Item as PartialEq>::ne(copy _3, copy _4) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        return;
+    }
+}
+
+fn retain(_1: &mut std::vec::Vec<Item>, _2: F) -> () {
+    let mut _0: ();
+    let mut _3: &mut F;
+    let mut _4: usize;
+    let mut _5: usize;
+    let mut _6: bool;
+    let mut _7: usize;
+    let mut _8: std::vec::Vec<Item>;
+    let mut _9: &std::vec::Vec<Item>;
+    let mut _10: &std::vec::Vec<Item>;
+    let mut _11: &mut std::vec::Vec<Item>;
+    let mut _12: &Item;
+    let mut _13: (&Item,);
+    let mut _14: bool;
+    let mut _15: Item;
+    let mut _16: ();
+
+    bb0: {
+        _4 = const 0_usize;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _9 = &(*_1);
+        _5 = Vec::<Item>::len(copy _9) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _6 = Lt(copy _4, copy _5);
+        switchInt(move _6) -> [0: bb9, otherwise: bb3];
+    }
+
+    bb3: {
+        _10 = &(*_1);
+        _12 = <std::vec::Vec<Item> as Index<usize>>::index(move _10, copy _4) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _3 = &mut _2;
+        _13 = (move _12,);
+        _14 = <F as FnMut<(&Item,)>>::call_mut(move _3, move _13) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_3);
+        StorageDead(_13);
+        StorageDead(_12);
+        StorageDead(_10);
+        switchInt(move _14) -> [0: bb7, otherwise: bb6];
+    }
+
+    bb6: {
+        _4 = Add(copy _4, const 1_usize);
+        goto -> bb1;
+    }
+
+    bb7: {
+        _11 = &mut (*_1);
+        _15 = Vec::<Item>::taken_out(move _11, copy _4) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        drop(_15) -> [return: bb1, unwind continue];
+    }
+
+    bb9: {
+        goto -> bb10;
+    }
+
+    bb10: {
+        drop(_2) -> [return: bb11, unwind continue];
+    }
+
+    bb11: {
+        _0 = ();
+        return;
+    }
+}
+
+fn retain_or_later(_1: &mut std::vec::Vec<Item>, _2: F) -> () {
+    let mut _0: ();
+    let mut _3: &mut F;
+    let mut _4: usize;
+    let mut _5: usize;
+    let mut _6: bool;
+    let mut _7: usize;
+    let mut _8: std::vec::Vec<Item>;
+    let mut _9: &std::vec::Vec<Item>;
+    let mut _10: &std::vec::Vec<Item>;
+    let mut _11: &mut std::vec::Vec<Item>;
+    let mut _12: &Item;
+    let mut _13: (&Item,);
+    let mut _14: bool;
+    let mut _15: Item;
+    let mut _16: ();
+
+    bb0: {
+        _4 = const 0_usize;
+        _7 = up_to(const 1_usize) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _8 = Vec::<Item>::new() -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _9 = &(*_1);
+        _5 = Vec::<Item>::len(copy _9) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _6 = Lt(copy _4, copy _5);
+        switchInt(move _6) -> [0: bb12, otherwise: bb4];
+    }
+
+    bb4: {
+        _10 = &(*_1);
+        _12 = <std::vec::Vec<Item> as Index<usize>>::index(move _10, copy _4) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _3 = &mut _2;
+        _13 = (move _12,);
+        _14 = <F as FnMut<(&Item,)>>::call_mut(move _3, move _13) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_3);
+        StorageDead(_13);
+        StorageDead(_12);
+        StorageDead(_10);
+        switchInt(move _14) -> [0: bb8, otherwise: bb7];
+    }
+
+    bb7: {
+        _4 = Add(copy _4, const 1_usize);
+        goto -> bb2;
+    }
+
+    bb8: {
+        _11 = &mut (*_1);
+        _15 = Vec::<Item>::taken_out(move _11, copy _4) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        switchInt(copy _7) -> [0: bb10, otherwise: bb11];
+    }
+
+    bb10: {
+        drop(_15) -> [return: bb2, unwind continue];
+    }
+
+    bb11: {
+        _11 = &mut _8;
+        _16 = Vec::<Item>::push(move _11, move _15) -> [return: bb2, unwind continue];
+    }
+
+    bb12: {
+        drop(_8) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        drop(_2) -> [return: bb14, unwind continue];
+    }
+
+    bb14: {
+        _0 = ();
+        return;
+    }
+}
+
+fn retain_mut(_1: &mut std::vec::Vec<Item>, _2: F) -> () {
+    let mut _0: ();
+    let mut _3: &mut F;
+    let mut _4: usize;
+    let mut _5: usize;
+    let mut _6: bool;
+    let mut _7: usize;
+    let mut _8: std::vec::Vec<Item>;
+    let mut _9: &std::vec::Vec<Item>;
+    let mut _10: &mut std::vec::Vec<Item>;
+    let mut _11: &mut std::vec::Vec<Item>;
+    let mut _12: &mut Item;
+    let mut _13: (&mut Item,);
+    let mut _14: bool;
+    let mut _15: Item;
+    let mut _16: ();
+
+    bb0: {
+        _4 = const 0_usize;
+        goto -> bb1;
+    }
+
+    bb1: {
+        _9 = &(*_1);
+        _5 = Vec::<Item>::len(copy _9) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _6 = Lt(copy _4, copy _5);
+        switchInt(move _6) -> [0: bb9, otherwise: bb3];
+    }
+
+    bb3: {
+        _10 = &mut (*_1);
+        _12 = <std::vec::Vec<Item> as IndexMut<usize>>::index_mut(move _10, copy _4) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _3 = &mut _2;
+        _13 = (move _12,);
+        _14 = <F as FnMut<(&mut Item,)>>::call_mut(move _3, move _13) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        StorageDead(_3);
+        StorageDead(_13);
+        StorageDead(_12);
+        StorageDead(_10);
+        switchInt(move _14) -> [0: bb7, otherwise: bb6];
+    }
+
+    bb6: {
+        _4 = Add(copy _4, const 1_usize);
+        goto -> bb1;
+    }
+
+    bb7: {
+        _11 = &mut (*_1);
+        _15 = Vec::<Item>::taken_out(move _11, copy _4) -> [return: bb8, unwind continue];
+    }
+
+    bb8: {
+        drop(_15) -> [return: bb1, unwind continue];
+    }
+
+    bb9: {
+        goto -> bb10;
+    }
+
+    bb10: {
+        drop(_2) -> [return: bb11, unwind continue];
+    }
+
+    bb11: {
+        _0 = ();
+        return;
+    }
+}
+
+fn retain_mut_or_later(_1: &mut std::vec::Vec<Item>, _2: F) -> () {
+    let mut _0: ();
+    let mut _3: &mut F;
+    let mut _4: usize;
+    let mut _5: usize;
+    let mut _6: bool;
+    let mut _7: usize;
+    let mut _8: std::vec::Vec<Item>;
+    let mut _9: &std::vec::Vec<Item>;
+    let mut _10: &mut std::vec::Vec<Item>;
+    let mut _11: &mut std::vec::Vec<Item>;
+    let mut _12: &mut Item;
+    let mut _13: (&mut Item,);
+    let mut _14: bool;
+    let mut _15: Item;
+    let mut _16: ();
+
+    bb0: {
+        _4 = const 0_usize;
+        _7 = up_to(const 1_usize) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _8 = Vec::<Item>::new() -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        _9 = &(*_1);
+        _5 = Vec::<Item>::len(copy _9) -> [return: bb3, unwind continue];
+    }
+
+    bb3: {
+        _6 = Lt(copy _4, copy _5);
+        switchInt(move _6) -> [0: bb12, otherwise: bb4];
+    }
+
+    bb4: {
+        _10 = &mut (*_1);
+        _12 = <std::vec::Vec<Item> as IndexMut<usize>>::index_mut(move _10, copy _4) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _3 = &mut _2;
+        _13 = (move _12,);
+        _14 = <F as FnMut<(&mut Item,)>>::call_mut(move _3, move _13) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        StorageDead(_3);
+        StorageDead(_13);
+        StorageDead(_12);
+        StorageDead(_10);
+        switchInt(move _14) -> [0: bb8, otherwise: bb7];
+    }
+
+    bb7: {
+        _4 = Add(copy _4, const 1_usize);
+        goto -> bb2;
+    }
+
+    bb8: {
+        _11 = &mut (*_1);
+        _15 = Vec::<Item>::taken_out(move _11, copy _4) -> [return: bb9, unwind continue];
+    }
+
+    bb9: {
+        switchInt(copy _7) -> [0: bb10, otherwise: bb11];
+    }
+
+    bb10: {
+        drop(_15) -> [return: bb2, unwind continue];
+    }
+
+    bb11: {
+        _11 = &mut _8;
+        _16 = Vec::<Item>::push(move _11, move _15) -> [return: bb2, unwind continue];
+    }
+
+    bb12: {
+        drop(_8) -> [return: bb13, unwind continue];
+    }
+
+    bb13: {
+        drop(_2) -> [return: bb14, unwind continue];
+    }
+
+    bb14: {
+        _0 = ();
+        return;
+    }
+}
+
 fn RangeFrom::next(_1: &mut std::iter::RangeFrom<Out>) -> std::option::Option<Out> {
     let mut _0: std::option::Option<Out>;
     let mut _2: Out;

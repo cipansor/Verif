@@ -183,9 +183,7 @@ impl<'a> Machine<'_, 'a> {
                 done(st, Value::some(&def, some, Value::tuple(vec![one, rest])))
             }
             "to_vec" | "to_owned" | "to_string" => {
-                if !self.clones_with(&mut st, &s.elem) {
-                    return None;
-                }
+                let s = self.cloned_all(&mut st, s)?;
                 let text = matches!(shape, Shape::Str | Shape::String);
                 let v = self.cx.vec(if text { s.into_text() } else { s });
                 done(st, v)
@@ -260,7 +258,7 @@ impl<'a> Machine<'_, 'a> {
                 done(st, Value::Bool(sorted))
             }
             "push" | "pop" | "clear" | "push_str" | "extend_from_slice" | "truncate" | "insert"
-            | "remove" | "swap_remove" | "retain"
+            | "remove" | "taken_out" | "swap_remove" | "retain"
                 if s.growable
                     && (shape != Shape::String || matches!(c.method(), "push_str" | "clear")) =>
             {
@@ -370,9 +368,42 @@ impl<'a> Machine<'_, 'a> {
         Some(Ok(out))
     }
 
-    pub(super) fn grow(
+    /// A `Vec` gets shorter, and what it had there runs its destructor.
+    fn drops_the_last(
         &mut self,
         st: State,
+        c: &StdCall<'_>,
+        at: Target,
+        s: Seq,
+        len: Var,
+    ) -> Model {
+        let kept = match c.method() {
+            "clear" => usize_word(0),
+            _ => {
+                let n = self.cx.force(&c.arg(1)).word()?;
+                self.cx.settled(smt::ite(smt::ult(n, len), n, len))
+            }
+        };
+        let gone = at.step(Step::window(kept, self.cx.settled(smt::sub(len, kept))));
+        let mut out = Vec::new();
+        match self.drop_value(st, &gone, &Ty::Slice(Box::new(s.elem)), c.call.depth) {
+            Err(e) => return Some(Err(e)),
+            Ok(sts) => {
+                for st in sts {
+                    let (at, s) = self.vec_at(&st, &Value::Ref(at.clone()))?;
+                    match self.changed(st, c, at, s, true)? {
+                        Ok(sts) => out.extend(sts),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+            }
+        }
+        Some(Ok(out))
+    }
+
+    pub(super) fn grow(
+        &mut self,
+        mut st: State,
         c: &StdCall<'_>,
         at: Target,
         s: Seq,
@@ -385,6 +416,9 @@ impl<'a> Machine<'_, 'a> {
                     Value::Seq(more) => more.len,
                     _ => return Some(Err(c.refuse("of a text that is not known"))),
                 }
+            }
+            "clear" | "truncate" if !self.drops_quietly(&mut st, &s.elem) => {
+                return self.drops_the_last(st, c, at, s, len);
             }
             _ => return self.changed(st, c, at, s, true),
         };
@@ -448,9 +482,6 @@ impl<'a> Machine<'_, 'a> {
                 Value::some(&def, some, item)
             }
             "clear" => {
-                if !self.drops_quietly(&mut st, &s.elem) {
-                    return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
-                }
                 let s = Seq { len: usize_word(0), text: Text::No, ..s };
                 if let Err(e) = write(self, &mut st, s) {
                     return Some(Err(e));
@@ -474,9 +505,6 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
             "truncate" => {
-                if !self.drops_quietly(&mut st, &s.elem) {
-                    return Some(Err(c.refuse("destroys values whose destructor is not modelled")));
-                }
                 let n = self.cx.force(&c.arg(1)).word()?;
                 let s = Seq { len: smt::ite(smt::ult(n, len), n, len), text: Text::No, ..s };
                 if let Err(e) = write(self, &mut st, s) {
@@ -484,7 +512,7 @@ impl<'a> Machine<'_, 'a> {
                 }
                 Value::unit()
             }
-            "insert" | "remove" | "swap_remove" => {
+            "insert" | "remove" | "taken_out" | "swap_remove" => {
                 let i = self.cx.settled(self.cx.force(&c.arg(1)).word()?);
                 let (one, old) = (usize_word(1), s.contents.clone());
                 let insert = c.method() == "insert";
@@ -511,7 +539,7 @@ impl<'a> Machine<'_, 'a> {
                         set_element(&mut moved, Index::of(i), c.arg(2));
                         (moved, smt::add(len, one))
                     }
-                    "remove" => (after(i, smt::sub(last, i), smt::add(i, one)), last),
+                    "remove" | "taken_out" => (after(i, smt::sub(last, i), smt::add(i, one)), last),
                     _ => {
                         let mut kept = (*old).clone();
                         set_element(&mut kept, Index::of(i), self.cx.element(&s, Index::of(last)));
@@ -525,14 +553,12 @@ impl<'a> Machine<'_, 'a> {
                 item
             }
             _ => {
-                let Value::Seq(more) = self.follow(&st, &c.arg(1)) else {
+                let Value::Seq(mut more) = self.follow(&st, &c.arg(1)) else {
                     return Some(Err(c.refuse("of a text that is not known")));
                 };
                 // The other two get the elements themselves.
-                if matches!(c.method(), "push_str" | "extend_from_slice")
-                    && !self.clones_with(&mut st, &s.elem)
-                {
-                    return None;
+                if matches!(c.method(), "push_str" | "extend_from_slice") {
+                    more = self.cloned_all(&mut st, more)?;
                 }
                 let extra = self.cx.settled(more.len);
                 let mut s = s;

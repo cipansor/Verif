@@ -1,11 +1,11 @@
-//! Methods of `Iterator` that are run as the loops they are, and those of what [walkers] there
-//! are.
+//! Methods of `Iterator` that are run as the loops they are, those of what [walkers] there are,
+//! and `==` of what holds values that somebody wrote a `PartialEq` for.
 //!
 //! [walkers]: crate::mir::exec::walkers
 
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
-use crate::mir::exec::call::{Call, Returns};
-use crate::mir::exec::callee::CalleeName;
+use crate::mir::exec::call::{Call, Returns, TOO_DEEP};
+use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::{Frame, State};
@@ -15,12 +15,15 @@ use crate::mir::link::{Bindings, library};
 use crate::mir::parse::path::{std_path, type_args, type_head};
 use crate::mir::parse::{Int, Ty};
 use crate::smt;
+use std::collections::BTreeSet;
 
 /// A body of the library with what its parameters are, and what it is given.
 type Written = (String, Bindings, Vec<Value>);
 
 /// What it is that `up_to` leaves open.
 const COUNTED: &str = "what `take` and `enumerate` count of an iterator that goes on after its end";
+/// The same in `retain`.
+const DROPPED: &str = "whether `retain` drops one before it asks about the next";
 
 /// What asks for one item after the other, and nothing else.
 const ASKS_ONE_BY_ONE: [&str; 10] = [
@@ -112,14 +115,19 @@ impl<'a> Machine<'_, 'a> {
             Some(_) if path.is_std_trait(self.env, "ExactSizeIterator") => {
                 self.length_of(&path, c)?
             }
+            Some(_) if path.is_std_trait(self.env, "PartialEq") => {
+                self.asks_what_is_in_it(&path, c)?
+            }
             Some(_) => return None,
-            None => self.of_a_peekable(&path, c).or_else(|| self.made(&path, c))?,
+            None => (self.of_a_peekable(&path, c))
+                .or_else(|| self.retained(&path, c))
+                .or_else(|| self.made(&path, c))?,
         };
         let f = self.env.of_library(&name, bindings)?;
         // One that goes over what itself is made with a closure that goes over it.
         let is_it = |n: &&u32| self.frames.get(n).is_some_and(|g| std::ptr::eq(*g, f));
         if self.active.iter().filter(is_it).count() >= DEFAULT_INLINE_DEPTH as usize {
-            return None;
+            return Some(Err(format!("{TOO_DEEP} at `{}`", c.name)));
         }
         let done = self.attempt(|m| m.run_body(f, args, st.clone(), c.depth + 1));
         Some(done.map_err(|(why, _)| why))
@@ -133,7 +141,8 @@ impl<'a> Machine<'_, 'a> {
         let [most] = args else { return None };
         (name == "up_to" && library::has(frame.f)).then_some(())?;
         let most = self.cx.force(most).word()?;
-        let any = self.cx.left_open(smt::bits(most), COUNTED.into());
+        let what = if frame.f.name.contains("retain") { DROPPED } else { COUNTED };
+        let any = self.cx.left_open(smt::bits(most), what.into());
         Some(Value::Word(smt::ite(smt::ult(any, most), any, most), Int::Usize))
     }
 
@@ -204,6 +213,35 @@ impl<'a> Machine<'_, 'a> {
             return None;
         }
         Some(("len".into(), Bindings::from([("I".to_string(), of.clone())]), c.args.clone()))
+    }
+
+    /// `==` and `!=` of an `Option` or a `Box`, which ask what is in it. That is for one of which
+    /// nothing else says what it gives: it is of a type that somebody wrote a `PartialEq` for, or
+    /// that holds itself.
+    fn asks_what_is_in_it(&self, path: &CalleeName, c: &Call) -> Option<Written> {
+        let layouts = &self.cx.layouts;
+        let of = path.self_ty.as_ref()?;
+        let is_same = path.trait_args.first().is_none_or(|other| other == of);
+        let is_one = is_same && matches!(path.method.as_str(), "eq" | "ne");
+        let (name, item) = match layouts.shape(of) {
+            Shape::Box(item) => ("Box", item),
+            Shape::Enum(def) if def.name == "std::option::Option" => ("Option", first(of)?),
+            _ => return None,
+        };
+        // Whether `!=` asks a `ne` that somebody wrote is not said.
+        let has_no_ne = |s: &Shape| {
+            let ty = match s {
+                Shape::Record(def) => def.ty(),
+                Shape::Enum(def) => def.ty(),
+                _ => return true,
+            };
+            let ne = format!("<{} as std::cmp::PartialEq>::ne", ty_label(&ty));
+            matches!(self.env.resolve(layouts, &ne), Resolved::Elsewhere)
+        };
+        let is_open =
+            path.method == "ne" && !layouts.holds_only(&item, &mut BTreeSet::new(), &has_no_ne);
+        let bindings = Bindings::from([("Item".to_string(), item)]);
+        (is_one && !is_open).then(|| (format!("{name}::{}", path.method), bindings, c.args.clone()))
     }
 
     /// A method that makes another iterator of one.
@@ -411,6 +449,23 @@ impl<'a> Machine<'_, 'a> {
         bind("I", of);
         bind("Item", item);
         Some((name.to_string(), bindings, args))
+    }
+
+    /// `Vec::retain` and `Vec::retain_mut`, of what has a destructor.
+    fn retained(&self, path: &CalleeName, c: &Call) -> Option<Written> {
+        let Shape::Vec(item) = self.cx.layouts.shape(path.self_ty.as_ref()?) else { return None };
+        let is_one = matches!(path.method.as_str(), "retain" | "retain_mut");
+        let f = path.generics.first().filter(|_| is_one)?;
+        // What nobody else can see can only change by what is asked itself.
+        let is_its_own = |s: &Shape| match s {
+            Shape::Record(def) => !def.is_shared(),
+            Shape::Opaque(_) | Shape::Pointer { .. } | Shape::Iter { .. } => false,
+            _ => true,
+        };
+        let of_its_own = self.cx.layouts.holds_only(&item, &mut BTreeSet::new(), &is_its_own);
+        let name = format!("{}{}", path.method, if of_its_own { "" } else { "_or_later" });
+        let bindings = Bindings::from([("F".to_string(), f.clone()), ("Item".to_string(), item)]);
+        Some((name, bindings, c.args.clone()))
     }
 
     /// `Vec::extend`.

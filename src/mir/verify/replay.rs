@@ -1,11 +1,11 @@
 //! Turning a counterexample into a `#[test]`.
 
-use crate::mir::exec::layout::{EnumDef, Field, Layouts, Shape};
+use crate::mir::exec::layout::{Counted, EnumDef, Field, Layouts, Shape};
 use crate::mir::link::nested::{IMPL, shown};
 use crate::mir::parse::path::{split_last, type_args, type_head};
 use crate::mir::parse::{Len, Real, Ty};
 use crate::mir::spec::Specs;
-use crate::mir::spec::krate::{Owner, SourceFn, TraitId, TraitRef};
+use crate::mir::spec::krate::{Owner, Param, SourceFn, TraitId, TraitRef};
 use crate::mir::verify::report::{FileReport, FnOutcome};
 use std::collections::BTreeSet;
 
@@ -41,22 +41,8 @@ pub fn emit_test_source(
     }
     let input = Input { layouts: Layouts::new(&specs.krate), values: assignments(detail) };
     let (f, call) = called(specs, &input.layouts, name)?;
-    let (mut args, mut before) = (Vec::new(), String::new());
-    for p in f.params.as_deref().ok_or("its parameters could not be read")? {
-        let what = p.name.as_ref().ok_or("a parameter without a name has no value to look up")?;
-        args.push(match input.same_as(what) {
-            // It is one cell, which is there before the call.
-            Some(first) => {
-                if first == *what {
-                    let of = input.write(p.ty.referent(), what)?;
-                    before += &format!("let the_{what} = {of};\n    ");
-                }
-                format!("&the_{first}")
-            }
-            None => input.write(&p.ty, what)?,
-        });
-    }
-    let args = args.join(", ");
+    let params = f.params.as_deref().ok_or("its parameters could not be read")?;
+    let (before, args) = input.arguments(params)?;
     if let Some(what) = [&call, &args].into_iter().find_map(|text| out_of_reach(specs, text)) {
         return Err(format!(
             "`{name}` needs `{what}`, which is declared in the body of a function, where no test \
@@ -170,6 +156,9 @@ fn pair(label: &str) -> Option<[&str; 2]> {
 /// The most elements that a test writes down.
 const MAX_WRITTEN: u64 = 256;
 
+/// The most `Rc`s that a test makes of one thing.
+const MAX_FORGOTTEN: u64 = 1_000_000;
+
 /// A counterexample: each part of the arguments that matters, by the name that the report
 /// has for it. What is not there was checked as 0, `false` or the first variant.
 struct Input<'a> {
@@ -196,6 +185,44 @@ impl Input<'_> {
         all.first().copied().filter(|_| all.len() > 1)
     }
 
+    /// What a call is given, and what has to be there before it.
+    fn arguments(&self, params: &[Param]) -> Result<(String, String), String> {
+        let (mut args, mut before) = (Vec::new(), String::new());
+        for p in params {
+            let what =
+                p.name.as_ref().ok_or("a parameter without a name has no value to look up")?;
+            let Some(first) = self.same_as(what) else {
+                args.push(self.write(&p.ty, what)?);
+                continue;
+            };
+            // It is one cell, or what one `Rc` leads to.
+            let is_it = |n: &&String| self.same_as(n) == Some(first);
+            let same = || params.iter().filter(|p| p.name.as_ref().filter(is_it).is_some());
+            let is_owned = |p: &&Param| self.shared(&p.ty).is_some();
+            let is_lent = !same().all(|p| is_owned(&p));
+            if first == *what {
+                // What is behind a `&` can be what an `Rc` leads to, and not the other way round.
+                let of = match same().find_map(|p| self.shared(p.ty.referent())) {
+                    Some(rc) => {
+                        let names = same().filter_map(|p| p.name.as_deref()).collect();
+                        let has = same().filter(is_owned).count() as u64 + is_lent as u64;
+                        self.write_shared(&rc, names, has)?
+                    }
+                    None => self.write(p.ty.referent(), what)?,
+                };
+                before += &format!("let the_{what} = {of};\n    ");
+            }
+            // The last one can be the one that is there.
+            let last = same().filter(is_owned).last().filter(|_| !is_lent);
+            args.push(match is_owned(&p) {
+                true if last.is_some_and(|l| l.name == p.name) => format!("the_{first}"),
+                true => format!("the_{first}.clone()"),
+                false => format!("&the_{first}"),
+            });
+        }
+        Ok((before, args.join(", ")))
+    }
+
     /// The part `label` of the arguments, as an expression of type `ty`.
     fn write(&self, ty: &Ty, label: &str) -> Result<String, String> {
         let cannot =
@@ -213,6 +240,10 @@ impl Input<'_> {
                     |k: usize, name| self.write(&def.fields[k].ty, &format!("{label}.{name}"));
                 format!("core::time::Duration::new({}, {})", part(0, "secs")?, part(1, "nanos")?)
             }
+            Shape::Record(def) if def.is_shared() => match self.shared(ty) {
+                Some(rc) => self.write_shared(&rc, vec![label], 1)?,
+                None => return cannot(),
+            },
             Shape::Record(def) if def.name.starts_with("std::") => return cannot(),
             Shape::Record(def) => {
                 let label = |i: usize, f: &Field| match &f.name {
@@ -257,6 +288,45 @@ impl Input<'_> {
                 None => return cannot(),
             },
             Shape::Slice(_) | Shape::Str | Shape::Array(..) => return cannot(),
+        })
+    }
+
+    /// An `Rc` or an `Arc`.
+    fn shared(&self, ty: &Ty) -> Option<Counted> {
+        self.layouts.counted(ty).filter(|of| !of.weak)
+    }
+
+    /// One that the function knows by these names, and of which the test has some itself. There
+    /// can be others that nobody drops, and `Weak`s.
+    fn write_shared(&self, rc: &Counted, names: Vec<&str>, has: u64) -> Result<String, String> {
+        let name = if rc.atomic { "std::sync::Arc" } else { "std::rc::Rc" };
+        let known = |n: &&&str| self.values.iter().any(|(l, _)| l.starts_with(**n));
+        let label = names.iter().find(known).or(names.first()).copied().unwrap_or("");
+        let new = match self.layouts.shape(&rc.of) {
+            Shape::Str => format!("{name}::from({})", self.text(label)?),
+            Shape::Slice(elem) => {
+                format!("{name}::from(vec![{}])", self.elements(&elem, self.len(label)?, label)?)
+            }
+            _ => format!("{name}::new({})", self.write(&rc.of, label)?),
+        };
+        let mut more = String::new();
+        let other = if rc.atomic { "other `Arc`" } else { "other `Rc`" };
+        for (what, has, how) in [(other, has - 1, "clone"), ("`Weak`", 0, "downgrade")] {
+            let count = |n: &&str| {
+                self.value(&format!("how many {what}s there are of `{n}`"))?.parse::<u64>().ok()
+            };
+            let all = names.iter().filter_map(count).max().unwrap_or(0);
+            if all > MAX_FORGOTTEN {
+                return Err(format!("there would have to be {all} {what}s of `{label}`"));
+            }
+            let n = all.saturating_sub(has);
+            if n > 0 {
+                more += &format!("for _ in 0..{n} {{ core::mem::forget({name}::{how}(&it)); }} ");
+            }
+        }
+        Ok(match more.is_empty() {
+            true => new,
+            false => format!("{{ let it = {new}; {more}it }}"),
         })
     }
 

@@ -73,7 +73,7 @@ mod within;
 
 pub(crate) use attempts::{Kept, find_kept, verify_fn};
 pub use budget::{DEFAULT_TIME_BUDGET, TimeBudget, time_budget_from_env};
-pub(crate) use callee::Resolved;
+pub(crate) use callee::{CalleeName, Resolved};
 pub(crate) use closed::Subject;
 pub(crate) use held::find_held;
 pub(crate) use induction::{Facts, find as find_measure, is_open};
@@ -83,6 +83,7 @@ pub(crate) use arith::{binary, compare, overflow_pred};
 pub(crate) use layout::{EnumDef, Layouts, RecordDef, Shape};
 pub(crate) use memory::Memory;
 pub(crate) use models::CHANGES;
+pub(crate) use models::shared::VALUE;
 pub(crate) use obligation::MirReport;
 pub(crate) use order::Trust;
 pub(crate) use pure::Meant;

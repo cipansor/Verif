@@ -350,7 +350,12 @@ impl<'a> Layouts<'a> {
 
     /// Whether a pointer to a type is certainly an address and nothing else.
     pub(crate) fn is_thin(&self, to: &Ty) -> bool {
-        !matches!(self.shape(to), Shape::Slice(_) | Shape::Str | Shape::Opaque(_))
+        match self.shape(to) {
+            Shape::Slice(_) | Shape::Str => false,
+            Shape::Opaque(_) => self.cell(to).is_some_and(|cell| self.is_thin(&cell.of)),
+            Shape::Record(def) if def.has_counts() => self.is_thin(&def.args[0]),
+            _ => true,
+        }
     }
 
     /// Whether a type is a `union` of the crate, or could be one.
@@ -423,6 +428,23 @@ impl<'a> Layouts<'a> {
             _ => return None,
         };
         Some(CellOf { counts, atomic: false, of })
+    }
+
+    /// What an `Rc`, an `Arc` or a `Weak` of the library is of.
+    pub(crate) fn counted(&self, ty: &Ty) -> Option<Counted> {
+        let Ty::Other(name) = ty else { return None };
+        let head = type_head(name);
+        let path = std_path(head).unwrap_or(head);
+        let (atomic, weak) = match path {
+            "Rc" | "rc::Rc" => (false, false),
+            "Arc" | "sync::Arc" => (true, false),
+            "rc::Weak" => (false, true),
+            "sync::Weak" => (true, true),
+            _ => return None,
+        };
+        let [of] = &type_args(name)[..] else { return None };
+        let of = Counted { atomic, weak, of: of.clone() };
+        (!self.declares(head)).then_some(of)
     }
 
     /// Whether a type is `RefMut<'_, T>` or `Ref<'_, T>`, and what `T` is.
@@ -671,15 +693,11 @@ impl<'a> Layouts<'a> {
                 let (size, align) = self.size(&elem)?;
                 Some((size.checked_mul(n)?, align))
             }
-            Shape::Pointer { to, .. } | Shape::Box(to) => match self.shape(&to) {
-                Shape::Slice(_) | Shape::Str => Some((16, 8)),
-                // It may be a `dyn Trait`.
-                Shape::Opaque(_) => None,
-                _ => Some((8, 8)),
-            },
+            Shape::Pointer { to, .. } | Shape::Box(to) => self.size_of_a_pointer_to(&to),
             Shape::Record(def) if def.is_non_zero() => self.size(&def.fields[0].ty),
             // It is aligned as a whole, and not as its halves are.
             Shape::Record(def) if def.is_wide_vector() => Some((32, 32)),
+            Shape::Record(def) if def.is_shared() => self.size(&def.fields[0].ty),
             Shape::Record(def) => self.size_in_order(&def, self.repr(&def.name)?),
             Shape::Enum(def) if def.is_fieldless() => match self.repr(&def.name)? {
                 Repr { rules: Rules::Tag(int), align: None, .. } => {
@@ -688,6 +706,16 @@ impl<'a> Layouts<'a> {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    fn size_of_a_pointer_to(&self, to: &Ty) -> Option<(u64, u64)> {
+        match self.shape(to) {
+            Shape::Slice(_) | Shape::Str => Some((16, 8)),
+            // It may be a `dyn Trait`.
+            Shape::Opaque(_) => self.size_of_a_pointer_to(&self.cell(to)?.of),
+            Shape::Record(def) if def.has_counts() => self.size_of_a_pointer_to(&def.args[0]),
+            _ => Some((8, 8)),
         }
     }
 
@@ -1319,6 +1347,10 @@ impl<'a> Layouts<'a> {
                 };
                 let fields = record(fields, &def.params);
                 let name = path.to_string();
+                // The crate has something of its own that is called as an `Rc` is here.
+                if name.starts_with("alloc::") {
+                    return opaque();
+                }
                 Shape::Record(Rc::new(RecordDef { name, args: args.clone(), fields }))
             }
             Ok(Some((path, Item::Enum(i)))) => {
@@ -1439,6 +1471,14 @@ impl<'a> Layouts<'a> {
             ("marker::PhantomData" | "PhantomData", [_]) => {
                 let name = "std::marker::PhantomData".to_string();
                 Shape::Record(Rc::new(RecordDef { name, args: args.to_vec(), fields: Vec::new() }))
+            }
+            ("rc::Rc" | "Rc" | "rc::Weak" | "sync::Arc" | "Arc" | "sync::Weak", [t]) => {
+                let (atomic, weak) =
+                    (!path.contains("rc::") && path != "Rc", path.ends_with("Weak"));
+                Shape::Record(Rc::new(RecordDef::counted(&Counted { atomic, weak, of: t.clone() })))
+            }
+            ("rc::RcInner" | "sync::ArcInner", [t]) => {
+                Shape::Record(Rc::new(RecordDef::with_counts(path == "sync::ArcInner", t)))
             }
             // What it was called before there was one for all of them.
             (path, []) if path.strip_prefix("num::").unwrap_or(path).starts_with("NonZero") => {
@@ -1724,6 +1764,15 @@ impl Aligned {
     }
 }
 
+/// An `Rc`, an `Arc`, or a `Weak` of either.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Counted {
+    /// Whether it is an `Arc`, or a `Weak` of one.
+    pub(crate) atomic: bool,
+    pub(crate) weak: bool,
+    pub(crate) of: Ty,
+}
+
 /// The element of `[T; N]` and its length, where that has a name.
 fn array_of(ty: &str) -> Option<[Ty; 2]> {
     let inner = ty.strip_prefix('[')?.strip_suffix(']')?;
@@ -1751,6 +1800,50 @@ impl RecordDef {
         RecordDef { name: format!("std::ops::{name}"), args: vec![t.clone()], fields }
     }
 
+    /// An `Rc`, an `Arc` or a `Weak`: a reference to what is on the heap. It does not count as a
+    /// type of the library, since it is not made up, compared or taken apart by its fields.
+    pub(crate) fn counted(c: &Counted) -> RecordDef {
+        let (module, inner) = if c.atomic { ("sync", "ArcInner") } else { ("rc", "RcInner") };
+        let name = match (c.weak, c.atomic) {
+            (true, _) => "Weak",
+            (_, true) => "Arc",
+            _ => "Rc",
+        };
+        let to = Ty::Other(format!("alloc::{module}::{inner}<{}>", ty_label(&c.of)));
+        let to = Ty::Ref { to: Box::new(to), mutable: false };
+        // A `Weak` need not lead anywhere.
+        let ty = match c.weak {
+            true => Ty::Other(format!("std::option::Option<{}>", ty_label(&to))),
+            false => to,
+        };
+        let fields = vec![Field { name: Some("ptr".into()), ty }];
+        RecordDef { name: format!("alloc::{module}::{name}"), args: vec![c.of.clone()], fields }
+    }
+
+    /// What that leads to: how many there are, and the value.
+    fn with_counts(atomic: bool, of: &Ty) -> RecordDef {
+        let (name, count) = match atomic {
+            true => ("alloc::sync::ArcInner", "std::sync::atomic::AtomicUsize"),
+            false => ("alloc::rc::RcInner", "std::cell::Cell<usize>"),
+        };
+        let field = |name: &str, ty: Ty| Field { name: Some(name.into()), ty };
+        let count = Ty::Other(count.into());
+        let fields =
+            vec![field("strong", count.clone()), field("weak", count), field("value", of.clone())];
+        RecordDef { name: name.into(), args: vec![of.clone()], fields }
+    }
+
+    /// True for an `Rc`, an `Arc` or a `Weak` of either.
+    pub(crate) fn is_shared(&self) -> bool {
+        let names = ["alloc::rc::Rc", "alloc::rc::Weak", "alloc::sync::Arc", "alloc::sync::Weak"];
+        names.contains(&self.name.as_str())
+    }
+
+    /// True for what one of these leads to.
+    pub(crate) fn has_counts(&self) -> bool {
+        ["alloc::rc::RcInner", "alloc::sync::ArcInner"].contains(&self.name.as_str())
+    }
+
     /// True for a type of the standard library.
     pub(crate) fn is_std(&self) -> bool {
         self.name.starts_with("std::")
@@ -1764,7 +1857,10 @@ impl RecordDef {
     /// Whether two of them are compared by their fields from the first to the last, unless
     /// somebody wrote something else.
     pub(crate) fn goes_by_parts(&self) -> bool {
-        !self.is_std() || self.fields.is_empty() || self.is_non_zero() || self.is_duration()
+        !self.is_std() && !self.is_shared() && !self.has_counts()
+            || self.fields.is_empty()
+            || self.is_non_zero()
+            || self.is_duration()
     }
 }
 

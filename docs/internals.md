@@ -232,6 +232,17 @@ left may not be. And as nothing here knows how `a.x` and `b.x` come to be one ce
 has to hold with the two apart. While the function has a `Ref`, what is in the cell stays as it is,
 so those that it has are counted beside it.
 
+**An `Rc` is a `&` to what the library keeps for it**: two cells that say how many there are, and
+the value (`src/mir/exec/models/shared.rs`). So what holds of a cell holds of the counts, who can
+have changed one included, and that two `Rc`s are one is the same variable for all that is in them.
+How many there are when the function is called is any number that is not less than what it can see.
+When one goes away that somebody else gave, the last one may go with it, and then more `Rc`s go that
+are in it, without an end and without a trace. Instead of following that, `Recount` keeps under
+which condition it happened. The counts are what they were where it did not. Where it did they can
+be anything, and a counterexample may not hang on that. After other code ran, a counterexample says
+that this left every count as it was. So it has to be known what each was, that of an `Rc` included
+which the function changed by way of another one that is the same.
+
 **What gets less with each call of a function to itself is guessed and then proved**, in
 `src/mir/exec/induction.rs`: each number and each length, the distance or the sum of two, or an
 argument that is a tree. With one of them the function is run as if a `decreases` clause named it.
@@ -384,10 +395,11 @@ adapter over such an iterator is a struct (`walkers.rs`) whose fields are what t
 what its documentation says. The same bodies stand in where an iterator over a sequence gets a
 closure that leaves something for the next item. What the library may do in one way or in another is
 not in a body. Which of its own methods it calls is one of those things, and it only shows where the
-crate has written one, so there the call is refused. How far `eq` goes over what is only lent is
-another, and it changed between two versions of Rust. What `take` and `enumerate` have counted once
-there was no item is a third: it shows where the iterator goes on after that, so from there on it is
-any number that it can be.
+crate has written one, so there the call is refused. The same file has `==` of an `Option` and of a
+`Box`, for what has a `PartialEq` that somebody wrote, and `retain`, for elements with a destructor.
+How far `eq` goes over what is only lent is another, and it changed between two versions of Rust.
+What `take` and `enumerate` have counted once there was no item is a third: it shows where the
+iterator goes on after that, so from there on it is any number that it can be.
 
 **What a closure took** is dropped by whoever lets go of the closure, and nothing in the MIR says
 so when that is a function of the library or a `call_once`. `src/mir/exec/closures.rs` runs those

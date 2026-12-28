@@ -197,14 +197,18 @@ impl<'a> Machine<'_, 'a> {
             "copied" | "cloned" => {
                 let def = result.clone().ok_or_else(need)?;
                 let held = result_ty(s.good as usize);
-                // What is copied has no drop, whatever type it is.
-                if method == "cloned" && !self.clones_with(&mut st, &held) {
-                    return Ok(None);
-                }
-                let v = match smt::truth_of(is_good) {
+                let mut v = match smt::truth_of(is_good) {
                     Some(false) => Value::Unknown,
                     _ => self.follow(&st, &good),
                 };
+                // What is copied has no drop, whatever type it is.
+                let is_none = smt::truth_of(is_good) == Some(false);
+                if method == "cloned" && !is_none && !self.clones_with(&mut st, &held) {
+                    match self.clone_counting(&mut st, &v, &held, is_good) {
+                        Some(clone) => v = clone,
+                        None => return Ok(None),
+                    }
+                }
                 either(def, s, is_good, vec![v], if s.good == 0 { vec![bad] } else { vec![] })
             }
             "iter" | "iter_mut" => {

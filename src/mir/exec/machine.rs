@@ -94,6 +94,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) statics: BTreeMap<Slot, String>,
     /// Whether these still have what they were given at the start, if nobody else writes there.
     pub(crate) at_start: bool,
+    /// How many values are being dropped that are in an `Rc`, one in the other.
+    pub(super) shared_depth: u32,
     /// The type whose layout the last question was about, where that kept it open.
     layout: Option<String>,
     /// How many calls it is in whose steps are counted as a whole.
@@ -162,6 +164,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             not_printed: Vec::new(),
             statics: BTreeMap::new(),
             at_start: true,
+            shared_depth: 0,
             layout: None,
             quiet: 0,
             spent: Vec::new(),
@@ -334,6 +337,14 @@ impl<'m, 'a> Machine<'m, 'a> {
                 return Verdict::Unknown;
             }
         }
+        if let Some((quiet, what)) = self.cx.when_quiet(wrong) {
+            path = smt::and(path, quiet);
+            answer = ask(path);
+            if good(&answer) {
+                *self.cx.hung_on.borrow_mut() = Some(what);
+                return Verdict::Unknown;
+            }
+        }
         let near = self.cx.when_near_are_apart(wrong);
         if near.as_ref().is_none_or(|near| !near.is_empty()) {
             let is_open = near.is_none();
@@ -418,7 +429,12 @@ impl<'m, 'a> Machine<'m, 'a> {
         }
         st.assume(smt::not(when));
         if let Some(owed) = &mut self.owed {
-            return owed.push((smt::and(before, when), message));
+            let both = smt::and(before, when);
+            // `x % 2` is checked too.
+            if smt::truth_of(both) != Some(false) {
+                owed.push((both, message));
+            }
+            return;
         }
         if self.mode.keeps {
             return self.seen_after_a_panic(st, smt::and(before, when));

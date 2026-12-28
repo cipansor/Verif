@@ -24,15 +24,16 @@ use crate::mir::exec::layout::{CellOf, Shape, ty_label};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::State;
-use crate::mir::exec::symbols::{GUESSED, Show, Symbols, plain};
+use crate::mir::exec::symbols::{GUESSED, Show, Symbols, counted_as, plain};
 use crate::mir::exec::value::{Contents, Grant, Loc, Maker, Rest, Slot, Step, Target, Value};
-use crate::mir::parse::{BinOp, Int, Ty};
+use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-/// How deep it is looked for cells in a value, and how many values are looked at for that.
-const MAX_DEPTH: u32 = 12;
+/// How many values in one another are opened to look for cells there, and how many values are
+/// looked at for that.
+const MAX_DEPTH: u32 = 6;
 const MAX_LOOKED: u32 = 2_000;
 
 /// How deep the arguments are looked into to find the cells that the function is given.
@@ -48,13 +49,13 @@ const WAY_IN: &str = "code that is not here can write through a pointer that is 
 const FREED: &str = "a raw pointer leads to what a cell owned, and it can be freed by now";
 
 /// Why a raw pointer to what is in a cell is not followed.
-pub(crate) const MOVES: &str =
-    "a raw pointer to what is in a cell, which can be moved, freed or replaced before it is used";
+pub(crate) const MOVES: &str = "a raw pointer to what is in a cell or an `Rc`, which can be moved, freed or replaced before \
+     it is used";
 
 const ABROAD: &str = "other code can have the address of something here, and write there";
 
 /// Which other cells one can be.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Home {
     /// None that is in sight: the function made it, or it has the only way to it.
     #[default]
@@ -97,6 +98,39 @@ pub(crate) struct Kept {
     atomic: bool,
 }
 
+/// Which one of the two a cell is that says how many `Rc`s or `Weak`s there are.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tally {
+    pub(super) weak: bool,
+    /// Whether somebody asked how many there are.
+    pub(super) asked: bool,
+}
+
+/// What an `Rc` leads to that the function did not make.
+#[derive(Clone, Debug)]
+pub(crate) struct Shared {
+    /// The home of the `Rc`, which says whether another one is in another place.
+    from: Home,
+    /// The cell that says how many there are.
+    strong: Option<u32>,
+    /// Whether that was so many when the function was called.
+    is_first: bool,
+    content: Value,
+}
+
+impl Shared {
+    /// One that is not looked at yet.
+    pub(super) fn led_to_from(from: Home) -> Shared {
+        Shared { from, strong: None, is_first: false, content: Value::Unknown }
+    }
+
+    pub(super) fn has(&mut self, parts: &[Value], is_first: bool) {
+        if let [Value::Cell(Target::At(Loc { slot: Slot::Cell(n), .. })), _, content] = parts {
+            (self.strong, self.is_first, self.content) = (Some(*n), is_first, content.clone());
+        }
+    }
+}
+
 /// Whether two cells can be the same, as far as their types say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Alikeness {
@@ -119,10 +153,12 @@ impl Kept {
 }
 
 /// Two cells that may be one, by their numbers, the smaller one first.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Alike {
     of: (u32, u32),
     are_one: Var,
+    /// What then is true of all else that is there with them, where they are in two `Rc`s.
+    content: Pred,
     /// Whether the function is given both, but not each by itself. Then it takes more to make
     /// them one than what is noted here, and that they are not is always possible.
     is_apart: bool,
@@ -181,6 +217,31 @@ pub(crate) struct Shaken {
     /// made a number, or a raw pointer to it was put where other threads look. Who they are, and
     /// what they do with it, is not followed.
     abroad: bool,
+    /// Once some `Rc`s were made or dropped, and it is not known of what.
+    counted: Option<Recount>,
+    /// The counts that need not have been what they are here, with those that were written since
+    /// and can be the same.
+    missed: BTreeMap<Slot, BTreeSet<Slot>>,
+}
+
+/// Some `Rc`s were made or dropped, and it is not known of what.
+#[derive(Clone, Debug, PartialEq)]
+struct Recount {
+    /// When that was so, and not only when it would be if one more were gone.
+    when: Pred,
+    /// The counts that were read or written since. The others need not be what they were, even if
+    /// nobody else did anything.
+    since: BTreeSet<Slot>,
+    /// Those that nothing else can have changed.
+    alone: BTreeSet<Slot>,
+}
+
+impl Shaken {
+    fn sees(&mut self, slot: Slot) {
+        self.since.insert(slot);
+        self.missed.remove(&slot);
+        self.counted.iter_mut().for_each(|all| all.since.extend([slot]));
+    }
 }
 
 impl Symbols<'_> {
@@ -279,8 +340,15 @@ impl Symbols<'_> {
         let (Some(x), Some(y)) = (cells.get(x as usize), cells.get(y as usize)) else {
             return Alikeness::Part;
         };
-        // What is in an atomic is only known while no other can be the same.
-        if x.atomic || y.atomic {
+        // Each is in its place, where no reference leads to.
+        let tallies = self.tallies.borrow();
+        let (one, other) = (tallies.get(&a), tallies.get(&b));
+        if one.map(|tally| tally.weak) != other.map(|tally| tally.weak) {
+            return Alikeness::Apart;
+        }
+        // What is in an atomic is only known while no other can be the same. Of how many `Arc`s
+        // there are it is known who has which.
+        if x.atomic != y.atomic || x.atomic && one.is_none() {
             return Alikeness::Apart;
         }
         // Nobody gives back what nobody was shown.
@@ -319,7 +387,6 @@ impl Symbols<'_> {
     fn are_one(&self, a: Slot, b: Slot) -> Pred {
         let (Slot::Cell(a), Slot::Cell(b)) = (a, b) else { return smt::truth(false) };
         let of = (a.min(b), a.max(b));
-        let known = self.alike.borrow().iter().find(|p| p.of == of).map(|p| p.are_one);
         let (same, are_given, is_asked, label) = {
             let cells = self.cells.borrow();
             let (x, y) = (&cells[of.0 as usize], &cells[of.1 as usize]);
@@ -341,27 +408,55 @@ impl Symbols<'_> {
             let is_asked = is_simple && same.is_some() && x.is_an_argument() && y.is_an_argument();
             (same, are_given, is_asked, label)
         };
-        let are_one = known.unwrap_or_else(|| {
-            let label = match are_given {
-                true => label,
-                false => {
-                    self.begins_to_guess();
-                    format!("{GUESSED}{label}")
+        // All that is in one place is there with all else.
+        let whole = self.parts_of_two(of);
+        if let Some((s, t)) = whole {
+            self.are_one(Slot::Cell(s), Slot::Cell(t));
+        }
+        // By now that can have found this one too.
+        if self.known_alike(a, b).is_none() {
+            let whole = whole.and_then(|(s, t)| self.known_alike(s, t));
+            let (are_one, is_apart) = whole.map(|p| (p.are_one, p.is_apart)).unwrap_or_else(|| {
+                let label = match are_given {
+                    true => label,
+                    false => {
+                        self.begins_to_guess();
+                        format!("{GUESSED}{label}")
+                    }
+                };
+                // Of two `Rc`s there is more to say.
+                let is_all = is_asked && !self.is_count(Slot::Cell(a));
+                (self.var(1, &label, Show::Bool), are_given && !is_all)
+            });
+            let known = Alike { of, are_one, is_apart, content: smt::truth(true) };
+            self.alike.borrow_mut().push(known);
+            if let Some([x, y]) = self.contents_of_two(of) {
+                let outer = self.take_facts();
+                let is_all = self.are_one_content(&x, &y, are_one.eq_val(1));
+                let content = smt::all(&self.take_facts());
+                outer.into_iter().for_each(|fact| self.assume(fact));
+                // Their parts were found in the meantime.
+                for p in self.alike.borrow_mut().iter_mut().filter(|p| p.are_one == are_one) {
+                    p.is_apart = are_given && !(is_all && is_asked);
+                    p.content = content;
                 }
-            };
-            let are_one = self.var(1, &label, Show::Bool);
-            let is_apart = are_given && !is_asked;
-            self.alike.borrow_mut().push(Alike { of, are_one, is_apart });
-            are_one
-        });
-        let p = are_one.eq_val(1);
+            }
+        }
+        let Some(known) = self.known_alike(a, b) else { return smt::truth(false) };
+        self.assume(known.content);
+        let p = known.are_one.eq_val(1);
         if let Some(same) = same {
-            self.assume(smt::implies(p, same));
-            // Of three that are one in two ways, the other two are one as well.
-            let find = |x: u32, y: u32| {
-                let of = (x.min(y), x.max(y));
-                self.alike.borrow().iter().find(|p| p.of == of).map(|p| p.are_one.eq_val(1))
+            let is_asked = |n: u32| {
+                let tallies = self.tallies.borrow();
+                tallies.get(&Slot::Cell(n)).is_none_or(|tally| tally.asked)
             };
+            if is_asked(a) || is_asked(b) {
+                self.assume(smt::implies(p, same));
+                self.are_as_many_as_are_seen(a);
+                self.are_as_many_as_are_seen(b);
+            }
+            // Of three that are one in two ways, the other two are one as well.
+            let find = |x: u32, y: u32| self.known_alike(x, y).map(|p| p.are_one.eq_val(1));
             for c in 0..self.how_many_cells() {
                 if let (Some(q), Some(r)) = (find(a, c), find(b, c)) {
                     self.assume(smt::implies(smt::and(p, q), r));
@@ -371,6 +466,113 @@ impl Symbols<'_> {
             }
         }
         p
+    }
+
+    fn known_alike(&self, a: u32, b: u32) -> Option<Alike> {
+        let of = (a.min(b), a.max(b));
+        self.alike.borrow().iter().find(|p| p.of == of).copied()
+    }
+
+    /// The cells that say how many `Rc`s there are of what two cells are in, where they are the
+    /// same part of that. Then they are one just when that is.
+    fn parts_of_two(&self, of: (u32, u32)) -> Option<(u32, u32)> {
+        let (cells, shared) = (self.cells.borrow(), self.shared.borrow());
+        let part = |n: u32| {
+            let cell = &cells[n as usize];
+            let strong = shared.get(&cell.home)?.strong.filter(|s| *s != n)?;
+            let whole = &cells[strong as usize];
+            Some((strong, &whole.ty, cell.label.strip_prefix(&*whole.label)?, &cell.ty))
+        };
+        let ((s, _, at, x), (t, _, there, y)) = (part(of.0)?, part(of.1)?);
+        (s != t && at == there && x == y).then_some((s, t))
+    }
+
+    /// What two `Rc`s lead to, by the cells that say how many there are, where it is plain that
+    /// there is no way out of that.
+    fn contents_of_two(&self, of: (u32, u32)) -> Option<[Value; 2]> {
+        let shared = self.shared.borrow();
+        let content = |n: u32| {
+            let all = shared.values();
+            let of = all.into_iter().find(|s| s.strong == Some(n) && s.is_first)?;
+            let Value::Lazy(l) = &of.content else { return None };
+            self.is_closed(&l.ty).then(|| of.content.clone())
+        };
+        Some([content(of.0)?, content(of.1)?])
+    }
+
+    /// Whether a value of a type leads nowhere: there are only numbers in it, and cells of those.
+    fn is_closed(&self, ty: &Ty) -> bool {
+        let is_simple = |s: &Shape| matches!(s, Shape::Int(_) | Shape::Float(_) | Shape::Bool);
+        self.layouts.holds_only(ty, &mut BTreeSet::new(), &|s| match s {
+            Shape::Record(_) | Shape::Enum(_) => true,
+            Shape::Opaque(name) => self.layouts.cell(&Ty::Other(name.clone())).is_some_and(|of| {
+                !of.counts && !of.atomic && is_simple(&self.layouts.shape(&of.of))
+            }),
+            s => is_simple(s),
+        })
+    }
+
+    /// Say that there were as many `Rc`s when the function was called as it was given, by the cell
+    /// that has their number. Two that are behind two `&` can be one `Rc`.
+    fn are_as_many_as_are_seen(&self, strong: u32) {
+        let shared = self.shared.borrow();
+        let from = |n: u32| {
+            let is_it = |s: &&Shared| s.strong == Some(n) && s.is_first;
+            shared.values().find(is_it).map(|s| s.from)
+        };
+        let Some(own) = from(strong) else { return };
+        let mut seen: BTreeMap<Home, Var> = BTreeMap::from([(own, smt::word(1, USIZE_WIDTH))]);
+        for p in self.alike.borrow().iter() {
+            let other = match p.of {
+                (a, b) if a == strong => b,
+                (a, b) if b == strong => a,
+                _ => continue,
+            };
+            if let Some(from) = from(other) {
+                let n = seen.entry(from).or_insert(smt::word(0, USIZE_WIDTH));
+                *n = smt::add(
+                    *n,
+                    smt::ite(
+                        p.are_one.eq_val(1),
+                        smt::word(1, USIZE_WIDTH),
+                        smt::word(0, USIZE_WIDTH),
+                    ),
+                );
+            }
+        }
+        let certain = seen.remove(&Home::Own).unwrap_or(smt::word(0, USIZE_WIDTH));
+        let Some(n) = self.cells.borrow()[strong as usize].first.word() else { return };
+        self.assume(smt::ule(certain, n));
+        for more in seen.into_values() {
+            self.assume(smt::ule(smt::add(certain, more), n));
+        }
+    }
+
+    /// The cells that say how many there are of an `Rc` or an `Arc`.
+    fn count_slots(&self) -> Vec<Slot> {
+        self.tallies.borrow().keys().copied().collect()
+    }
+
+    /// Whether somebody asked how many there are of an `Rc`, and this says so.
+    fn is_asked_about(&self, slot: Slot) -> bool {
+        self.tallies.borrow().get(&slot).is_some_and(|tally| tally.asked)
+    }
+
+    /// How many there are of an `Rc` is about to be read. Only then is it said that there are as
+    /// many of another one that can be the same: what goes wrong without that hangs on neither.
+    pub(crate) fn asks_how_many(&self, cell: &Target) {
+        for (_, loc) in cell.cases() {
+            match self.tallies.borrow_mut().get_mut(&loc.slot) {
+                Some(tally) => tally.asked = true,
+                None => continue,
+            }
+            let of: Vec<(u32, u32)> = self.alike.borrow().iter().map(|p| p.of).collect();
+            for (a, b) in of.into_iter().map(|(a, b)| (Slot::Cell(a), Slot::Cell(b))) {
+                if a == loc.slot || b == loc.slot {
+                    self.are_one(a, b);
+                }
+            }
+        }
     }
 
     /// When the cells that the function is given are apart, as far as it is not known how they
@@ -386,8 +588,14 @@ impl Symbols<'_> {
     pub(crate) fn finds_cells(&self, v: &Value, depth: u32) {
         let v = match v {
             Value::Lazy(l) if !self.layouts.reaches_a_cell(&l.ty) => return,
-            // Those further down are not found when such code is given them.
-            Value::Lazy(_) if depth > MAX_GIVEN => return *self.given_out.borrow_mut() = None,
+            // Those further down are not found when such code is given them. Of one that others can
+            // have as well that says nothing: when it is found, it can be any that was written.
+            Value::Lazy(l) if depth > MAX_GIVEN => {
+                if l.by.home == Home::Own {
+                    self.gives_out_all();
+                }
+                return;
+            }
             v => self.force(v),
         };
         let each = |vs: &[Value]| vs.iter().for_each(|v| self.finds_cells(v, depth + 1));
@@ -521,6 +729,7 @@ impl Symbols<'_> {
         let cells = self.cells.borrow();
         let mut near = cells.iter().filter(|c| c.home == home);
         matches!(home, Home::Behind(_))
+            && !self.has_shared()
             && loc.grant == Grant::Read
             && !self.layouts.reaches_a_cell(&of)
             && !near.any(|c| self.layouts.reaches_a_cell(&c.ty))
@@ -532,12 +741,12 @@ impl Symbols<'_> {
     fn leads_somewhere(&self, v: &Value, depth: u32, left: &mut u32) -> bool {
         let Some(less) = left.checked_sub(1).filter(|_| depth <= MAX_DEPTH) else { return true };
         *left = less;
-        let mut one = |v: &Value| self.leads_somewhere(v, depth + 1, left);
+        let mut one = |v: &Value| self.leads_somewhere(v, depth, left);
         match v {
             Value::Word(..) | Value::Float(_) | Value::Bool(_) | Value::Tag(..) => false,
             Value::Fn(_) | Value::Message(_) | Value::Brought(_) => false,
             Value::Lazy(l) if l.either.is_none() && l.cell.get().is_none() => match l.by.home {
-                Home::Own => one(&self.force(v)),
+                Home::Own => self.leads_somewhere(&self.force(v), depth + 1, left),
                 home => matches!(home, Home::Round(_)),
             },
             Value::Lazy(_) => one(&self.force(v)),
@@ -590,6 +799,36 @@ impl Symbols<'_> {
 }
 
 impl Memory {
+    /// What a count was, and when that is what it is if nobody else made an `Rc` or dropped one
+    /// since.
+    pub(super) fn counted_before(&self, cx: &Symbols<'_>, slot: Slot) -> Option<(Var, Pred)> {
+        let is_known = |slot: &Slot| match &self.shaken.counted {
+            Some(all) if !all.since.contains(slot) => smt::not(all.when),
+            _ => smt::truth(true),
+        };
+        let held = |slot| cx.force(&self.held(cx, &Loc::slot(slot))).word();
+        let (mut was, mut known) = (held(slot)?, is_known(&slot));
+        for other in self.shaken.missed.get(&slot).into_iter().flatten() {
+            let are_one = match cx.alikeness(slot, *other) {
+                Alikeness::Apart => continue,
+                Alikeness::Whole => cx.are_one(slot, *other),
+                Alikeness::Part => return None,
+            };
+            // It is as many as the other says, unless that missed something as well.
+            known = smt::and(known, smt::implies(are_one, is_known(other)));
+            match self.shaken.missed.contains_key(other) {
+                true => known = smt::and(known, smt::not(are_one)),
+                false => was = smt::ite(are_one, held(*other)?, was),
+            }
+        }
+        (smt::truth_of(known) != Some(false)).then_some((was, known))
+    }
+
+    /// Whether nothing else than what this function did can have changed a count.
+    fn is_counted_alone(&self, slot: Slot) -> bool {
+        self.shaken.counted.as_ref().is_some_and(|all| all.alone.contains(&slot))
+    }
+
     /// Whether something else can be in a cell by now than what was last seen there.
     pub(crate) fn is_stale(&self, cx: &Symbols<'_>, slot: Slot) -> bool {
         if self.shaken.since.contains(&slot) {
@@ -612,7 +851,7 @@ impl Memory {
 
     /// What is in a cell is known again.
     pub(crate) fn seen(&mut self, slot: Slot) {
-        Rc::make_mut(&mut self.shaken).since.insert(slot);
+        Rc::make_mut(&mut self.shaken).sees(slot);
     }
 
     /// Something was written in one of these cells, or in this part of what is there, and it was
@@ -627,9 +866,10 @@ impl Memory {
             Home::Round(_) => By::Round,
         });
         if by == By::Nobody && !slots.iter().any(|slot| cx.is_given_out(*slot)) {
-            Rc::make_mut(&mut self.shaken).since.extend(&slots);
+            slots.iter().for_each(|slot| self.seen(*slot));
             return;
         }
+        let missed = self.recount(cx, &slots);
         // What was known of the others is still known, or it is this now.
         let apart = |w: &Slot| !slots.iter().any(|s| s != w && cx.can_be_one(*s, *w));
         let mut since: BTreeSet<Slot> = slots.iter().copied().filter(apart).collect();
@@ -648,24 +888,74 @@ impl Memory {
                 since.insert(slot);
             }
         }
-        if alike.len() > MAX_ALIKE || since.len() < slots.len() {
+        if alike.len() > MAX_ALIKE {
+            freely = false;
+            alike.retain(|slot| !missed.contains_key(slot) && cx.is_count(*slot));
+        }
+        if since.len() < slots.len() {
             freely = false;
         } else {
             for slot in alike {
-                // The other parts are the same as they were, and so in both.
-                let place = |slot| part.iter().fold(Loc::slot(slot), |at, step| at.step(*step));
-                let mut has = self.held(cx, &place(slot));
-                for w in slots.iter().filter(|w| cx.can_be_one(**w, slot)) {
-                    has = cx.select(cx.are_one(*w, slot), &self.held(cx, &place(*w)), &has);
-                }
-                match self.write(cx, &place(slot), has, || Value::Unknown) {
-                    Ok(_) => drop(since.insert(slot)),
-                    Err(_) => freely = false,
+                // Those that somebody asked about have it already.
+                let is_done = cx.is_count(slot) && !missed.contains_key(&slot);
+                if is_done || self.wrote_in_one_of(cx, &slots, slot, &part).is_some() {
+                    since.insert(slot);
+                } else {
+                    freely = false;
                 }
             }
         }
-        let abroad = self.shaken.abroad;
-        self.shaken = Rc::new(Shaken { by: self.shaken.by.or(by), freely, since, abroad });
+        let Shaken { by: before, abroad, counted, .. } = &*self.shaken;
+        let (by, abroad, mut counted) = (before.or(by), *abroad, counted.clone());
+        if let Some(all) = &mut counted {
+            all.since.extend(&slots);
+            all.alone.retain(|slot| !slots.contains(slot) && !missed.contains_key(slot));
+        }
+        let missed = missed.into_iter().filter(|(slot, _)| !since.contains(slot)).collect();
+        self.shaken = Rc::new(Shaken { by, freely, since, abroad, counted, missed });
+    }
+
+    /// Put in a cell what is in those `slots` by now that are the same, where one is. That is a
+    /// `part` of what is in it, and the other parts are the same as they were, and so in both.
+    fn wrote_in_one_of(
+        &mut self,
+        cx: &Symbols<'_>,
+        slots: &[Slot],
+        slot: Slot,
+        part: &[Step],
+    ) -> Option<()> {
+        let place = |slot| part.iter().fold(Loc::slot(slot), |at, step| at.step(*step));
+        let mut has = self.held(cx, &place(slot));
+        for w in slots.iter().filter(|w| cx.can_be_one(**w, slot)) {
+            has = cx.select(cx.are_one(*w, slot), &self.held(cx, &place(*w)), &has);
+        }
+        self.write(cx, &place(slot), has, || Value::Unknown).ok().map(drop)
+    }
+
+    /// One of these counts was written. Another one that can be the same is that many then, as
+    /// far as somebody asked about it. The rest is what is missed of it.
+    fn recount(&mut self, cx: &Symbols<'_>, slots: &[Slot]) -> BTreeMap<Slot, BTreeSet<Slot>> {
+        let mut missed = self.shaken.missed.clone();
+        missed.retain(|slot, _| !slots.contains(slot));
+        if !slots.iter().any(|slot| cx.is_count(*slot)) {
+            return missed;
+        }
+        let mut left = MAX_ALIKE;
+        for slot in cx.count_slots().into_iter().filter(|slot| !slots.contains(slot)) {
+            let how = || slots.iter().map(|w| cx.alikeness(*w, slot));
+            if how().all(|how| how == Alikeness::Apart) {
+                continue;
+            }
+            let is_whole = how().all(|how| how != Alikeness::Part);
+            if is_whole && left > 0 && cx.is_asked_about(slot) {
+                left -= 1;
+                if self.wrote_in_one_of(cx, slots, slot, &[]).is_some() {
+                    continue;
+                }
+            }
+            missed.entry(slot).or_default().extend(slots);
+        }
+        missed
     }
 
     /// Code ran that nobody here has, and that is given nothing new. It is `free` to do what it
@@ -675,13 +965,26 @@ impl Memory {
         shaken.freely = free && !shaken.by.is_any();
         shaken.by = shaken.by.or(By::Others);
         shaken.since.retain(|slot| cx.home(*slot) == Home::Own && !cx.is_given_out(*slot));
+        shaken.counted.iter_mut().for_each(|all| all.alone.clear());
     }
 
     /// Whether every cell that may have changed since is one of which `head` says so.
     pub(crate) fn is_shaken_as(&self, cx: &Symbols<'_>, head: &Memory) -> bool {
         head.shaken.by.or(self.shaken.by) == head.shaken.by
             && (head.shaken.abroad || !self.shaken.abroad)
+            && match (&head.shaken.counted, &self.shaken.counted) {
+                (_, None) => true,
+                (None, _) => false,
+                (Some(head), Some(now)) => {
+                    (head.when == now.when || smt::truth_of(head.when) == Some(true))
+                        && head.since.is_subset(&now.since)
+                        && head.alone.is_subset(&now.alone)
+                }
+            }
             && head.shaken.since.iter().all(|slot| !self.is_stale(cx, *slot))
+            && self.shaken.missed.iter().all(|(slot, now)| {
+                head.shaken.missed.get(slot).is_some_and(|head| now.is_subset(head))
+            })
     }
 
     /// Whether nothing was written since where a cell can be another one, by other code or in one.
@@ -689,19 +992,47 @@ impl Memory {
         Rc::ptr_eq(&self.shaken, &before.shaken) || self.shaken == before.shaken
     }
 
-    /// Of which cells something is known in both.
-    pub(crate) fn both_shaken(cx: &Symbols<'_>, a: &Memory, b: &Memory) -> Rc<Shaken> {
+    /// Of which cells something is known in both. What is known of one round of a loop is not said
+    /// of the others.
+    pub(crate) fn both_shaken(
+        cx: &Symbols<'_>,
+        a: &Memory,
+        b: &Memory,
+        is_round: bool,
+    ) -> Rc<Shaken> {
         if Rc::ptr_eq(&a.shaken, &b.shaken) || a.shaken == b.shaken {
             return a.shaken.clone();
         }
         let since = a.shaken.since.union(&b.shaken.since).copied();
         let since = since.filter(|slot| !a.is_stale(cx, *slot) && !b.is_stale(cx, *slot));
+        let mut missed = a.shaken.missed.clone();
+        for (slot, more) in &b.shaken.missed {
+            missed.entry(*slot).or_default().extend(more);
+        }
         // On one of the two ways it can be what it was.
         Rc::new(Shaken {
+            missed,
             by: a.shaken.by.or(b.shaken.by),
             freely: false,
             since: since.collect(),
             abroad: a.shaken.abroad || b.shaken.abroad,
+            counted: match (&a.shaken.counted, &b.shaken.counted) {
+                (None, None) => None,
+                (Some(a), Some(b)) => Some(Recount {
+                    when: match a.when == b.when {
+                        true => a.when,
+                        false if is_round => smt::truth(true),
+                        false => smt::or(a.when, b.when),
+                    },
+                    since: &a.since & &b.since,
+                    alone: &a.alone & &b.alone,
+                }),
+                (Some(one), None) | (None, Some(one)) => Some(Recount {
+                    when: if is_round { smt::truth(true) } else { one.when },
+                    since: one.since.clone(),
+                    alone: BTreeSet::new(),
+                }),
+            },
         })
     }
 
@@ -727,7 +1058,7 @@ impl Memory {
     /// The cells that who has a value can get at. `None` where that is not known.
     fn cells_in(&self, cx: &Symbols<'_>, v: &Value, depth: u32, out: &mut Found) -> Option<()> {
         out.left = out.left.checked_sub(1).filter(|_| depth <= MAX_DEPTH)?;
-        let mut one = |v: &Value| self.cells_in(cx, v, depth + 1, out);
+        let mut one = |v: &Value| self.cells_in(cx, v, depth, out);
         match v {
             Value::Word(..) | Value::Float(_) | Value::Bool(_) | Value::Tag(..) => Some(()),
             Value::Fn(_) | Value::Message(_) => Some(()),
@@ -737,7 +1068,7 @@ impl Memory {
             Value::Lazy(l) if l.either.is_none() && l.cell.get().is_none() => {
                 match l.by.home {
                     _ if !cx.layouts.reaches_a_cell(&l.ty) => Some(()),
-                    Home::Own => one(&cx.force(v)),
+                    Home::Own => self.cells_in(cx, &cx.force(v), depth + 1, out),
                     // Which ones these are is not known.
                     Home::Round(_) => None,
                     Home::Behind(_) | Home::Anywhere(_) => Some(()),
@@ -746,21 +1077,24 @@ impl Memory {
             Value::Lazy(_) => one(&cx.force(v)),
             Value::Cell(at) => {
                 at.cases().iter().try_for_each(|(_, loc)| match out.cells.insert(loc.slot) {
-                    true => self.cells_in(cx, &self.held(cx, loc), depth + 1, out),
+                    true => self.cells_in(cx, &self.held(cx, loc), depth, out),
                     false => Some(()),
                 })
             }
             Value::Ref(at) => at.cases().iter().try_for_each(|(_, loc)| one(&self.held(cx, loc))),
             Value::Guard(g) => {
                 out.guards.extend(g.cell.cases().iter().map(|(_, loc)| loc.slot));
-                self.cells_in(cx, &Value::Cell(g.cell.clone()), depth + 1, out)?;
-                self.cells_in(cx, &Value::Ref(g.value.clone()), depth + 1, out)
+                self.cells_in(cx, &Value::Cell(g.cell.clone()), depth, out)?;
+                self.cells_in(cx, &Value::Ref(g.value.clone()), depth, out)
             }
             Value::Owned(at, _) => one(&self.held_target(cx, at)),
             Value::Boxed(v) => one(v),
             Value::Held(_, v) => one(v),
             Value::Record(_, vs) | Value::Closure(_, vs) => vs.iter().try_for_each(one),
-            Value::Enum(e) => e.payload.values().flatten().try_for_each(one),
+            Value::Enum(e) => {
+                let held = e.payload.iter().filter(|(k, _)| e.admits(**k));
+                held.flat_map(|(_, vs)| vs).try_for_each(one)
+            }
             Value::Seq(s) if !cx.layouts.may_lead_to_a_cell(&s.elem) => Some(()),
             Value::Seq(s) => match &*s.contents {
                 Contents::Base { rest: Rest::Origin(_) | Rest::Nothing, writes } => {
@@ -789,6 +1123,7 @@ impl Machine<'_, '_> {
         if self.cx.owns_what_is_pointed_at(&st.mem, open) {
             self.unknown(FREED);
         }
+        self.others_may_drop(st);
         st.mem.others_wrote(self.cx, free);
         // What was made here only such code can write in that was given it.
         for slot in found.into_iter().filter(|slot| free && self.cx.home(*slot) == Home::Own) {
@@ -808,6 +1143,45 @@ impl Machine<'_, '_> {
             self.unknown(FREED);
         }
         st.mem.wrote_in(self.cx, at);
+    }
+
+    /// The last `Rc` of something can be dropped where the function does not see it, if others can
+    /// have one. What that owns is not certain to be there then.
+    fn others_may_drop(&mut self, st: &mut State) {
+        for slot in self.cx.shared_slots() {
+            let held = |k| st.mem.held(self.cx, &Loc::slot(slot).step(Step::Field(k)));
+            let is_ours = match self.cx.force(&held(0)) {
+                Value::Cell(at) => at.cases().iter().all(|(_, loc)| self.cx.is_ours(loc.slot)),
+                _ => false,
+            };
+            if !is_ours {
+                let held = held(2);
+                st.mem.free(self.cx, &held, None, smt::truth(true), false);
+            }
+        }
+    }
+
+    /// There are more or fewer `Rc`s of what these lead to where `when` holds, and it is not known
+    /// of what. Such a thing can have an `Rc` of the function's own in it.
+    pub(super) fn counts_change(&mut self, st: &mut State, of: &[Value], when: Pred) {
+        self.cx.gives_out(&mut st.mem, of);
+        if self.cx.owns_what_is_pointed_at(&st.mem, |slot| !self.cx.is_ours(*slot)) {
+            self.unknown(FREED);
+        }
+        self.others_may_drop(st);
+        let slots = (0..self.cx.how_many_cells()).map(Slot::Cell);
+        let known = slots.filter(|slot| !st.mem.is_stale(self.cx, *slot));
+        let (mut alone, same): (BTreeSet<Slot>, BTreeSet<Slot>) =
+            known.partition(|slot| self.cx.is_count(*slot));
+        let mut changed = when;
+        if let Some(before) = &st.mem.shaken.counted {
+            changed = smt::or(before.when, when);
+            alone.extend(&before.alone);
+        }
+        st.mem.others_wrote(self.cx, false);
+        same.into_iter().for_each(|slot| st.mem.seen(slot));
+        let since = BTreeSet::new();
+        Rc::make_mut(&mut st.mem.shaken).counted = Some(Recount { when: changed, since, alone });
     }
 
     /// Something runs that can write wherever others have the address of.
@@ -864,7 +1238,11 @@ impl Machine<'_, '_> {
         let is_whole = |(_, how): &(Slot, Alikeness)| *how == Alikeness::Whole;
         let is_simple = alike.len() <= MAX_ALIKE && alike.iter().all(is_whole);
         let outside = !st.mem.shaken.by.is_any();
-        let mut has = self.cx.left_in(slot, outside, free && is_simple)?;
+        let was = match self.cx.is_count(slot) {
+            true => st.mem.counted_before(self.cx, slot),
+            false => None,
+        };
+        let mut has = self.cx.left_in(slot, outside, free && is_simple, was)?;
         let lent = st.mem.lent(slot);
         let is_lent = smt::not(smt::eq_const(lent, 0));
         if let (Value::Record(def, parts), true) = (&has, smt::truth_of(is_lent) != Some(false)) {
@@ -882,6 +1260,11 @@ impl Machine<'_, '_> {
             for (other, _) in alike {
                 let there = st.mem.held(self.cx, &Loc::slot(other));
                 has = self.cx.select(self.cx.are_one(slot, other), &there, &has);
+            }
+        }
+        if let (Some((was, is_known)), Value::Word(n, _)) = (was, &has) {
+            if st.mem.is_counted_alone(slot) {
+                st.assume(smt::implies(is_known, smt::eq(*n, was)));
             }
         }
         st.mem.set_cell(slot, has);
@@ -962,12 +1345,24 @@ impl Memory {
 impl Symbols<'_> {
     /// Anything that can be in a cell, for one of which it is not known who wrote there.
     pub(crate) fn any_in(&self, mem: &Memory, slot: Slot) -> Option<Value> {
-        self.left_in(slot, !mem.shaken.by.is_any(), false)
+        self.left_in(slot, !mem.shaken.by.is_any(), false, None)
     }
 
     /// Any value in a cell that somebody left there: code from `outside`, or this. If it is not
     /// `free` to leave any, one that something is wrong for need not be one that there is.
-    fn left_in(&self, slot: Slot, outside: bool, free: bool) -> Option<Value> {
+    /// Where it says how many `Rc`s there are, there `was` as many before.
+    fn left_in(
+        &self,
+        slot: Slot,
+        outside: bool,
+        free: bool,
+        was: Option<(Var, Pred)>,
+    ) -> Option<Value> {
+        // There are as many `Rc`s as somebody made, and not any number.
+        if let Some(is_weak) = self.tallies.borrow().get(&slot).map(|tally| tally.weak) {
+            let which = counted_as(is_weak, self.cell_in(slot).is_some_and(|of| of.atomic));
+            return Some(self.any_count(which, "", was));
+        }
         let label = self.cell_label(slot);
         let of = self.cell_in(slot)?;
         let which = match label.as_str() {
