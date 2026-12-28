@@ -531,10 +531,12 @@ impl<'a> Linked<'a> {
         self.by_name.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// The name over the body of a free function, for one that a pointer is made of. That is
-    /// printed there by its whole path: `m::f::<u8>`, where the dump has `f`.
+    /// The name over the body of a free function, or of a closure in one, for one that a pointer is
+    /// made of or that has a constant in it. That is printed there by its whole path: `m::f::<u8>`,
+    /// where the dump has `f`.
     pub(crate) fn name_of_path(&self, name: &str) -> Option<String> {
-        let path = type_head(name);
+        let path = name.split_once("::{closure#").map_or(name, |(path, _)| path);
+        let path = type_head(path);
         let own = &self.at(self.body_at(path)?).name;
         (self.printed(own).len() == 1).then(|| format!("{own}{}", &name[path.len()..]))
     }

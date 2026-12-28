@@ -1,6 +1,6 @@
 //! `const` items, their scope and their values.
 
-use crate::support::{none_is_proved, outcome, told_apart, verify_realistic, verify_src};
+use crate::support::{none_is_proved, outcome, sorted, told_apart, verify_realistic, verify_src};
 use verif::mir::verify::FnOutcome;
 
 /// A named `const` item's value is inlined at the use site.
@@ -798,4 +798,73 @@ spec! { ensures: ret == matches!(c, 'a'..='c' | 'e' | 'f' | 'x'..='y') }
 pub fn search_cannot_prove_this(c: char) -> bool { is_in(c, tables::LARGE) }
 "#,
     );
+}
+
+/// What `rustc` lifts out of a function in a module stands under the name of the function alone,
+/// where no other has that name, and is used by its whole path.
+#[test]
+fn what_is_lifted_out_of_a_function_in_a_module_is_found() {
+    let source = r#"
+pub mod m {
+    /// ensures: ret == 90
+    pub fn plain() -> u8 { let x: &'static u8 = &b'Z'; *x }
+    /// ensures: ret == 91
+    pub fn plain_cannot_prove_this() -> u8 { let x: &'static u8 = &b'Z'; *x }
+    /// ensures: ret == 90
+    pub fn in_a_closure() -> u8 { let f = || { let x: &'static u8 = &b'Z'; *x }; f() }
+    /// ensures: ret == 91
+    pub fn in_a_closure_cannot_prove_this() -> u8 { let f = || { let x: &'static u8 = &b'Z'; *x }; f() }
+    pub fn generic<T>() -> usize { let x: &'static usize = &(3 + 4); *x + const { 5 } }
+    /// ensures: ret == 12
+    pub fn of_a_generic() -> usize { generic::<u8>() }
+    /// ensures: ret == 13
+    pub fn of_a_generic_cannot_prove_this() -> usize { generic::<u8>() }
+    /// ensures: ret == 7
+    pub fn its_own() -> u8 { const K: &u8 = &(3 + 4); *K }
+    /// ensures: ret == 8
+    pub fn its_own_cannot_prove_this() -> u8 { const K: &u8 = &(3 + 4); *K }
+    pub const K: &[u8] = &[1, 2, 3];
+    /// ensures: ret == 2
+    pub fn an_item() -> u8 { K[1] }
+    /// ensures: ret == 3
+    pub fn an_item_cannot_prove_this() -> u8 { K[1] }
+    pub static L: &[u8] = &[1, 2, 3];
+    /// ensures: ret == 2
+    pub fn a_static() -> u8 { L[1] }
+    /// ensures: ret == 3
+    pub fn a_static_cannot_prove_this() -> u8 { L[1] }
+    /// ensures: ret == 90
+    pub fn a_block() -> u8 { *const { &b'Z' } }
+    /// ensures: ret == 91
+    pub fn a_block_cannot_prove_this() -> u8 { *const { &b'Z' } }
+    pub trait Tr { fn d(&self) -> u8 { let x: &'static u8 = &b'Z'; *x } }
+    pub struct S;
+    impl Tr for S {}
+    /// ensures: ret == 90
+    pub fn a_default() -> u8 { S.d() }
+    /// ensures: ret == 91
+    pub fn a_default_cannot_prove_this() -> u8 { S.d() }
+    pub mod inner {
+        /// ensures: ret == 90
+        pub fn deeper() -> u8 { let x: &'static u8 = &b'Z'; *x }
+        /// ensures: ret == 91
+        pub fn deeper_cannot_prove_this() -> u8 { let x: &'static u8 = &b'Z'; *x }
+    }
+    /// ensures: ret == 90
+    pub fn nested() -> u8 { fn g() -> u8 { let x: &'static u8 = &b'Z'; *x } g() }
+    /// ensures: ret == 91
+    pub fn nested_cannot_prove_this() -> u8 { fn g() -> u8 { let x: &'static u8 = &b'Z'; *x } g() }
+}
+/// ensures: ret == (b.len() > 0 && b[b.len() - 1] == 90)
+pub fn at_the_root(b: &[u8]) -> bool { b.last() == Some(&b'Z') }
+/// ensures: ret == (b.len() > 0 && b[b.len() - 1] == 91)
+pub fn at_the_root_cannot_prove_this(b: &[u8]) -> bool { b.last() == Some(&b'Z') }
+pub mod one { pub fn alike(x: Option<&u8>) -> bool { x == Some(&1) } }
+pub mod two { pub fn alike(x: Option<&u8>) -> bool { x == Some(&2) } }
+/// ensures: !ret
+pub fn both(x: Option<&u8>) -> bool { one::alike(x) && two::alike(x) }
+/// ensures: !ret
+pub fn either_cannot_prove_this(x: Option<&u8>) -> bool { one::alike(x) || two::alike(x) }
+"#;
+    sorted(source);
 }

@@ -218,10 +218,17 @@ impl<'a> Machine<'_, 'a> {
     /// The definition of a constant rustc lifted out of the function printed as `owner`.
     ///
     /// The definition stands under the function's own name, and a use of it under the
-    /// name a call would have: `<Self as Tr>::m::promoted[0]` is `Tr::m::promoted[0]`.
+    /// name a call would have: `<Self as Tr>::m::promoted[0]` is `Tr::m::promoted[0]`. That of a
+    /// function in a module is the whole path: `m::f::promoted[0]` is `f::promoted[0]`.
     fn promoted(&self, owner: &str, number: &str) -> Option<Definition<'a>> {
         let env = self.env;
-        let (body, bindings) = match env.resolve(&self.cx.layouts, owner) {
+        let mut found = env.resolve(&self.cx.layouts, owner);
+        if !matches!(found, Resolved::Body(..)) {
+            if let Some(own) = env.name_of_path(owner) {
+                found = env.resolve(&self.cx.layouts, &own);
+            }
+        }
+        let (body, bindings) = match found {
             Resolved::Body(i, bound) => (i, bound),
             Resolved::Unsure(_) => return None,
             // In a trait's own body the type is still `Self`.
@@ -246,7 +253,10 @@ impl<'a> Machine<'_, 'a> {
         }
         let of = match env.constant(&self.cx.layouts, owner) {
             Ok(Some(of)) => of,
-            Ok(None) => plain(&env.prog.static_with_path(owner)?.item),
+            Ok(None) => match self.within(owner) {
+                Some(of) => of,
+                None => plain(&env.prog.static_with_path(owner)?.item),
+            },
             Err(()) => return None,
         };
         let ConstItem::Body(f) = of.item else { return None };
