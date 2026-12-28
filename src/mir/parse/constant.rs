@@ -294,6 +294,7 @@ pub(crate) fn type_bound(ty: &Ty, name: &str) -> Option<Const> {
         "BITS" if *ty != Ty::Char => return Some(Const::UInt(u128::from(w), Some(Ty::U32))),
         "MAX" if *ty == Ty::Char => u128::from(u32::from(char::MAX)),
         "MIN" if *ty == Ty::Char => 0,
+        "REPLACEMENT_CHARACTER" if *ty == Ty::Char => char::REPLACEMENT_CHARACTER.into(),
         "MAX" if ty.is_signed() => ones(w - 1),
         "MAX" => ones(w),
         "MIN" if ty.is_signed() => 1u128 << (w - 1),

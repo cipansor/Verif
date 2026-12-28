@@ -953,6 +953,49 @@ pub fn bits() -> u32 { 64 }
     );
 }
 
+/// `core::usize::MAX` is in a module of the library, as all of them were before 1.43.
+#[test]
+fn the_old_constants_of_the_library_have_a_value() {
+    sorted(
+        r#"
+/// ensures: ret == usize::MAX
+pub fn a() -> usize { core::usize::MAX }
+/// ensures: ret == i32::MIN
+pub fn b() -> i32 { std::i32::MIN }
+/// ensures: ret == u128::MAX
+pub fn c() -> u128 { core::u128::MAX }
+/// ensures: ret > 3.1 && ret < 3.2
+pub fn d() -> f64 { core::f64::consts::PI }
+/// ensures: ret > 0.0 && ret < 0.001
+pub fn e() -> f32 { std::f32::EPSILON }
+/// ensures: ret > 1000000.0
+pub fn f() -> f64 { std::f64::MAX }
+/// ensures: ret > 2.7 && ret < 2.8
+pub fn g() -> f64 { std::f64::consts::E }
+/// ensures: ret != ret
+pub fn h() -> f64 { std::f64::NAN }
+/// ensures: ret > 1000000.0
+pub fn i() -> f64 { std::f64::INFINITY }
+/// ensures: ret == 8
+pub fn j() -> u32 { core::f32::DIGITS + core::f32::RADIX }
+/// ensures: ret == '\u{fffd}'
+pub fn l() -> char { core::char::REPLACEMENT_CHARACTER }
+/// ensures: ret > 0.0
+pub fn n() -> f64 { f64::MIN_POSITIVE }
+/// ensures: ret == usize::MAX - 1
+pub fn a_cannot_prove_this() -> usize { core::usize::MAX }
+/// ensures: ret == 0
+pub fn b_cannot_prove_this() -> i32 { std::i32::MIN }
+/// ensures: ret == char::MAX && ret == '\u{10ffff}' && c >= char::MIN
+pub fn k(c: char) -> char { if c > core::char::MAX { c } else { core::char::MAX } }
+/// ensures: ret == ' '
+pub fn l_cannot_prove_this() -> char { char::REPLACEMENT_CHARACTER }
+pub fn room(n: usize) -> usize { if n > core::usize::MAX / 2 { core::usize::MAX } else { n * 2 } }
+pub fn room_cannot_prove_this(n: usize) -> usize { if n > core::usize::MAX / 2 + 1 { 0 } else { n * 2 } }
+"#,
+    );
+}
+
 /// rustc prints `u8::MAX` for the number 255, and for the `MAX` of a module `u8` too.
 #[test]
 fn a_constant_that_prints_like_a_number_is_not_taken_for_one() {

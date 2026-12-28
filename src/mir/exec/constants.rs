@@ -8,7 +8,7 @@ use crate::mir::exec::symbols::GUESSED;
 use crate::mir::exec::value::{Loc, Maker, Slot, Target, Value};
 use crate::mir::link::{Bindings, Definition};
 use crate::mir::parse::path::{split_last, std_path, type_head};
-use crate::mir::parse::{ConstItem, Int, MirFn, Ty};
+use crate::mir::parse::{Const, ConstItem, Int, MirFn, Ty, type_bound};
 use crate::smt::{self, Pred};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -188,11 +188,16 @@ impl<'a> Machine<'_, 'a> {
         Some(bytes.map_or(Value::Unknown, Value::usize))
     }
 
-    /// `core::f32::<impl f32>::MAX` and `std::f64::consts::PI`.
+    /// `core::f32::<impl f32>::MAX`, `std::f64::consts::PI` and `std::usize::MAX`.
     pub(crate) fn library_constant(&self, name: &str) -> Option<Value> {
         let (head, item) = name.rsplit_once("::")?;
+        // `std::usize::MAX` is in a module that is called like the type.
+        let of_int = || match type_bound(&Ty::parse(std_path(head)?), item)? {
+            Const::UInt(bits, Some(ty)) => Some(Value::int(bits, Int::of(&ty)?)),
+            _ => None,
+        };
         let of_float = std_path(head).and_then(|_| self.cx.float_constant(head, item));
-        of_float.or_else(|| self.cx.limited_constant(&Ty::parse(head), item))
+        of_float.or_else(of_int).or_else(|| self.cx.limited_constant(&Ty::parse(head), item))
     }
 
     /// The value a definition gives, and when it does if that is not always.

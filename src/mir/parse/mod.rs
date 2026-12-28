@@ -22,8 +22,8 @@ mod tests;
 mod text;
 mod ty;
 
-pub(crate) use constant::parse_const;
 pub use constant::{Template, decode_format_template, join_format_pieces};
+pub(crate) use constant::{parse_const, type_bound};
 pub use ir::{
     At, BinOp, Block, Callee, Const, ConstItem, LocalIdx, MirFn, MirProgram, Operand, Place, Proj,
     Rvalue, Stmt, Term, UnOp,

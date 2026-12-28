@@ -4,7 +4,7 @@ use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::{Eval, Known, show};
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::{EnumValue, Value, binary, convert, discriminant, overflow_pred};
-use crate::mir::parse::{BinOp, Int, Num, Ty};
+use crate::mir::parse::{BinOp, Const, Int, Num, Ty, type_bound};
 use crate::smt;
 
 /// `literal as T` types the literal itself, through a sign and nothing else. Any
@@ -242,13 +242,8 @@ pub(super) fn literal(k: u128, negative: bool, num: Num) -> Result<Known, String
     Ok(Known::exact(bits, int))
 }
 
-/// `i8::MIN`, `u16::MAX`, `u32::BITS`.
+/// `i8::MIN`, `u16::MAX`, `u32::BITS`, `char::MAX`.
 pub(super) fn type_constant(ty: &str, item: &str) -> Option<Known> {
-    let int = Int::of(&Ty::parse(ty)).filter(|i| *i != Int::Char)?;
-    Some(match item {
-        "MIN" => Known::exact(int.min(), int),
-        "MAX" => Known::exact(int.max(), int),
-        "BITS" => Known::exact(int.width().into(), Int::U32),
-        _ => return None,
-    })
+    let Const::UInt(k, Some(ty)) = type_bound(&Ty::parse(ty), item)? else { return None };
+    Some(Known::exact(k, Int::of(&ty)?))
 }
