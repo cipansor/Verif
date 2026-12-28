@@ -12,7 +12,7 @@ use crate::mir::exec::machine::Machine;
 use crate::mir::exec::state::State;
 use crate::mir::exec::steps::{narrow, number, plus, times};
 use crate::mir::exec::value::{Iter, Target, Value, Went};
-use crate::smt::{self, Var};
+use crate::smt::{self, Pred, Var};
 
 /// How the next item is asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,11 +93,98 @@ fn least(a: Option<Var>, b: Option<Var>) -> Option<Var> {
     }
 }
 
+fn wide(n: u128) -> Var {
+    smt::word(n, 128)
+}
+
+/// More items than anybody asks for.
+const ENDLESS: u128 = 1 << 65;
+
+/// How many of some positions `step_by` stops at. The first one that it gives is the next one, and
+/// from then on it leaves out all but the last of so many.
+fn stops(n: Var, by: u64, first: Pred) -> Var {
+    // In 64 bits, which is more than anybody counts to.
+    let (n, by) = (narrow(n), number(by));
+    let from_the_next = plus(smt::udiv(smt::sub(n, number(1)), by), number(1));
+    let from_the_next = smt::ite(smt::eq_const(n, 0), number(0), from_the_next);
+    smt::truncate(smt::ite(first, from_the_next, smt::udiv(n, by)), 128)
+}
+
 fn without(a: Var, b: Var) -> Var {
     smt::ite(smt::ult(b, a), smt::sub(a, b), smt::word(0, 128))
 }
 
 impl Machine<'_, '_> {
+    /// How many items an iterator still gives when it is asked for all of them: the least, and the
+    /// most, of which there are none where no end is known. They are the same where that does not
+    /// hang on the items.
+    pub(super) fn items_left(&self, st: &State, it: &Iter) -> (Var, Option<Var>) {
+        let of = |v: &Value| match self.numbers_left(v) {
+            Some(n) => (n, Some(n)),
+            None if matches!(v, Value::Record(d, _) if d.name.ends_with("RangeFrom")) => {
+                (wide(ENDLESS), None)
+            }
+            None => (wide(0), None),
+        };
+        let two = |a, b, f: fn(Var, Var) -> Var| {
+            let ((a, most_a), (b, most_b)): ((Var, Option<Var>), (Var, Option<Var>)) =
+                (self.items_left(st, a), self.items_left(st, b));
+            (f(a, b), most_a, most_b)
+        };
+        match it {
+            Iter::Elements { .. } => match self.positions_left(st, it) {
+                Some(n) => (n, Some(n)),
+                None => (wide(0), None),
+            },
+            Iter::Range(v) => of(v),
+            // A character has one byte or more, and no more than four.
+            Iter::Chars(_) => {
+                let most = self.positions_left(st, it);
+                (most.map_or(wide(0), |n| stops(n, 4, smt::truth(true))), most)
+            }
+            Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
+                Value::Iter(it) => self.items_left(st, &it),
+                v => of(&v),
+            },
+            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => {
+                self.items_left(st, i)
+            }
+            Iter::Skip(i, n) => {
+                let n = smt::truncate(*n, 128);
+                let (few, most) = self.items_left(st, i);
+                (without(few, n), most.map(|most| without(most, n)))
+            }
+            Iter::Take(i, n) => {
+                let n = smt::truncate(*n, 128);
+                let (few, most) = self.items_left(st, i);
+                (less(few, n), least(most, Some(n)))
+            }
+            Iter::StepBy(i, by, first) => {
+                let (few, most) = self.items_left(st, i);
+                (stops(few, *by, *first), most.map(|most| stops(most, *by, *first)))
+            }
+            Iter::Zip(a, b, _) => {
+                let (few, a, b) = two(a, b, less);
+                (few, least(a, b))
+            }
+            Iter::Chain(a, b) => {
+                let (few, a, b) = two(a, b, smt::add);
+                (few, a.zip(b).map(|(a, b)| smt::add(a, b)))
+            }
+            // What is there decides how many these leave out.
+            Iter::Filter(..)
+            | Iter::FilterMap(..)
+            | Iter::SkipWhile(..)
+            | Iter::TakeWhile(..)
+            | Iter::Pieces(_)
+            | Iter::Front(..)
+            | Iter::Past(..)
+            | Iter::Kept(..)
+            | Iter::Queue(_)
+            | Iter::Lost => (wide(0), self.positions_left(st, it)),
+        }
+    }
+
     /// What it takes to ask for `wanted` items, or for all there are and then once more. From the
     /// `back`, if so. `None` where that is not known.
     pub(super) fn asked(
@@ -107,7 +194,7 @@ impl Machine<'_, '_> {
         back: bool,
         wanted: Option<Var>,
     ) -> Option<Over> {
-        let left = |i: &Iter| self.positions_left(st, i);
+        let left = |i: &Iter| self.items_left(st, i).1;
         let all_of = |i: &Iter| self.asked(st, i, back, None);
         Some(match it {
             Iter::Elements { .. } | Iter::Range(_) | Iter::Chars(_) => {
@@ -182,18 +269,25 @@ impl Machine<'_, '_> {
             Iter::StepBy(i, by, first) => {
                 let asks = wanted.map(|n| {
                     // The first one is the next one.
-                    let ahead =
-                        smt::ite(*first, smt::word(u128::from(*by) - 1, 128), smt::word(0, 128));
-                    let n = less(n, smt::word(1 << 64, 128));
-                    without(smt::mul(n, smt::word((*by).into(), 128)), ahead)
+                    let ahead = smt::ite(*first, wide(u128::from(*by) - 1), wide(0));
+                    let n = less(n, wide(1 << 64));
+                    without(smt::mul(n, wide((*by).into())), ahead)
                 });
                 // From behind there are those in front of the end that it does not stop at.
                 let asks = asks.filter(|_| !back);
                 let mut o = self.asked(st, i, back, asks)?;
+                // At the end it can go over some, and give none of them.
+                o.gives = match wanted.and_then(smt::const_of) {
+                    Some(1) => {
+                        let at_once = smt::and(*first, smt::ult(wide(0), o.gives));
+                        let some = smt::or(at_once, smt::ule(wide((*by).into()), o.gives));
+                        smt::ite(some, wide(1), wide(0))
+                    }
+                    _ => least(Some(stops(o.gives, *by, *first)), wanted)?,
+                };
                 if jumps(i, self) {
-                    o.over = least(Some(o.gives), wanted)?;
+                    o.over = o.gives;
                 }
-                o.gives = least(Some(o.gives), wanted)?;
                 o
             }
             Iter::Zip(a, b, true) => {
@@ -214,31 +308,51 @@ impl Machine<'_, '_> {
                 let gives = least(both, wanted)?;
                 let one = smt::word(1, 128);
                 let (of_a, of_b) = match back {
-                    // The first one is asked once more than the other one.
-                    false => (smt::add(gives, one), gives),
+                    // The first one is asked until it has none, and the second one for each that
+                    // the first one has, which is once more where it is shorter.
+                    false => {
+                        let more = smt::add(gives, one);
+                        (more, least(left(a), Some(more))?)
+                    }
                     true => {
-                        let more = |i| Some(smt::add(without(left(i)?, both?), gives));
+                        let few = less(self.items_left(st, a).0, self.items_left(st, b).0);
+                        let more = |i| Some(smt::add(without(left(i)?, few), gives));
                         (more(a)?, more(b)?)
                     }
                 };
                 let of_a = least(Some(of_a), wanted.filter(|_| !back))?;
-                let mut over = gives;
+                let of_b = least(Some(of_b), wanted.filter(|_| !back))?;
+                let mut over = Vec::new();
                 let mut calls = Vec::new();
                 for (i, n) in [(a, of_a), (b, of_b)] {
                     let o = self.asked(st, i, back, Some(n))?;
-                    if back && !jumps(i, self) {
-                        over = smt::add(over, without(o.over, gives));
+                    let given = if back { gives } else { o.gives };
+                    if !jumps(i, self) && o.over != given {
+                        over.push((o.over, given));
                     }
                     calls.extend(o.calls);
                 }
+                // A pair is one position, and besides there are those that an iterator inside
+                // leaves out.
+                let over = match over[..] {
+                    [(over, _)] => over,
+                    _ => over.iter().fold(gives, |sum, (n, m)| smt::add(sum, without(*n, *m))),
+                };
                 Over { gives, over, calls }
             }
             Iter::Chain(a, b) => {
                 let (first, second) = if back { (b, a) } else { (a, b) };
-                let is_known = !looks_for(st, first, self);
-                let then = wanted.filter(|_| is_known).map(|n| Some(without(n, left(first)?)));
-                let o = self.asked(st, first, back, wanted)?;
-                o.and(self.asked(st, second, back, then.flatten())?)
+                // The second one is asked for what the first one does not have, which can be all.
+                let then = wanted.map(|n| without(n, self.items_left(st, first).0));
+                let (a, b) =
+                    (self.asked(st, first, back, wanted)?, self.asked(st, second, back, then)?);
+                let leaves_none_out = a.over == a.gives && b.over == b.gives;
+                let mut o = a.and(b);
+                o.gives = least(Some(o.gives), wanted)?;
+                if leaves_none_out {
+                    o.over = o.gives;
+                }
+                o
             }
         })
     }
@@ -259,7 +373,8 @@ impl Machine<'_, '_> {
                 _ => one,
             };
             let o = self.asked(before, it, back, Some(n))?;
-            let is_next = n == one && o.over == o.gives || jumps(it, self);
+            let is_next = n == one && o.over == o.gives && !self.steps_over(before, it);
+            let is_next = is_next || jumps(it, self);
             return Some((if is_next { o.steps_in_calls() } else { o.steps() }, true));
         }
         let first = self.asked(before, it, back, None)?;
@@ -282,6 +397,18 @@ impl Machine<'_, '_> {
         };
         // Where there is none it was looked for to the end.
         Some((smt::ite(some, took, all), true))
+    }
+
+    /// Whether there is a `step_by` in it that goes over all of what is between two items.
+    fn steps_over(&self, st: &State, it: &Iter) -> bool {
+        match it {
+            Iter::StepBy(i, ..) => !jumps(i, self) || self.steps_over(st, i),
+            Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
+                Value::Iter(it) => self.steps_over(st, &it),
+                _ => false,
+            },
+            it => it.clone().asks_mut().into_iter().flatten().any(|i| self.steps_over(st, i)),
+        }
     }
 
     /// What one position takes in the closures of an iterator.

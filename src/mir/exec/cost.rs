@@ -814,7 +814,7 @@ impl<'a> Machine<'_, 'a> {
         })
     }
 
-    fn numbers_left(&self, v: &Value) -> Option<Var> {
+    pub(super) fn numbers_left(&self, v: &Value) -> Option<Var> {
         use crate::mir::exec::compare;
         use crate::mir::parse::BinOp;
         let (start, end, int, last) = self.cx.ends_of(v)?;

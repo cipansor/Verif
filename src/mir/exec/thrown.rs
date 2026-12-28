@@ -378,7 +378,7 @@ impl<'a> Machine<'_, 'a> {
             Glue::Nothing => Some(number(0)),
             Glue::Long => None,
             Glue::Constant => {
-                let (all, some) = (self.positions_left(st, i)?, self.positions_left(st, it)?);
+                let (all, some) = (self.positions_left(st, i)?, self.items_left(st, it).0);
                 let more = smt::ite(smt::ult(some, all), smt::sub(all, some), smt::word(0, 128));
                 Some(narrow(more))
             }

@@ -1115,3 +1115,73 @@ pub fn short_cannot_prove_this(x: &[u8], y: &[u8]) -> bool { x.iter().map(|v| id
 "#,
     );
 }
+
+/// What `step_by`, `take_while` and the characters of a text have places for is more than they
+/// give, and a `chain` asks its second part for the rest. A `zip` asks for one more than it gives.
+#[test]
+fn an_iterator_with_fewer_items_than_places_is_asked_no_less() {
+    sorted(
+        r#"
+fn one(x: u8) -> u8 { x ^ 1 }
+fn long(x: &u8) -> u8 { one(one(one(one(one(one(one(one(one(*x))))))))) }
+/// requires: a.len() == 6 && b.len() == 6
+/// steps: 50
+pub fn stepped(a: &[u8], b: &[u8]) -> bool { a.iter().step_by(2).copied().chain(b.iter().map(long)).nth(5).is_some() }
+/// requires: a.len() == 6 && b.len() == 6
+/// steps: 29
+pub fn stepped_cannot_prove_this(a: &[u8], b: &[u8]) -> bool { a.iter().step_by(2).copied().chain(b.iter().map(long)).nth(5).is_some() }
+/// requires: a.len() == 6 && b.len() == 6
+/// steps: 80
+pub fn ended(a: &[u8], b: &[u8]) -> bool { a.iter().copied().take_while(|x| *x > 9).chain(b.iter().map(long)).nth(5).is_some() }
+/// requires: a.len() == 6 && b.len() == 6 && a[0] == 1
+/// steps: 49
+pub fn ended_cannot_prove_this(a: &[u8], b: &[u8]) -> bool { a.iter().copied().take_while(|x| *x > 9).chain(b.iter().map(long)).nth(5).is_some() }
+/// requires: a.len() == 6 && b.len() == 6
+/// steps: 80
+pub fn text(a: &str, b: &[u8]) -> bool { a.chars().map(|c| c as u8).chain(b.iter().map(long)).nth(5).is_some() }
+/// requires: a.len() == 6 && b.len() == 6 && a.as_bytes()[0] == 0xc3
+/// steps: 14
+pub fn text_cannot_prove_this(a: &str, b: &[u8]) -> bool { a.chars().map(|c| c as u8).chain(b.iter().map(long)).nth(5).is_some() }
+/// requires: a.len() == 6 && b.len() == 6
+/// steps: 50
+pub fn behind(a: &[u8], b: &[u8]) -> bool { b.iter().map(long).chain(a.iter().step_by(2).copied()).rev().nth(5).is_some() }
+/// requires: a.len() == 6 && b.len() == 6
+/// steps: 29
+pub fn behind_cannot_prove_this(a: &[u8], b: &[u8]) -> bool { b.iter().map(long).chain(a.iter().step_by(2).copied()).rev().nth(5).is_some() }
+/// requires: a.len() == 6 && b.len() == 6
+/// steps: 50
+pub fn few(a: &[u8], b: &[u8]) -> usize { a.iter().step_by(2).copied().chain(b.iter().map(long)).take(6).count() }
+/// requires: a.len() == 6 && b.len() == 6
+/// steps: 29
+pub fn few_cannot_prove_this(a: &[u8], b: &[u8]) -> usize { a.iter().step_by(2).copied().chain(b.iter().map(long)).take(6).count() }
+/// steps: 20 * t.len() + 20
+pub fn paired(s: &str, t: &[u8]) -> usize { t.iter().zip(s.chars().step_by(20)).count() }
+/// steps: 2 * t.len() + 9
+pub fn paired_cannot_prove_this(s: &str, t: &[u8]) -> usize { t.iter().zip(s.chars().step_by(20)).count() }
+/// steps: 2 * t.len() + 9
+pub fn in_front_cannot_prove_this(s: &str, t: &[u8]) -> usize { s.chars().step_by(20).zip(t).count() }
+/// requires: a.len() == 9 && b.len() == 4
+/// steps: 64
+pub fn both(a: &[u8], b: &[u8]) -> usize { a.iter().zip(b.iter().map(long).zip(&b[1..])).count() }
+/// requires: a.len() == 9 && b.len() == 4
+/// steps: 39
+pub fn both_cannot_prove_this(a: &[u8], b: &[u8]) -> usize { a.iter().zip(b.iter().map(long).zip(&b[1..])).count() }
+/// requires: s.len() == 2
+/// steps: 5
+pub fn at_the_end(s: &[u8]) -> usize { let mut i = s.iter().map(|x| *x).step_by(3); i.next(); i.next().map_or(0, |x| x as usize) }
+/// requires: s.len() == 2
+/// steps: 1
+pub fn at_the_end_cannot_prove_this(s: &[u8]) -> usize { let mut i = s.iter().map(|x| *x).step_by(3); i.next(); i.next().map_or(0, |x| x as usize) }
+/// requires: s.len() == 4
+/// steps: 4
+pub fn every_other(s: &[u8]) -> usize { s.iter().step_by(2).map(|x| *x).count() }
+/// requires: s.len() == 4
+/// steps: 1
+pub fn every_other_cannot_prove_this(s: &[u8]) -> usize { s.iter().step_by(2).map(|x| *x).count() }
+/// steps: 2 * s.len() / 7 + 3
+pub fn seventh(s: &[u8]) -> usize { s.iter().step_by(7).map(|x| *x as usize).last().unwrap_or(0) }
+/// steps: 2 * s.len() / 7
+pub fn seventh_cannot_prove_this(s: &[u8]) -> usize { s.iter().step_by(7).map(|x| *x as usize).last().unwrap_or(0) }
+"#,
+    );
+}

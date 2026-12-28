@@ -1,7 +1,8 @@
 //! How often the closures of an iterator are called, against the machine that calls them.
 //!
 //! Each program makes an iterator over two slices, with closures in it and what the library has to
-//! put around one, and asks it for items: from the front, from behind, a few of them or all. It is
+//! put around one, and asks it for items: from the front, from behind, a few of them or all. Some of
+//! the closures take much longer than others, so that it shows which of them are called. It is
 //! run with closures that count, and those are fewer than all the steps there are. A bound that is
 //! less than what was counted in one of the runs must never be verified, for this input or for
 //! all of them, and one that is many times as much as there can be must not be refuted.
@@ -10,12 +11,17 @@
 
 use crate::support::{Dice, SPEC, agrees, compile_and_run, rustc, sweep};
 
-const CHECKED: &str = "fn id(x: u8) -> u8 { x }\n";
+/// What is called in a closure: one that takes a step, and one that takes 21 of them.
+const CHECKED: &str = "fn id(x: u8) -> u8 { x }
+fn four(x: u8) -> u8 { id(id(id(id(x)))) }
+fn big(x: u8) -> u8 { four(four(four(four(x)))) }
+";
 
 const RUN: &str = "
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 static CALLS: AtomicUsize = AtomicUsize::new(0);
-fn id(x: u8) -> u8 { CALLS.fetch_add(1, Relaxed); x }
+fn id(x: u8) -> u8 { CALLS.fetch_add(2, Relaxed); x }
+fn big(x: u8) -> u8 { CALLS.fetch_add(22, Relaxed); x }
 ";
 
 /// An iterator over numbers, and whether it knows how many it has, and whether it has a back.
@@ -27,14 +33,15 @@ struct Chain {
 
 fn chain(dice: &mut Dice, deep: usize) -> Chain {
     let from = dice.pick(&["x", "x", "x", "y"]);
-    let text = match dice.roll(5) {
+    let text = match dice.roll(6) {
         0 => format!("{from}.iter().copied()"),
+        1 => format!("{from}.iter().map(|v| big(*v))"),
         _ => format!("{from}.iter().map(|v| id(*v))"),
     };
     let mut c = Chain { text, exact: true, double: true };
     for _ in 0..1 + dice.roll(4) {
         let k = dice.roll(5);
-        let what = dice.roll(14);
+        let what = dice.roll(15);
         c.text += &match what {
             0 | 1 => format!(".take({k})"),
             2 => format!(".skip({k})"),
@@ -57,6 +64,7 @@ fn chain(dice: &mut Dice, deep: usize) -> Chain {
                 }
             }
             13 => ".enumerate().map(|(i, v)| v ^ i as u8)".into(),
+            14 => ".map(|v| big(v ^ 1))".into(),
             _ => continue,
         };
         match what {
@@ -165,12 +173,12 @@ fn the_closures_of_an_iterator_are_counted() {
         let (x, y) = &inputs[at];
         let this = format!("requires: {} && {}", is("x", x), is("y", y));
         // No position is asked about more than ten times.
-        let most = 25 * (x.len() + y.len()) + 60;
+        let most = 250 * (x.len() + y.len()) + 600;
         add(format!("good{i}"), true, &[this.clone(), format!("steps: {most}")]);
         if calls[at] > 0 {
             add(format!("bad{i}"), false, &[this, format!("steps: {}", calls[at] - 1)]);
         }
-        for (k, (a, b)) in [(0, 9), (9, 0), (1, 1)].into_iter().enumerate() {
+        for (k, (a, b)) in [(0, 60), (60, 0), (2, 2)].into_iter().enumerate() {
             let of = |(x, y): &(Vec<u8>, Vec<u8>)| a * x.len() + b * y.len() + 9;
             if inputs.iter().zip(&calls).any(|(input, n)| *n > of(input)) {
                 let bound = format!("steps: {a} * x.len() + {b} * y.len() + 9");

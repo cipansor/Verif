@@ -904,7 +904,9 @@ What the number means:
   it is given: `find`, `trim`, `parse`, `chars().count()`. `next` of a `split` counts for the piece
   that it gives, so a loop over all of them is linear. `format!` counts for what it writes.
 - `next` and `nth` of a `filter`, and of what else leaves items out, count for all that they go
-  over, and `step_by` for those between, unless it is a slice or a range that it steps through.
+  over, also where they find none and a `chain` goes on with its second part. So does a `step_by`,
+  for the item that it gives and those in front of it, unless it is a slice or a range that it
+  steps through.
 - What an iterator is asked for and does not give counts as well: `x.iter().map(f).zip(y).rev()`
   calls `f` for all of `x`, however short `y` is, and `map(f).take(2).next_back()` for all but one.
 - `push` counts for nothing, and neither does allocating. A `Vec` moves its elements when it
