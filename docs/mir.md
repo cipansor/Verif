@@ -1025,6 +1025,11 @@ That holds for each `T` and each `CAP`. A `push` that forgets to write is refute
 self.len = 0, written(self.items[0]) = false`. A loop that fills such a row, or what is behind a
 `Vec` before a `set_len`, needs nothing written over it when it goes from one end to the other.
 
+Two `&` that a function is given can lead to one place, and where `std::ptr::eq(a, b)` holds, there
+is one value in it. That is known of a whole number, `bool`, struct or enum. Of parts of what the
+function is given, and of what raw pointers lead to, it is not: what is only wrong because two of
+them have something in common is `incomplete`.
+
 ### A pointer that a function is given
 
 It is an address, which can be null, and can be compared with another one: that `NonNull::new(p)` is

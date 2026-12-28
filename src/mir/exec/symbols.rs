@@ -7,6 +7,7 @@ use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, VariantDef, ty_label};
 use crate::mir::exec::lent::Lender;
+use crate::mir::exec::pointer::Near;
 use crate::mir::exec::pure::{Asked, Code};
 use crate::mir::exec::quantifier::Quantifiers;
 use crate::mir::exec::sight::Sight;
@@ -140,6 +141,7 @@ pub(crate) struct Symbols<'a> {
     pub(super) bases: RefCell<Vec<(Loc, u32, Var)>>,
     /// Those of them of which it is not known how far they are from others in the same memory.
     pub(super) adrift: RefCell<BTreeSet<u32>>,
+    pub(super) near: RefCell<Vec<Near>>,
     /// Those that the program compares or has as numbers. rustc asks more of an address, but
     /// nothing that depends on where another one is.
     pub(super) told: RefCell<BTreeSet<u32>>,
@@ -311,6 +313,7 @@ impl<'a> Symbols<'a> {
             sights: RefCell::default(),
             bases: RefCell::default(),
             adrift: RefCell::default(),
+            near: RefCell::default(),
             told: RefCell::default(),
             shown: RefCell::default(),
             exposed: RefCell::default(),
@@ -881,6 +884,13 @@ impl<'a> Symbols<'a> {
         let names = self.names.borrow();
         let guessed = |v: &u32| names.get(v).is_none_or(|(label, _)| label.contains(GUESSED));
         smt::variables(&[p.0]).iter().any(|v| *v >= from && guessed(v))
+    }
+
+    /// What was read of the elements of an input.
+    pub(super) fn read_of(&self, origin: u32) -> Vec<Value> {
+        let all = self.elements.borrow();
+        let read = all.get(origin as usize).map_or(&[][..], |of| &of.read);
+        read.iter().map(|(_, v)| v.clone()).collect()
     }
 
     /// An arbitrary tag of an enum, assumed to be one of the variants that there can be.

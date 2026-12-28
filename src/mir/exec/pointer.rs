@@ -16,12 +16,23 @@ use crate::mir::exec::sight::Sight;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Cursor, Grant, Index, Loc, Owner, Seq, Slot, Step, Target, Value, View, constant,
+    Contents, Cursor, Grant, Index, Loc, Owner, Rest, Seq, Slot, Step, Target, Value, View,
+    constant,
 };
 use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Shift, Var};
 use std::collections::BTreeSet;
 use std::rc::Rc;
+
+/// Two places that can have something in common, of which it is not known what.
+#[derive(Debug, PartialEq)]
+pub(super) struct Near {
+    /// The variables that their addresses are made of.
+    vars: BTreeSet<u32>,
+    slots: [Slot; 2],
+    /// When they have nothing in common.
+    apart: Option<Pred>,
+}
 
 impl Symbols<'_> {
     /// An address that nothing is at.
@@ -430,14 +441,135 @@ impl Symbols<'_> {
     /// What is known of the addresses of two places that are there at once and have nothing in
     /// common.
     fn keep_apart(&self, mem: &Memory, x: &Loc, y: &Loc) {
-        if let (Some((a, n)), Some((b, m))) = (self.extent(mem, x), self.extent(mem, y)) {
-            let some = |n: Var| smt::ult(usize_word(0), n);
-            let (a_end, b_end) = (smt::add(a, n), smt::add(b, m));
-            let apart = smt::or(smt::ule(a_end, b), smt::ule(b_end, a));
-            let whole = smt::and(smt::ule(a, a_end), smt::ule(b, b_end));
+        if let Some((whole, apart)) = self.when_places_are_apart(mem, x, y) {
             self.assume(whole);
-            self.assume(smt::implies(smt::and(some(n), some(m)), apart));
+            self.assume(apart);
         }
+    }
+
+    /// That two places each end behind where they begin, and when they have nothing in common.
+    fn when_places_are_apart(&self, mem: &Memory, x: &Loc, y: &Loc) -> Option<(Pred, Pred)> {
+        let ((a, n), (b, m)) = (self.extent(mem, x)?, self.extent(mem, y)?);
+        let some = |n: Var| smt::ult(usize_word(0), n);
+        let (a_end, b_end) = (smt::add(a, n), smt::add(b, m));
+        let apart = smt::or(smt::ule(a_end, b), smt::ule(b_end, a));
+        let whole = smt::and(smt::ule(a, a_end), smt::ule(b, b_end));
+        Some((whole, smt::implies(smt::and(some(n), some(m)), apart)))
+    }
+
+    /// What is known of the addresses of two places that others made: whoever has two references
+    /// can have been given one place twice, and then there is one value in it.
+    ///
+    /// Of what is only a part of something, or has parts, there is more that would have to be
+    /// said, unless the program only asks `whether` they are one.
+    fn may_be_one(&self, mem: &Memory, x: &Loc, y: &Loc, whether: bool) {
+        let is_given = |l: &Loc| matches!(l.slot, Slot::Outside(_));
+        let has_a_place =
+            |l: &Loc| is_given(l) || matches!(l.slot, Slot::Local { .. } | Slot::Heap(_));
+        if x.slot == y.slot || !(is_given(x) || is_given(y)) || !has_a_place(x) || !has_a_place(y) {
+            return;
+        }
+        let (at, there) = (self.address_of(mem, x), self.address_of(mem, y));
+        let is_whole = |l: &Loc| is_given(l) && self.is_frozen(l.slot) && l.path.is_empty();
+        let are_whole = is_whole(x) && is_whole(y);
+        let (a, b) = (mem.held(self, x), mem.held(self, y));
+        let is_scalar = matches!(self.force(&a), Value::Word(..) | Value::Bool(_));
+        let one = (are_whole && (whether || is_scalar)).then(|| self.are_one_value(&a, &b, 0));
+        match one.flatten() {
+            Some(one) => self.assume(smt::implies(smt::eq(at, there), one)),
+            None => {
+                let vars = smt::variables(&[at.0, there.0]).into_iter().collect();
+                let apart = self.when_places_are_apart(mem, x, y);
+                let apart = apart.map(|(whole, apart)| smt::and(whole, apart));
+                let near = Near { vars, slots: [x.slot, y.slot], apart };
+                let mut all = self.near.borrow_mut();
+                if !all.contains(&near) {
+                    all.push(near);
+                }
+            }
+        }
+    }
+
+    /// Whether two values are one value of one type, bit by bit. `None` where there is something
+    /// in them that this is not known of.
+    fn are_one_value(&self, a: &Value, b: &Value, depth: u32) -> Option<Pred> {
+        if depth > MAX_IN {
+            return None;
+        }
+        let all = |xs: &[Value], ys: &[Value]| {
+            let mut pairs = xs.iter().zip(ys);
+            pairs.try_fold(smt::truth(true), |all, (x, y)| {
+                Some(smt::and(all, self.are_one_value(x, y, depth + 1)?))
+            })
+        };
+        match (self.force(a), self.force(b)) {
+            (Value::Word(x, s), Value::Word(y, t)) if s == t => Some(smt::eq(x, y)),
+            (Value::Bool(x), Value::Bool(y)) => Some(smt::iff(x, y)),
+            (Value::Record(d, xs), Value::Record(e, ys)) if d == e && xs.len() == ys.len() => {
+                all(&xs, &ys)
+            }
+            (Value::Enum(x), Value::Enum(y)) if x.def == y.def => {
+                let mut same = smt::eq(x.tag?, y.tag?);
+                for k in 0..x.def.variants.len() as u32 {
+                    if x.def.payload_len(k) > 0 && x.admits(k) && y.admits(k) {
+                        let held = all(x.payload.get(&k)?, y.payload.get(&k)?)?;
+                        same = smt::and(same, smt::implies(x.is(k)?, held));
+                    }
+                }
+                Some(same)
+            }
+            _ => None,
+        }
+    }
+
+    /// When the places are apart whose addresses a condition is about, and what is in them, where
+    /// they can have something in common that is not known. `None` where that cannot be said.
+    pub(super) fn when_near_are_apart(&self, p: Pred) -> Option<Vec<Pred>> {
+        let near = self.near.borrow();
+        if near.is_empty() {
+            return Some(Vec::new());
+        }
+        let vars: BTreeSet<u32> = smt::variables(&[p.0]).into_iter().collect();
+        let is_read = |slot: &Slot| {
+            let mut there = BTreeSet::new();
+            let is_all = self.at_entry(*slot).is_some_and(|v| self.read_in(&v, &mut there, 0));
+            !is_all || !there.is_disjoint(&vars)
+        };
+        let near = near.iter().filter(|n| n.vars.is_subset(&vars) && n.slots.iter().any(is_read));
+        near.map(|n| n.apart).collect()
+    }
+
+    /// The variables of all that somebody looked at in a value. `false` where there can be more.
+    fn read_in(&self, v: &Value, out: &mut BTreeSet<u32>, depth: u32) -> bool {
+        if depth > MAX_READ {
+            return false;
+        }
+        let mut each = |vs: &mut dyn Iterator<Item = &Value>| {
+            vs.fold(true, |all, v| all & self.read_in(v, out, depth + 1))
+        };
+        match v {
+            Value::Word(x, _) => out.extend(smt::variables(&[x.0])),
+            Value::Bool(p) => out.extend(smt::variables(&[p.0])),
+            Value::Lazy(l) => match l.cell.get() {
+                Some((v, _)) => return each(&mut [v].into_iter()),
+                None => return l.either.is_none(),
+            },
+            Value::Record(_, parts) => return each(&mut parts.iter()),
+            Value::Enum(e) => {
+                let parts = each(&mut e.payload.values().flatten());
+                out.extend(e.tag.iter().flat_map(|tag| smt::variables(&[tag.0])));
+                return parts;
+            }
+            Value::Seq(s) => match &*s.contents {
+                Contents::Base { rest: Rest::Origin(n), writes } if writes.is_empty() => {
+                    let read = self.read_of(*n);
+                    return each(&mut read.iter());
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
     }
 
     /// The number that a raw pointer is, for a program that has it as one and can compare it
@@ -454,8 +586,12 @@ impl Symbols<'_> {
                 self.assume(smt::ule(from, smt::add(from, n)));
             }
             for (other, life) in &known {
-                if mem.life(other.slot) == *life && mem.are_apart(self, other.slot, new.0.slot) {
-                    self.keep_apart(mem, other, &new.0);
+                if mem.life(other.slot) != *life {
+                    continue;
+                }
+                match mem.are_apart(self, other.slot, new.0.slot) {
+                    true => self.keep_apart(mem, other, &new.0),
+                    false => self.may_be_one(mem, other, &new.0, false),
                 }
             }
             self.shown.borrow_mut().push(new);
@@ -548,6 +684,8 @@ impl Symbols<'_> {
         }
         if mem.are_apart(self, x.slot, y.slot) {
             self.keep_apart(mem, x, y);
+        } else {
+            self.may_be_one(mem, x, y, matches!(op, BinOp::Eq | BinOp::Ne));
         }
         let of = |loc| self.tell(self.address_of(mem, loc));
         compare(op, of(x), of(y), false)
@@ -1178,6 +1316,10 @@ impl<'a> Machine<'_, 'a> {
 
 /// The longest sequence whose elements are looked at one by one.
 const MAX_LOOKED: u64 = 64;
+/// How deep two values are looked into that can be at one place.
+const MAX_IN: u32 = 4;
+/// How deep one is looked into for what was read of it.
+const MAX_READ: u32 = 12;
 /// How many ranges are put together when it is asked whether raw pointers filled a longer one.
 const MAX_JOINED: usize = 8;
 /// How many places are compared with each other whose addresses a program has as numbers.

@@ -810,3 +810,95 @@ pub fn aside_cannot_prove_this(v: &mut Vec<u8>, p: *mut u8) -> u8 {
         assert_eq!(verdict(&o), "incomplete", "{name}: {o}");
     }
 }
+
+/// Whoever gives a function two references can give it one place twice, and then there is one
+/// value in it. Where that is not followed, what is only wrong because of it is not known to be.
+#[test]
+fn two_references_can_lead_to_one_place() {
+    sorted(
+        r#"
+        pub struct P { x: u8, y: u32 }
+
+        /// ensures: ret
+        pub fn one_word(a: &u8, b: &u8) -> bool {
+            !std::ptr::eq(a, b) || *a == *b
+        }
+        /// ensures: ret
+        pub fn one_word_cannot_prove_this(a: &u8, b: &u8) -> bool {
+            std::ptr::eq(a, b) || *a == *b
+        }
+        /// ensures: ret
+        pub fn apart_cannot_prove_this(a: &u8, b: &u8) -> bool {
+            !std::ptr::eq(a, b)
+        }
+        /// ensures: ret
+        pub fn level_cannot_prove_this(a: &u8, b: &u8) -> bool {
+            *a != *b || std::ptr::eq(a, b)
+        }
+        /// ensures: ret
+        pub fn casts(a: &u8, b: &u8) -> bool {
+            a as *const u8 != b as *const u8 || *a == *b
+        }
+        /// ensures: ret
+        pub fn numbers(a: &u8, b: &u8) -> bool {
+            a as *const u8 as usize != b as *const u8 as usize || *a == *b
+        }
+        /// ensures: ret
+        pub fn structs(a: &P, b: &P) -> bool {
+            !std::ptr::eq(a, b) || a.x == b.x && a.y == b.y
+        }
+        /// ensures: ret
+        pub fn structs_cannot_prove_this(a: &P, b: &P) -> bool {
+            !std::ptr::eq(a, b) || a.x == 0
+        }
+        /// ensures: ret
+        pub fn options(a: &Option<u8>, b: &Option<u8>) -> bool {
+            !std::ptr::eq(a, b) || a.is_some() == b.is_some()
+        }
+        /// ensures: ret
+        pub fn behind(a: &&u8, b: &&u8) -> bool {
+            !std::ptr::eq(*a, *b) || **a == **b
+        }
+        /// ensures: ret
+        pub fn nothing_cannot_prove_this(a: &(), b: &()) -> bool {
+            std::ptr::eq(a, b)
+        }
+        /// ensures: ret
+        pub fn with_a_mut(a: &mut u8, b: &u8) -> bool {
+            !std::ptr::eq(a, b)
+        }
+
+        /// ensures: ret
+        pub fn slices_cannot_prove_this(a: &[u8], b: &[u8]) -> bool {
+            a.is_empty() || b.is_empty() || a.as_ptr() == b.as_ptr() || a[0] == b[0]
+        }
+
+        // All of these are so.
+        /// ensures: ret
+        pub fn float_is_not_known(a: &f32, b: &f32) -> bool {
+            !std::ptr::eq(a, b) || a.to_bits() == b.to_bits()
+        }
+        /// ensures: ret
+        pub fn first_is_not_known(a: &[u8], b: &[u8]) -> bool {
+            a.as_ptr() != b.as_ptr() || a.is_empty() || b.is_empty() || a[0] == b[0]
+        }
+        /// ensures: ret
+        pub fn element_is_not_known(a: &[u8], b: &u8) -> bool {
+            a.is_empty() || a.as_ptr() != b as *const u8 || a[0] == *b
+        }
+        /// ensures: ret
+        pub fn field_is_not_known(a: &P, b: &P) -> bool {
+            !std::ptr::eq(&a.x, &b.x) || a.y == b.y
+        }
+        /// ensures: ret
+        pub fn second_is_not_known(a: &P, b: &u32) -> bool {
+            !std::ptr::eq(&a.y, b) || a.y == *b
+        }
+        /// requires: valid(p, 1) && valid(q, 1)
+        /// ensures: ret
+        pub unsafe fn raw_is_not_known(p: *const u8, q: *const u8) -> bool {
+            p != q || unsafe { *p == *q }
+        }
+        "#,
+    );
+}

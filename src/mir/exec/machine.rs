@@ -334,6 +334,17 @@ impl<'m, 'a> Machine<'m, 'a> {
                 return Verdict::Unknown;
             }
         }
+        let near = self.cx.when_near_are_apart(wrong);
+        if near.as_ref().is_none_or(|near| !near.is_empty()) {
+            let is_open = near.is_none();
+            path = near.into_iter().flatten().fold(path, smt::and);
+            answer = ask(path);
+            if is_open || good(&answer) {
+                let what = "what two places have in common whose addresses are compared";
+                *self.cx.hung_on.borrow_mut() = Some(what.into());
+                return Verdict::Unknown;
+            }
+        }
         let mut open = self.cx.off_the_page(wrong);
         open.extend(self.unsaid.iter().map(|(when, _)| *when));
         if open.is_empty() {
