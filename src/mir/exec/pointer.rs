@@ -911,15 +911,19 @@ impl<'a> Machine<'_, 'a> {
         st.assume(holds);
     }
 
-    /// Report a pointer to what is not there any more.
-    pub(crate) fn still_there(&mut self, st: &State, at: &Target, message: &str) {
+    /// Report a pointer to a `to` that is not there any more.
+    pub(crate) fn still_there(&mut self, st: &State, at: &Target, to: &Ty, message: &str) {
         for (case, loc) in at.cases() {
-            self.none_gone(
-                st,
-                st.mem.freed(loc.slot).within(case),
-                message,
-                "whether what is used was freed",
-            );
+            let freed = st.mem.freed(loc.slot);
+            if freed == Freed::never() {
+                continue;
+            }
+            let (needs, is_sure) = self.cx.needs_bytes(&st.mem, loc, Some(to));
+            let mut freed = freed.within(smt::and(case, needs));
+            if !is_sure {
+                freed.surely = smt::truth(false);
+            }
+            self.none_gone(st, freed, message, "whether what is used was freed");
         }
     }
 

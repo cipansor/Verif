@@ -253,11 +253,11 @@ impl<'a> Machine<'_, 'a> {
             let head = Place { local: p.local, proj: p.proj[..n].to_vec() };
             let to = match self.place_ty(frame, &head) {
                 Some(Ty::Ptr { to, .. }) => to,
-                Some(Ty::Ref { .. }) => {
+                Some(Ty::Ref { to, .. }) => {
                     // One that was made of a raw pointer lives as long as `unsafe` code says.
                     if let Value::Ref(at) = self.read_place(frame, st, &head) {
                         let gone = "a reference is used after what it pointed at was freed";
-                        self.still_there(st, &at, gone);
+                        self.still_there(st, &at, &to, gone);
                     }
                     continue;
                 }
@@ -271,7 +271,7 @@ impl<'a> Machine<'_, 'a> {
                     self.reach(st, &at, usize_word(1), put && Some(n) == last);
                 }
                 Value::Owned(at, Owner::Box) => {
-                    self.still_there(st, &at, "a box is used after what it owned was freed");
+                    self.still_there(st, &at, &to, "a box is used after what it owned was freed");
                 }
                 Value::Owned(..) | Value::Boxed(_) => {}
                 _ => {

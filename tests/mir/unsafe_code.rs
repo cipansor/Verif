@@ -1020,3 +1020,88 @@ fn the_sizes_of_today_are_those_of_rustc() {
         assert!(said, "`{ty}` has {size} bytes: {o}");
     }
 }
+
+/// A reference to no bytes at all needs nothing to be where it leads, so it is as good after
+/// what was there is freed.
+#[test]
+fn a_reference_to_no_bytes_outlives_what_was_there() {
+    sorted(
+        r#"
+pub fn to_a_unit() -> u32 {
+    let b = Box::new(());
+    let p: *const () = &*b;
+    let r = unsafe { &*p };
+    drop(b);
+    let () = *r;
+    1
+}
+pub struct Mark;
+pub struct Marks { a: (), b: Mark }
+pub fn to_a_struct_of_none() -> u32 {
+    let b = Box::new(Marks { a: (), b: Mark });
+    let p: *const Marks = &*b;
+    let r = unsafe { &*p };
+    drop(b);
+    let _a = &r.a;
+    let _b = &r.b;
+    1
+}
+/// How many there are is not asked yet of what nothing is left of. It is no error.
+pub fn to_no_elements_is_not_known(v: Vec<u32>) -> usize {
+    if !v.is_empty() {
+        return 0;
+    }
+    let r = unsafe { core::slice::from_raw_parts(v.as_ptr(), v.len()) };
+    drop(v);
+    r.len()
+}
+pub fn to_an_array_of_none_is_not_known() -> usize {
+    let r: &[u32];
+    {
+        let b = Box::new([1u32; 0]);
+        let p: *const [u32; 0] = &*b;
+        r = unsafe { &*p };
+    }
+    r.len()
+}
+pub fn to_some_elements_cannot_prove_this(v: Vec<u32>) -> usize {
+    if v.is_empty() {
+        return 0;
+    }
+    let r = unsafe { core::slice::from_raw_parts(v.as_ptr(), v.len()) };
+    drop(v);
+    r.len()
+}
+pub fn to_an_array_of_some_cannot_prove_this() -> usize {
+    let r: &[u32];
+    {
+        let b = Box::new([1u32; 3]);
+        let p: *const [u32; 3] = &*b;
+        r = unsafe { &*p };
+    }
+    r.len()
+}
+pub fn to_an_array_of_some_or_none_cannot_prove_this(c: bool) -> usize {
+    let r: &[u32];
+    if c {
+        let b = Box::new([1u32; 3]);
+        let p: *const [u32; 3] = &*b;
+        r = unsafe { &*p };
+    } else {
+        let b = Box::new([1u32; 0]);
+        let p: *const [u32; 0] = &*b;
+        r = unsafe { &*p };
+    }
+    r.len()
+}
+/// Whoever calls it can take a type that has some.
+pub fn to_any_cannot_prove_this<T: Copy>(x: T) -> T {
+    let b = Box::new(x);
+    let p: *const T = &*b;
+    let r = unsafe { &*p };
+    drop(b);
+    *r
+}
+"#,
+    );
+}

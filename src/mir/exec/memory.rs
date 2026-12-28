@@ -21,7 +21,7 @@ pub(crate) struct Freed {
 }
 
 impl Freed {
-    fn never() -> Freed {
+    pub(super) fn never() -> Freed {
         Freed { surely: smt::truth(false), maybe: smt::truth(false) }
     }
 
@@ -65,6 +65,8 @@ pub(crate) struct Memory {
     /// The variables that were in the place of another one of theirs, which is gone, by a
     /// number that no other has.
     lives: Rc<BTreeMap<Slot, u32>>,
+    /// What was last in the places that nothing is in any more, where that is one thing.
+    last: Rc<BTreeMap<Slot, Rc<Value>>>,
     /// Which cells may have been written where they are another one.
     pub(super) shaken: Rc<Shaken>,
 }
@@ -110,6 +112,12 @@ impl Memory {
             v = cx.part(&v, *step);
         }
         cx.force(&v)
+    }
+
+    /// What was last at a place where nothing is any more.
+    pub(super) fn last_at(&self, cx: &Symbols<'_>, loc: &Loc) -> Option<Value> {
+        let root = (**self.last.get(&loc.slot)?).clone();
+        Some(cx.force(&loc.path.iter().fold(root, |v, step| cx.part(&v, *step))))
     }
 
     /// What is at each place on the way to one, from the variable on.
@@ -677,7 +685,9 @@ impl Memory {
         let surely = if certain { when } else { smt::truth(false) };
         let now = self.freed(slot).or(Freed { surely, maybe: when });
         if now.is_all() {
-            self.slots.remove(&slot);
+            if let Some(last) = self.slots.remove(&slot) {
+                Rc::make_mut(&mut self.last).insert(slot, last);
+            }
         }
         if now != Freed::never() {
             Rc::make_mut(&mut self.freed).insert(slot, now);
@@ -769,7 +779,7 @@ impl Memory {
     /// A variable is gone, and with it what a raw pointer to it led to. The next one in its
     /// place is another one.
     pub(crate) fn bury(&mut self, cx: &Symbols<'_>, slot: Slot) {
-        self.slots.remove(&slot);
+        let last = self.slots.remove(&slot);
         if !cx.exposed.borrow().contains(&slot) {
             return;
         }
@@ -788,6 +798,9 @@ impl Memory {
         self.slots.extend(moved);
         if found {
             self.end(grave, smt::truth(true), true);
+            if let Some(last) = last {
+                Rc::make_mut(&mut self.last).insert(grave, last);
+            }
         }
     }
 
@@ -905,6 +918,13 @@ impl Memory {
                 *last = (*last).max(*life);
             }
         }
+        let mut last = a.last.clone();
+        if !Rc::ptr_eq(&a.last, &b.last) {
+            let all = Rc::make_mut(&mut last);
+            all.retain(|slot, x| b.last.get(slot).is_none_or(|y| Rc::ptr_eq(x, y)));
+            let only = b.last.iter().filter(|(slot, _)| !a.last.contains_key(slot));
+            all.extend(only.map(|(slot, y)| (*slot, y.clone())));
+        }
         for slot in a.slots.keys().chain(b.slots.keys()) {
             if slots.contains_key(slot) || freed.get(slot).is_some_and(|f: &Freed| f.is_all()) {
                 continue;
@@ -923,7 +943,7 @@ impl Memory {
             slots.insert(*slot, merged);
         }
         let shaken = Memory::both_shaken(cx, a, b, false);
-        Memory { slots, freed, room, owner, spare, lives, shaken }
+        Memory { slots, freed, room, owner, spare, lives, last, shaken }
     }
 
     /// A reference to a whole sequence as one to the part that is all of it, where the other one
