@@ -499,9 +499,9 @@ fn is_simple(v: &Value) -> bool {
 
 /// What two values of one enum hold, for each variant that both can be and that holds
 /// something. `None` for what is not known.
-type Held<'v> = (u32, Option<&'v [Value]>, Option<&'v [Value]>);
+pub(super) type Held<'v> = (u32, Option<&'v [Value]>, Option<&'v [Value]>);
 
-fn in_both<'v>(x: &'v EnumValue, y: &'v EnumValue) -> impl Iterator<Item = Held<'v>> {
+pub(super) fn in_both<'v>(x: &'v EnumValue, y: &'v EnumValue) -> impl Iterator<Item = Held<'v>> {
     let all = 0..x.def.variants.len() as u32;
     all.filter(move |&k| x.admits(k) && y.admits(k) && x.def.payload_len(k) > 0).map(move |k| {
         let of = |v: &'v EnumValue| v.payload.get(&k).map(Vec::as_slice);

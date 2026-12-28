@@ -450,8 +450,13 @@ impl<'a> Machine<'_, 'a> {
             return Ok(());
         }
         for (i, ty) in c.tys.iter().enumerate() {
-            let (runs, frees) = (self.dropped(ty).unwrap_or(Runs::Something), self.frees(ty));
             let v = c.args.get(i).map_or(Value::Unknown, |v| self.cx.force(v));
+            let runs = match self.dropped(ty) {
+                Ok(Runs::Nothing) => Runs::Nothing,
+                _ if matches!(v, Value::Brought(_)) => Runs::Brought,
+                runs => runs.unwrap_or(Runs::Something),
+            };
+            let frees = self.frees(ty);
             if matches!(v, Value::Iter(_)) || is_closure(ty) {
                 continue;
             }

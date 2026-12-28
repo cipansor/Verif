@@ -141,6 +141,16 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// What a function of the library takes that goes over the elements of a sequence.
+    pub(super) fn elements_take(&mut self, st: &State, call: &Call) -> Option<Var> {
+        match self.work(st, &StdCall { call, path: CalleeName::parse(&call.name) })? {
+            Work::Nothing => Some(number(0)),
+            Work::Is(n) => Some(n),
+            Work::Within(least, most) => Some(self.no_more_than(least, most, not_known(call))),
+            Work::Calls | Work::And(_) | Work::Next(..) => None,
+        }
+    }
+
     fn work(&self, st: &State, c: &StdCall<'_>) -> Option<Work> {
         if let Some(tr) = &c.path.trait_path {
             let name = tr.rsplit("::").next()?;
@@ -662,9 +672,7 @@ impl<'a> Machine<'_, 'a> {
             m if m.starts_with("sort") => {
                 let n = constant(len(0)?).filter(|n| *n <= MAX_SORTED)?;
                 let each = match m {
-                    "sort" | "sort_unstable" => {
-                        plain.then_some(0).or_else(|| self.compare_takes(elem))?
-                    }
+                    "sort" | "sort_unstable" => self.compared_takes(elem, ORDER, 0)?,
                     "sort_by" | "sort_unstable_by" => 2 * self.one_call(st, &c.arg(1))?,
                     _ => self.keyed_takes(st, c, (&c.arg(1), 2))?,
                 };
@@ -768,11 +776,6 @@ impl<'a> Machine<'_, 'a> {
             Iter::Chain(a, b) => self.copies_take(st, a)?.max(self.copies_take(st, b)?),
             _ => return None,
         })
-    }
-
-    /// The most that a comparison of two values of this type takes.
-    fn compare_takes(&self, ty: &Ty) -> Option<u64> {
-        self.one_named(&format!("<{} as std::cmp::Ord>::cmp", ty_label(ty)), None, 0)
     }
 
     /// The most that the library's comparison of two values takes, by a method that is asked of

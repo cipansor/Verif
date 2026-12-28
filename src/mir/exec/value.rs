@@ -1332,6 +1332,16 @@ pub(crate) struct Lazy {
     pub(crate) cell: Rc<OnceCell<(Value, Vec<Pred>)>>,
     /// The two that it is one of, where the first is it when the condition holds.
     pub(crate) either: Option<Rc<(Pred, Lazy, Lazy)>>,
+    /// Which elements it is one of.
+    pub(crate) among: Option<Rc<Among>>,
+}
+
+/// The elements that one is among that a sort put at `at`: it was at `was` before.
+#[derive(Clone, Debug)]
+pub(crate) struct Among {
+    pub(crate) of: Rc<Seq>,
+    pub(crate) at: Var,
+    pub(crate) was: Var,
 }
 
 /// Who made an arbitrary value, and so what is known of it besides its type.

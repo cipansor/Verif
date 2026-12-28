@@ -114,6 +114,8 @@ pub(crate) struct Quantifier {
     /// The texts of which it says that each character is one of ASCII, and how far the byte is
     /// from the number.
     ascii: Vec<(u32, Var)>,
+    /// Whether it is asked about the first number of the range, whatever else a query is about.
+    asks_first: bool,
 }
 
 /// How the index of an element depends on the number a property is asked about.
@@ -228,10 +230,28 @@ impl<'a> Symbols<'a> {
         fixed.retain(|(_, at)| !of_probe(*at));
         let (witness, reads) = (self.hidden(w), distances(reads, probe));
         let ascii = self.all_ascii(&range, seen, probe, &reads);
-        let q = Quantifier { holds, range, property, witness, reads, fixed, ascii };
+        let q =
+            Quantifier { holds, range, property, witness, reads, fixed, ascii, asks_first: true };
         let mut known = self.quantifiers.borrow_mut();
         known.all.insert(smt::index(holds), Rc::new(q));
         known.same.insert(key, holds);
+        holds.eq_val(1)
+    }
+
+    /// A property of every number in a range that is true, and that is asked only about where an
+    /// element is that a query is about. `reads` are those of `probe`.
+    pub(crate) fn of_what_is_read(
+        &self,
+        range: Range,
+        property: Property,
+        probe: Var,
+        reads: &[(u32, Index)],
+    ) -> Pred {
+        let (holds, witness) = (self.hidden(1), self.hidden(smt::bits(range.from)));
+        let (reads, fixed, ascii) = (distances(reads, probe), Vec::new(), Vec::new());
+        let q =
+            Quantifier { holds, range, property, witness, reads, fixed, ascii, asks_first: false };
+        self.quantifiers.borrow_mut().all.insert(smt::index(holds), Rc::new(q));
         holds.eq_val(1)
     }
 
@@ -342,12 +362,12 @@ impl<'a> Symbols<'a> {
             let id = smt::index(q.holds);
             let w = smt::bits(q.range.from);
             let holds = q.holds.eq_val(1);
-            let mut numbers = vec![q.range.from];
+            let mut numbers: Vec<Var> = q.asks_first.then_some(q.range.from).into_iter().collect();
             for (origin, at) in read.iter().filter(|(_, at)| smt::bits(*at) == w) {
                 let d = q.reads.iter().filter(|(o, _)| o == origin);
                 numbers.extend(d.map(|(_, d)| number_at(*at, *d)));
             }
-            if q.reads.is_empty() {
+            if q.reads.is_empty() && q.asks_first {
                 for (other, _, no) in all.iter().filter(|(o, ..)| smt::bits(o.range.from) == w) {
                     numbers.extend(no.then_some(other.witness));
                     numbers.push(other.range.from);

@@ -536,7 +536,8 @@ impl<'a> Machine<'_, 'a> {
         ))
     }
 
-    /// Whether the order of a type is the one that it has in the library, or was derived.
+    /// Whether the order of a type is the one that it has in the library, or was derived, or came
+    /// with whoever calls the function, so that nobody can tell what is asked of it.
     fn has_an_order(&self, ty: &Ty) -> bool {
         match self.cx.layouts.shape(ty) {
             Shape::Int(_) | Shape::Bool | Shape::Str | Shape::String => true,
@@ -545,6 +546,7 @@ impl<'a> Machine<'_, 'a> {
             Shape::Record(def) if def.name.is_empty() => {
                 def.fields.iter().all(|f| self.has_an_order(&f.ty))
             }
+            Shape::Opaque(name) => self.is_brought(&Ty::Other(name)),
             _ => false,
         }
     }

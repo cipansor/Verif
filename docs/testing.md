@@ -55,7 +55,8 @@ those that change a struct with an `invariant`, on every value that it can have,
 with a struct that nobody wrote anything about, in every state that its methods can bring it to,
 those after a panic included, `kinds.rs` generic ones, with every type that has the trait they ask
 for, `orders.rs` those that compare, with types within types that derive their order or write it,
-`words.rs` those that look for things in a text and cut it up, `spans.rs` those with a loop that
+`words.rs` those that look for things in a text and cut it up, `sorting.rs` those that sort and
+change what they sorted, `spans.rs` those with a loop that
 makes a slice shorter, on every short input, `limits.rs` those that compute with a `Duration`, and
 `vectors.rs` those with each function that is modelled for the vectors of SSE2 up to AVX2, as far as
 the processor it runs on has them. The true contract must not be refuted, and that it returns

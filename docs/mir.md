@@ -579,9 +579,48 @@ in `let d: &dyn Sensor = &Fixed(7)`, `d.read()` is the one of `Fixed`.
 It keeps [what is always true of a struct](#what-is-always-true-of-a-struct), as the rest of the
 crate does, so it may only be given a value for which that holds.
 
+A function of the library that compares does it by such code: `contains`, `starts_with`,
+`ends_with`, `is_sorted`, `max` and `min`, a search and a sort of a `[T]`, and those that take a
+closure where the function was given it. How often they ask, and in which order, the library does not
+say, so no more is known than what holds for any answers: a slice has as many elements after a sort
+as before, nothing is in an empty one, and one that starts with another is not shorter. Where a
+search ends is not known at all. The library says so of a slice that is not in order, and whether
+one is cannot be known here.
+
 Such code can reach what it is given and nothing else. A call that gives it a raw pointer, or a
 closure or a function of the crate, is refused: that one would be run in there. How long it takes is
 for whoever brings it to say, so [each call of it is one step](#running-time).
+
+### Sorting
+
+A sort of any number of elements puts them in order, and they are the ones that were there before:
+
+```rust
+/// ensures: s.is_sorted() && old(s).iter().all(|x| s[0] <= *x)
+pub fn in_order(s: &mut Vec<u32>) {
+    s.sort();
+}
+
+/// requires: xs.iter().all(|x| !x.is_nan())
+/// ensures: ret.is_none() || xs.iter().any(|x| Some(*x) == ret)
+pub fn median(xs: &[f64]) -> Option<f64> {
+    let mut all = xs.to_vec();
+    all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    all.get(all.len() / 2).copied()
+}
+```
+
+A closure has to put any three of the elements in order and to panic for none of them. Without the
+`requires`, `median` is refuted with a NaN.
+
+Of up to eight elements it is known which one is where. Of more it is known that each is one of
+those that were there, that each that was there is still there, and that the next one is not less.
+How often one is there is not known, and neither is which of two equal ones comes first. So what goes
+wrong only for more is `incomplete`, as is what needs more than that to be shown: that the sum is
+the same, or that two sorts in a row leave what one does.
+
+How long a sort takes the library says as `O(n log n)`, and that is no number. So a function that
+sorts a slice of any length has no bound on its [steps](#running-time), and none that is linear.
 
 ### Recursion
 
@@ -1475,13 +1514,13 @@ included. A call to one that is not on this list is `incomplete`.
   `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `is_sorted`,
   `binary_search` and `partition_point` of what is known to be in order, `copy_from_slice`,
   `copy_within`, `swap_with_slice`, `reverse`, `rotate_left`, `rotate_right`, `chunks`,
-  `chunks_exact`, `windows`, `concat`, `join` and `repeat` of a few, comparisons, and `sort`,
-  `sort_by`, `sort_by_key` and the unstable ones of up to eight elements, `Reverse` in a key
-  included; `new`, `with_capacity`, `vec![…]`, `push`, `pop`, `insert`, `remove`, `swap_remove`,
-  `retain`, `truncate`, `clear`, `resize`, `append`, `split_off`, `drain`, `extend`,
-  `extend_from_slice`, `push_str`, `to_vec`, `as_bytes`, `into_bytes`; `map`, `each_ref` and
-  `array::from_fn`; and `From`, `TryFrom`, `AsRef` and `Borrow` between all of these and a `Box` of
-  one, as in `s[4..8].try_into()`.
+  `chunks_exact`, `windows`, `concat`, `join` and `repeat` of a few, comparisons, and [`sort`,
+  `sort_by`, `sort_by_key`](#sorting) and the unstable ones, `Reverse` in a key included; `new`,
+  `with_capacity`, `vec![…]`, `push`, `pop`, `insert`, `remove`, `swap_remove`, `retain`,
+  `truncate`, `clear`, `resize`, `append`, `split_off`, `drain`, `extend`, `extend_from_slice`,
+  `push_str`, `to_vec`, `as_bytes`, `into_bytes`; `map`, `each_ref` and `array::from_fn`; and
+  `From`, `TryFrom`, `AsRef` and `Borrow` between all of these and a `Box` of one, as in
+  `s[4..8].try_into()`.
 - **Iterators** over ranges and sequences: `for` loops, `next`, `next_back`, `rev`, `enumerate`,
   `zip`, `chain`, `skip`, `take`, `step_by`, `skip_while`, `take_while`, `map_while`, `map`,
   `filter`, `filter_map`, `flat_map`, `flatten`, `scan`, `inspect`, `peekable`, `fuse`, `cycle`,

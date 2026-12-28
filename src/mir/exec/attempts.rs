@@ -260,8 +260,9 @@ impl Attempts<'_, '_> {
             return Ok(report);
         }
         let is_endless = stopped(&report, TOO_MANY_ROUNDS);
-        if !bare && report.went_round && (is_endless || stopped(&report, TOO_MANY_PATHS)) {
-            // A loop of a function that it calls.
+        let is_open = is_endless || stopped(&report, TOO_MANY_PATHS);
+        if !bare && (report.sorted_a_few || report.went_round && is_open) {
+            // A loop of a function that it calls, or a sort.
             if let Some(done) = self.guessed(2).filter(|r| self.is_proved(r)) {
                 return Ok(done);
             }
@@ -331,7 +332,7 @@ impl Attempts<'_, '_> {
                 }
             } else if !mode.joins && stopped(&r, TOO_MANY_PATHS) {
                 next.push(Mode { joins: true, ..mode });
-            } else if !mode.cuts && !self.has_bare_loop() && r.went_round {
+            } else if !mode.cuts && !self.has_bare_loop() && (r.went_round || r.sorted_a_few) {
                 next.push(Mode { joins: false, ..cuts });
             }
         }

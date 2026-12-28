@@ -305,6 +305,8 @@ pub struct MirReport {
     pub processor: BTreeSet<String>,
     /// Whether a loop was gone round one round after the other, with nothing written over it.
     pub(crate) went_round: bool,
+    /// Whether what a sort does was followed for a few elements, and is known for any number.
+    pub(crate) sorted_a_few: bool,
     /// The clauses of a guessed invariant that need not hold of what the function leaves.
     pub(crate) broken: BTreeSet<String>,
     /// The clauses of a guessed invariant that need not hold of what a function of the crate is

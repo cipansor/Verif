@@ -1,20 +1,31 @@
-//! Sorting a few elements.
+//! Sorting.
 //!
 //! Which elements a sort compares, and how often, is not documented. So what a closure answers
 //! has to be the same for every sort: it changes nothing, and it orders the elements that there
 //! are. The order that comes out is then the only one there is, but for elements that are equal
 //! in it. Those keep their order, or are in any order after an unstable sort.
+//!
+//! A few elements are sorted here by comparing each with each. Of any number of them it is said
+//! that they are in order, and that each was there before. That is less than there is to say: it
+//! says nothing of how often an element is there, or of which of two equal ones comes first.
 
 use crate::mir::exec::machine::{Machine, Stuck};
+use crate::mir::exec::memory::Memory;
 use crate::mir::exec::models::numeric::one;
 use crate::mir::exec::models::{Model, StdCall};
+use crate::mir::exec::quantifier::{Property, Relation};
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Index, Seq, Target, Text, Value, constant};
+use crate::mir::exec::symbols::{GUESSED, Symbols};
+use crate::mir::exec::value::{Index, Loc, Seq, Target, Text, Value, constant};
 use crate::mir::parse::Ty;
 use crate::smt::{self, Pred};
+use std::rc::Rc;
 
 /// The most elements that are sorted, by comparing each with each.
 const MAX_SORTED: u64 = 8;
+
+/// How many lengths are tried, where a slice of any length is sorted to find what goes wrong.
+const SIZES: u64 = 4;
 
 /// When a sort finds an element less than another, when equal, and when it panics instead.
 struct Compared {
@@ -44,6 +55,7 @@ fn goes_through(xy: &Compared, yz: &Compared, xz: &Compared) -> Pred {
 }
 
 /// What says which element comes first.
+#[derive(Clone)]
 enum Order {
     /// The one of the elements' type.
     Own,
@@ -65,7 +77,7 @@ impl Machine<'_, '_> {
         let stable = !c.method().contains("unstable");
         let refuse = |why: &str| Some(Err(c.refuse(why)));
         let Some(n) = constant(self.cx.settled(s.len)).filter(|n| *n <= MAX_SORTED) else {
-            return refuse("of more elements than are followed");
+            return self.sort_any(st, c, (at, s), &order);
         };
         let mut all: Vec<Value> = (0..n).map(|k| self.cx.element(&s, Index::At(k))).collect();
         if let Order::By(_) | Order::Key(_) = order {
@@ -166,39 +178,142 @@ impl Machine<'_, '_> {
     /// Whether any three elements, on which it does not panic, have an order by a closure.
     fn orders_any(&self, st: &State, order: &Order, elem: &Ty) -> bool {
         let any = || self.cx.any(elem, "");
-        let (x, y, z) = (any(), any(), any());
+        self.puts_in_order(st, order, &[any(), any(), any()])
+    }
+
+    /// The same of these three.
+    fn puts_in_order(&self, st: &State, order: &Order, [x, y, z]: &[Value; 3]) -> bool {
         let ask = |x: &Value, y: &Value| self.compared(st, order, x, y);
-        let all = [ask(&x, &y), ask(&y, &x), ask(&y, &z), ask(&x, &z)];
+        let all = [ask(x, y), ask(y, x), ask(y, z), ask(x, z)];
         let [Ok(xy), Ok(yx), Ok(yz), Ok(xz)] = all else { return false };
         let total = smt::and(is_turned(&xy, &yx), goes_through(&xy, &yz, &xz));
         let panics = [&xy, &yx, &yz, &xz].map(|c| c.panics);
-        self.never(smt::not(smt::or(smt::any(&panics), total)))
+        let wrong = smt::not(smt::or(smt::any(&panics), total));
+        self.never(wrong) || self.never(smt::and(st.path, wrong))
     }
 
     /// How `x` compares with `y`.
     fn compared(&self, st: &State, order: &Order, x: &Value, y: &Value) -> Result<Compared, Stuck> {
-        let unknown = || "of elements with no order that is known".to_string();
+        order.compares(self.cx, &st.mem, x, y)
+    }
+
+    /// The same of any number of them.
+    fn sort_any(
+        &mut self,
+        mut st: State,
+        c: &StdCall<'_>,
+        (at, s): (Target, Seq),
+        order: &Order,
+    ) -> Model {
+        let refuse = |why: &str| Some(Err(c.refuse(why)));
+        let any = || self.cx.any(&s.elem, "");
+        if let Err(why) = self.compared(&st, order, &any(), &any()) {
+            return refuse(&format!("in an order that cannot be followed: {why}"));
+        }
+        if !self.chooses() || !self.mode.cuts {
+            self.report.sorted_a_few = true;
+            return self.sort_a_few(&st, c, (at, s));
+        }
+        let len = self.cx.settled(s.len);
+        if !matches!(order, Order::Own) {
+            // Any three that are there.
+            let mut there = st.clone();
+            let three = [(); 3].map(|()| {
+                let i = self.cx.hidden(64);
+                there.assume(smt::ult(i, len));
+                self.cx.element(&s, Index::of(i))
+            });
+            let Ok(asked) = self.compared(&there, order, &three[0], &three[1]) else { return None };
+            if !self.never(smt::and(there.path, asked.panics)) {
+                return refuse("by a closure that can panic for some elements");
+            }
+            let is_order = self.orders_any(&there, order, &s.elem);
+            if !is_order && !self.puts_in_order(&there, order, &three) {
+                return refuse("by a closure that is not known to be a total order");
+            }
+        }
+        let left = format!("{GUESSED}what `{}` leaves", c.method());
+        let (contents, are_there) = self.cx.arranged(&s, &left);
+        let sorted = Seq { contents, text: Text::No, ..s };
+        let up: Relation = {
+            let (s, mem, order) = (sorted.clone(), st.mem.clone(), order.clone());
+            Rc::new(move |cx, i, j| {
+                let (x, y) = (cx.element(&s, Index::of(i)), cx.element(&s, Index::of(j)));
+                let asked = order.compares(cx, &mem, &x, &y)?;
+                Ok(smt::or(asked.less, asked.equal))
+            })
+        };
+        let before = |i| smt::sub(i, smt::word(1, 64));
+        let next = up.clone();
+        let next: Property = Rc::new(move |cx, i| next(cx, before(i), i));
+        let in_order = match self.cx.throughout(1, len, next) {
+            Ok(in_order) => in_order,
+            Err(why) => return refuse(&format!("in an order that cannot be followed: {why}")),
+        };
+        self.cx.chain(in_order, len, up);
+        st.assume(smt::and(in_order, are_there));
+        st.absorb(self.cx);
+        match st.mem.refill(self.cx, &at, sorted) {
+            Ok(()) => Some(one(st, Value::unit())),
+            Err(_) => refuse("of a place that could not be followed"),
+        }
+    }
+
+    /// Each small number of elements on a path of its own. What there is of more is left open.
+    fn sort_a_few(&mut self, st: &State, c: &StdCall<'_>, (at, s): (Target, Seq)) -> Model {
+        let len = self.cx.settled(s.len);
+        let (mut ways, mut sizes, mut most) = (Vec::new(), 0, 0);
+        for n in 0..=MAX_SORTED {
+            let mut st = st.clone();
+            st.assume(smt::eq_const(len, n.into()));
+            if sizes == SIZES || self.is_dead(st.path) {
+                continue;
+            }
+            (sizes, most) = (sizes + 1, n);
+            let few = Seq { len: smt::word(n.into(), 64), ..s.clone() };
+            ways.extend(self.sort(st, c, (at.clone(), few))?.ok()?);
+        }
+        let more = smt::and(st.path, smt::not(smt::ule_const(len, most.into())));
+        if !self.never(more) {
+            self.unknown(c.refuse(MORE));
+        }
+        Some(Ok(ways))
+    }
+}
+
+/// What is said where a sort is of more elements than are followed.
+pub(crate) const MORE: &str = "of more elements than are followed";
+
+impl Order {
+    /// How `x` compares with `y`.
+    fn compares(
+        &self,
+        cx: &Symbols<'_>,
+        mem: &Memory,
+        x: &Value,
+        y: &Value,
+    ) -> Result<Compared, Stuck> {
         let by_type = |x: &Value, y: &Value| {
-            self.cx.level(&st.mem, x, y).ok_or_else(|| Stuck::from(unknown()))
+            cx.level(mem, x, y).ok_or_else(|| "of elements with no order that is known".to_string())
         };
         let any = |panics: Vec<(Pred, String)>| {
             panics.into_iter().fold(smt::truth(false), |any, (p, _)| smt::or(any, p))
         };
-        match order {
+        let behind = |v: &Value| Value::Ref(Target::At(Loc::slot(cx.fixed(v.clone()))));
+        match self {
             Order::Own => {
                 let (less, equal) = by_type(x, y)?;
                 Ok(Compared { less, equal, panics: smt::truth(false) })
             }
             Order::Key(f) => {
-                let of = |v: &Value| self.cx.apply(f, vec![self.literal(v.clone())], &st.mem);
+                let of = |v: &Value| cx.apply(f, vec![behind(v)], mem);
                 let (a, b) = (of(x)?, of(y)?);
                 let (less, equal) = by_type(&a.value, &b.value)?;
                 Ok(Compared { less, equal, panics: smt::or(any(a.panics), any(b.panics)) })
             }
             Order::By(f) => {
-                let both = vec![self.literal(x.clone()), self.literal(y.clone())];
-                let asked = self.cx.apply(f, both, &st.mem)?;
-                let Value::Enum(e) = self.cx.force(&asked.value) else {
+                let asked = cx.apply(f, vec![behind(x), behind(y)], mem)?;
+                let Value::Enum(e) = cx.force(&asked.value) else {
                     return Err("its answer is not known".into());
                 };
                 let is = |variant| e.is(variant).ok_or("its answer is not known");

@@ -67,8 +67,10 @@ everything is decided. The gap is in what can be read and not in what can be pro
    one list are the same: that is found, and then `incomplete`, since what follows of it for the
    rest of the list is not said. Neither is it known, after other code ran, that there are still as
    many `Rc`s as the function has itself.
-7. **Sorting any number of elements**: the result is in order and has the same elements. Today
-   `sort` is followed for up to eight.
+7. **What a sort leaves as it was**: that each element is there as often as before, so that a sum or
+   a count stays the same, and that a stable one keeps the order of equal ones. With it, `dedup`,
+   which has no model, a closure for a sort or a search that calls what the caller brings
+   (`xs.sort_by_key(|x| f(x))`), and the `sum` of a `[T]`.
 8. **More of lists and trees**, by loops and by [functions that call
    themselves](docs/mir.md#recursion). Their size has no name, so `--linear` finds no bound over one
    and a contract cannot say how many are in it. What an iterator gives is not known where its

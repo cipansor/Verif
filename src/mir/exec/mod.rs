@@ -13,6 +13,7 @@
 
 mod agree;
 mod arith;
+mod arranged;
 mod attempts;
 mod brought;
 mod budget;
@@ -69,6 +70,7 @@ mod tied;
 mod times;
 mod transmute;
 mod trees;
+mod unranked;
 mod unwritten;
 mod value;
 mod walkers;

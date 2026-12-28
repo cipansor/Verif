@@ -16,8 +16,8 @@ use crate::mir::exec::span::Keeps;
 use crate::mir::exec::sums::Sums;
 use crate::mir::exec::text::{Byte, is_char};
 use crate::mir::exec::value::{
-    Chars, Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Owner, Pieces,
-    Place, Rest, Seq, Sink, Slot, Step, Target, Text, Value, Written, constant,
+    Among, Chars, Contents, Cursor, Elements, EnumValue, Index, Iter, Lazy, Loc, Maker, Owner,
+    Pieces, Place, Rest, Seq, Sink, Slot, Step, Target, Text, Value, Written, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::path::{std_path, type_args, type_head};
@@ -47,6 +47,8 @@ pub(crate) struct Symbols<'a> {
     pub(crate) layouts: Layouts<'a>,
     /// The elements read so far from each origin.
     elements: RefCell<Vec<Origin>>,
+    /// The numbers that say where an element was before a sort.
+    before: RefCell<BTreeSet<u32>>,
     /// What each [`Slot::Outside`] held at entry.
     outside: RefCell<Vec<Value>>,
     /// The cells, by the number of the [`Slot::Cell`] that what they have is in.
@@ -233,6 +235,8 @@ struct Origin {
     place: Option<Place>,
     by: Maker,
     read: Vec<(Index, Value)>,
+    /// Those that each of them is one of.
+    among: Option<Rc<Seq>>,
 }
 
 /// Which kind of sequence is to be made.
@@ -285,6 +289,7 @@ impl<'a> Symbols<'a> {
         Symbols {
             layouts,
             elements: RefCell::default(),
+            before: RefCell::default(),
             outside: RefCell::default(),
             cells: RefCell::default(),
             alike: RefCell::default(),
@@ -734,7 +739,7 @@ impl<'a> Symbols<'a> {
     /// An arbitrary value that `by` made, which may be part of an element.
     pub(super) fn any_at(&self, ty: &Ty, label: &str, place: Option<Place>, by: Maker) -> Value {
         let (ty, label) = (ty.clone(), label.into());
-        Value::Lazy(Lazy { ty, label, place, by, cell: Rc::default(), either: None })
+        Value::Lazy(Lazy { ty, label, place, by, cell: Rc::default(), either: None, among: None })
     }
 
     /// Note that a variable is part of an element, so that it is the same as that part of
@@ -1210,7 +1215,8 @@ impl<'a> Symbols<'a> {
             true => {
                 let (elem, label) = (elem.clone(), label.into());
                 let read = Vec::new();
-                let origin = Origin { elem, len, text: is_text, label, place, by, read };
+                let text = is_text;
+                let origin = Origin { elem, len, text, label, place, by, read, among: None };
                 let mut all = self.elements.borrow_mut();
                 all.push(origin);
                 Rest::Origin(all.len() as u32 - 1)
@@ -1251,6 +1257,9 @@ impl<'a> Symbols<'a> {
                 if lazy.by.kept {
                     self.rely_on(&made, lazy.by);
                 }
+                if let Some(among) = lazy.among.as_deref() {
+                    self.is_among(&made, among);
+                }
                 made
             });
         }
@@ -1287,6 +1296,16 @@ impl<'a> Symbols<'a> {
         value
     }
 
+    /// Whether a number says where an element was before a sort.
+    pub(super) fn was_somewhere(&self, i: Var) -> bool {
+        self.before.borrow().contains(&i.0.id())
+    }
+
+    /// Say of an origin that its elements are among those.
+    pub(super) fn made_of(&self, origin: u32, of: Rc<Seq>) {
+        self.elements.borrow_mut()[origin as usize].among = Some(of);
+    }
+
     pub(super) fn is_of_text(&self, origin: u32) -> bool {
         self.elements.borrow()[origin as usize].text
     }
@@ -1315,7 +1334,7 @@ impl<'a> Symbols<'a> {
         self.elements.borrow()[origin as usize].len
     }
 
-    fn element_of(&self, origin: u32, at: Index) -> Value {
+    pub(super) fn element_of(&self, origin: u32, at: Index) -> Value {
         let mut elements = self.elements.borrow_mut();
         let o = &mut elements[origin as usize];
         if let Some((_, v)) = o.read.iter().find(|(i, _)| *i == at) {
@@ -1331,7 +1350,12 @@ impl<'a> Symbols<'a> {
         };
         place.at.push(at);
         let by = o.by.when(smt::ult(at.word(), o.len));
-        let value = self.any_at(&o.elem, &label, Some(place), by);
+        let mut value = self.any_at(&o.elem, &label, Some(place), by);
+        if let (Some(of), Value::Lazy(lazy)) = (&o.among, &mut value) {
+            let (of, was) = (of.clone(), self.hidden(64));
+            self.before.borrow_mut().insert(was.0.id());
+            lazy.among = Some(Rc::new(Among { of, at: at.word(), was }));
+        }
         o.read.push((at, value.clone()));
         value
     }
@@ -1575,7 +1599,7 @@ impl<'a> Symbols<'a> {
             round: a.by.round || b.by.round,
         };
         let either = Some(Rc::new((c, a.clone(), b.clone())));
-        let new = Lazy { place: None, by, cell: Rc::default(), either, ..a.clone() };
+        let new = Lazy { place: None, by, cell: Rc::default(), either, among: None, ..a.clone() };
         eithers.push(new.clone());
         new
     }

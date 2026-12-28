@@ -183,6 +183,10 @@ impl<'a> Machine<'_, 'a> {
                 Some(Err(why)) => why_not = Some(why),
                 None => {}
             }
+            if let Some(done) = self.compared_by_others(&st, &known) {
+                self.spent.truncate(before);
+                return done;
+            }
         }
         if let Some(done) = modelled {
             let spent = self.spent.split_off(before);

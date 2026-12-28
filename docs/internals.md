@@ -414,6 +414,13 @@ it leaves is one of the orders that the elements can be in, chosen by the compar
 have to be an order: for a closure that is asked about any three elements. Where two are equal an
 unstable sort may leave either first, and so both are looked at.
 
+Of any number of them a first attempt follows four lengths, to find what goes wrong. Another one
+makes a new sequence, of which `exec/arranged.rs` says where each element was: element `i` was at
+a fresh `p(i)`, and where a query is about an old element `k`, it is now at a fresh `q(k)`. An
+element that was read because of `p` is not asked for again, or the two would go round and round.
+That `p` and `q` are each other's inverse is not said. So what is found with such a sequence can be
+one that no sort leaves, and it is not reported as a counterexample.
+
 **A floating point number** is the word with its bits, and an operation a formula over them, in
 `src/float.rs`. What Rust leaves open is a variable: which NaN comes out of a calculation, and
 which zero of `max` of two. In a contract, or in a closure that is asked about every element,
