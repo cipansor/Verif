@@ -325,7 +325,10 @@ impl<'a> Machine<'_, 'a> {
                 let low = smt::band(address, usize_word(align - 1));
                 done(st, Value::Bool(smt::eq_const(low, 0)))
             }
-            "addr" | "expose_provenance" => {
+            m @ ("addr" | "expose_provenance") => {
+                if m != "addr" {
+                    st.mem.goes_abroad(self.cx, &at);
+                }
                 let address = self.cx.number(&st.mem, &at);
                 done(st, Value::usize(address))
             }

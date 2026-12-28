@@ -55,7 +55,16 @@ impl Machine<'_, '_> {
         if self.is_watched(&st, c, &at) {
             return Some(Ok(Vec::new()));
         }
+        // Another thread can have come by in between.
+        self.others_may_write(&st);
         if leads {
+            if c.method() == "store" {
+                match self.cx.force(&c.arg(1)) {
+                    Value::Ptr(to) => st.mem.goes_abroad(self.cx, &to),
+                    Value::Fn(_) => {}
+                    _ => st.mem.all_abroad(),
+                }
+            }
             return Some(self.held_pointer(st, c, &at));
         }
         let now = self.cx.given(&of, &format!("what `{}` read", c.method()));

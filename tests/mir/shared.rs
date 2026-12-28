@@ -1,7 +1,7 @@
 //! What there is one of for the whole program: a `static`, and an atomic that other threads
 //! have as well.
 
-use crate::support::{none_is_proved, told_apart};
+use crate::support::{none_is_proved, sorted, told_apart};
 
 #[test]
 fn a_static_that_nobody_can_write_to_has_its_value() {
@@ -221,6 +221,212 @@ impl S {
 pub mod both { pub static ONE: u8 = 3; }
 /// ensures: ret == 1 || ret == 3
 pub fn both() -> u8 { static ONE: u8 = 4; ONE }
+"#,
+    );
+}
+
+/// A raw pointer that goes into an atomic is one that another thread can take out, and write there.
+#[test]
+fn what_a_pointer_in_an_atomic_leads_to_can_change() {
+    sorted(
+        r#"
+use std::cell::Cell;
+use std::sync::atomic::*;
+static P: AtomicPtr<u32> = AtomicPtr::new(std::ptr::null_mut());
+static F: AtomicBool = AtomicBool::new(false);
+/// ensures: ret == 5
+pub fn leaked_is_not_known() -> u32 {
+    let b: *mut u32 = Box::into_raw(Box::new(5));
+    P.store(b, Ordering::Release);
+    if F.load(Ordering::Acquire) { unsafe { *b } } else { 5 }
+}
+/// ensures: ret == 5
+pub fn given_is_not_known(p: &AtomicPtr<u32>, f: &AtomicBool) -> u32 {
+    let b: *mut u32 = Box::into_raw(Box::new(5));
+    p.store(b, Ordering::Release);
+    if f.load(Ordering::Acquire) { unsafe { *b } } else { 5 }
+}
+/// ensures: ret == 5
+pub fn by_mut_is_not_known(p: &AtomicPtr<u32>, f: &AtomicBool, x: &'static mut u32) -> u32 {
+    *x = 5;
+    let b: *mut u32 = x;
+    p.store(b, Ordering::Release);
+    if f.load(Ordering::Acquire) { unsafe { *b } } else { 5 }
+}
+/// ensures: ret == 5
+pub fn cell_is_not_known(p: &AtomicPtr<Cell<u32>>, f: &AtomicBool) -> u32 {
+    let b: *mut Cell<u32> = Box::into_raw(Box::new(Cell::new(5)));
+    p.store(b, Ordering::Release);
+    if f.load(Ordering::Acquire) { unsafe { (*b).get() } } else { 5 }
+}
+/// ensures: ret == 5
+pub fn moved_away_is_not_known(p: &AtomicPtr<[u32; 2]>, f: &AtomicBool) -> u32 {
+    let b: *mut [u32; 2] = Box::into_raw(Box::new([5; 2]));
+    p.store(b, Ordering::Release);
+    if f.load(Ordering::Acquire) { unsafe { (*b)[1] } } else { 5 }
+}
+/// ensures: ret == 5
+pub fn nothing_is_stored() -> u32 {
+    let b: *mut u32 = Box::into_raw(Box::new(5));
+    P.store(std::ptr::null_mut(), Ordering::Release);
+    if F.load(Ordering::Acquire) { unsafe { *b } } else { 5 }
+}
+"#,
+    );
+}
+
+/// Whoever is given an address as a number can make a pointer of it. One that is only looked at
+/// with `addr`, or made of a `&`, gives no right to write there.
+#[test]
+fn what_is_at_an_address_that_was_given_away_can_change() {
+    sorted(
+        r#"
+use std::cell::Cell;
+use std::sync::atomic::*;
+/// ensures: ret == 5
+pub fn number_to_code_is_not_known(f: impl Fn(usize)) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    f(p as usize);
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn number_stored_is_not_known(a: &AtomicUsize, g: &AtomicBool) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    a.store(p as usize, Ordering::Release);
+    if g.load(Ordering::Acquire) { unsafe { *p } } else { 5 }
+}
+/// ensures: ret == 5
+pub fn number_swapped_is_not_known(a: &AtomicUsize, g: &AtomicBool) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    a.fetch_add(p as usize, Ordering::Release);
+    if g.load(Ordering::Acquire) { unsafe { *p } } else { 5 }
+}
+/// ensures: ret == 5
+pub fn pointer_to_code_is_not_known(f: impl Fn(*mut u32)) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    f(p);
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn number_plus_is_not_known(f: impl Fn(usize)) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    let n = (p as usize) ^ 1;
+    f(n);
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn number_in_struct_is_not_known(f: impl Fn(&(u8, usize))) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    f(&(1, p as usize));
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn exposed_is_not_known(f: impl Fn(usize)) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    f(p.expose_provenance());
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn vec_is_not_known(f: impl Fn(usize)) -> u8 {
+    let mut v = vec![5u8, 5];
+    let p = v.as_mut_ptr();
+    f(p as usize);
+    v[1]
+}
+/// ensures: ret == 5
+pub fn in_a_loop_is_not_known(f: impl Fn(usize), n: u32) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    let mut a = 0;
+    let mut r = 5;
+    let mut i = 0;
+    while i < n { f(a); r = unsafe { *p }; a = p as usize; i += 1; }
+    r
+}
+/// ensures: ret == 5
+pub fn on_one_way_is_not_known(f: impl Fn(usize), n: u32) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    let mut a = 0;
+    if n > 3 { a = p as usize; }
+    f(a);
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn a_cell_is_not_known(f: impl Fn(usize)) -> u32 {
+    let x = std::cell::Cell::new(5u32);
+    let p: *const std::cell::Cell<u32> = &x;
+    f(p as usize);
+    x.get()
+}
+/// ensures: ret == 5
+pub fn addr(f: impl Fn(usize)) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    f(p.addr());
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn only_read(f: impl Fn(usize)) -> u32 {
+    let x = 5u32;
+    let p = &raw const x;
+    f(p as usize);
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn only_shared(f: impl Fn(usize)) -> u32 {
+    let mut x = 4u32;
+    x += 1;
+    let p: *const u32 = &x;
+    f(p as usize);
+    unsafe { *p }
+}
+/// ensures: ret == 5
+pub fn number_in_a_cell_is_not_known(c: &Cell<usize>, f: impl Fn()) -> u32 {
+    let mut x = 5u32;
+    let p = &raw mut x;
+    c.set(p as usize);
+    f();
+    unsafe { *p }
+}
+"#,
+    );
+}
+
+/// The same where the function that does it is not looked into.
+#[test]
+fn what_a_callee_gave_the_address_of_can_change() {
+    sorted(
+        r#"
+use std::sync::atomic::*;
+static P: AtomicPtr<u32> = AtomicPtr::new(std::ptr::null_mut());
+/// decreases: n
+/// ensures: *x == old(*x)
+fn number(x: &mut u32, n: u32) -> usize { if n == 0 { return x as *mut u32 as usize; } number(x, n - 1) }
+/// ensures: ret == 5
+pub fn by_a_contract_is_not_known(f: impl Fn(usize), k: u32) -> u32 {
+    let mut x = 5u32;
+    let n = number(&mut x, k);
+    f(n);
+    x
+}
+/// decreases: n
+/// ensures: *x == old(*x)
+fn stores_said(x: &mut u32, n: u32) { if n == 0 { P.store(x, Ordering::Release); return; } stores_said(x, n - 1) }
+/// ensures: ret == 5
+pub fn by_a_store_is_not_known(f: impl Fn(), k: u32) -> u32 {
+    let mut x = 5u32;
+    stores_said(&mut x, k);
+    f();
+    x
+}
 "#,
     );
 }

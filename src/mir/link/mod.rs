@@ -119,6 +119,8 @@ pub(crate) struct Pairs<'a> {
     /// Whether some function has a raw pointer or asks for a capacity. Where none does, it is
     /// of no matter to which buffer the elements of a `Vec` are in.
     pub(crate) minds_buffers: bool,
+    /// Whether some function makes a number of an address, or puts one in an atomic.
+    pub(crate) gives_addresses: bool,
     /// The traits whose every `impl` is known.
     closed: OnceLock<BTreeSet<usize>>,
     /// The methods called `drop`, by the paths of the types that they are of.
@@ -217,6 +219,7 @@ impl<'a> Pairs<'a> {
             closed: OnceLock::new(),
             drops: OnceLock::new(),
             held: OnceLock::new(),
+            gives_addresses: prog.fns.iter().any(MirFn::gives_addresses),
             minds_buffers: prog.fns.iter().any(MirFn::minds_buffers)
                 || krate.fns.iter().any(|f| {
                     let of_loops = f.loops.iter().map(|l| &l.contract);

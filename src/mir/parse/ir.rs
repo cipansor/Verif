@@ -522,6 +522,23 @@ impl MirFn {
             })
     }
 
+    /// Whether the body makes a number of an address, or has to do with an atomic that has one in
+    /// it.
+    pub(crate) fn gives_addresses(&self) -> bool {
+        let of_cast = |s: &Stmt| matches!(s, Stmt::Assign(_, Rvalue::Cast(_, _, kind)) if kind.contains("Expose"));
+        let of_call = |name: &str| {
+            let of_pointers = name.contains("AtomicPtr") || name.contains("*mut");
+            name.contains("expose_provenance") || name.contains("Atomic") && of_pointers
+        };
+        self.blocks.iter().any(|b| {
+            b.stmts.iter().any(of_cast)
+                || match &b.term {
+                    Term::Call { callee: Callee::Name(name), .. } => of_call(name),
+                    _ => false,
+                }
+        })
+    }
+
     /// An item with its signature read and no body yet.
     pub(super) fn new(name: String, ret_ty: Ty) -> MirFn {
         MirFn {

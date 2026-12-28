@@ -51,6 +51,8 @@ const FREED: &str = "a raw pointer leads to what a cell owned, and it can be fre
 pub(crate) const MOVES: &str =
     "a raw pointer to what is in a cell, which can be moved, freed or replaced before it is used";
 
+const ABROAD: &str = "other code can have the address of something here, and write there";
+
 /// Which other cells one can be.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Home {
@@ -174,6 +176,10 @@ pub(crate) struct Shaken {
     freely: bool,
     /// Those that were read or written since.
     since: BTreeSet<Slot>,
+    /// Whether others can have the address of something that is known here, to write there: it was
+    /// made a number, or a raw pointer to it was put where other threads look. Who they are, and
+    /// what they do with it, is not followed.
+    abroad: bool,
 }
 
 impl Symbols<'_> {
@@ -637,7 +643,8 @@ impl Memory {
                 }
             }
         }
-        self.shaken = Rc::new(Shaken { by: self.shaken.by.or(by), freely, since });
+        let abroad = self.shaken.abroad;
+        self.shaken = Rc::new(Shaken { by: self.shaken.by.or(by), freely, since, abroad });
     }
 
     /// Code ran that nobody here has, and that is given nothing new. It is `free` to do what it
@@ -652,6 +659,7 @@ impl Memory {
     /// Whether every cell that may have changed since is one of which `head` says so.
     pub(crate) fn is_shaken_as(&self, cx: &Symbols<'_>, head: &Memory) -> bool {
         head.shaken.by.or(self.shaken.by) == head.shaken.by
+            && (head.shaken.abroad || !self.shaken.abroad)
             && head.shaken.since.iter().all(|slot| !self.is_stale(cx, *slot))
     }
 
@@ -668,7 +676,31 @@ impl Memory {
         let since = a.shaken.since.union(&b.shaken.since).copied();
         let since = since.filter(|slot| !a.is_stale(cx, *slot) && !b.is_stale(cx, *slot));
         // On one of the two ways it can be what it was.
-        Rc::new(Shaken { by: a.shaken.by.or(b.shaken.by), freely: false, since: since.collect() })
+        Rc::new(Shaken {
+            by: a.shaken.by.or(b.shaken.by),
+            freely: false,
+            since: since.collect(),
+            abroad: a.shaken.abroad || b.shaken.abroad,
+        })
+    }
+
+    /// Others can have the address that a pointer is, and may write there.
+    pub(crate) fn goes_abroad(&mut self, cx: &Symbols<'_>, at: &Target) {
+        let leads = |loc: &Loc| {
+            loc.grant != Grant::Read
+                && !matches!(loc.slot, Slot::Nowhere(_))
+                && !cx.is_frozen(loc.slot)
+        };
+        if at.cases().iter().any(|(_, loc)| leads(loc)) {
+            self.all_abroad();
+        }
+    }
+
+    /// The same, where it is not known which one it is.
+    pub(crate) fn all_abroad(&mut self) {
+        if !self.shaken.abroad {
+            Rc::make_mut(&mut self.shaken).abroad = true;
+        }
     }
 
     /// The cells that who has a value can get at. `None` where that is not known.
@@ -724,6 +756,7 @@ impl Machine<'_, '_> {
     /// Code runs that nobody here has, and it is given these. It is `free` to do what it likes, or
     /// somebody promises something of it.
     pub(super) fn others_run(&mut self, st: &mut State, given: &[Value], free: bool) {
+        self.others_may_write(st);
         let found = self.cx.gives_out(&mut st.mem, given);
         if self.cx.cells.borrow().is_empty() {
             return;
@@ -754,6 +787,13 @@ impl Machine<'_, '_> {
             self.unknown(FREED);
         }
         st.mem.wrote_in(self.cx, at);
+    }
+
+    /// Something runs that can write wherever others have the address of.
+    pub(super) fn others_may_write(&mut self, st: &State) {
+        if st.mem.shaken.abroad {
+            self.unknown(ABROAD);
+        }
     }
 
     /// The same as [`Self::look_in`] for each cell that these lead to, as far as they are known.

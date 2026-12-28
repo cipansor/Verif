@@ -1169,6 +1169,11 @@ it, or as a pointer to a function, `static FN: AtomicPtr<()> = AtomicPtr::new(de
 A contract has to hold with each of these. What needs a feature of the processor is there on others
 too, if nothing asked for the feature before it was stored.
 
+Whoever has an address can write there. So where a raw pointer to something was stored in an atomic,
+or made a number with `as usize`, the function is `incomplete` from the next atomic on that others
+have, and from the next call of code that is not here. `addr()` gives nothing away, and neither does
+a pointer that nothing may be written through, as one that was made of a `&`.
+
 ## `Cell` and `RefCell`
 
 Both are written behind a `&`, so a function can find something else in one than what it left there.

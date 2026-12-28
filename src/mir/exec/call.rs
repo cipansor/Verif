@@ -707,6 +707,13 @@ impl<'a> Machine<'_, 'a> {
                 .map_err(|_| format!("call to `{name}`: `{param}` could not be followed"))?;
         }
         self.look_in_all(&mut st, &c.args);
+        // The contract does not say who got to know where these are.
+        let is_a_way = |(_, ty): &(String, Ty)| {
+            self.cx.layouts.can_write_through(ty) || self.cx.layouts.reaches_a_cell(ty)
+        };
+        if self.env.gives_addresses && params.iter().any(is_a_way) {
+            st.mem.all_abroad();
+        }
         let ret = format!("{}(..)", Self::short_name(name));
         let ret = self.cx.any_at(&c.ret, &ret, None, by);
         let (post, needs) = self

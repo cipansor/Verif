@@ -727,7 +727,10 @@ impl<'a> Machine<'_, 'a> {
                     // rustc looks at the address of a pointer before it is used.
                     Value::usize(match kind {
                         "Transmute" => self.cx.address(&st.mem, &at),
-                        _ => self.cx.number(&st.mem, &at),
+                        _ => {
+                            st.mem.goes_abroad(self.cx, &at);
+                            self.cx.number(&st.mem, &at)
+                        }
                     })
                 }
                 _ => Value::Unknown,
