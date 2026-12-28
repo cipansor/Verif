@@ -772,7 +772,7 @@ impl<'a> Symbols<'a> {
                         return self.any_at(&f.ty, label, at(&format!(".{i}")), by);
                     }
                     let Some(of) = self.layouts.cell(&f.ty) else { return Value::Unknown };
-                    let which = counted_as(f.name.as_deref() == Some("weak"), of.atomic);
+                    let which = counted_as(f.name.as_deref() == Some("weak"), of.is_atomic());
                     let first = match is_free && !label.contains(GUESSED) {
                         true => self.first_count(which, label),
                         false => self.any_count(which, label, None),

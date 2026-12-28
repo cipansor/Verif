@@ -2393,3 +2393,106 @@ pub fn swapped_is_not_known() -> u32 {
 "#,
     );
 }
+
+/// All that is safe of an `UnsafeCell`: what is in it is there for whoever has it, and by a `&` for
+/// whoever has a raw pointer.
+#[test]
+fn an_unsafe_cell_is_read_by_who_has_it() {
+    sorted(
+        r#"
+use std::cell::{Cell, RefCell, UnsafeCell};
+pub struct Slot { v: UnsafeCell<u32> }
+/// ensures: ret.v.into_inner() == x
+pub fn made(x: u32) -> Slot { Slot { v: UnsafeCell::new(x) } }
+/// ensures: ret.v.into_inner() == 7
+pub fn made_cannot_prove_this(x: u32) -> Slot { Slot { v: UnsafeCell::new(x) } }
+/// ensures: ret == x as u32 + 1
+pub fn written(x: u8) -> u32 {
+    let mut s = Slot { v: UnsafeCell::new(x.into()) }; *s.v.get_mut() += 1; s.v.into_inner()
+}
+/// ensures: ret == x as u32
+pub fn written_cannot_prove_this(x: u8) -> u32 {
+    let mut s = Slot { v: UnsafeCell::new(x.into()) }; *s.v.get_mut() += 1; s.v.into_inner()
+}
+/// ensures: ret == x
+pub fn shown_cannot_prove_this(x: u32, f: fn(&Slot)) -> u32 {
+    let s = Slot { v: UnsafeCell::new(x) }; f(&s); s.v.into_inner()
+}
+/// ensures: ret == 5
+pub fn by_a_pointer_is_not_known(x: u32) -> u32 {
+    let s = Slot { v: UnsafeCell::new(x) }; unsafe { *s.v.get() = 5; } s.v.into_inner()
+}
+pub struct Loud(u32);
+impl Drop for Loud {
+    /// requires: self.0 != 9
+    fn drop(&mut self) { assert!(self.0 != 9); }
+}
+/// requires: x != 9
+/// ensures: true
+pub fn is_dropped(x: u32) { let _c = UnsafeCell::new(Loud(x)); }
+/// ensures: true
+pub fn is_dropped_cannot_prove_this(x: u32) { let _c = UnsafeCell::new(Loud(x)); }
+/// requires: x != 9
+/// ensures: ret == x
+pub fn comes_out(x: u32) -> u32 {
+    let c = Cell::new(RefCell::new(UnsafeCell::new(Loud(x))));
+    let l = c.into_inner().into_inner().into_inner(); l.0
+}
+/// ensures: ret == x
+pub fn comes_out_cannot_prove_this(x: u32) -> u32 {
+    let c = Cell::new(RefCell::new(UnsafeCell::new(Loud(x))));
+    let l = c.into_inner().into_inner().into_inner(); l.0
+}
+/// ensures: ret == x
+pub fn stays_where_it_is(x: u32) -> u32 {
+    let b = Box::new(x); let p = &*b as *const u32;
+    let b = Cell::new(b).into_inner(); let r = unsafe { *p }; drop(b); r
+}
+/// ensures: ret == x
+pub fn stays_where_it_is_cannot_prove_this(x: u32) -> u32 {
+    let b = Box::new(x); let p = &*b as *const u32;
+    let b = Cell::new(b).into_inner(); drop(b); unsafe { *p }
+}
+"#,
+    );
+}
+
+/// Each element of `[C; N]` is a cell of its own. Of a few it is known which is which, and more of
+/// them are only so many.
+#[test]
+fn an_array_of_many_cells_is_so_many() {
+    sorted(
+        r#"
+use std::cell::{Cell, UnsafeCell};
+use std::mem::MaybeUninit;
+pub struct Queue<T, const N: usize> { head: usize, buffer: [UnsafeCell<MaybeUninit<T>>; N] }
+/// ensures: ret.head == 0
+pub fn made<T, const N: usize>() -> Queue<T, N> {
+    Queue { head: 0, buffer: [const { UnsafeCell::new(MaybeUninit::uninit()) }; N] }
+}
+/// ensures: ret.head == 1
+pub fn made_cannot_prove_this<T, const N: usize>() -> Queue<T, N> {
+    Queue { head: 0, buffer: [const { UnsafeCell::new(MaybeUninit::uninit()) }; N] }
+}
+/// ensures: ret == N
+pub fn as_many<const N: usize>() -> usize { [const { Cell::new(3u8) }; N].len() }
+/// ensures: ret == 3
+pub fn of_few() -> u8 { let a = [const { Cell::new(3u8) }; 4]; a[1].set(4); a[0].get() }
+/// ensures: ret == 4
+pub fn of_few_cannot_prove_this() -> u8 {
+    let a = [const { Cell::new(3u8) }; 4]; a[1].set(4); a[0].get()
+}
+/// ensures: ret == 4
+pub fn of_many_is_not_known() -> u8 {
+    let a = [const { Cell::new(3u8) }; 1000]; a[1].set(4); a[0].get()
+}
+pub struct Loud(u8);
+impl Drop for Loud {
+    /// requires: self.0 != 3
+    fn drop(&mut self) { assert!(self.0 != 3); }
+}
+/// ensures: true
+pub fn many_dropped_is_not_known() { let _a = [const { Cell::new(Loud(3)) }; 1000]; }
+"#,
+    );
+}

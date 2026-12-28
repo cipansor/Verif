@@ -255,6 +255,11 @@ impl<'a> Machine<'_, 'a> {
             if m.starts_with("wrapping_") || matches!(m, "cast" | "cast_mut" | "cast_const") {
                 return Some(one(st, Value::Unknown));
             }
+            if non_null && m == "new" {
+                let def = enum_def(self, &c.call.ret)?;
+                let some = self.cx.left_open(1, "whether a pointer is null".into()).eq_val(1);
+                return Some(one(st, Value::some(&def, some, Value::Unknown)));
+            }
             return Some(Err(c.refuse("on a pointer that is not known")));
         };
         let done = |st: State, v: Value| Some(one(st, v));
@@ -557,7 +562,7 @@ impl<'a> Machine<'_, 'a> {
             }
             ("ptr" | "", "eq" | "addr_eq") => {
                 let of = self.cx.layouts.cell(ty.as_ref()?);
-                if let Some(of) = of.filter(|of| !of.atomic) {
+                if let Some(of) = of.filter(|of| !of.is_atomic()) {
                     let (a, b) = (self.cell_of(&st, &c.arg(0))?, self.cell_of(&st, &c.arg(1))?);
                     // What takes no space can be where another one is.
                     self.cx.layouts.takes_space(&of.content()).then_some(())?;

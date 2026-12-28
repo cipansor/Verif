@@ -20,7 +20,7 @@
 //! those that it has are counted, in [`Slot::Lent`]. The count may be too low: that only means
 //! that less is known.
 
-use crate::mir::exec::layout::{CellOf, Shape, ty_label};
+use crate::mir::exec::layout::{CellKind, CellOf, Shape, ty_label};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::State;
@@ -94,8 +94,14 @@ pub(crate) struct Kept {
     made: bool,
     /// Whether it has a number in it, or a `bool`.
     simple: bool,
-    counts: bool,
-    atomic: bool,
+    kind: CellKind,
+}
+
+impl Kept {
+    /// Whether the count of who has borrowed it is in it too.
+    fn counts(&self) -> bool {
+        self.kind == CellKind::Counting
+    }
 }
 
 /// Which one of the two a cell is that says how many `Rc`s or `Weak`s there are.
@@ -247,7 +253,7 @@ impl Shaken {
 impl Symbols<'_> {
     /// A new cell, with what was in it at first.
     pub(crate) fn new_cell(&self, home: Home, first: Value, of: &CellOf, label: &str) -> Slot {
-        if of.atomic && matches!(home, Home::Round(_)) {
+        if of.is_atomic() && matches!(home, Home::Round(_)) {
             self.gives_out_all();
         }
         let mut cells = self.cells.borrow_mut();
@@ -261,8 +267,7 @@ impl Symbols<'_> {
                 self.layouts.shape(&of.of),
                 Shape::Int(_) | Shape::Float(_) | Shape::Bool
             ),
-            counts: of.counts,
-            atomic: of.atomic,
+            kind: of.kind,
         });
         Slot::Cell(cells.len() as u32 - 1)
     }
@@ -308,7 +313,7 @@ impl Symbols<'_> {
     /// besides.
     pub(crate) fn is_all_of_a_cell(&self, loc: &Loc) -> bool {
         let of = self.cell_in(loc.slot);
-        of.is_some_and(|of| match of.counts {
+        of.is_some_and(|of| match of.counts() {
             true => matches!(loc.path.as_slice(), [Step::Field(1)]),
             false => loc.path.is_empty(),
         })
@@ -320,10 +325,10 @@ impl Symbols<'_> {
         let cells = self.cells.borrow();
         let cell = cells.get(n as usize)?;
         let of = match &cell.ty {
-            Ty::Tuple(parts) if cell.counts => parts.get(1)?.clone(),
+            Ty::Tuple(parts) if cell.counts() => parts.get(1)?.clone(),
             ty => ty.clone(),
         };
-        Some(CellOf { counts: cell.counts, atomic: cell.atomic, of })
+        Some(CellOf { kind: cell.kind, of })
     }
 
     /// Whether two cells can be one, as far as homes and types say.
@@ -348,15 +353,17 @@ impl Symbols<'_> {
         }
         // What is in an atomic is only known while no other can be the same. Of how many `Arc`s
         // there are it is known who has which.
-        if x.atomic != y.atomic || x.atomic && one.is_none() {
+        let atomic = [x, y].map(|cell| cell.kind == CellKind::Atomic);
+        if atomic[0] != atomic[1] || atomic[0] && one.is_none() {
             return Alikeness::Apart;
         }
+
         // Nobody gives back what nobody was shown.
         let unseen = |slot: Slot, home: Home, other: Home| {
             home == Home::Own && !matches!(other, Home::Round(_)) && !self.is_given_out(slot)
         };
         let (left, right) = (unseen(a, x.home, y.home), unseen(b, y.home, x.home));
-        if !x.home.meets(y.home) || left || right || x.counts != y.counts {
+        if !x.home.meets(y.home) || left || right || x.counts() != y.counts() {
             return Alikeness::Apart;
         }
         match x.ty == y.ty {
@@ -396,7 +403,7 @@ impl Symbols<'_> {
             let same = match (are_given, &x.first, &y.first) {
                 (true, a, b) if is_simple => self.order(&Memory::default(), a, b, BinOp::Eq),
                 // How often it is borrowed.
-                (true, Value::Record(_, a), Value::Record(_, b)) if x.counts && y.counts => {
+                (true, Value::Record(_, a), Value::Record(_, b)) if x.counts() && y.counts() => {
                     self.order(&Memory::default(), &a[0], &b[0], BinOp::Eq)
                 }
                 _ => None,
@@ -505,9 +512,10 @@ impl Symbols<'_> {
         let is_simple = |s: &Shape| matches!(s, Shape::Int(_) | Shape::Float(_) | Shape::Bool);
         self.layouts.holds_only(ty, &mut BTreeSet::new(), &|s| match s {
             Shape::Record(_) | Shape::Enum(_) => true,
-            Shape::Opaque(name) => self.layouts.cell(&Ty::Other(name.clone())).is_some_and(|of| {
-                !of.counts && !of.atomic && is_simple(&self.layouts.shape(&of.of))
-            }),
+            Shape::Opaque(name) => self
+                .layouts
+                .cell(&Ty::Other(name.clone()))
+                .is_some_and(|of| of.is_plain() && is_simple(&self.layouts.shape(&of.of))),
             s => is_simple(s),
         })
     }
@@ -1360,7 +1368,7 @@ impl Symbols<'_> {
     ) -> Option<Value> {
         // There are as many `Rc`s as somebody made, and not any number.
         if let Some(is_weak) = self.tallies.borrow().get(&slot).map(|tally| tally.weak) {
-            let which = counted_as(is_weak, self.cell_in(slot).is_some_and(|of| of.atomic));
+            let which = counted_as(is_weak, self.cell_in(slot).is_some_and(|of| of.is_atomic()));
             return Some(self.any_count(which, "", was));
         }
         let label = self.cell_label(slot);
@@ -1381,7 +1389,7 @@ impl Symbols<'_> {
     /// Any value in a cell, which a counterexample calls `label`. The cell itself is `which`.
     pub(crate) fn any_content(&self, of: &CellOf, label: &str, which: &str, by: Maker) -> Value {
         let has = self.any_at(&of.of, label, None, by);
-        if !of.counts {
+        if !of.counts() {
             return has;
         }
         let is_mut = self.var(1, &format!("{which} is borrowed as mutable"), Show::Bool);

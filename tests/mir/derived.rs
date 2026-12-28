@@ -61,6 +61,27 @@ made!(by_a_macro, 100);
     assert!(!all.iter().any(|n| n.contains("closure") || n.starts_with("Bad: ")), "{all:#?}");
 }
 
+/// `hash_slice` runs the `hash` of each element, and that of a reference is of what it leads to.
+#[test]
+fn a_slice_is_hashed_by_its_elements() {
+    let source = r#"
+use std::hash::{Hash, Hasher};
+pub struct Bad;
+impl Hash for Bad { fn hash<H: Hasher>(&self, _: &mut H) { panic!() } }
+pub fn numbers<H: Hasher>(x: &[usize; 2], h: &mut H) { usize::hash_slice(x, h) }
+pub fn lent<H: Hasher>(x: &[&usize], h: &mut H) { <&usize as Hash>::hash_slice(x, h) }
+pub fn bad<H: Hasher>(x: &[Bad; 1], h: &mut H) { Bad::hash_slice(x, h) }
+pub fn bad_lent<H: Hasher>(x: &[&Bad; 1], h: &mut H) { <&Bad as Hash>::hash_slice(x, h) }
+"#;
+    let Some(all) = on_every_function(source) else { return };
+    for name in ["numbers", "lent"] {
+        assert!(all.contains(&format!("{name}: verified")), "`{name}` is not proved: {all:#?}");
+    }
+    for name in ["bad", "bad_lent"] {
+        assert!(!all.contains(&format!("{name}: verified")), "`{name}` is proved: {all:#?}");
+    }
+}
+
 /// The parts of a type of the library are looked at too, however it holds them.
 #[test]
 fn a_part_that_is_held_by_the_library_is_not_forgotten() {

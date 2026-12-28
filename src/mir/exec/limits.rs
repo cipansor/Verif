@@ -1,18 +1,20 @@
-//! The structs of the library that are numbers of which not each is allowed: a `NonZero` and a
-//! `Duration`.
+//! The structs of the library that are numbers of which not each is allowed: a `NonZero`, a
+//! `Duration` and the `Layout` of a block of memory.
 //!
 //! Their fields are private, so nothing but the library writes there. What is made up has to be
 //! one of the values that there are.
 
 use crate::mir::exec::layout::{Field, RecordDef};
+use crate::mir::exec::sizes::up;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::Value;
-use crate::mir::parse::{Int, Ty};
+use crate::mir::parse::{Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var};
 use std::rc::Rc;
 
 const NON_ZERO: &str = "std::num::NonZero";
 const DURATION: &str = "std::time::Duration";
+const LAYOUT: &str = "std::alloc::Layout";
 const WIDE_VECTOR: &str = "std::arch::x86_64::__m256";
 /// How many of its smaller parts a second has.
 pub(crate) const NANOS: u128 = 1_000_000_000;
@@ -27,6 +29,12 @@ impl RecordDef {
         let field = |name: &str, ty| Field { name: Some(name.into()), ty };
         let fields = vec![field("secs", Ty::U64), field("nanos", Ty::U32)];
         Rc::new(RecordDef { name: DURATION.into(), args: Vec::new(), fields })
+    }
+
+    pub(super) fn layout() -> Rc<RecordDef> {
+        let field = |name: &str| Field { name: Some(name.into()), ty: Ty::Usize };
+        let fields = vec![field("size"), field("align")];
+        Rc::new(RecordDef { name: LAYOUT.into(), args: Vec::new(), fields })
     }
 
     /// A vector of 256 bits, which is two of 128 with the lower one first. Whether it is an
@@ -48,6 +56,10 @@ impl RecordDef {
 
     pub(crate) fn is_duration(&self) -> bool {
         self.name == DURATION
+    }
+
+    pub(crate) fn is_layout(&self) -> bool {
+        self.name == LAYOUT
     }
 
     /// The number in a `NonZero`.
@@ -81,7 +93,47 @@ impl Time {
     }
 }
 
+/// The parts of a `Layout`.
+#[derive(Clone, Copy)]
+pub(crate) struct Block {
+    pub(crate) size: Var,
+    pub(crate) align: Var,
+}
+
+impl Block {
+    pub(crate) fn value(self) -> Value {
+        let parts = vec![Value::usize(self.size), Value::usize(self.align)];
+        Value::Record(RecordDef::layout(), parts)
+    }
+
+    /// Whether there is one like that: it is aligned to a power of two, and all of it, with what
+    /// it takes until the next one, is no more than `isize::MAX`.
+    pub(crate) fn is_one(self) -> Pred {
+        let one = smt::word(1, USIZE_WIDTH);
+        let is_none = smt::eq_const(self.align, 0);
+        let others = smt::band(self.align, smt::sub(self.align, one));
+        let most = smt::sub(smt::word(1 << (USIZE_WIDTH - 1), USIZE_WIDTH), self.align);
+        let is_power = smt::and(smt::not(is_none), smt::eq_const(others, 0));
+        smt::and(is_power, smt::ule(self.size, most))
+    }
+
+    /// The size with what it takes until the next one can begin.
+    pub(crate) fn padded(self) -> Block {
+        Block { size: up(self.size, self.align), ..self }
+    }
+}
+
 impl Symbols<'_> {
+    pub(crate) fn block_of(&self, v: &Value) -> Option<Block> {
+        match self.force(v) {
+            Value::Record(def, parts) if def.is_layout() => Some(Block {
+                size: self.force(&parts[0]).word()?,
+                align: self.force(&parts[1]).word()?,
+            }),
+            _ => None,
+        }
+    }
+
     pub(crate) fn time_of(&self, v: &Value) -> Option<Time> {
         match self.force(v) {
             Value::Record(def, parts) if def.is_duration() => Some(Time {
@@ -98,13 +150,14 @@ impl Symbols<'_> {
         Some(match () {
             () if def.is_non_zero() => smt::not(smt::eq_const(part(0)?, 0)),
             () if def.is_duration() => smt::ult_const(part(1)?, NANOS),
+            () if def.is_layout() => Block { size: part(0)?, align: part(1)? }.is_one(),
             () => smt::truth(true),
         })
     }
 
     /// A struct that was made up of these parts.
     pub(crate) fn made_up(&self, def: Rc<RecordDef>, parts: Vec<Value>) -> Value {
-        if def.is_non_zero() || def.is_duration() {
+        if def.is_non_zero() || def.is_duration() || def.is_layout() {
             if let Some(is) = self.is_one(&def, &parts) {
                 self.assume(is);
             }
@@ -118,6 +171,14 @@ impl Symbols<'_> {
             if def.is_non_zero() && method == "get" {
                 return Some(self.force(&parts[0]));
             }
+        }
+        if let Some(block) = self.block_of(of) {
+            return match method {
+                "size" => Some(Value::usize(block.size)),
+                "align" => Some(Value::usize(block.align)),
+                "pad_to_align" => Some(block.padded().value()),
+                _ => None,
+            };
         }
         let t = self.time_of(of)?;
         let below = |k: u128| Value::Word(smt::udiv(t.nanos, smt::word(NANOS / k, 32)), Int::U32);

@@ -25,7 +25,7 @@ const OVER_PARTS: [(&str, &[&str]); 13] = [
     ("PartialEq", &["eq", "ne"]),
     ("PartialOrd", &["partial_cmp", "lt", "le", "gt", "ge"]),
     ("Ord", &["cmp"]),
-    ("Hash", &["hash"]),
+    ("Hash", &["hash", "hash_slice"]),
     ("Debug", &["fmt"]),
     ("Display", &["fmt"]),
     ("Pointer", &["fmt"]),
@@ -231,7 +231,8 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
         }
-        if let (Runs::Something, "fmt" | "hash", Ty::Ref { to, .. }) = (most, of.1, ty) {
+        let method = path.method.as_str();
+        if let (Runs::Something, "fmt" | "hash", Ty::Ref { to, .. }) = (most, method, ty) {
             // A reference does as what it points at.
             let Value::Ref(at) = self.cx.force(c.args.first()?) else { return None };
             let (_, rest) = c.name.split_once(" as ").filter(|_| *tr != "Pointer")?;

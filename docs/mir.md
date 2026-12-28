@@ -1270,6 +1270,9 @@ pub fn the_first(a: &Cell<u8>, b: &Cell<u8>) -> u8 {
 - The [`invariant:` of a struct](#what-is-always-true-of-a-struct) cannot be about what is in a
   cell.
 
+An `UnsafeCell` can be made, and read by who has it alone: `new`, `get_mut` and `into_inner`. Its
+`get` gives a raw pointer, and a function that calls it is `incomplete`.
+
 Not known are a cell of a slice or a `Vec` that the function is given, one in a `static`,
 `Cell::from_mut`, `as_ptr` and `OnceCell`. One in an `Rc` is a cell like any other.
 
@@ -1408,6 +1411,9 @@ included. A call to one that is not on this list is `incomplete`.
 - **`Duration`**: `new`, `from_secs` and its like, `as_secs`, `subsec_nanos`, `as_millis` and
   theirs, `+`, `-`, `*` and `/`, their `checked_` and `saturating_` forms, `abs_diff`, and its
   comparisons.
+- **`Layout`** of `std::alloc`: `new`, `array`, `from_size_align`, `from_size_align_unchecked`,
+  `size`, `align`, `pad_to_align`, `==`, and that each is aligned to a power of two and, with what
+  it takes until the next one, no larger than `isize::MAX`. What `alloc` gives for one is not known.
 - **`bool`, `u8` and `char`**: `to_digit`, `is_digit` and `from_digit` with a radix that is a
   constant, `len_utf8`, `encode_utf8`, `then`, `then_some`, and the `is_ascii_…` and
   `to_ascii_…` methods.
@@ -1513,8 +1519,8 @@ A function in the crate with one of these names is run, and is not taken for the
 What a raw pointer leads to that a function is given, as long as no [`valid(p,
 n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, an
 atomic in a row of them that nobody else has, threads that a function starts, `async`, `HashMap` and
-the other collections, `UnsafeCell` and `OnceCell`, files and time, the text that a width or `{:?}`
-of a text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
+the other collections, `UnsafeCell::get` and `OnceCell`, files and time, the text that a width or
+`{:?}` of a text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
 
 A function whose type parameter has the name of a type, as in `fn f<Item>()` beside a `struct Item`,
 is not checked: the MIR has one name for both.

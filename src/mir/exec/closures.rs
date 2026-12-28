@@ -18,7 +18,7 @@ use std::borrow::Cow;
 
 /// The functions that put a value somewhere or give it back as it is, by the type or module
 /// they are in. Every other one that is given a closure calls it, and then drops it.
-const STORES: [(&str, &[&str]); 12] = [
+const STORES: [(&str, &[&str]); 13] = [
     ("Box", &["new"]),
     ("Vec", &["push", "insert"]),
     ("Option", &["insert", "replace", "get_or_insert"]),
@@ -29,13 +29,14 @@ const STORES: [(&str, &[&str]); 12] = [
     ("ptr", &["write"]),
     ("Cell", &["new", "set", "replace"]),
     ("RefCell", &["new", "replace"]),
+    ("UnsafeCell", &["new"]),
     ("Rc", &["new"]),
     ("Arc", &["new"]),
 ];
 
 /// Those that do so with a value which is no closure, and those whose model drops what it does
 /// not keep. Every other one that is given a value with a destructor is taken to drop it.
-const KEEPS: [(&str, &[&str]); 15] = [
+const KEEPS: [(&str, &[&str]); 18] = [
     ("Box", &["pin", "into_raw", "leak", "into_inner"]),
     ("Vec", &["into_boxed_slice", "leak"]),
     ("String", &["into_bytes", "into_boxed_str", "from_utf8", "from_utf8_unchecked"]),
@@ -47,6 +48,9 @@ const KEEPS: [(&str, &[&str]); 15] = [
     ("mem", &["swap", "transmute"]),
     ("convert", &["identity"]),
     ("hint", &["black_box"]),
+    ("Cell", &["into_inner"]),
+    ("RefCell", &["into_inner"]),
+    ("UnsafeCell", &["into_inner"]),
     ("Ref", &["map"]),
     ("RefMut", &["map"]),
     ("Rc", &["try_unwrap", "into_inner", "unwrap_or_clone"]),

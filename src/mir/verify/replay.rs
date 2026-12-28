@@ -1,6 +1,6 @@
 //! Turning a counterexample into a `#[test]`.
 
-use crate::mir::exec::layout::{Counted, EnumDef, Field, Layouts, Shape};
+use crate::mir::exec::layout::{CellKind, Counted, EnumDef, Field, Layouts, Shape};
 use crate::mir::link::nested::{IMPL, shown};
 use crate::mir::parse::path::{split_last, type_args, type_head};
 use crate::mir::parse::{Len, Real, Ty};
@@ -240,6 +240,12 @@ impl Input<'_> {
                     |k: usize, name| self.write(&def.fields[k].ty, &format!("{label}.{name}"));
                 format!("core::time::Duration::new({}, {})", part(0, "secs")?, part(1, "nanos")?)
             }
+            Shape::Record(def) if def.is_layout() => {
+                let part =
+                    |k: usize, name| self.write(&def.fields[k].ty, &format!("{label}.{name}"));
+                let (size, align) = (part(0, "size")?, part(1, "align")?);
+                format!("core::alloc::Layout::from_size_align({size}, {align}).unwrap()")
+            }
             Shape::Record(def) if def.is_shared() => match self.shared(ty) {
                 Some(rc) => self.write_shared(&rc, vec![label], 1)?,
                 None => return cannot(),
@@ -282,9 +288,12 @@ impl Input<'_> {
                 }
             }
             Shape::Opaque(_) => match self.layouts.cell(ty) {
-                Some(of) if of.atomic => return cannot(),
-                Some(of) if of.counts => self.ref_cell(&of.of, label)?,
-                Some(of) => format!("core::cell::Cell::new({})", self.write(&of.of, label)?),
+                Some(of) if of.is_atomic() => return cannot(),
+                Some(of) if of.counts() => self.ref_cell(&of.of, label)?,
+                Some(of) => {
+                    let name = if of.kind == CellKind::Raw { "UnsafeCell" } else { "Cell" };
+                    format!("core::cell::{name}::new({})", self.write(&of.of, label)?)
+                }
                 None => return cannot(),
             },
             Shape::Slice(_) | Shape::Str | Shape::Array(..) => return cannot(),

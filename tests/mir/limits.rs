@@ -1,7 +1,8 @@
-//! Numbers of which not each is allowed: a `NonZero` is not 0, and a `Duration` has less than a
-//! second in its nanoseconds.
+//! Numbers of which not each is allowed: a `NonZero` is not 0, a `Duration` has less than a
+//! second in its nanoseconds, and a `Layout` is aligned to a power of two.
 
 use crate::support::{SPEC, agrees, none_is_proved, rustc, sweep, told_apart};
+use std::alloc::Layout;
 use std::fmt::Write;
 use std::time::Duration;
 
@@ -278,6 +279,104 @@ fn random_times_are_added_up_as_the_library_does() {
         shown.push(format!("{body} with {given}"));
     }
     let dir = std::env::temp_dir().join(format!("verif-times-{}-{seed}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    agrees(&dir, &text, &wanted, |i| shown[i].clone());
+}
+
+#[test]
+fn a_layout_is_a_size_and_a_power_of_two() {
+    told_apart(
+        r#"
+use std::alloc::{Layout, LayoutError};
+spec! { requires: align.is_power_of_two() && size <= 1000 && align <= 4096, ensures: ret == size }
+pub fn has_its_size(size: usize, align: usize) -> usize {
+    Layout::from_size_align(size, align).unwrap().size()
+}
+spec! { requires: align.is_power_of_two(), ensures: ret == size }
+pub fn has_its_size_cannot_prove_this(size: usize, align: usize) -> usize {
+    Layout::from_size_align(size, align).unwrap().size()
+}
+spec! { ensures: ret.is_ok() }
+pub fn made_cannot_prove_this(size: usize, align: usize) -> Result<Layout, LayoutError> {
+    Layout::from_size_align(size, align)
+}
+spec! { requires: size <= 64, ensures: ret.size() == size && ret.align() == 8 }
+pub fn unchecked(size: usize) -> Layout {
+    unsafe { Layout::from_size_align_unchecked(size, 8) }
+}
+spec! { ensures: ret.size() == size }
+pub fn unchecked_cannot_prove_this(size: usize) -> Layout {
+    unsafe { Layout::from_size_align_unchecked(size, 8) }
+}
+spec! { ensures: ret.0 == 24 && ret.1 == 8 && ret.2 == 4 }
+pub fn of_types() -> (usize, usize, usize) {
+    let l = Layout::array::<u64>(3).unwrap();
+    (l.size(), l.align(), Layout::new::<u32>().align())
+}
+spec! { ensures: ret == (n <= isize::MAX as usize / 4) }
+pub fn many(n: usize) -> bool { Layout::array::<u32>(n).is_ok() }
+spec! { ensures: ret }
+pub fn many_cannot_prove_this(n: usize) -> bool { Layout::array::<u32>(n).is_ok() }
+spec! { ensures: ret.is_power_of_two() && l.size() <= isize::MAX as usize }
+pub fn given(l: Layout) -> usize { l.align() }
+spec! { ensures: ret <= 4096 }
+pub fn given_cannot_prove_this(l: Layout) -> usize { l.align() }
+spec! { ensures: ret.align() == l.align() && ret.size() % l.align() == 0 && ret.size() >= l.size() }
+pub fn padded(l: Layout) -> Layout { l.pad_to_align() }
+spec! { ensures: ret.size() == l.size() }
+pub fn padded_cannot_prove_this(l: Layout) -> Layout { l.pad_to_align() }
+spec! { ensures: ret == (a.size() == b.size() && a.align() == b.align()) }
+pub fn same(a: Layout, b: Layout) -> bool { a == b }
+spec! { ensures: ret == (a.size() == b.size()) }
+pub fn same_cannot_prove_this(a: Layout, b: Layout) -> bool { a == b }
+"#,
+    );
+}
+
+/// None is made of bytes, whatever they are.
+#[test]
+fn a_layout_is_not_made_of_bytes() {
+    none_is_proved(
+        r#"
+use std::alloc::Layout;
+spec! { ensures: ret.align().is_power_of_two() }
+pub fn transmuted_cannot_prove_this(n: [usize; 2]) -> Layout { unsafe { std::mem::transmute(n) } }
+spec! { ensures: ret.is_power_of_two() }
+pub fn read_cannot_prove_this(n: &[usize; 2]) -> usize {
+    unsafe { *(n as *const [usize; 2] as *const Layout) }.align()
+}
+"#,
+    );
+}
+
+/// Which there are, and how large each is with what it takes until the next one, as the library
+/// itself says it.
+#[test]
+fn the_largest_layout_is_that_of_the_library() {
+    const MOST: usize = isize::MAX as usize;
+    let mut text = String::from("use std::alloc::Layout;\n");
+    let (mut wanted, mut shown) = (Vec::new(), Vec::new());
+    for size in [0, 1, 7, 8, MOST - 8, MOST - 7, MOST - 6, MOST, usize::MAX] {
+        for align in [0, 1, 2, 3, 8, 4096, 1 << 62, 1 << 63] {
+            let real = Layout::from_size_align(size, align).ok().map(|l| l.pad_to_align().size());
+            let i = shown.len();
+            for (name, holds) in [("good", true), ("bad", false)] {
+                let name = format!("{name}{i}");
+                let ret = real.map(|n| if holds { n } else { n ^ 1 });
+                let is = if real.is_none() && !holds { "ret.is_some()" } else { "ret == " };
+                let says = if is.ends_with(' ') { format!("{is}{ret:?}") } else { is.into() };
+                let _ = writeln!(
+                    text,
+                    "/// requires: size == {size} && align == {align}\n/// ensures: {says}\n\
+                     pub fn {name}(size: usize, align: usize) -> Option<usize> {{\n    \
+                     Layout::from_size_align(size, align).ok().map(|l| l.pad_to_align().size())\n}}"
+                );
+                wanted.push((name, i, holds));
+            }
+            shown.push(format!("{size} bytes at {align}: {real:?}"));
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("verif-layouts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     agrees(&dir, &text, &wanted, |i| shown[i].clone());
 }

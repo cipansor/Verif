@@ -495,9 +495,10 @@ impl<'a> Machine<'_, 'a> {
                 let v = self.operand(frame, st, o);
                 if self.cx.layouts.has_a_cell(&elem) {
                     // Each of them is another one.
-                    let n = constant(n).filter(|n| *n <= MAX_CELLS);
-                    let n = n.ok_or("an array of more cells than are followed")?;
-                    let all = (0..n).map(|_| st.mem.whole(self.cx, &v));
+                    let Some(few) = constant(n).filter(|n| *n <= MAX_CELLS) else {
+                        return Ok(Value::Seq(Seq::filled(elem, n, Value::Unknown)));
+                    };
+                    let all = (0..few).map(|_| st.mem.whole(self.cx, &v));
                     return Ok(Value::array(elem, all.collect()));
                 }
                 Value::Seq(Seq::filled(elem, n, v))

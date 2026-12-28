@@ -137,7 +137,7 @@ impl<'a> Machine<'_, 'a> {
             }
             Shape::Box(_) => self.box_method(st, &c),
             Shape::Enum(def) if def.is_std() => self.enum_method(st, &c),
-            Shape::Record(def) if def.is_non_zero() || def.is_duration() => {
+            Shape::Record(def) if def.is_non_zero() || def.is_duration() || def.is_layout() => {
                 self.limited_method(st, &c, &def)
             }
             Shape::Record(def) if def.is_std() => self.range_method(st, &c),

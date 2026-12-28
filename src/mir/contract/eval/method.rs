@@ -222,7 +222,7 @@ impl Eval<'_, '_> {
         }
         let Some(first) = at.cases().first().map(|(_, loc)| loc.slot) else { return Ok(None) };
         let Some(of) = cx.cell_in(first) else { return Ok(None) };
-        if of.atomic {
+        if of.is_atomic() {
             let is_one = match (m, args) {
                 ("into_inner", []) => true,
                 ("load", [by]) => {
@@ -243,8 +243,8 @@ impl Eval<'_, '_> {
             false => mem.held_target(cx, at),
         };
         let has = cx.force(&has);
-        if !of.counts {
-            let is_one = m == "into_inner" || m == "get" && cx.is_copy(&of.of);
+        if !of.counts() {
+            let is_one = m == "into_inner" || m == "get" && of.gives_copies() && cx.is_copy(&of.of);
             return Ok(is_one.then(|| k.part(has)));
         }
         let Value::Record(_, parts) = &has else { return Ok(None) };

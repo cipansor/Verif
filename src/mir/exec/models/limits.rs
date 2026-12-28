@@ -1,15 +1,16 @@
-//! The methods and operators of `NonZero` and of `Duration`.
+//! The methods and operators of `NonZero` and of `Duration`, and the methods of `Layout`.
 
 use crate::mir::exec::call::Call;
-use crate::mir::exec::layout::RecordDef;
-use crate::mir::exec::limits::{NANOS, Time};
+use crate::mir::exec::layout::{RecordDef, Shape};
+use crate::mir::exec::limits::{Block, NANOS, Time};
 use crate::mir::exec::machine::Machine;
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::Value;
-use crate::mir::parse::{Int, Ty};
+use crate::mir::exec::value::{EnumValue, Value};
+use crate::mir::parse::{Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// What the library says when it panics.
@@ -94,6 +95,7 @@ impl Machine<'_, '_> {
         }
         match def.number_in() {
             Some(int) => self.non_zero_method(st, c, def, int),
+            None if def.is_layout() => self.layout_method(st, c),
             None => self.duration_method(st, c),
         }
     }
@@ -154,6 +156,39 @@ impl Machine<'_, '_> {
             Some((st, v))
         });
         ways.collect::<Option<Vec<_>>>().map(Ok)
+    }
+
+    fn layout_method(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let number = |k: usize| self.cx.force(&c.arg(k)).word().map(|x| self.cx.settled(x));
+        let of = || self.cx.size_of(c.path.generics.first()?);
+        let (block, is_one) = match c.method() {
+            "new" => {
+                let (size, align) = of()?;
+                (Block { size, align }, smt::truth(true))
+            }
+            "array" => {
+                let ((size, align), n) = (of()?, number(0)?);
+                let wide = |x| smt::truncate(x, 128);
+                let all = smt::mul(wide(size), wide(n));
+                let fits = smt::ule_const(all, u64::MAX.into());
+                let block = Block { size: smt::truncate(all, USIZE_WIDTH), align };
+                (block, smt::and(fits, block.is_one()))
+            }
+            "from_size_align" | "from_size_align_unchecked" => {
+                let block = Block { size: number(0)?, align: number(1)? };
+                (block, block.is_one())
+            }
+            _ => return None,
+        };
+        if c.method().ends_with("_unchecked") {
+            self.memory_if(&st, smt::not(is_one), "there is no such `Layout`");
+        }
+        let Shape::Enum(def) = self.cx.layouts.shape(&c.call.ret) else {
+            return Some(one(st, block.value()));
+        };
+        let tag = Some(smt::ite(is_one, smt::word(0, 1), smt::word(1, 1)));
+        let payload = BTreeMap::from([(0, vec![block.value()]), (1, vec![Value::Unknown])]);
+        Some(one(st, Value::Enum(EnumValue { def, tag, payload })))
     }
 
     fn duration_method(&mut self, mut st: State, c: &StdCall<'_>) -> Model {

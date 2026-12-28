@@ -57,7 +57,7 @@ impl<'a> Eval<'_, 'a> {
             let sized = |at: &Target| {
                 let of = at.cases().first().and_then(|(_, loc)| cx.cell_in(loc.slot));
                 // What takes no space can be where another one is.
-                of.is_some_and(|of| !of.atomic && cx.layouts.takes_space(&of.content()))
+                of.is_some_and(|of| !of.is_atomic() && cx.layouts.takes_space(&of.content()))
             };
             let cell = cell.filter(sized).ok_or_else(|| {
                 format!("`{path}` in a contract is about two cells, and `{}` is none", show(e))

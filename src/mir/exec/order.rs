@@ -156,7 +156,7 @@ impl Symbols<'_> {
             // One of a number is what that is. To compare a `RefCell` can panic.
             Shape::Opaque(name) => self.layouts.cell(&Ty::Other(name.clone())).is_some_and(|of| {
                 let is_plain = |s: &Shape| matches!(s, Shape::Int(_) | Shape::Bool);
-                !of.counts && !of.atomic && is_plain(&self.layouts.shape(&of.of))
+                of.is_plain() && is_plain(&self.layouts.shape(&of.of))
             }),
             _ => true,
         };

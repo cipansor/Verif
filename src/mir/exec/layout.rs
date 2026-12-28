@@ -196,20 +196,49 @@ impl EnumDef {
     }
 }
 
-/// A `Cell<T>`, a `RefCell<T>` or an atomic.
+/// How one gets at what is in a cell behind a `&`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CellKind {
+    /// A `Cell`: by a copy, or by putting another in its place.
+    Plain,
+    /// A `RefCell`, which counts who has borrowed what is in it.
+    Counting,
+    /// An atomic: another thread that has a `&` to it can write in it at any time.
+    Atomic,
+    /// An `UnsafeCell`: by a raw pointer only.
+    Raw,
+}
+
+/// A `Cell<T>`, a `RefCell<T>`, an `UnsafeCell<T>` or an atomic.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CellOf {
-    /// Whether it counts who has borrowed what is in it.
-    pub(crate) counts: bool,
-    /// Whether another thread that has a `&` to it can write in it at any time.
-    pub(crate) atomic: bool,
+    pub(crate) kind: CellKind,
     pub(crate) of: Ty,
 }
 
 impl CellOf {
+    pub(crate) fn counts(&self) -> bool {
+        self.kind == CellKind::Counting
+    }
+
+    pub(crate) fn is_atomic(&self) -> bool {
+        self.kind == CellKind::Atomic
+    }
+
+    /// Whether `get` gives a copy of what is in it.
+    pub(crate) fn gives_copies(&self) -> bool {
+        self.kind == CellKind::Plain
+    }
+
+    /// Whether all that can be in it is one value, which nobody else can write in while the
+    /// function runs unless it is told to.
+    pub(crate) fn is_plain(&self) -> bool {
+        matches!(self.kind, CellKind::Plain | CellKind::Raw)
+    }
+
     /// The type of all that is in it.
     pub(crate) fn content(&self) -> Ty {
-        match self.counts {
+        match self.counts() {
             true => Ty::Tuple(vec![Ty::parse("isize"), self.of.clone()]),
             false => self.of.clone(),
         }
@@ -417,17 +446,18 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    /// What a `Cell`, a `RefCell` or an atomic of the library is of.
+    /// What a `Cell`, a `RefCell`, an `UnsafeCell` or an atomic of the library is of.
     pub(crate) fn cell(&self, ty: &Ty) -> Option<CellOf> {
         if let Some(of) = self.atomic(ty) {
-            return Some(CellOf { counts: false, atomic: true, of });
+            return Some(CellOf { kind: CellKind::Atomic, of });
         }
-        let (counts, of) = match self.in_cell(ty)? {
-            ("Cell", of) => (false, of),
-            ("RefCell", of) => (true, of),
+        let (kind, of) = match self.in_cell(ty)? {
+            ("Cell", of) => (CellKind::Plain, of),
+            ("RefCell", of) => (CellKind::Counting, of),
+            ("UnsafeCell", of) => (CellKind::Raw, of),
             _ => return None,
         };
-        Some(CellOf { counts, atomic: false, of })
+        Some(CellOf { kind, of })
     }
 
     /// What an `Rc`, an `Arc` or a `Weak` of the library is of.
@@ -1463,6 +1493,7 @@ impl<'a> Layouts<'a> {
                 Shape::Record(RecordDef::non_zero(t))
             }
             ("time::Duration" | "Duration", []) => Shape::Record(RecordDef::duration()),
+            ("alloc::Layout" | "Layout", []) => Shape::Record(RecordDef::layout()),
             ("cmp::Reverse" | "Reverse" | "iter::FromFn" | "FromFn", [t]) => {
                 let fields = vec![Field { name: None, ty: t.clone() }];
                 let name = if head.ends_with("FromFn") { FROM_FN } else { REVERSE }.to_string();
@@ -1861,6 +1892,7 @@ impl RecordDef {
             || self.fields.is_empty()
             || self.is_non_zero()
             || self.is_duration()
+            || self.is_layout()
     }
 }
 

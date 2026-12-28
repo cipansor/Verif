@@ -1,9 +1,9 @@
-//! `Cell` and `RefCell`. Where their content is, and what is known of it, is said in
+//! `Cell`, `RefCell` and what of an `UnsafeCell` is not unsafe. Where their content is, and what is known of it, is said in
 //! [`crate::mir::exec::cells`].
 
 use crate::mir::exec::call::Call;
 use crate::mir::exec::destructor::FREED;
-use crate::mir::exec::layout::{CellOf, ty_label};
+use crate::mir::exec::layout::{CellKind, CellOf, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::{Model, StdCall};
@@ -31,7 +31,8 @@ impl Machine<'_, '_> {
     /// A function of a `Cell`, a `RefCell`, or of what the second gives out.
     pub(super) fn cell_function(&mut self, st: State, c: &StdCall<'_>) -> Model {
         match type_head(&c.of()) {
-            "Cell" | "RefCell" | "std::cell::Cell" | "std::cell::RefCell" => {}
+            "Cell" | "RefCell" | "UnsafeCell" => {}
+            "std::cell::Cell" | "std::cell::RefCell" | "std::cell::UnsafeCell" => {}
             "Ref" | "RefMut" | "std::cell::Ref" | "std::cell::RefMut" => {
                 return self.guard_function(st, c);
             }
@@ -56,9 +57,11 @@ impl Machine<'_, '_> {
             let which = "of a cell of which it is not known which one it is";
             return Some(Err(c.refuse(which)));
         };
-        match of.counts {
-            false => self.of_cell(st, c, &of, &at),
-            true => self.of_ref_cell(st, c, &of, &at),
+        match of.kind {
+            CellKind::Counting => self.of_ref_cell(st, c, &of, &at),
+            // The others are for what nobody else has: `get` gives a raw pointer.
+            CellKind::Raw if !matches!(c.method(), "get_mut" | "into_inner") => None,
+            _ => self.of_cell(st, c, &of, &at),
         }
     }
 
@@ -364,7 +367,7 @@ impl Machine<'_, '_> {
             ("PartialEq" | "PartialOrd" | "Ord", _) => self.compared_cells(st, c, &of),
             ("Clone", "clone") => {
                 let at = self.cell_of(&st, &c.arg(0))?;
-                if !of.counts {
+                if !of.counts() {
                     self.look_in(&mut st, &at)?;
                     let v = st.mem.whole(self.cx, &st.mem.held_target(self.cx, &at));
                     return Some(one(st, self.cx.a_cell(&of, v)));
@@ -414,7 +417,7 @@ impl Machine<'_, '_> {
         let mut guards = Vec::new();
         for arg in [c.arg(0), c.arg(1)] {
             let cell = self.cell_of(&st, &arg)?;
-            guards.push(match of.counts {
+            guards.push(match of.counts() {
                 true => match self.lend(&mut st, &cell, false, what)? {
                     Ok(g) => g,
                     Err(why) => return Some(Err(why)),
@@ -428,7 +431,7 @@ impl Machine<'_, '_> {
             });
         }
         let ret = c.call.ret.clone();
-        let gives_back = if of.counts { &guards[..] } else { &[] };
+        let gives_back = if of.counts() { &guards[..] } else { &[] };
         let args = guards.iter().map(|g| Value::Ref(g.value.clone())).collect();
         Some(self.run_with(st, c, (name, ret), args, gives_back, &of.of))
     }
@@ -437,7 +440,7 @@ impl Machine<'_, '_> {
 impl crate::mir::exec::symbols::Symbols<'_> {
     /// A new cell with a value in it.
     pub(super) fn a_cell(&self, of: &CellOf, v: Value) -> Value {
-        let has = match of.counts {
+        let has = match of.counts() {
             true => Value::tuple(vec![Value::Word(count(0), Int::Isize), v]),
             false => v,
         };

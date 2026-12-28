@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use crate::mir::exec::callee::CalleeName;
-use crate::mir::exec::layout::{EnumDef, Field, RecordDef, Shape, ty_label};
+use crate::mir::exec::layout::{CellOf, EnumDef, Field, RecordDef, Shape, ty_label};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::parse::path::{type_args, type_head};
@@ -35,7 +35,7 @@ fn max(a: Var, b: Var) -> Var {
 }
 
 /// The first multiple of an alignment that is not below `v`.
-fn up(v: Var, to: Var) -> Var {
+pub(super) fn up(v: Var, to: Var) -> Var {
     let below = smt::sub(to, usize_word(1));
     smt::band(smt::add(v, below), smt::bxor(below, smt::all_ones(64)))
 }
@@ -74,7 +74,7 @@ impl Symbols<'_> {
                 return self.size_of(&def.variants[1].payload.fields[0].ty);
             }
             // It has the same layout as what is in it.
-            Shape::Opaque(_) if self.layouts.cell(ty).is_some_and(|c| !c.counts && !c.atomic) => {
+            Shape::Opaque(_) if self.layouts.cell(ty).is_some_and(|c| c.is_plain()) => {
                 return self.size_of(&self.layouts.cell(ty)?.of);
             }
             _ if !self.is_one_type(ty) || !self.has_size(ty) => return None,
@@ -240,7 +240,7 @@ impl Symbols<'_> {
             Shape::Vec(_) | Shape::String => Some((usize_word(24), usize_word(8))),
             // A `RefCell` counts in a word how it is borrowed.
             Shape::Opaque(name) => {
-                let cell = self.layouts.cell(&Ty::Other(name.clone())).filter(|c| c.counts)?;
+                let cell = self.layouts.cell(&Ty::Other(name.clone())).filter(CellOf::counts)?;
                 let (size, align) = self.size_of(&cell.of)?;
                 let align = max(align, usize_word(8));
                 Some((up(smt::add(size, usize_word(8)), align), align))

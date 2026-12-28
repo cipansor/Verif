@@ -610,7 +610,7 @@ impl Symbols<'_> {
 
     fn is_atomic(&self, at: &Target) -> bool {
         let of = |loc: &Loc| {
-            !self.is_count(loc.slot) && self.cell_in(loc.slot).is_some_and(|of| of.atomic)
+            !self.is_count(loc.slot) && self.cell_in(loc.slot).is_some_and(|of| of.is_atomic())
         };
         at.cases().iter().all(|(_, loc)| of(loc))
     }
