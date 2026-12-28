@@ -871,7 +871,9 @@ pub fn unique(s: &[u32]) -> Vec<u32> {
 With `steps: 4 * s.len()` the last one fails, for the search through `v` is a loop as well,
 though none is written there: `s.len() = 12`, with twelve elements that take longer. Time that
 hides in a closure, a clone, a comparison of two slices, `remove(0)` or the drop of a
-`Vec<String>` is found in the same way.
+`Vec<String>` is found in the same way. That is so wherever it is dropped: by `ok_or(v)`, which has
+no use for it, with the closure that took it along, or by `v.into_iter().take(1)`, which leaves the
+rest.
 
 `cargo verif --linear` asks it of each function that it checks, with nothing written at all. It
 looks for a bound that is linear in the lengths and the numbers that the function is given, and

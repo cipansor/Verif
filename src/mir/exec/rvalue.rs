@@ -14,7 +14,7 @@ use crate::mir::exec::value::{
 use crate::mir::parse::captures::LEFT_OUT;
 use crate::mir::parse::path::{tail, type_head};
 use crate::mir::parse::{
-    BinOp, Const, Int, Operand, Place, Proj, Real, Rvalue, Ty, USIZE_WIDTH, UnOp,
+    BinOp, Const, Int, MirFn, Operand, Place, Proj, Real, Rvalue, Ty, USIZE_WIDTH, UnOp,
 };
 use crate::smt::{self, Var};
 use std::rc::Rc;
@@ -29,15 +29,25 @@ impl<'a> Machine<'_, 'a> {
     /// The type of a place, or `None` when a step goes into a type whose parts the
     /// source reader could not read.
     pub(crate) fn place_ty(&self, frame: &Frame<'a>, p: &Place) -> Option<Ty> {
+        self.place_ty_in(frame.f, p)
+    }
+
+    /// The same for a function that is not run.
+    fn place_ty_in(&self, f: &MirFn, p: &Place) -> Option<Ty> {
         let mut variant = None;
-        let from = frame.f.ty_of(p.local)?.clone();
+        let from = f.ty_of(p.local)?.clone();
         p.proj.iter().try_fold(from, |ty, step| self.cx.layouts.part_ty(&ty, step, &mut variant))
     }
 
     /// The type of an operand, where the dump says it.
     pub(crate) fn operand_ty(&self, frame: &Frame<'a>, o: &Operand) -> Option<Ty> {
+        self.operand_ty_in(frame.f, o)
+    }
+
+    /// The same for a function that is not run.
+    pub(crate) fn operand_ty_in(&self, f: &MirFn, o: &Operand) -> Option<Ty> {
         match o {
-            Operand::Copy(p) | Operand::Move(p) => self.place_ty(frame, p),
+            Operand::Copy(p) | Operand::Move(p) => self.place_ty_in(f, p),
             Operand::Const(c) => match c {
                 Const::UInt(_, ty) => ty.clone(),
                 Const::Float(_, real) => Some(real.ty()),

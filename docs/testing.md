@@ -47,7 +47,8 @@ closures and iterators too, `borrowers.rs` those that write in a cell and read i
 with cells that are the same and such that are not, and with other code in between that does
 nothing, or a lot, `sharers.rs` those that make, keep and drop `Rc`s, `Arc`s and `Weak`s, and ask
 how many there are, `cursors.rs` those that walk through memory with raw pointers, `rounds.rs` those
-with loops, whose steps are counted as they run, `keepers.rs` those that change a struct with an
+with loops, whose steps are counted as they run, `throwers.rs` those that give a `Vec` to the
+library, which has to drop what nobody asks for, `keepers.rs` those that change a struct with an
 `invariant`, on every value that it can have, `secrets.rs` those with a struct that nobody wrote
 anything about, in every state that its methods can bring it to, those after a panic included,
 `kinds.rs` generic ones, with every type that has the trait they ask for, `orders.rs` those that

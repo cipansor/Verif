@@ -185,7 +185,8 @@ impl<'a> Machine<'_, 'a> {
         }
         if let Some(done) = modelled {
             let spent = self.spent.split_off(before);
-            let done = done.map_err(|why| self.asks_another(&known).unwrap_or(why))?;
+            let mut done = done.map_err(|why| self.asks_another(&known).unwrap_or(why))?;
+            self.takes_for_thrown(&st, &known, &mut done, &spent);
             return self.lets_go(&known, done, &spent);
         }
         self.spent.truncate(before);

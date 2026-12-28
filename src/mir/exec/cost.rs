@@ -15,9 +15,9 @@ use crate::mir::exec::models::vector::is_vector_function;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::{narrow, number, plus, times};
-use crate::mir::exec::value::{Iter, Piece, Target, Value, constant};
-use crate::mir::parse::path::{std_path, tail, type_args};
-use crate::mir::parse::{Callee, Len, MirFn, Place, Rvalue, Stmt, Term, Ty};
+use crate::mir::exec::value::{Index, Iter, Piece, Target, Value, constant};
+use crate::mir::parse::path::{std_path, tail, type_args, type_head};
+use crate::mir::parse::{Block, Callee, Len, MirFn, Place, Rvalue, Stmt, Term, Ty};
 use crate::smt::{self, Var};
 use std::collections::BTreeMap;
 
@@ -27,8 +27,33 @@ const HALVES: u64 = 64;
 /// The most elements of a slice that is sorted.
 const MAX_SORTED: u64 = 64;
 
+/// The most elements of which it is asked one by one what it takes to drop them.
+const MAX_DROPPED: u64 = 8;
+
 /// How deep functions that an iterator calls are looked into, and types that are dropped.
-const MAX_DEPTH: u32 = 8;
+pub(super) const MAX_DEPTH: u32 = 8;
+
+/// The methods of an `Option` that drop nothing of what is in it. Those of a `Result` drop at most
+/// its error.
+const HANDS_ON_SOME: [&str; 11] = [
+    "map_or",
+    "map_or_else",
+    "is_some_and",
+    "is_ok_and",
+    "is_none_or",
+    "unwrap_or",
+    "unwrap_or_else",
+    "ok_or",
+    "ok_or_else",
+    "or",
+    "or_else",
+];
+
+/// And those that do so with the error too.
+const HANDS_ON_EITHER: [&str; 4] = ["map_or_else", "unwrap_or_else", "map_err", "or_else"];
+
+/// The traits of what can be called.
+const FUNCTIONS: [&str; 3] = ["Fn", "FnMut", "FnOnce"];
 
 /// The most blocks of a function that an iterator calls.
 const MAX_BLOCKS: usize = 512;
@@ -49,7 +74,7 @@ enum Work {
 
 /// What dropping a value of a type takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Glue {
+pub(super) enum Glue {
     Nothing,
     /// The same for every value.
     Constant,
@@ -91,7 +116,7 @@ impl<'a> Machine<'_, 'a> {
         Some(done)
     }
 
-    fn takes_or_not_known(&mut self, st: &mut State, n: Option<Var>, call: &Call) {
+    pub(super) fn takes_or_not_known(&mut self, st: &mut State, n: Option<Var>, call: &Call) {
         match n {
             Some(n) => self.takes(st, n),
             None => {
@@ -116,7 +141,7 @@ impl<'a> Machine<'_, 'a> {
             }
             ("mem", "drop") => {
                 let ty = c.path.generics.first()?;
-                return self.drop_work(&c.arg(0), ty, 0).map(Work::Is);
+                return self.drop_work(st, &c.arg(0), ty, 0).map(Work::Is);
             }
             (
                 "mem" | "",
@@ -250,7 +275,17 @@ impl<'a> Machine<'_, 'a> {
                 | "and_then"
                 | "unwrap_unchecked"
                 | "unwrap_err_unchecked" => Some(Work::Calls),
-                _ => (self.glue(ty, 0) != Glue::Long).then_some(Work::Calls),
+                m => {
+                    let is_long = |ty: &Ty| self.glue(ty, 0) == Glue::Long;
+                    let held = type_args(&ty_label(ty));
+                    let hands_on = if def.name == "std::option::Option" {
+                        HANDS_ON_SOME.contains(&m)
+                    } else {
+                        HANDS_ON_EITHER.contains(&m)
+                            || HANDS_ON_SOME.contains(&m) && !held.get(1).is_none_or(is_long)
+                    };
+                    (hands_on || !is_long(ty)).then_some(Work::Calls)
+                }
             },
             Shape::Record(def) if def.is_std() => {
                 self.is_plain(&def.fields.first()?.ty, 0).then_some(Work::Nothing)
@@ -621,12 +656,12 @@ impl<'a> Machine<'_, 'a> {
         if self.is_plain(ty, 0) {
             return Some(0);
         }
-        self.one_named(&format!("<{} as std::clone::Clone>::clone", ty_label(ty)), 0)
+        self.one_named(&format!("<{} as std::clone::Clone>::clone", ty_label(ty)), None, 0)
     }
 
     /// The most that a comparison of two values of this type takes.
     fn compare_takes(&self, ty: &Ty) -> Option<u64> {
-        self.one_named(&format!("<{} as std::cmp::Ord>::cmp", ty_label(ty)), 0)
+        self.one_named(&format!("<{} as std::cmp::Ord>::cmp", ty_label(ty)), None, 0)
     }
 
     /// The most that the library's comparison of two values takes, by a method that is asked of
@@ -654,6 +689,7 @@ impl<'a> Machine<'_, 'a> {
             Shape::Record(def) if def.is_shared() => each(def.args.first()?),
             Shape::Record(_) | Shape::Enum(_) => self.one_named(
                 &format!("<{} as std::cmp::{}>::{}", ty_label(ty), by.0, by.1),
+                None,
                 depth + 1,
             ),
             _ => None,
@@ -857,13 +893,13 @@ impl<'a> Machine<'_, 'a> {
     /// more than the function.
     fn one_call(&self, st: &State, f: &Value) -> Option<u64> {
         match self.follow(st, f) {
-            Value::Fn(name) => self.one_named(&name, 0),
+            Value::Fn(name) => self.one_named(&name, None, 0),
             Value::Closure(ty, _) => self.one_body(self.env.closure_body(&ty).ok()?, 0),
             _ => None,
         }
     }
 
-    fn one_named(&self, name: &str, depth: u32) -> Option<u64> {
+    fn one_named(&self, name: &str, tys: Option<&[Option<Ty>]>, depth: u32) -> Option<u64> {
         match self.env.resolve(&self.cx.layouts, name) {
             Resolved::Body(i, bound) => self.one_body(self.env.instance(i, bound), depth + 1),
             Resolved::Unsure(_) => None,
@@ -878,14 +914,66 @@ impl<'a> Machine<'_, 'a> {
                 let path = CalleeName::parse(name);
                 let of = path.trait_path.as_deref().map(tail).and_then(asked_by);
                 if let (Some(by), Some(ty)) = (of, &path.self_ty) {
+                    // One of them is dropped.
+                    let gives = matches!(path.method.as_str(), "max" | "min" | "clamp");
+                    if gives && self.glue(ty, 0) == Glue::Long {
+                        return None;
+                    }
                     return self.compared_takes(ty.referent(), by, depth + 1);
                 }
+                if self.may_throw_long(&call, tys) {
+                    return None;
+                }
+                // A function that is called by its trait, and not by its name.
+                let is_call = path
+                    .trait_path
+                    .as_deref()
+                    .is_some_and(|t| FUNCTIONS.contains(&tail(type_head(t))));
+                if let (true, Some(of)) = (is_call, &path.self_ty) {
+                    return self.one_of_type(of, path.method != "call_once", depth + 1);
+                }
+                let of = path.self_ty.as_ref().map(|ty| self.cx.layouts.shape(ty));
+                let calls_each_once = match of {
+                    Some(Shape::Enum(def)) => def.is_std() && path.trait_path.is_none(),
+                    Some(Shape::Bool) => true,
+                    _ => false,
+                };
                 let nowhere = State::new(smt::truth(true), Default::default());
-                match self.work(&nowhere, &StdCall { call: &call, path })? {
+                match self.work(&nowhere, &StdCall { call: &call, path: path.clone() })? {
                     Work::Nothing => Some(0),
+                    // It has seen nothing of what it is given.
+                    Work::Is(n) => constant(n),
+                    Work::Calls if calls_each_once && !call.name.ends_with("_default") => {
+                        let mut each = path.generics.iter().filter(|ty| self.may_be_called(ty));
+                        each.try_fold(0u64, |all, ty| {
+                            all.checked_add(self.one_of_type(ty, false, depth + 1)?)
+                        })
+                    }
                     _ => None,
                 }
             }
+        }
+    }
+
+    /// The same for a closure, or for the type that one function has for itself. One that is not
+    /// only `lent` is dropped by who calls it.
+    fn one_of_type(&self, ty: &Ty, lent: bool, depth: u32) -> Option<u64> {
+        let of = ty.referent();
+        let name = ty_label(of);
+        if name.starts_with(CLOSURE) {
+            let is_light = lent || ty.is_ref() || self.glue(of, 0) != Glue::Long;
+            return self.one_body(self.env.closure_body(&name).ok().filter(|_| is_light)?, depth);
+        }
+        let (_, item) = name.split_once(" {").filter(|_| of.is_function_item())?;
+        self.one_named(item.strip_suffix('}')?, None, depth)
+    }
+
+    /// Whether a value of this type may be a function.
+    fn may_be_called(&self, ty: &Ty) -> bool {
+        match self.cx.layouts.shape(ty) {
+            Shape::Opaque(_) => true,
+            Shape::Box(to) | Shape::Pointer { to, .. } => self.may_be_called(&to),
+            _ => false,
         }
     }
 
@@ -918,7 +1006,8 @@ impl<'a> Machine<'_, 'a> {
         done.get(&f.blocks.first()?.id)?.checked_add(1).filter(|n| *n < 1 << 32)
     }
 
-    fn one_block(&self, f: &MirFn, b: &crate::mir::parse::Block, depth: u32) -> Option<u64> {
+    fn one_block(&self, f: &MirFn, b: &Block, depth: u32) -> Option<u64> {
+        self.closures_made(f, b);
         for s in &b.stmts {
             if matches!(s, Stmt::Assign(_, Rvalue::Repeat(_, Len::Param(_)))) {
                 return None;
@@ -926,7 +1015,9 @@ impl<'a> Machine<'_, 'a> {
         }
         match &b.term {
             Term::Call { diverges: true, .. } => Some(0),
-            Term::Call { callee: Callee::Name(name), .. } => self.one_named(name, depth),
+            Term::Call { callee: Callee::Name(name), args, .. } => {
+                self.one_named(name, Some(&self.types_given(f, args)), depth)
+            }
             Term::Call { .. } => None,
             Term::Drop { place, .. } => {
                 let ty = f.ty_of(place.local).filter(|_| place.proj.is_empty())?;
@@ -940,7 +1031,7 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn drop_takes(&mut self, frame: &Frame<'a>, st: &mut State, place: &Place) {
         let Some(ty) = self.place_ty(frame, place) else { return };
         let v = self.read_place(frame, st, place);
-        match self.drop_work(&v, &ty, 0) {
+        match self.drop_work(st, &v, &ty, 0) {
             Some(n) => self.takes(st, n),
             None => {
                 let why = format!("how many steps the drop of a `{}` takes is not known", {
@@ -953,7 +1044,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// The steps that dropping a value takes, but for those of the crate's own `drop`, which
     /// is run.
-    fn drop_work(&self, v: &Value, ty: &Ty, depth: u32) -> Option<Var> {
+    pub(super) fn drop_work(&self, st: &State, v: &Value, ty: &Ty, depth: u32) -> Option<Var> {
         if self.glue(ty, 0) != Glue::Long {
             return Some(number(0));
         }
@@ -963,7 +1054,7 @@ impl<'a> Machine<'_, 'a> {
         let all = |parts: &[Value], tys: &[Ty]| {
             let mut sum = number(0);
             for (v, ty) in parts.iter().zip(tys) {
-                sum = plus(sum, self.drop_work(v, ty, depth + 1)?);
+                sum = plus(sum, self.drop_work(st, v, ty, depth + 1)?);
             }
             Some(sum)
         };
@@ -971,9 +1062,20 @@ impl<'a> Machine<'_, 'a> {
             // It is for the last one to drop what is in it, and that is not known here.
             (Shape::Record(def), _) if def.is_shared() => None,
             (Shape::Vec(t) | Shape::Slice(t) | Shape::Array(t, _), Value::Seq(s)) => {
-                (self.glue(&t, 0) != Glue::Long).then(|| self.cx.settled(s.len))
+                let len = self.cx.settled(s.len);
+                if self.glue(&t, 0) != Glue::Long {
+                    return Some(len);
+                }
+                // What all of them take together is only known where they are a few.
+                let few = constant(len).filter(|n| *n <= MAX_DROPPED)?;
+                let mut sum = number(few);
+                for i in 0..few {
+                    let v = self.cx.element(&s, Index::At(i));
+                    sum = plus(sum, self.drop_work(st, &v, &t, depth + 1)?);
+                }
+                Some(sum)
             }
-            (Shape::Box(t), Value::Boxed(held)) => self.drop_work(&held, &t, depth + 1),
+            (Shape::Box(t), Value::Boxed(held)) => self.drop_work(st, &held, &t, depth + 1),
             (Shape::Record(def), Value::Record(_, parts)) => {
                 let tys: Vec<Ty> = def.fields.iter().map(|f| f.ty.clone()).collect();
                 all(&parts, &tys)
@@ -991,24 +1093,13 @@ impl<'a> Machine<'_, 'a> {
                 }
                 Some(sum)
             }
-            (_, Value::Closure(_, held)) => held.iter().all(|v| self.inert(v)).then(|| number(0)),
-            (_, Value::Iter(it)) => {
-                let mut held = type_args(&ty_label(ty));
-                held.retain(|t| self.glue(t, 0) != Glue::Nothing);
-                match (held.is_empty(), &*it) {
-                    (true, _) => Some(number(0)),
-                    (false, Iter::Elements { len, front, back, .. }) => {
-                        let left = smt::sub(smt::sub(*len, *front), *back);
-                        held.iter().all(|t| self.glue(t, 0) != Glue::Long).then_some(left)
-                    }
-                    _ => None,
-                }
-            }
+            (_, Value::Closure(name, held)) => self.closure_drop(st, &name, &held),
+            (_, Value::Iter(it)) => self.iter_drop(st, &it),
             _ => None,
         }
     }
 
-    fn glue(&self, ty: &Ty, depth: u32) -> Glue {
+    pub(super) fn glue(&self, ty: &Ty, depth: u32) -> Glue {
         if self.cx.layouts.wrapped(ty).is_some() {
             return Glue::Nothing;
         }
@@ -1084,7 +1175,7 @@ fn looks_for(st: &State, it: &Iter, m: &Machine<'_, '_>) -> bool {
         }
         Iter::Take(i, _) | Iter::TakeWhile(i, ..) | Iter::Front(i, _) => looks_for(st, i, m),
         // Those between are asked for one by one, and thrown away.
-        Iter::StepBy(i, ..) => looks_for(st, i, m) || !jumps(i),
+        Iter::StepBy(i, ..) => looks_for(st, i, m) || !jumps(i, m),
         Iter::Zip(a, b, _) | Iter::Chain(a, b) => looks_for(st, a, m) || looks_for(st, b, m),
     }
 }
@@ -1093,12 +1184,13 @@ fn not_known(call: &Call) -> String {
     format!("how many steps `{}` takes is not known", call.name)
 }
 
-/// Whether an iterator gets behind any number of items at once.
-fn jumps(it: &Iter) -> bool {
+/// Whether an iterator gets behind any number of items at once. It has to drop those that it owns.
+fn jumps(it: &Iter, m: &Machine<'_, '_>) -> bool {
     match it {
-        Iter::Elements { .. } | Iter::Range(_) => true,
-        Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Take(i, _) => jumps(i),
-        Iter::Skip(i, _) | Iter::StepBy(i, ..) => jumps(i),
+        Iter::Elements { .. } => m.owns(it) == Glue::Nothing,
+        Iter::Range(_) => true,
+        Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Take(i, _) => jumps(i, m),
+        Iter::Skip(i, _) | Iter::StepBy(i, ..) => jumps(i, m),
         _ => false,
     }
 }

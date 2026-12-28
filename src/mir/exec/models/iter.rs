@@ -8,6 +8,7 @@
 use crate::mir::exec::arith::{compare, overflow_pred};
 use crate::mir::exec::call::Passed;
 use crate::mir::exec::callee::Resolved;
+use crate::mir::exec::cost::Glue;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::later::{is_full, is_plain, less};
 use crate::mir::exec::layout::{EnumDef, FROM_FN, Field, RecordDef, Shape, ty_label};
@@ -459,8 +460,11 @@ impl<'a> Machine<'_, 'a> {
                 let Value::Word(v, _) = self.cx.force(&c.arg(1)) else { return Ok(None) };
                 let v = self.cx.settled(v);
                 let inner = Box::new(it.clone());
-                // Where nothing can tell the difference it is done at once.
-                let left = self.remaining(&it).filter(|_| self.discards_all(&it, "").is_ok());
+                // Where nothing can tell the difference it is done at once. What it takes to
+                // drop the others can.
+                let is_free = self.counting(&st).is_none() || self.owns(&it) == Glue::Nothing;
+                let left = self.remaining(&it).filter(|_| is_free);
+                let left = left.filter(|_| self.discards_all(&it, "").is_ok());
                 Some(boxed(match c.method() {
                     "skip" if left.is_some() => self.without(&it, v, false),
                     "take" if left.is_some() => {

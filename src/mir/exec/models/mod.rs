@@ -382,7 +382,7 @@ impl<'a> Machine<'_, 'a> {
         ret: &Ty,
         depth: u32,
     ) -> Result<Value, Stuck> {
-        self.spends(f, cond);
+        self.spends(st, f, cond);
         let f = f.clone();
         let ret = ret.clone();
         self.guarded(st, cond, move |m, st| m.invoke(st, f, args, ret, depth))
@@ -398,7 +398,7 @@ impl<'a> Machine<'_, 'a> {
         depth: u32,
     ) -> Result<Pred, Stuck> {
         if smt::truth_of(cond) == Some(false) {
-            self.spends(f, cond);
+            self.spends(st, f, cond);
             return Ok(cond);
         }
         match self.apply(st, cond, f, args, &Ty::Bool, depth)? {

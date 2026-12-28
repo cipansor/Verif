@@ -368,6 +368,136 @@ pub fn strings_cannot_prove_this(v: Vec<String>) -> usize { v.len() }
     );
 }
 
+/// Who is given something by value drops it, or somebody else does: each of these throws away what
+/// is in `v` somewhere in the library, which shows it nowhere.
+#[test]
+fn what_the_library_throws_away_takes_time() {
+    none_is_proved(
+        r#"
+fn once<F: FnOnce() -> usize>(f: F) -> usize { f() }
+
+/// steps: 20
+pub fn by_a_closure(v: Vec<String>) -> usize { let f = move |x| x ^ v.len(); f(1) }
+
+/// steps: 20
+pub fn by_who_calls_it(v: Vec<String>) -> usize { once(move || v.len()) }
+
+/// steps: 20
+pub fn by_one_not_called(v: Vec<String>, o: Option<u8>) -> usize {
+    o.map_or(0, move |x| x as usize ^ v.len())
+}
+
+/// steps: 20
+pub fn by_a_box(v: Vec<String>) -> usize {
+    let f: Box<dyn Fn() -> usize> = Box::new(move || v.len());
+    f()
+}
+
+/// steps: 20
+pub fn by_an_iterator(v: Vec<String>) -> usize { v.into_iter().take(1).count() }
+
+/// steps: 20
+pub fn by_a_shorter_one(v: Vec<String>, w: [u8; 2]) -> usize { v.into_iter().zip(w).count() }
+
+/// steps: 20
+pub fn from_the_other_end(v: Vec<String>) -> usize {
+    let mut n = 0;
+    for s in v.into_iter().take(1).rev() { n ^= s.len(); }
+    n
+}
+
+/// requires: v.len() <= 40
+/// steps: 20
+pub fn those_between(v: Vec<String>) -> usize {
+    let mut n = 0;
+    for s in v.into_iter().step_by(20) { n ^= s.len(); }
+    n
+}
+
+/// steps: 20
+pub fn by_an_iterators_closure(v: Vec<String>) -> usize {
+    (0..3usize).map(move |x| x ^ v.len()).fold(0, |a, x| a ^ x)
+}
+
+/// steps: 20
+pub fn by_an_option(v: Vec<String>, o: Option<u8>) -> Result<u8, Vec<String>> { o.ok_or(v) }
+
+/// steps: 20
+pub fn by_a_bool(v: Vec<String>, b: bool) -> Option<Vec<String>> { b.then_some(v) }
+
+/// steps: 20
+pub fn by_an_error(v: Vec<String>, r: Result<u8, u8>) -> Result<Vec<String>, u8> { r.and(Ok(v)) }
+
+/// steps: 20
+pub fn pushed_in_there() {
+    let mut w: Vec<String> = Vec::new();
+    (0..3usize).for_each(move |_| {
+        w.extend([String::new(), String::new(), String::new(), String::new()]);
+        w.push(String::new());
+        w.push(String::new());
+        w.push(String::new());
+    });
+}
+
+/// steps: 4 * v.len() + 20
+pub fn with_all_in_it(v: Vec<Vec<String>>) -> usize { v.into_iter().count() }
+
+/// steps: 4 * v.len() + 20
+pub fn those_left_out(v: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    v.into_iter().filter(|x| x.len() == 1).collect()
+}
+
+/// steps: 4 * v.len() + 20
+pub fn all_but_the_last(v: Vec<Vec<String>>) -> Option<Vec<String>> { v.into_iter().last() }
+"#,
+    );
+    told_apart(
+        r#"
+fn go<F: Fn(usize) -> usize>(f: F) -> usize { f(1) }
+
+/// steps: v.len() + 2
+pub fn a_closure(v: Vec<String>) -> usize { go(move |x| x ^ v.len()) }
+
+/// steps: v.len() + 1
+pub fn a_closure_cannot_prove_this(v: Vec<String>) -> usize { go(move |x| x ^ v.len()) }
+
+/// steps: v.len()
+pub fn some(v: Vec<String>) -> Vec<String> { v.into_iter().take(3).collect() }
+
+/// steps: v.len() - 1
+/// requires: v.len() > 0
+pub fn some_cannot_prove_this(v: Vec<String>) -> Vec<String> { v.into_iter().take(3).collect() }
+
+/// steps: if o.is_some() { v.len() } else { 0 }
+pub fn an_error(v: Vec<String>, o: Option<u8>) -> Result<u8, Vec<String>> { o.ok_or(v) }
+
+/// steps: if o.is_some() { 0 } else { v.len() }
+pub fn an_error_cannot_prove_this(v: Vec<String>, o: Option<u8>) -> Result<u8, Vec<String>> {
+    o.ok_or(v)
+}
+
+/// steps: v.len() + 5
+pub fn in_two(v: Vec<Vec<u8>>, w: [u8; 2]) -> usize { v.into_iter().zip(w).count() }
+
+/// steps: v.len() - 1
+/// requires: v.len() > 2
+pub fn in_two_cannot_prove_this(v: Vec<Vec<u8>>, w: [u8; 2]) -> usize {
+    v.into_iter().zip(w).count()
+}
+
+/// steps: 3 * v.len() + 4
+pub fn each_calls(v: &[Option<u8>]) -> usize {
+    v.iter().fold(0, |a, x| a ^ x.map_or(0, |x| x as usize))
+}
+
+/// steps: 2 * v.len() + 4
+pub fn each_calls_cannot_prove_this(v: &[Option<u8>]) -> usize {
+    v.iter().fold(0, |a, x| a ^ x.map_or(0, |x| x as usize))
+}
+"#,
+    );
+}
+
 /// The steps of a function that is only known by its contract are those that it says.
 #[test]
 fn the_steps_of_a_call_are_what_its_contract_says() {

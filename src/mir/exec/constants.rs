@@ -66,7 +66,10 @@ impl<'a> Machine<'_, 'a> {
         if let Some(ty) = name.strip_prefix("ZeroSized: ") {
             // A closure that captures nothing.
             return match ty.starts_with("{closure@") {
-                true => Value::Closure(ty.into(), Vec::new()),
+                true => {
+                    self.takes_with_it(ty, || Some(Vec::new()));
+                    Value::Closure(ty.into(), Vec::new())
+                }
                 false => Value::Unknown,
             };
         }

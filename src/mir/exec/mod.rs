@@ -62,6 +62,7 @@ mod symbols;
 #[cfg(test)]
 mod tests;
 mod text;
+mod thrown;
 mod tied;
 mod times;
 mod transmute;

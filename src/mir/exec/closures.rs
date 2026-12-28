@@ -90,7 +90,7 @@ pub(super) fn is_closure(ty: &Ty) -> bool {
 
 impl<'a> Machine<'_, 'a> {
     /// The type of a closure that is a value of its own, or is in a box, and what it holds.
-    fn closure_in(&self, v: &Value) -> Option<(String, Vec<Value>)> {
+    pub(super) fn closure_in(&self, v: &Value) -> Option<(String, Vec<Value>)> {
         match self.cx.force(v) {
             Value::Closure(ty, held) => Some((ty.to_string(), held)),
             Value::Boxed(v) => self.closure_in(&v),
@@ -99,7 +99,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Whether the body of a closure gets a `&mut` to it, and so can change what it holds.
-    fn can_change(&self, ty: &str) -> bool {
+    pub(super) fn can_change(&self, ty: &str) -> bool {
         let first = self.env.closure_body(ty).ok().and_then(|f| f.ty_of(f.arg_locals[0]).cloned());
         matches!(first, None | Some(Ty::Ref { mutable: true, .. }))
     }
@@ -224,6 +224,9 @@ impl<'a> Machine<'_, 'a> {
             while let Value::Boxed(_) = st.mem.read_target(self.cx, &at) {
                 at = at.step(Step::Unbox);
             }
+            let mut st = st;
+            let held = st.mem.read_target(self.cx, &at);
+            self.takes_for_closure(&mut st, &held);
             for mut st in self.drop_closure(st, &at, depth)? {
                 let held = st.mem.held_target(self.cx, &at);
                 st.mem.free(self.cx, &held, None, smt::truth(true), true);
@@ -292,13 +295,11 @@ impl<'a> Machine<'_, 'a> {
         spent: &[(String, Pred)],
     ) -> Result<Returns, Stuck> {
         self.throws_none_away(c, &mut done)?;
-        let (of, method) = split_last(&c.name);
-        let (of, method) = (tail(type_head(of.trim_end_matches("::"))), type_head(method));
         // Each of these answers for the closure that it calls.
-        if matches!(method, "call" | "call_mut" | "call_once") {
+        if matches!(type_head(split_last(&c.name).1), "call" | "call_mut" | "call_once") {
             return Ok(done);
         }
-        if STORES.iter().any(|(t, all)| *t == of && all.contains(&method)) {
+        if self.stores(c) {
             return Ok(done);
         }
         self.frees_what_it_calls(c, &mut done, spent);
@@ -396,14 +397,14 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Whether the body of a closure gets all that it holds, and not a reference to it.
-    fn takes_all(&self, ty: &str) -> Option<bool> {
+    pub(super) fn takes_all(&self, ty: &str) -> Option<bool> {
         let body = self.env.closure_body(ty).ok()?;
         Some(!body.ty_of(body.arg_locals[0])?.is_ref())
     }
 
     /// Note where such a closure is called.
-    pub(super) fn spends(&mut self, f: &Value, when: Pred) {
-        if self.cx.heaps.get() == 0 {
+    pub(super) fn spends(&mut self, st: &State, f: &Value, when: Pred) {
+        if self.cx.heaps.get() == 0 && self.counting(st).is_none() {
             return;
         }
         if let Some((ty, _)) = self.closure_in(f) {
@@ -413,24 +414,31 @@ impl<'a> Machine<'_, 'a> {
         }
     }
 
+    /// Whether a function only puts a value somewhere, or gives it back as it is.
+    pub(super) fn stores(&self, c: &Call) -> bool {
+        let (of, method) = split_last(&c.name);
+        let (of, method) = (tail(type_head(of.trim_end_matches("::"))), type_head(method));
+        is_among(&STORES, of, method)
+    }
+
+    /// Whether a function of the library keeps what it is given, or hands it on.
+    pub(super) fn keeps_what_it_gets(&self, c: &Call) -> bool {
+        let path = CalleeName::parse(&c.name);
+        let of = whose(&path);
+        let method = path.method.as_str();
+        path.trait_path.is_some() && HANDS_ON.contains(&of.as_str())
+            || path.trait_path.is_none()
+                && (is_among(&STORES, &of, method) || is_among(&KEEPS, &of, method))
+    }
+
     /// Refuse a function that may drop a value which it was given, where that would run a
     /// destructor. Code that came with a type is run.
     fn throws_none_away(&mut self, c: &Call, done: &mut Returns) -> Result<(), Stuck> {
         let path = CalleeName::parse(&c.name);
-        let last = |path: &str| tail(type_head(path)).to_string();
-        let of = match (&path.trait_path, &path.self_ty) {
-            (Some(tr), _) if HANDS_ON.contains(&last(tr).as_str()) => return Ok(()),
-            (None, Some(Ty::Array(..))) => "array".to_string(),
-            (None, Some(Ty::Slice(_))) => "slice".to_string(),
-            (None, Some(Ty::Ptr { .. })) => "ptr".to_string(),
-            (None, Some(ty)) => last(&ty_label(ty)),
-            _ => last(&path.qualifier),
-        };
+        let of = whose(&path);
         let method = path.method.as_str();
-        let is_in = |list: &[(&str, &[&str])]| {
-            list.iter().any(|(t, all)| *t == of && all.contains(&method))
-        };
-        if matches!(of.as_str(), "Option" | "Result") || is_in(&STORES) || is_in(&KEEPS) {
+        let is_optional = matches!(of.as_str(), "Option" | "Result");
+        if is_optional && path.trait_path.is_none() || self.keeps_what_it_gets(c) {
             return Ok(());
         }
         // `vec![x; n]` drops what it is given if there is none of it, and its model does that.
@@ -463,4 +471,21 @@ impl<'a> Machine<'_, 'a> {
         }
         Ok(())
     }
+}
+
+/// The last name of the trait of a function, or else of the type or the module that it is in.
+fn whose(path: &CalleeName) -> String {
+    let last = |path: &str| tail(type_head(path)).to_string();
+    match (&path.trait_path, &path.self_ty) {
+        (Some(tr), _) => last(tr),
+        (None, Some(Ty::Array(..))) => "array".to_string(),
+        (None, Some(Ty::Slice(_))) => "slice".to_string(),
+        (None, Some(Ty::Ptr { .. })) => "ptr".to_string(),
+        (None, Some(ty)) => last(&ty_label(ty)),
+        _ => last(&path.qualifier),
+    }
+}
+
+fn is_among(list: &[(&str, &[&str])], of: &str, method: &str) -> bool {
+    list.iter().any(|(t, all)| *t == of && all.contains(&method))
 }
