@@ -5,7 +5,7 @@
 //! where there is one, so its panics and its writes count and its value is what it
 //! returned.
 
-use crate::mir::exec::arith::{compare, overflow_pred};
+use crate::mir::exec::arith::overflow_pred;
 use crate::mir::exec::call::Passed;
 use crate::mir::exec::callee::Resolved;
 use crate::mir::exec::cost::Glue;
@@ -17,6 +17,7 @@ use crate::mir::exec::memory::Memory;
 use crate::mir::exec::models::numeric::{enum_def, one};
 use crate::mir::exec::models::seq::needs_length;
 use crate::mir::exec::models::{Model, StdCall};
+use crate::mir::exec::numbered::remaining;
 use crate::mir::exec::over::Over;
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
@@ -107,23 +108,6 @@ impl Symbols<'_> {
 }
 
 impl<'a> Machine<'_, 'a> {
-    /// A `Range` or `RangeInclusive`, as an iterator over a type with a known step, or a
-    /// `&mut` to an iterator, which is one itself.
-    pub(crate) fn as_iter(&self, v: Value) -> Option<Iter> {
-        match v {
-            Value::Iter(it) => Some(*it),
-            Value::Ref(place) => Some(Iter::At(place)),
-            Value::Record(ref def, _)
-                if matches!(def.name.as_str(), "std::ops::Range" | "std::ops::RangeInclusive") =>
-            {
-                // A `char` range steps over the surrogates.
-                let int = Int::of(&def.fields[0].ty)?;
-                (int != Int::Char).then_some(Iter::Range(v))
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn from_iter(it: Iter) -> Value {
         match it {
             Iter::Range(v) => v,
@@ -153,7 +137,7 @@ impl<'a> Machine<'_, 'a> {
             }
             "zip" => {
                 let over = |i| self.iter_over(st, self.cx.force(&c.arg(i)));
-                let (a, b) = (self.as_iter(over(0)?)?, self.as_iter(over(1)?)?);
+                let (a, b) = (Iter::of(over(0)?)?, Iter::of(over(1)?)?);
                 Self::from_iter(Iter::Zip(Box::new(a), Box::new(b), false))
             }
             "from_fn" => {
@@ -195,95 +179,6 @@ impl<'a> Machine<'_, 'a> {
         matches!(self.env.resolve(&self.cx.layouts, &next), Resolved::Body(..))
     }
 
-    /// How many items there are, for one that says so itself, and whether that is a `usize`.
-    fn exactly(&self, st: &State, it: &Iter) -> Option<(Var, Pred)> {
-        let of = |i: &Iter| self.exactly(st, i);
-        let fits = smt::truth(true);
-        Some(match it {
-            Iter::Range(v) => {
-                let (start, end, int, last) = self.cx.ends_of(v)?;
-                if int.width() > 64 {
-                    return None;
-                }
-                match last {
-                    // One more than fits, where all numbers of 64 bits are in it.
-                    Some(left) if int.width() == 64 => {
-                        let some = compare(BinOp::Le, start, end, int.is_signed());
-                        let more = smt::add(smt::sub(end, start), usize_word(1));
-                        let some = smt::and(left, some);
-                        let all = smt::and(some, smt::eq_const(more, 0));
-                        (smt::ite(some, more, usize_word(0)), smt::not(all))
-                    }
-                    _ => (self.cx.positions(it, &st.mem)?, fits),
-                }
-            }
-            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => of(i)?,
-            Iter::Zip(a, b, _) => {
-                let ((a, x), (b, y)) = (of(a)?, of(b)?);
-                if smt::truth_of(smt::and(x, y)) != Some(true) {
-                    return None;
-                }
-                (smt::ite(smt::ult(a, b), a, b), fits)
-            }
-            Iter::Chain(a, b) => {
-                let ((a, x), (b, y)) = (of(a)?, of(b)?);
-                let sum = smt::add(a, b);
-                (sum, smt::and(smt::and(x, y), smt::ule(a, sum)))
-            }
-            Iter::Skip(i, n) | Iter::Take(i, n) => {
-                let (all, fits) = of(i)?;
-                if smt::truth_of(fits) != Some(true) {
-                    return None;
-                }
-                let left = less(all, *n);
-                (if matches!(it, Iter::Skip(..)) { left } else { smt::sub(all, left) }, fits)
-            }
-            _ => (self.remaining(it)?, fits),
-        })
-    }
-
-    /// What `size_hint` says: how many items there are at least, and at most where that is known,
-    /// which the condition in the middle says.
-    fn between(&self, st: &State, it: &Iter) -> Option<(Var, Pred, Var)> {
-        if let Some((n, fits)) = self.exactly(st, it) {
-            return Some((smt::ite(fits, n, usize_word(u64::MAX)), fits, n));
-        }
-        let of = |i: &Iter| self.between(st, i);
-        let (none, yes) = (usize_word(0), smt::truth(true));
-        let least = |a, b| smt::ite(smt::ult(a, b), a, b);
-        Some(match it {
-            Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Map(i, _) => of(i)?,
-            Iter::Filter(i, _) | Iter::FilterMap(i, _) | Iter::SkipWhile(i, ..) => {
-                let (_, known, most) = of(i)?;
-                (none, known, most)
-            }
-            Iter::TakeWhile(i, _, over) => {
-                let (_, known, most) = of(i)?;
-                (none, smt::or(*over, known), smt::ite(*over, none, most))
-            }
-            Iter::Skip(i, n) => {
-                let (low, known, most) = of(i)?;
-                (less(low, *n), known, less(most, *n))
-            }
-            Iter::Take(i, n) => {
-                let (low, known, most) = of(i)?;
-                (least(low, *n), yes, smt::ite(known, least(most, *n), *n))
-            }
-            Iter::Zip(a, b, _) => {
-                let ((a, x, m), (b, y, n)) = (of(a)?, of(b)?);
-                let most = smt::ite(smt::and(x, y), least(m, n), smt::ite(x, m, n));
-                (least(a, b), smt::or(x, y), most)
-            }
-            Iter::Chain(a, b) => {
-                let ((a, x, m), (b, y, n)) = (of(a)?, of(b)?);
-                let (low, most) = (smt::add(a, b), smt::add(m, n));
-                let low = smt::ite(smt::ult(low, a), usize_word(u64::MAX), low);
-                (low, smt::all(&[x, y, smt::ule(m, most)]), most)
-            }
-            _ => return None,
-        })
-    }
-
     pub(crate) fn iterator(&mut self, st: State, c: &StdCall<'_>) -> Model {
         let c = &StdCall { call: &self.with_places(c.call), path: c.path.clone() };
         let this = self.cx.force(&c.arg(0));
@@ -316,10 +211,10 @@ impl<'a> Machine<'_, 'a> {
             Value::Ref(mut at) => loop {
                 match st.mem.read_target(self.cx, &at) {
                     Value::Ref(further) => at = further,
-                    v => break (Some(at), self.as_iter(v)),
+                    v => break (Some(at), Iter::of(v)),
                 }
             },
-            v => (None, self.as_iter(v)),
+            v => (None, Iter::of(v)),
         };
         let Some(it) = it else {
             return Some(Err(format!("`{}` on an iterator that is not known", c.name())));
@@ -374,7 +269,7 @@ impl<'a> Machine<'_, 'a> {
         match this {
             Value::Iter(_) => Some(this),
             Value::Record(ref def, _) if def.name == FROM_FN => Some(this),
-            Value::Record(..) => self.as_iter(this).map(Self::from_iter),
+            Value::Record(..) => Iter::of(this).map(Self::from_iter),
             Value::Ref(at) => match st.mem.read_target(self.cx, &at) {
                 Value::Seq(s) => {
                     let len = self.cx.settled(s.len);
@@ -383,7 +278,7 @@ impl<'a> Machine<'_, 'a> {
                 Value::Ref(further) => self.iter_over(st, Value::Ref(further)),
                 Value::Enum(e) => self.held_in(&e, Some(&at)),
                 Value::Record(def, _) if def.name == FROM_FN => Some(Value::Ref(at)),
-                v => self.as_iter(v).map(|_| Value::Ref(at)),
+                v => Iter::of(v).map(|_| Value::Ref(at)),
             },
             Value::Seq(s) => {
                 let len = self.cx.settled(s.len);
@@ -449,7 +344,7 @@ impl<'a> Machine<'_, 'a> {
             "filter" => Some(boxed(Iter::Filter(Box::new(it.clone()), c.arg(1)))),
             "zip" | "chain" => {
                 let other = self.iter_over(&st, self.cx.force(&c.arg(1)));
-                let Some(other) = other.and_then(|v| self.as_iter(v)) else { return Ok(None) };
+                let Some(other) = other.and_then(Iter::of) else { return Ok(None) };
                 let (a, b) = (Box::new(it.clone()), Box::new(other));
                 Some(boxed(if c.method() == "zip" {
                     Iter::Zip(a, b, false)
@@ -465,7 +360,7 @@ impl<'a> Machine<'_, 'a> {
                 // Where nothing can tell the difference it is done at once. What it takes to
                 // drop the others can.
                 let is_free = self.counting(&st).is_none() || self.owns(&it) == Glue::Nothing;
-                let left = self.remaining(&it).filter(|_| is_free);
+                let left = remaining(&it).filter(|_| is_free);
                 let left = left.filter(|_| self.discards_all(&it, "").is_ok());
                 Some(boxed(match c.method() {
                     "skip" if left.is_some() => self.without(&it, v, false),
@@ -512,22 +407,22 @@ impl<'a> Machine<'_, 'a> {
                 };
                 Value::some(&def, p.some, p.item)
             }
-            "len" => match self.exactly(&st, &it) {
+            "len" => match self.cx.exactly(&st.mem, &it) {
                 Some((n, fits)) if smt::truth_of(fits) == Some(true) => Value::usize(n),
                 _ => return Err(needs_length(c.name())),
             },
             "size_hint" => {
-                let Some((least, known, most)) = self.between(&st, &it) else {
+                let Some((least, known, most)) = self.cx.between(&st.mem, &it) else {
                     return Err(c.refuse("of an iterator that does not know how many there are"));
                 };
                 let most = Value::some(&EnumDef::option(Ty::Usize), known, Value::usize(most));
                 Value::tuple(vec![Value::usize(least), most])
             }
-            "count" if self.remaining(&it).is_some() => {
-                let n = self.remaining(&it).expect("just asked");
+            "count" if remaining(&it).is_some() => {
+                let n = remaining(&it).expect("just asked");
                 self.discards_all(&it, c.name())?;
                 // Through a `&mut` it is not consumed, only emptied.
-                it = Iter::nothing();
+                it = self.emptied(&it);
                 Value::usize(n)
             }
             "count" => {
@@ -645,11 +540,12 @@ impl<'a> Machine<'_, 'a> {
                 })?;
                 Value::some(&def, found, hit)
             }
-            "last" if self.remaining(&it).is_some() => {
+            "last" if remaining(&it).is_some() => {
                 let Some(def) = enum_def(self, &c.call.ret) else { return Ok(None) };
                 self.discards_all(&it, c.name())?;
+                let left = self.emptied(&it);
                 let p = self.pull_back(&mut st, &mut it, depth, c.name())?;
-                it = Iter::nothing();
+                it = left;
                 Value::some(&def, p.some, p.item)
             }
             "last" | "max" | "min" => {
@@ -850,7 +746,7 @@ impl<'a> Machine<'_, 'a> {
                 return Err(format!("`{name}` ran out of time"));
             }
             let goes_on = smt::not(stopped);
-            let mut p = match self.remaining(&next) {
+            let mut p = match remaining(&next) {
                 Some(_) => self.pull(st, &mut next, depth, name)?,
                 None => self.ask_where(st, goes_on, &mut next, depth, name)?,
             };
@@ -885,7 +781,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// The iterator at a place.
     pub(super) fn there(&self, st: &State, place: &Target) -> Option<Iter> {
-        self.as_iter(st.mem.read_target(self.cx, place))
+        Iter::of(st.mem.read_target(self.cx, place))
     }
 
     pub(super) fn leave(&self, st: &mut State, place: &Target, it: Iter) -> Result<(), Stuck> {
@@ -898,6 +794,38 @@ impl<'a> Machine<'_, 'a> {
         left.map_err(|_| "an iterator that could not be followed".into())
     }
 
+    /// What is left of an iterator once it was asked from the front until there was no more.
+    pub(super) fn emptied(&self, it: &Iter) -> Iter {
+        self.spent(it, false).unwrap_or_else(Iter::nothing)
+    }
+
+    /// The same from the front or from the `back`, where that says more than that it is empty.
+    fn spent(&self, it: &Iter, back: bool) -> Option<Iter> {
+        let inner = |i: &Iter, back| self.spent(i, back).map(Box::new);
+        Some(match it {
+            Iter::Elements { of: Elements::Owned(_) | Elements::Drained(..), .. } => return None,
+            Iter::Elements { of, len, front, back: behind } => {
+                let (front, behind) = match back {
+                    true => (*front, smt::sub(*len, *front)),
+                    false => (smt::sub(*len, *behind), *behind),
+                };
+                Iter::Elements { of: of.clone(), len: *len, front, back: behind }
+            }
+            Iter::Chars(c) => {
+                let (front, len) = (c.end(self.cx), self.cx.settled(c.of.len));
+                match back {
+                    true => Iter::Chars(Chars { back: smt::sub(len, c.front), ..c.clone() }),
+                    false => Iter::Chars(Chars { front, ..c.clone() }),
+                }
+            }
+            Iter::Copied(i) => Iter::Copied(inner(i, back)?),
+            Iter::Rev(i) => Iter::Rev(inner(i, !back)?),
+            Iter::Enumerate(i, n) if back => Iter::Enumerate(inner(i, back)?, *n),
+            Iter::Enumerate(i, n) => Iter::Enumerate(inner(i, back)?, smt::add(*n, remaining(i)?)),
+            _ => return None,
+        })
+    }
+
     /// The same iterator with nothing of it left where it is. What is behind it there is
     /// known where a consumer goes through the `whole` of it.
     pub(super) fn taken(&self, st: &mut State, it: &Iter, whole: bool) -> Result<Iter, Stuck> {
@@ -905,7 +833,7 @@ impl<'a> Machine<'_, 'a> {
         if let (Iter::Take(i, n), true) = (it, whole) {
             if let Iter::At(place) = &**i {
                 let there = self.there(st, place).ok_or("an iterator that is not known")?;
-                if self.remaining(&there).is_some() && self.discards_all(&there, "").is_ok() {
+                if remaining(&there).is_some() && self.discards_all(&there, "").is_ok() {
                     self.leave(st, place, self.without(&there, *n, false))?;
                     return Ok(Iter::Take(Box::new(there), *n));
                 }
@@ -916,7 +844,8 @@ impl<'a> Machine<'_, 'a> {
             Iter::At(place) => {
                 let there = self.there(st, place).ok_or("an iterator that is not known")?;
                 let there = self.taken(st, &there, whole)?;
-                self.leave(st, place, if whole { Iter::nothing() } else { Iter::Lost })?;
+                let left = if whole { self.emptied(&there) } else { Iter::Lost };
+                self.leave(st, place, left)?;
                 there
             }
             Iter::Elements { .. } | Iter::Range(_) => it.clone(),
@@ -1243,7 +1172,7 @@ impl<'a> Machine<'_, 'a> {
                 Pulled { item, ..p }
             }
             Iter::Enumerate(inner, n) => {
-                let left = self.remaining(inner);
+                let left = remaining(inner);
                 let all = || self.cx.positions(inner, &st.mem).filter(|_| is_full(inner));
                 let left = left.or_else(all).ok_or_else(|| needs_length(name))?;
                 let at = smt::sub(smt::add(*n, left), usize_word(1));
@@ -1258,7 +1187,7 @@ impl<'a> Machine<'_, 'a> {
                 self.if_reached(st, p.some, item)
             }
             // It counts them, and asks as long as there are more than it skips.
-            Iter::Skip(inner, n) if self.remaining(inner).is_none() && is_full(inner) => {
+            Iter::Skip(inner, n) if remaining(inner).is_none() && is_full(inner) => {
                 let all = self.cx.positions(inner, &st.mem).ok_or_else(|| unknown(name))?;
                 let mut behind = Iter::Rev(inner.clone());
                 let p = self.pull_where(st, smt::ult(*n, all), &mut behind, depth, name)?;
@@ -1269,21 +1198,21 @@ impl<'a> Machine<'_, 'a> {
                 p
             }
             // Those that are skipped are not asked for from the back.
-            Iter::Skip(inner, n) if self.remaining(inner).is_some() => {
+            Iter::Skip(inner, n) if remaining(inner).is_some() => {
                 let k = std::mem::replace(n, usize_word(0));
                 self.skip(st, inner, k, depth, name)?;
                 self.pull_back(st, inner, depth, name)?
             }
-            Iter::Take(inner, n) if self.remaining(inner).is_some() => {
-                let left = self.remaining(inner).expect("just asked");
+            Iter::Take(inner, n) if remaining(inner).is_some() => {
+                let left = remaining(inner).expect("just asked");
                 let extra = less(left, *n);
                 self.discards_all(inner, name)?;
                 *it = self.without(inner, extra, true);
                 self.pull_back(st, it, depth, name)?
             }
             // The longer one is made as short as the other one first.
-            Iter::Zip(a, b, even) if self.remaining(a).is_some() && self.remaining(b).is_some() => {
-                let left = |i: &Iter| self.remaining(i).expect("just asked");
+            Iter::Zip(a, b, even) if remaining(a).is_some() && remaining(b).is_some() => {
+                let left = |i: &Iter| remaining(i).expect("just asked");
                 let (n, m) = (left(a), left(b));
                 for (i, more) in [(&mut *a, less(n, m)), (&mut *b, less(m, n))] {
                     if !*even && constant(more) != Some(0) {
@@ -1345,7 +1274,7 @@ impl<'a> Machine<'_, 'a> {
         let asked = self.goes_to(st, it, back);
         if back {
             for inner in it.asks_mut().into_iter().flatten() {
-                if self.remaining(inner).is_none() && !matches!(inner, Iter::Queue(_)) {
+                if remaining(inner).is_none() && !matches!(inner, Iter::Queue(_)) {
                     self.queue(st, inner, back, depth, name)?;
                 }
             }
@@ -1494,12 +1423,7 @@ impl<'a> Machine<'_, 'a> {
             }
             it => {
                 let Some(n) = constant(n) else {
-                    let (none, mut gone) = (smt::eq_const(n, 0), 0);
-                    return self.each_unless(none, st, it, depth, name, |m, _, p| {
-                        m.discards(&p, name)?;
-                        gone += 1;
-                        Ok(smt::ule_const(n, gone))
-                    });
+                    return self.skip_any(st, it, n, depth, name);
                 };
                 if n > MAX_ITEMS as u64 {
                     return Err(format!("`{name}` past more items than are followed"));
@@ -1514,6 +1438,74 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// The same for a number that depends on the input.
+    fn skip_any(
+        &mut self,
+        st: &mut State,
+        it: &mut Iter,
+        n: Var,
+        depth: u32,
+        name: &str,
+    ) -> Result<(), Stuck> {
+        let least = |a, b| smt::ite(smt::ult(a, b), a, b);
+        // Without a closure in it nobody sees in what order they are asked for.
+        let is_plain = it.functions().is_empty();
+        match it {
+            it if remaining(it).is_some() => {
+                self.discards_all(it, name)?;
+                *it = self.without(it, n, false);
+                Ok(())
+            }
+            Iter::Take(i, most) if is_plain => {
+                let by = least(n, *most);
+                *most = smt::sub(*most, by);
+                self.skip(st, i, by, depth, name)
+            }
+            Iter::Skip(i, more) if is_plain => {
+                let more = std::mem::replace(more, usize_word(0));
+                self.skip(st, i, more, depth, name)?;
+                self.skip(st, i, n, depth, name)
+            }
+            Iter::Zip(a, b, _) if is_plain => {
+                self.skip(st, a, n, depth, name)?;
+                self.skip(st, b, n, depth, name)
+            }
+            Iter::Chain(a, b) if is_plain && remaining(a).is_some() => {
+                let by = least(n, remaining(a).expect("just asked"));
+                self.skip(st, a, by, depth, name)?;
+                self.skip(st, b, smt::sub(n, by), depth, name)
+            }
+            it => {
+                let (before, all) = (st.clone(), it.clone());
+                let one_by_one = self.attempt(|m| {
+                    let (none, mut gone) = (smt::eq_const(n, 0), 0);
+                    m.each_unless(none, st, it, depth, name, |m, _, p| {
+                        m.discards(&p, name)?;
+                        gone += 1;
+                        Ok(smt::ule_const(n, gone))
+                    })
+                });
+                let Err((why, _)) = one_by_one else { return Ok(()) };
+                let (chars, back) = match &all {
+                    Iter::Chars(c) => (c, false),
+                    Iter::Rev(i) => match &**i {
+                        Iter::Chars(c) => (c, true),
+                        _ => return Err(why),
+                    },
+                    _ => return Err(why),
+                };
+                let (left, known) = self.cx.past_chars(chars, n, back).ok_or(why)?;
+                *st = before;
+                st.assume(known);
+                *it = match back {
+                    true => Iter::Rev(Box::new(Iter::Chars(left))),
+                    false => Iter::Chars(left),
+                };
+                Ok(())
+            }
+        }
     }
 
     /// What an item points at, where there is an item.
@@ -1589,29 +1581,7 @@ impl<'a> Machine<'_, 'a> {
         Some(Pulled::new(some, it.item(c)))
     }
 
-    /// How many items are left, where reaching them runs nothing.
-    fn remaining(&self, it: &Iter) -> Option<Var> {
-        match it {
-            Iter::Elements { len, front, back, .. } => Some(less(*len, smt::add(*front, *back))),
-            Iter::Copied(inner) | Iter::Enumerate(inner, _) | Iter::Rev(inner) => {
-                self.remaining(inner)
-            }
-            Iter::Zip(a, _, true) => self.remaining(a),
-            Iter::Zip(a, b, _) => {
-                let (a, b) = (self.remaining(a)?, self.remaining(b)?);
-                Some(smt::ite(smt::ult(a, b), a, b))
-            }
-            Iter::Chain(a, b) => Some(smt::add(self.remaining(a)?, self.remaining(b)?)),
-            Iter::Skip(inner, n) => Some(less(self.remaining(inner)?, *n)),
-            Iter::Take(inner, n) => {
-                let left = self.remaining(inner)?;
-                Some(smt::sub(left, less(left, *n)))
-            }
-            _ => None,
-        }
-    }
-
-    /// What is left without `by` items at one end. Only for what [`Self::remaining`]
+    /// What is left without `by` items at one end. Only for what [`remaining`]
     /// counts.
     fn shortened(&self, it: &Iter, by: Var, at_back: bool) -> Iter {
         let inner = |i: &Iter, at_back| Box::new(self.shortened(i, by, at_back));
@@ -1628,9 +1598,9 @@ impl<'a> Machine<'_, 'a> {
             }
             // Both end where the shorter does.
             Iter::Zip(a, b, false) if at_back => {
-                let both = self.remaining(it).expect("only counted iterators are shortened");
+                let both = remaining(it).expect("only counted iterators are shortened");
                 let cut = |i: &Iter| {
-                    let left = self.remaining(i).expect("only counted iterators are shortened");
+                    let left = remaining(i).expect("only counted iterators are shortened");
                     self.shortened(i, smt::add(less(left, both), by), true)
                 };
                 Iter::Zip(Box::new(cut(&a)), Box::new(cut(&b)), is_plain(&a) && is_plain(&b))
@@ -1638,7 +1608,7 @@ impl<'a> Machine<'_, 'a> {
             Iter::Zip(a, b, even) => Iter::Zip(inner(&a, at_back), inner(&b, at_back), even),
             Iter::Chain(a, b) => {
                 let (near, far) = if at_back { (&b, &a) } else { (&a, &b) };
-                let left = self.remaining(near).expect("only counted iterators are shortened");
+                let left = remaining(near).expect("only counted iterators are shortened");
                 let taken = smt::ite(smt::ult(left, by), left, by);
                 let near = Box::new(self.shortened(near, taken, at_back));
                 let far = Box::new(self.shortened(far, smt::sub(by, taken), at_back));
@@ -1647,7 +1617,7 @@ impl<'a> Machine<'_, 'a> {
             Iter::Skip(i, n) if at_back => Iter::Skip(inner(&i, true), n),
             Iter::Skip(i, n) => self.shortened(&self.without(&i, n, false), by, false),
             Iter::Take(i, n) => {
-                let left = self.remaining(&i).expect("only counted iterators are shortened");
+                let left = remaining(&i).expect("only counted iterators are shortened");
                 self.shortened(&self.without(&i, less(left, n), true), by, at_back)
             }
             it => unreachable!("not counted: {it:?}"),
@@ -1656,7 +1626,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// The same for any number of items, all of them where there are not as many.
     fn without(&self, it: &Iter, by: Var, at_back: bool) -> Iter {
-        let left = self.remaining(it).expect("only counted iterators are shortened");
+        let left = remaining(it).expect("only counted iterators are shortened");
         self.shortened(it, smt::ite(smt::ult(left, by), left, by), at_back)
     }
 

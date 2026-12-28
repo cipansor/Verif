@@ -98,7 +98,7 @@ impl Machine<'_, '_> {
     pub(super) fn extend(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
         let Shape::Vec(elem) = self.cx.layouts.shape(c.path.self_ty.as_ref()?) else { return None };
         let all = self.iter_over(&st, self.cx.force(&c.arg(1)))?;
-        let mut it = self.as_iter(all)?;
+        let mut it = Iter::of(all)?;
         if matches!(c.path.trait_args.first()?, Ty::Ref { .. }) {
             it = Iter::Copied(Box::new(it));
         }

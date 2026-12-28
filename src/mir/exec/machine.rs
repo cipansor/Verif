@@ -12,7 +12,7 @@ use crate::mir::exec::pointer::UNSAID;
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Loc, Slot, Target, Value, constant};
+use crate::mir::exec::value::{Iter, Loc, Slot, Target, Value, constant};
 use crate::mir::link::{Linked, library};
 use crate::mir::parse::{At, Block, Int, Len, MirFn, Rvalue, Stmt, Term};
 use crate::smt::until::Effort;
@@ -886,7 +886,7 @@ impl<'m, 'a> Machine<'m, 'a> {
     fn is_short(&self, frame: &Frame<'a>, contract: &LoopContract, st: &State) -> bool {
         let rounds = || {
             let (_, iter) = contract.counter.as_ref()?;
-            let iter = self.as_iter(st.mem.read(self.cx, &frame.local(*iter)))?;
+            let iter = Iter::of(st.mem.read(self.cx, &frame.local(*iter)))?;
             constant(self.cx.settled(self.positions_left(st, &iter)?))
         };
         contract.inferred && rounds().is_some_and(|n| n <= DEFAULT_UNWIND.into())

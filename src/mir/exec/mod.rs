@@ -11,6 +11,7 @@
 //! without an invariant is unwound ([`DEFAULT_UNWIND`]), how deep calls are followed
 //! ([`DEFAULT_INLINE_DEPTH`]), and how many blocks are run.
 
+mod adapted;
 mod agree;
 mod arith;
 mod arranged;
@@ -44,6 +45,7 @@ mod loops;
 mod machine;
 mod memory;
 mod models;
+mod numbered;
 mod obligation;
 mod order;
 mod over;

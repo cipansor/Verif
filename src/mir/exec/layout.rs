@@ -1503,7 +1503,7 @@ impl<'a> Layouts<'a> {
             ("str", []) => Shape::Str,
             ("boxed::Box" | "Box", [t]) => Shape::Box(t.clone()),
             ("slice::Iter", [t]) => Shape::Iter { elem: t.clone(), mutable: false },
-            ("str::Chars", []) => Shape::Chars,
+            ("str::Chars" | "Chars", []) => Shape::Chars,
             ("slice::IterMut", [t]) => Shape::Iter { elem: t.clone(), mutable: true },
             // One that is never null, which is for whoever makes it to see to.
             ("ptr::NonNull" | "NonNull", [t]) => {

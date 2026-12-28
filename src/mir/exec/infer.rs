@@ -360,7 +360,7 @@ impl<'a> Machine<'_, 'a> {
         let (def, parts) = match v {
             Value::Record(def, parts) if def.is_walker() => (def, parts),
             v => {
-                let it = self.as_iter(v).filter(|it| !matches!(it, Iter::At(_)))?;
+                let it = Iter::of(v).filter(|it| !matches!(it, Iter::At(_)))?;
                 return self.positions_left(st, &it);
             }
         };

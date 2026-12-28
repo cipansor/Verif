@@ -3876,6 +3876,139 @@ fn Peekable::peek_mut(_1: &mut std::iter::Peekable<I>) -> std::option::Option<&m
     }
 }
 
+fn Peekable::last(_1: &mut std::iter::Peekable<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut I;
+    let mut _3: isize;
+    let mut _4: std::option::Option<Out>;
+
+    bb0: {
+        _0 = std::option::Option::<Out>::None;
+        _3 = discriminant(((*_1).1: std::option::Option<std::option::Option<Out>>));
+        switchInt(move _3) -> [1: bb1, otherwise: bb4];
+    }
+
+    bb1: {
+        _3 = discriminant(((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>));
+        switchInt(move _3) -> [1: bb2, otherwise: bb3];
+    }
+
+    bb2: {
+        _0 = move ((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>);
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::None;
+        goto -> bb4;
+    }
+
+    bb3: {
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::None;
+        goto -> bb7;
+    }
+
+    bb4: {
+        _2 = &mut ((*_1).0: I);
+        _4 = <&mut I as Iterator>::last(move _2) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _3 = discriminant(_4);
+        switchInt(move _3) -> [1: bb6, otherwise: bb7];
+    }
+
+    bb6: {
+        _0 = move _4;
+        goto -> bb7;
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn Peekable::last_owned(_1: std::iter::Peekable<I>) -> std::option::Option<Out> {
+    let mut _0: std::option::Option<Out>;
+    let mut _2: &mut std::iter::Peekable<I>;
+
+    bb0: {
+        _2 = &mut _1;
+        _0 = <&mut std::iter::Peekable<I> as Iterator>::last(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        drop(_1) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        return;
+    }
+}
+
+fn Peekable::count(_1: &mut std::iter::Peekable<I>) -> usize {
+    let mut _0: usize;
+    let mut _2: &mut I;
+    let mut _3: isize;
+    let mut _4: usize;
+    let mut _5: (usize, bool);
+
+    bb0: {
+        _0 = const 0_usize;
+        _3 = discriminant(((*_1).1: std::option::Option<std::option::Option<Out>>));
+        switchInt(move _3) -> [1: bb1, otherwise: bb4];
+    }
+
+    bb1: {
+        _3 = discriminant(((((*_1).1: std::option::Option<std::option::Option<Out>>) as Some).0: std::option::Option<Out>));
+        switchInt(move _3) -> [1: bb2, otherwise: bb3];
+    }
+
+    bb2: {
+        _0 = const 1_usize;
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::None;
+        goto -> bb4;
+    }
+
+    bb3: {
+        ((*_1).1: std::option::Option<std::option::Option<Out>>) = std::option::Option::<std::option::Option<Out>>::None;
+        goto -> bb7;
+    }
+
+    bb4: {
+        _2 = &mut ((*_1).0: I);
+        _4 = <&mut I as Iterator>::count(move _2) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _5 = AddWithOverflow(copy _0, copy _4);
+        assert(!move (_5.1: bool), "attempt to compute `{} + {}`, which would overflow", copy _0, copy _4) -> [success: bb6, unwind continue];
+    }
+
+    bb6: {
+        _0 = move (_5.0: usize);
+        goto -> bb7;
+    }
+
+    bb7: {
+        return;
+    }
+}
+
+fn Peekable::count_owned(_1: std::iter::Peekable<I>) -> usize {
+    let mut _0: usize;
+    let mut _2: &mut std::iter::Peekable<I>;
+
+    bb0: {
+        _2 = &mut _1;
+        _0 = <&mut std::iter::Peekable<I> as Iterator>::count(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        drop(_1) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        return;
+    }
+}
+
 fn Peekable::next_if(_1: &mut std::iter::Peekable<I>, _2: F) -> std::option::Option<Out> {
     let mut _0: std::option::Option<Out>;
     let mut _3: &mut std::iter::Peekable<I>;

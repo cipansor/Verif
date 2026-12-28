@@ -386,7 +386,7 @@ impl Machine<'_, '_> {
         let first = self.asked(before, it, back, None)?;
         let left = match self.follow(now, at) {
             Value::Iter(it) => self.asked(now, &it, back, None),
-            v => self.as_iter(v).and_then(|it| self.asked(now, &it, back, None)),
+            v => Iter::of(v).and_then(|it| self.asked(now, &it, back, None)),
         };
         let all = first.clone().steps();
         let (Some(left), Some((some, _))) = (left, self.cx.some_of(gave)) else {

@@ -199,7 +199,11 @@ impl<'a> Machine<'_, 'a> {
                 let held = result_ty(s.good as usize);
                 let mut v = match smt::truth_of(is_good) {
                     Some(false) => Value::Unknown,
-                    _ => self.follow(&st, &good),
+                    // It can be a reference itself.
+                    _ => match self.cx.force(&good) {
+                        Value::Ref(at) => st.mem.whole(self.cx, &st.mem.read_target(self.cx, &at)),
+                        v => v,
+                    },
                 };
                 // What is copied has no drop, whatever type it is.
                 let is_none = smt::truth_of(is_good) == Some(false);

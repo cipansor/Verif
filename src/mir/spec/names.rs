@@ -581,34 +581,64 @@ fn brings(glob: &str, name: &str) -> bool {
     match std_path(glob) {
         // What begins like this is only the names of vectors and of what is done with them.
         Some("arch::x86_64" | "arch::x86") => name.starts_with("__m"),
-        Some(module) => HAS.iter().any(|(m, names)| *m == module && names.contains(&name)),
+        Some(module) => {
+            HAS.iter().any(|(m, names)| *m == module && names.split(' ').any(|n| n == name))
+        }
         None => false,
     }
 }
 
 /// Some of what the modules have that are often imported as a whole.
-const HAS: [(&str, &[&str]); 5] = [
-    ("cell", &["Cell", "Ref", "RefCell", "RefMut", "UnsafeCell"]),
-    ("collections", &["BTreeMap", "BTreeSet", "BinaryHeap", "HashMap", "HashSet", "VecDeque"]),
-    ("rc", &["Rc", "Weak"]),
-    ("sync", &["Arc", "Mutex", "Once", "RwLock", "Weak"]),
+const HAS: [(&str, &str); 14] = [
+    ("cell", "Cell Ref RefCell RefMut UnsafeCell"),
+    ("collections", "BTreeMap BTreeSet BinaryHeap HashMap HashSet VecDeque"),
+    ("cmp", "Eq Ord Ordering PartialEq PartialOrd Reverse"),
+    (
+        "fmt",
+        "Arguments Binary Debug Display Error Formatter LowerExp LowerHex Octal Pointer \
+         UpperExp UpperHex Write",
+    ),
+    (
+        "iter",
+        "Chain Cloned Copied Cycle DoubleEndedIterator Empty Enumerate ExactSizeIterator \
+         Extend Filter FilterMap FlatMap Flatten FromFn FromIterator Fuse FusedIterator \
+         Inspect IntoIterator Iterator Map MapWhile Once OnceWith Peekable Product Repeat \
+         RepeatWith Rev Scan Skip SkipWhile StepBy Successors Sum Take TakeWhile Zip",
+    ),
+    ("marker", "Copy PhantomData Send Sized Sync"),
+    ("mem", "ManuallyDrop MaybeUninit"),
+    (
+        "num",
+        "NonZero NonZeroI128 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI8 NonZeroIsize \
+         NonZeroU128 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU8 NonZeroUsize \
+         ParseFloatError ParseIntError Saturating TryFromIntError Wrapping",
+    ),
+    (
+        "ops",
+        "Add AddAssign BitAnd BitAndAssign BitOr BitOrAssign BitXor BitXorAssign Bound \
+         ControlFlow Deref DerefMut Div DivAssign Drop Fn FnMut FnOnce Index IndexMut Mul \
+         MulAssign Neg Not Range RangeBounds RangeFrom RangeFull RangeInclusive RangeTo \
+         RangeToInclusive Rem RemAssign Shl ShlAssign Shr ShrAssign Sub SubAssign",
+    ),
+    ("rc", "Rc Weak"),
+    (
+        "slice",
+        "Chunks ChunksExact ChunksExactMut ChunksMut Iter IterMut RChunks RChunksExact \
+         RChunksExactMut RChunksMut RSplit RSplitMut RSplitN RSplitNMut Split \
+         SplitInclusive SplitInclusiveMut SplitMut SplitN SplitNMut Windows",
+    ),
+    (
+        "str",
+        "Bytes CharIndices Chars EncodeUtf16 FromStr Lines MatchIndices Matches \
+         ParseBoolError RMatchIndices RMatches RSplit RSplitN RSplitTerminator Split \
+         SplitAsciiWhitespace SplitInclusive SplitN SplitTerminator SplitWhitespace \
+         Utf8Error",
+    ),
+    ("sync", "Arc Mutex Once RwLock Weak"),
     (
         "sync::atomic",
-        &[
-            "AtomicBool",
-            "AtomicI16",
-            "AtomicI32",
-            "AtomicI64",
-            "AtomicI8",
-            "AtomicIsize",
-            "AtomicPtr",
-            "AtomicU16",
-            "AtomicU32",
-            "AtomicU64",
-            "AtomicU8",
-            "AtomicUsize",
-            "Ordering",
-        ],
+        "AtomicBool AtomicI16 AtomicI32 AtomicI64 AtomicI8 AtomicIsize AtomicPtr \
+         AtomicU16 AtomicU32 AtomicU64 AtomicU8 AtomicUsize Ordering",
     ),
 ];
 

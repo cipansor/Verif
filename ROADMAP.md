@@ -97,7 +97,7 @@ everything is decided. The gap is in what can be read and not in what can be pro
     elements. *Done when* an insertion sort is proved with nothing written in it. Of loops over
     iterators, those are open that go over a `zip` or a `skip` of a `filter` whose closure can be
     noticed, that take a `map` with such a closure from behind, that go in steps and divide by the
-    step, and that take items from an iterator whose closure changes what it has captured by `move`.
+    step, that step through what they were given as a `StepBy`, and that take items from an iterator whose closure changes what it has captured by `move`.
 14. **The rest of what a macro can make**: a `$p:pat` or `$s:stmt`, a macro that is called by a
     path, and one that is defined in a body. A contract on one of those is reported as not checked,
     and so is one over a loop of a macro that names a variable of which there are two. Closures that

@@ -233,6 +233,29 @@ impl Symbols<'_> {
         }
     }
 
+    /// The characters that are left behind `n` of them, or in front of the last `n`, and what is
+    /// known of where that is: how many bytes they take only they can say.
+    pub(super) fn past_chars(&self, of: &Chars, n: Var, back: bool) -> Option<(Chars, Pred)> {
+        let end = of.end(self);
+        let at = self.left_open(64, "how many bytes some characters take".into());
+        let far = if back { smt::sub(end, at) } else { smt::sub(at, of.front) };
+        let left = smt::sub(end, of.front);
+        let known = [
+            smt::ule(of.front, at),
+            smt::ule(at, end),
+            self.is_boundary(&of.of, at)?,
+            // Each has one byte at least, unless there are no more, and four at most.
+            smt::ule(smt::ite(smt::ult(n, left), n, left), far),
+            smt::or(smt::uge_const(n, 1 << 61), smt::ule(far, smt::mul(n, number(LONGEST)))),
+        ];
+        let mut next = of.clone();
+        match back {
+            true => next.back = smt::sub(self.settled(of.of.len), at),
+            false => next.front = at,
+        }
+        Some((next, smt::all(&known)))
+    }
+
     /// The character that begins at an index.
     pub(crate) fn char_at(&self, s: &Seq, at: Var) -> Option<Char> {
         let first = self.byte_in(s, at)?;

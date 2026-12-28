@@ -166,6 +166,12 @@ impl Eval<'_, '_> {
             Value::Enum(x) if x.def.is_std() => {
                 self.of_choice(e, m, args, &k, &x).unwrap_or_else(|| Err(refuse()))
             }
+            v @ (Value::Iter(_) | Value::Record(..)) if args.is_empty() && m == "size_hint" => {
+                self.s.cx.size_hint_of(self.memory(), &v).map(|v| k.part(v)).ok_or_else(refuse)
+            }
+            v @ (Value::Iter(_) | Value::Record(..)) if args.is_empty() && m == "len" => {
+                self.s.cx.len_of(self.memory(), &v).map(|n| k.part(n)).ok_or_else(refuse)
+            }
             Value::Iter(it) if args.is_empty() && m != "into_remainder" => {
                 self.s.cx.shown_by(&it, m).map(|v| k.part(v)).ok_or_else(refuse)
             }

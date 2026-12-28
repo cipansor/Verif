@@ -24,7 +24,7 @@ pub(super) struct Walker {
     /// The types of its fields.
     fields: &'static [&'static str],
     /// How many of its parameters are iterators that it goes over, from the first.
-    over: usize,
+    pub(super) over: usize,
     /// Whether it is one of these whatever it goes over.
     always: bool,
     fused: Fused,

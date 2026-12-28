@@ -1040,6 +1040,23 @@ impl Went {
 }
 
 impl Iter {
+    /// A `Range` or `RangeInclusive`, as an iterator over a type with a known step, or a
+    /// `&mut` to an iterator, which is one itself.
+    pub(crate) fn of(v: Value) -> Option<Iter> {
+        match v {
+            Value::Iter(it) => Some(*it),
+            Value::Ref(place) => Some(Iter::At(place)),
+            Value::Record(ref def, _)
+                if matches!(def.name.as_str(), "std::ops::Range" | "std::ops::RangeInclusive") =>
+            {
+                // A `char` range steps over the surrogates.
+                let int = Int::of(&def.fields[0].ty)?;
+                (int != Int::Char).then_some(Iter::Range(v))
+            }
+            _ => None,
+        }
+    }
+
     /// One with no items left.
     pub(crate) fn nothing() -> Iter {
         Iter::Queue(Queue::default())

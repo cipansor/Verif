@@ -291,7 +291,7 @@ impl<'a> Machine<'_, 'a> {
             Iter::Range(_) | Iter::Chars(_) | Iter::Pieces(_) => Glue::Nothing,
             Iter::At(at) => match self.follow(st, &Value::Ref(at.clone())) {
                 Value::Iter(it) => self.item_glue(st, &it),
-                v => match self.as_iter(v) {
+                v => match Iter::of(v) {
                     Some(it) => self.item_glue(st, &it),
                     None => Glue::Long,
                 },
@@ -413,9 +413,9 @@ impl<'a> Machine<'_, 'a> {
         let mut sum = number(0);
         if let Iter::At(at) = it {
             let at = Value::Ref(at.clone());
-            let was = self.as_iter(self.follow(before, &at))?;
+            let was = Iter::of(self.follow(before, &at))?;
             if self.may_cut_off(&was, back) {
-                let is = self.as_iter(self.follow(now, &at))?;
+                let is = Iter::of(self.follow(now, &at))?;
                 let (was, is) = (self.never_reached(before, &was)?, self.never_reached(now, &is)?);
                 sum = smt::ite(smt::ult(is, was), smt::sub(was, is), number(0));
             }
@@ -453,7 +453,7 @@ impl<'a> Machine<'_, 'a> {
         let is_lent = matches!(self.cx.force(v), Value::Ref(_));
         let it = match self.iter_over(before, self.cx.force(v)) {
             Some(Value::Ref(at)) => Iter::At(at),
-            Some(v) => self.as_iter(v)?,
+            Some(v) => Iter::of(v)?,
             None => return None,
         };
         if self.leaves_out_long(before, &it) || !self.gives_all_up(before, c, &it) {

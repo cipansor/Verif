@@ -471,6 +471,19 @@ impl Open {
     }
 }
 
+/// How many items an iterator gives at most, where a `take` of a constant says so.
+fn gives_at_most(it: &Iter) -> Option<u64> {
+    match it {
+        Iter::Take(i, n) => constant(*n).into_iter().chain(gives_at_most(i)).min(),
+        Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) | Iter::Skip(i, _) => {
+            gives_at_most(i)
+        }
+        Iter::Map(i, _) | Iter::Filter(i, _) | Iter::FilterMap(i, _) => gives_at_most(i),
+        Iter::Zip(a, b, _) => gives_at_most(a).into_iter().chain(gives_at_most(b)).min(),
+        _ => None,
+    }
+}
+
 /// The value of an item that it is compared by.
 type Key = Rc<dyn Fn(&Symbols<'_>, Var) -> Result<Item, String>>;
 
@@ -529,7 +542,7 @@ impl Machine<'_, '_> {
         });
         let Ok(Some((value, until))) = found else { return Ok(None) };
         let left = match until {
-            None => Some(Iter::nothing()),
+            None => Some(self.emptied(&it)),
             Some(n) => self.cx.behind(&it, n, &after.mem),
         };
         *st = after;
@@ -645,6 +658,10 @@ impl Machine<'_, '_> {
 
     /// Whether the items are to be pulled one by one. `any` number of them is not.
     fn are_few(&mut self, st: &mut State, it: &Iter, any: bool) -> bool {
+        // What a `take` of a few leaves where they were is known once they are pulled.
+        if !any && gives_at_most(it).is_some_and(|n| n <= FEW) {
+            return true;
+        }
         let Some(n) = self.cx.positions(it, &st.mem) else { return true };
         match constant(n) {
             _ if any => false,

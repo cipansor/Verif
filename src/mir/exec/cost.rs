@@ -412,7 +412,7 @@ impl<'a> Machine<'_, 'a> {
             }
             ("Extend", "extend") => {
                 let from = self.iter_over(st, self.cx.force(&c.arg(1)))?;
-                self.each_item(st, &self.as_iter(from)?)
+                self.each_item(st, &Iter::of(from)?)
             }
             ("Add" | "AddAssign", _) if matches!(self.cx.layouts.shape(ty), Shape::String) => {
                 Some(Work::Is(self.len_of(st, &c.arg(1))?))
@@ -437,9 +437,9 @@ impl<'a> Machine<'_, 'a> {
         let it = |m: &Self| match this.clone() {
             Value::Ref(at) => match m.follow(st, &Value::Ref(at.clone())) {
                 Value::Iter(it) => Some(*it),
-                v => m.as_iter(v),
+                v => Iter::of(v),
             },
-            v => m.as_iter(v),
+            v => Iter::of(v),
         };
         match c.method() {
             "into_iter" | "copied" | "enumerate" | "rev" | "map" | "filter" | "filter_map"

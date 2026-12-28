@@ -7,6 +7,7 @@
 use crate::mir::exec::attempts::{find_bound, find_slow};
 use crate::mir::exec::closed::Subject;
 use crate::mir::exec::layout::{Layouts, Shape};
+use crate::mir::exec::numbered::Tells;
 use crate::mir::exec::obligation::MirReport;
 use crate::mir::exec::root::RunOptions;
 use crate::mir::link::{Claim, Linked};
@@ -46,6 +47,11 @@ impl Sizes {
             Shape::Slice(_) | Shape::Str | Shape::Vec(_) | Shape::String => {
                 self.lens.push(then(format!("{at}.len()")));
             }
+            _ if of.tells(ty).is_some() => self.lens.push(match of.tells(ty) {
+                Some(Tells::All) => then(format!("{at}.len()")),
+                Some(Tells::Text) => then(format!("{at}.as_str().len()")),
+                _ => then(format!("{at}.size_hint().1.unwrap()")),
+            }),
             Shape::Pointer { to, mutable, raw: false } => {
                 let at = match of.shape(&to) {
                     Shape::Int(_) => format!("*{at}"),
@@ -60,7 +66,7 @@ impl Sizes {
                     self.add(of, to, at, left, deep + 1);
                 }
             }
-            Shape::Record(def) if deep < DEEP => {
+            Shape::Record(def) if deep < DEEP && !def.is_walker() => {
                 for (i, f) in def.fields.iter().enumerate() {
                     let name = f.name.clone().unwrap_or(i.to_string());
                     self.add(of, &f.ty, &format!("{at}.{name}"), left, deep + 1);

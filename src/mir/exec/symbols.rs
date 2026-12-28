@@ -602,7 +602,7 @@ impl<'a> Symbols<'a> {
     }
 
     /// The same, of what a reference leads to that `by` made.
-    fn lent_by(&self, by: Maker, value: Value) -> Slot {
+    pub(super) fn lent_by(&self, by: Maker, value: Value) -> Slot {
         let slot = self.outside(value);
         if !by.alone {
             self.anywhere.borrow_mut().insert(slot);
@@ -780,8 +780,11 @@ impl<'a> Symbols<'a> {
             Shape::Bool => {
                 Value::Bool(self.place(self.var(1, label, Show::Bool), at("")).eq_val(1))
             }
-            // Not everything that fits in the fields is one that somebody can have made.
-            Shape::Record(def) if def.is_walker() && !by.round => Value::Unknown,
+            // Which one an element is depends on the index.
+            Shape::Record(def) if def.is_walker() && !by.round => match place {
+                None => self.any_walker(&def, label, by),
+                Some(_) => Value::Unknown,
+            },
             Shape::Record(def) if def.is_shared() || def.has_counts() => {
                 // What there is behind a `Weak` can be gone, and it is one itself.
                 let is_weak = def.is_shared() && !matches!(def.fields[0].ty, Ty::Ref { .. });
@@ -926,7 +929,9 @@ impl<'a> Symbols<'a> {
                     let slot = self.new_cell(home, first, &of, label);
                     Value::Cell(Target::At(Loc::slot(slot)))
                 }
-                None => self.any_items(&name, label, by).unwrap_or(Value::Unknown),
+                None => (self.any_items(&name, label, by))
+                    .or_else(|| self.any_adapter(&name, label, by).filter(|_| place.is_none()))
+                    .unwrap_or(Value::Unknown),
             },
         }
     }
@@ -1099,7 +1104,14 @@ impl<'a> Symbols<'a> {
     ///
     /// Of a type parameter it may be longer, since the type may take no space at all; but then
     /// nothing can multiply its length by its size either.
-    fn sized(&self, elem: Ty, kind: Kind, label: &str, place: Option<&Place>, by: Maker) -> Value {
+    pub(super) fn sized(
+        &self,
+        elem: Ty,
+        kind: Kind,
+        label: &str,
+        place: Option<&Place>,
+        by: Maker,
+    ) -> Value {
         let len = self.var(USIZE_WIDTH, &format!("{label}.len()"), Show::Int(Int::Usize));
         let len = self.place(len, place.map(|p| p.then("#len")));
         self.lengths.borrow_mut().push(len);

@@ -915,8 +915,8 @@ no use for it, with the closure that took it along, or by `v.into_iter().take(1)
 rest.
 
 `cargo verif --linear` asks it of each function that it checks, with nothing written at all. It
-looks for a bound that is linear in the lengths and the numbers that the function is given, and
-proves it:
+looks for a bound that is linear in the lengths and the numbers that the function is given, and in
+how many items its iterators have left, and proves it:
 
 ```text
   sum      verified (0 obligation(s), 0 panic(s) ruled out), steps() <= 2 * s.len() + 16
@@ -1535,7 +1535,15 @@ included. A call to one that is not on this list is `incomplete`.
   not ask for that is refused, since the library does not say what it asks. What `next` or a search
   leaves is still there, through `by_ref` or `for x in &mut it` too. `len`,
   `size_hint`, `as_slice`, `Chars::as_str`, `CharIndices::offset` and the `remainder` of
-  `chunks_exact` say what is left. A clause can ask for the last four.
+  `chunks_exact` say what is left, in a clause as well: `c.len() < old(c.len())`,
+  `steps: 2 * old(self.chars.size_hint().1.unwrap()) + 1`.
+- **An iterator that is given, or that is in a field**: a `Take<Skip<slice::Iter<'_, T>>>`, a
+  `Peekable<Chars<'_>>`, a `Chain`, a `Zip`, an `Enumerate`, `CharIndices` and the others are any
+  that somebody can have made and asked for something before. A `peekable` that has seen the end is
+  at the end, one that has seen the item 4 of an `enumerate` goes on with 5, and that has not counted
+  further than there can be items. A `StepBy` over a slice is not known. How many bytes `skip(n)`
+  leaves out of a text is only known for an `n` in the program: for another one it can be any that
+  `n` characters can have, and a mistake that depends on it is `incomplete`.
 - **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,
   `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked
   to print. The `Display`, `Debug` and so on of each value of the crate is run. For a `fmt` that is

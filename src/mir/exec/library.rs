@@ -322,6 +322,9 @@ impl<'a> Machine<'_, 'a> {
                 return Some(("RangeFrom::nth".into(), bindings, c.args.clone()));
             }
         }
+        if let Some(at_once) = self.rest_at_once(&of, &item, c, method) {
+            return Some(at_once);
+        }
         let mut bindings = Bindings::new();
         let mut args = c.args.clone();
         let mut bind = |name: &str, ty: Ty| {
@@ -449,6 +452,26 @@ impl<'a> Machine<'_, 'a> {
         bind("I", of);
         bind("Item", item);
         Some((name.to_string(), bindings, args))
+    }
+
+    /// What goes over all that is left of a `Peekable` over an iterator that is not run, but known
+    /// as a whole.
+    fn rest_at_once(&self, of: &Ty, item: &Ty, c: &Call, method: &str) -> Option<Written> {
+        let layouts = &self.cx.layouts;
+        let (over, owned) = match of {
+            Ty::Ref { mutable: true, to } => (&**to, ""),
+            of => (of, "_owned"),
+        };
+        let name = ty_label(over);
+        let walker = layouts.walker(&name).filter(|w| w.name == "Peekable")?;
+        let args = type_args(&name);
+        // An item is dropped once there is a next one.
+        let is_plain = self.needs_drop(item) == Ok(false) && !layouts.is_run(args.first()?);
+        if !is_plain || !matches!(method, "last" | "count") {
+            return None;
+        }
+        let bindings = layouts.bound_in(walker, &args)?;
+        Some((format!("Peekable::{method}{owned}"), bindings, c.args.clone()))
     }
 
     /// `Vec::retain` and `Vec::retain_mut`, of what has a destructor.

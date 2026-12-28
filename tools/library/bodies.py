@@ -998,6 +998,73 @@ for m, ref in (("peek", "&"), ("peek_mut", "&mut ")):
         },
     )
 PEEK = adapter_of("Peekable", "I")
+
+
+def at_once(method, ret, start, one, locs, told):
+    """A method that goes over all that is left, which asks what it goes over for the rest."""
+    adapter(
+        "Peekable",
+        "I",
+        method,
+        ret,
+        {"r": "&mut I", "d": "isize", **locs},
+        {
+            "start": [
+                start,
+                f"$d = discriminant({PEEKED})",
+                "switchInt(move $d) -> [1: @held, otherwise: @ask]",
+            ],
+            "held": [
+                f"$d = discriminant({HELD})",
+                "switchInt(move $d) -> [1: @one, otherwise: @none]",
+            ],
+            "one": [one, none(O2, PEEKED), "goto -> @ask"],
+            "none": [none(O2, PEEKED), "goto -> @end"],
+            "ask": [
+                "$r = &mut " + field(0, "I"),
+                f"$o = <&mut I as Iterator>::{method}(move $r) " + to("told"),
+            ],
+            **told,
+            "end": ["return"],
+        },
+    )
+    body(
+        f"Peekable::{method}_owned",
+        [PEEK],
+        ret,
+        {"r": f"&mut {PEEK}"},
+        {
+            "start": [
+                "$r = &mut _1",
+                f"_0 = <&mut {PEEK} as Iterator>::{method}(move $r) " + to("end"),
+            ],
+            **ends("_1"),
+        },
+    )
+
+
+at_once(
+    "last",
+    OUT,
+    none("Out"),
+    f"_0 = move {HELD}",
+    {"o": OUT},
+    {
+        "told": ["$d = discriminant($o)", "switchInt(move $d) -> [1: @more, otherwise: @end]"],
+        "more": ["_0 = move $o", "goto -> @end"],
+    },
+)
+at_once(
+    "count",
+    "usize",
+    "_0 = const 0_usize",
+    "_0 = const 1_usize",
+    {"o": "usize", "s": "(usize, bool)"},
+    {
+        "told": ["$s = AddWithOverflow(copy _0, copy $o)", fits("_0", "copy $o", "sum")],
+        "sum": ["_0 = move ($s.0: usize)", "goto -> @end"],
+    },
+)
 adapter(
     "Peekable",
     "I",

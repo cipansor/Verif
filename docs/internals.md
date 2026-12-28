@@ -401,6 +401,13 @@ How far `eq` goes over what is only lent is another, and it changed between two 
 What `take` and `enumerate` have counted once there was no item is a third: it shows where the
 iterator goes on after that, so from there on it is any number that it can be.
 
+**An iterator that somebody else made** (`adapted.rs`) has to be one that there can be, or else a
+counterexample is of something that no program does. Each part of one can mostly be anything,
+whatever the others are. Where that is not so, what goes with it is assumed: that nothing comes
+after the end that a `peekable` saw, and that what it saw of a `CharIndices` is right in front of
+what is left. And where it is not worked out what goes together, the parts are named as guesses, so
+that a proof holds, since it is about more than there is, and a counterexample does not.
+
 **What a closure took** is dropped by whoever lets go of the closure, and nothing in the MIR says
 so when that is a function of the library or a `call_once`. `src/mir/exec/closures.rs` runs those
 drops where the closure is called by the crate. Of a function of the library it is not documented
