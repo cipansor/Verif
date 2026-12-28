@@ -230,6 +230,7 @@ programs that were wrong for one reason.
 | 188 | a `chain` or a `zip` over a `step_by`, a `take_while` or the characters of a text was `verified` to take fewer steps than it does | false proof | `an_iterator_with_fewer_items_than_places_is_asked_no_less` (`tests/mir/steps.rs`) | `f3f868c` | 2026-12-28 |
 | 189 | `x.iter().step_by(2).map(f).count()` was `FAILED` for calling `f` with every element, and it calls it with every other one | false refutation | `an_iterator_with_fewer_items_than_places_is_asked_no_less` (`tests/mir/steps.rs`) | `f3f868c` | 2026-12-28 |
 | 190 | `max_by_key` over texts that are their own keys was `verified` to take two steps for each of them, and it compares them; `binary_search_by_key` and `sort_by_key` did not count it either | false proof | `a_key_takes_time_to_compare_and_to_drop` (`tests/mir/steps.rs`) | `a215341` | 2026-12-28 |
+| 191 | `steps: 20` was `FAILED` of a sort of five numbers, which the library compares ten times at most | false refutation | `a_key_takes_time_to_compare_and_to_drop` (`tests/mir/steps.rs`) | `dd53a3a` | 2026-12-28 |
 
 ## What this says about a proof
 
