@@ -13,6 +13,7 @@ use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::models::vector::is_module_of_vectors;
 use crate::mir::exec::promised::Promised;
+use crate::mir::exec::symbols::is_code;
 use crate::mir::exec::value::Grant;
 use crate::mir::link::{Bindings, Linked};
 use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
@@ -287,6 +288,8 @@ pub(crate) struct Layouts<'a> {
     nested: RefCell<BTreeMap<String, bool>>,
     /// Which types a cell is in, or behind a reference in them.
     reach: RefCell<BTreeMap<String, bool>>,
+    /// The same of [`Self::leads_to_code`].
+    runs: RefCell<BTreeMap<String, bool>>,
     /// The one struct whose invariant counts, where not all do.
     pub(crate) only: Option<usize>,
     /// Whether the function is only asked whether it keeps a guess. What is written is for the
@@ -353,6 +356,7 @@ impl<'a> Layouts<'a> {
             with: RefCell::default(),
             nested: RefCell::default(),
             reach: RefCell::default(),
+            runs: RefCell::default(),
             only: None,
             guesses: false,
             has_defaults,
@@ -531,21 +535,24 @@ impl<'a> Layouts<'a> {
         if let Some(known) = self.reach.borrow().get(&label) {
             return *known;
         }
-        let reaches = self.finds_a_cell(ty);
+        let is_cell = |s: &Shape| match s {
+            Shape::Opaque(name) => self.cell(&Ty::Other(name.clone())).is_some(),
+            _ => false,
+        };
+        let reaches = self.reaches(ty, &is_cell);
         self.reach.borrow_mut().insert(label, reaches);
         reaches
     }
 
-    fn finds_a_cell(&self, ty: &Ty) -> bool {
+    /// Whether there is such a shape in a type, or in what its pointers lead to.
+    fn reaches(&self, ty: &Ty, is_it: &dyn Fn(&Shape) -> bool) -> bool {
         let left = RefCell::new(vec![ty.clone()]);
         let mut seen = BTreeSet::new();
-        let is_none = |s: &Shape| match s {
-            Shape::Opaque(name) => self.cell(&Ty::Other(name.clone())).is_none(),
-            Shape::Pointer { to, .. } => {
+        let is_none = |s: &Shape| {
+            if let Shape::Pointer { to, .. } = s {
                 left.borrow_mut().push(to.clone());
-                true
             }
-            _ => true,
+            !is_it(s)
         };
         loop {
             let Some(ty) = left.borrow_mut().pop() else { return false };
@@ -553,6 +560,19 @@ impl<'a> Layouts<'a> {
                 return true;
             }
         }
+    }
+
+    /// Whether a value of a type has a function in it, or something that is only known as a
+    /// `dyn Tr`, or leads to one.
+    pub(crate) fn leads_to_code(&self, ty: &Ty) -> bool {
+        let label = ty_label(ty);
+        if let Some(known) = self.runs.borrow().get(&label) {
+            return *known;
+        }
+        let is_code = |s: &Shape| matches!(s, Shape::Opaque(name) if is_code(name));
+        let leads = self.reaches(ty, &is_code);
+        self.runs.borrow_mut().insert(label, leads);
+        leads
     }
 
     /// Whether what a value of a type leads to can have a cell in it.

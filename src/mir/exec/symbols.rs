@@ -708,6 +708,11 @@ impl<'a> Symbols<'a> {
         self.behind.borrow().iter().find(|(other, _)| other == at)?.1.clone()
     }
 
+    /// Whether the elements of an origin came from outside of the function.
+    pub(super) fn is_from_outside(&self, origin: u32) -> bool {
+        self.elements.borrow().get(origin as usize).is_some_and(|o| o.by.outside)
+    }
+
     /// An arbitrary value that `by` made, which may be part of an element.
     pub(super) fn any_at(&self, ty: &Ty, label: &str, place: Option<Place>, by: Maker) -> Value {
         let (ty, label) = (ty.clone(), label.into());
@@ -2057,7 +2062,7 @@ fn table(writes: &mut Vec<(Index, Value)>) -> Option<Vec<(u64, Value)>> {
 
 /// Whether a type is that of a function or of what is behind a `dyn Tr`: code, and not only a
 /// value.
-fn is_code(name: &str) -> bool {
+pub(super) fn is_code(name: &str) -> bool {
     is_function(name) || name.starts_with("dyn ") || name.starts_with("impl ")
 }
 

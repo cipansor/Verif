@@ -2,7 +2,7 @@
 //! behind a `dyn`, and a function that is an argument. It can do whatever its type lets it, and
 //! a proof says of which it is taken that it does not panic.
 
-use crate::support::{none_is_proved, pick, told_apart, verify_all_src, verify_src};
+use crate::support::{none_is_proved, pick, sorted, told_apart, verify_all_src, verify_src};
 use verif::mir::verify::FnOutcome;
 
 /// What a proof hangs on, as the report calls it.
@@ -532,4 +532,100 @@ pub fn unused<T: Tr>(t: &T, x: u8) -> u8 { (t.pick())(x); x }
     }
     assert!(matches!(pick(&outcomes, "given"), FnOutcome::Failed { .. }));
     assert!(matches!(pick(&outcomes, "unused"), FnOutcome::Verified { .. }));
+}
+
+/// Others can call what the function put in a cell of theirs, and so can the function itself when
+/// it gets it back from there. That is no code that somebody brought along, and it may panic.
+#[test]
+fn what_the_function_left_in_a_cell_is_its_own() {
+    sorted(
+        r#"
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+type F = fn(u8) -> u8;
+type Held = Box<dyn Fn(u8) -> u8>;
+pub trait Tr { fn go(&self, x: u8) -> u8; }
+pub struct Own;
+impl Tr for Own { fn go(&self, x: u8) -> u8 { 100 + x % 100 } }
+pub struct Drops(pub Cell<u8>);
+impl Tr for Drops { fn go(&self, x: u8) -> u8 { x } }
+impl Drop for Drops {
+    fn drop(&mut self) { spec! { requires: true } self.0.set(self.0.get().wrapping_add(1)); }
+}
+pub trait Has { fn has(&self) -> F; }
+
+pub fn in_a_cell_is_not_known(c: &Cell<F>, g: &dyn Fn(), x: u8) -> u8 {
+    c.set(|x| 200 + x);
+    g();
+    c.get()(x)
+}
+pub fn in_a_box_is_not_known(c: &Cell<Option<Held>>, g: &dyn Fn(), x: u8) -> u8 {
+    c.set(Some(Box::new(|x| 200 + x)));
+    g();
+    match c.take() { Some(f) => f(x), None => 0 }
+}
+pub fn by_a_method_is_not_known(c: &Cell<Option<Box<dyn Tr>>>, g: &dyn Fn(), x: u8) -> u8 {
+    c.set(Some(Box::new(Own)));
+    g();
+    match c.take() { Some(f) => f.go(x), None => 0 }
+}
+pub fn when_it_goes_is_not_known(c: &Cell<Option<Box<dyn Tr>>>, g: &dyn Fn()) {
+    c.set(Some(Box::new(Drops(Cell::new(0)))));
+    g();
+    drop(c.take());
+}
+pub fn in_a_list_is_not_known(c: &RefCell<Vec<Held>>, g: &dyn Fn(), x: u8) -> u8 {
+    if let Ok(mut v) = c.try_borrow_mut() { v.push(Box::new(|x| 200 + x)); }
+    g();
+    let r = match c.try_borrow() {
+        Ok(v) => match v.first() { Some(f) => f(x), None => 0 },
+        _ => 1,
+    };
+    r
+}
+pub fn by_an_rc_is_not_known(c: &Rc<Cell<F>>, g: &dyn Fn(), x: u8) -> u8 {
+    let d = c.clone();
+    d.set(|x| 200 + x);
+    g();
+    c.get()(x)
+}
+pub fn by_a_drop_is_not_known<T: Has>(c: &Cell<F>, t: T, x: u8) -> u8 {
+    c.set(|x| 200 + x);
+    drop(t);
+    c.get()(x)
+}
+pub fn by_another_cell_is_not_known(c: &Cell<F>, d: &Cell<F>, x: u8) -> u8 {
+    c.set(|x| 200 + x);
+    d.get()(x)
+}
+/// `t` can have the same cell.
+pub fn given_back_is_not_known<T: Has>(c: &Cell<F>, t: &T, x: u8) -> u8 {
+    c.set(|x| 200 + x);
+    t.has()(x)
+}
+
+pub fn theirs(c: &Cell<Option<Held>>, g: &dyn Fn(), x: u8) -> u8 {
+    g();
+    match c.take() { Some(f) => f(x), None => 0 }
+}
+pub fn theirs_in_a_list(c: &RefCell<Vec<Held>>, n: &Cell<u8>, g: &dyn Fn(), x: u8) -> u8 {
+    n.set(n.get().wrapping_add(1));
+    g();
+    let r = match c.try_borrow() {
+        Ok(v) => match v.first() { Some(f) => f(x), None => 0 },
+        _ => 1,
+    };
+    r
+}
+pub fn given_on(c: &Cell<Option<Box<dyn Tr>>>, d: Box<dyn Tr>, g: &dyn Fn(), x: u8) -> u8 {
+    c.set(Some(d));
+    g();
+    match c.take() { Some(f) => f.go(x), None => 0 }
+}
+pub fn given_back<T: Has>(c: &Cell<F>, d: F, t: &T, x: u8) -> u8 {
+    c.set(d);
+    t.has()(x)
+}
+"#,
+    );
 }

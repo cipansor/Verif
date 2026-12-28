@@ -223,6 +223,9 @@ pub(crate) struct Shaken {
     /// made a number, or a raw pointer to it was put where other threads look. Who they are, and
     /// what they do with it, is not followed.
     abroad: bool,
+    /// Whether a function of the crate can be where others look, and so in what they leave or give
+    /// back.
+    ours: bool,
     /// Once some `Rc`s were made or dropped, and it is not known of what.
     counted: Option<Recount>,
     /// The counts that need not have been what they are here, with those that were written since
@@ -913,14 +916,15 @@ impl Memory {
                 }
             }
         }
-        let Shaken { by: before, abroad, counted, .. } = &*self.shaken;
+        let Shaken { by: before, abroad, ours, counted, .. } = &*self.shaken;
         let (by, abroad, mut counted) = (before.or(by), *abroad, counted.clone());
+        let ours = *ours || slots.iter().any(|slot| self.has_code_of_ours(cx, *slot));
         if let Some(all) = &mut counted {
             all.since.extend(&slots);
             all.alone.retain(|slot| !slots.contains(slot) && !missed.contains_key(slot));
         }
         let missed = missed.into_iter().filter(|(slot, _)| !since.contains(slot)).collect();
-        self.shaken = Rc::new(Shaken { by, freely, since, abroad, counted, missed });
+        self.shaken = Rc::new(Shaken { by, freely, since, abroad, ours, counted, missed });
     }
 
     /// Put in a cell what is in those `slots` by now that are the same, where one is. That is a
@@ -980,6 +984,7 @@ impl Memory {
     pub(crate) fn is_shaken_as(&self, cx: &Symbols<'_>, head: &Memory) -> bool {
         head.shaken.by.or(self.shaken.by) == head.shaken.by
             && (head.shaken.abroad || !self.shaken.abroad)
+            && (head.shaken.ours || !self.shaken.ours)
             && match (&head.shaken.counted, &self.shaken.counted) {
                 (_, None) => true,
                 (None, _) => false,
@@ -1024,6 +1029,7 @@ impl Memory {
             freely: false,
             since: since.collect(),
             abroad: a.shaken.abroad || b.shaken.abroad,
+            ours: a.shaken.ours || b.shaken.ours,
             counted: match (&a.shaken.counted, &b.shaken.counted) {
                 (None, None) => None,
                 (Some(a), Some(b)) => Some(Recount {
@@ -1060,6 +1066,79 @@ impl Memory {
     pub(crate) fn all_abroad(&mut self) {
         if !self.shaken.abroad {
             Rc::make_mut(&mut self.shaken).abroad = true;
+        }
+    }
+
+    /// Whether a function in what others leave or give back can be one of the crate, which was put
+    /// where they look.
+    pub(crate) fn is_code_of_ours_out(&self) -> bool {
+        self.shaken.ours
+    }
+
+    /// Others can look in every cell that they have a way to.
+    fn gives_code(&mut self, cx: &Symbols<'_>) {
+        if self.shaken.ours {
+            return;
+        }
+        let mut cells = (0..cx.how_many_cells()).map(Slot::Cell);
+        let is_open = |slot| !cx.is_ours(slot) && self.holds(&slot) && !self.is_stale(cx, slot);
+        if cells.any(|slot| is_open(slot) && self.has_code_of_ours(cx, slot)) {
+            Rc::make_mut(&mut self.shaken).ours = true;
+        }
+    }
+
+    fn has_code_of_ours(&self, cx: &Symbols<'_>, slot: Slot) -> bool {
+        let has = self.held(cx, &Loc::slot(slot));
+        cx.type_in(slot).is_none_or(|ty| self.is_code_of_ours(cx, &has, &ty, &mut { MAX_LOOKED }))
+    }
+
+    /// Whether a value of a type has a function of the crate in it, or leads to one: there can be
+    /// one, and it is not known to be one that somebody else brought along.
+    fn is_code_of_ours(&self, cx: &Symbols<'_>, v: &Value, ty: &Ty, left: &mut u32) -> bool {
+        if !cx.layouts.leads_to_code(ty) {
+            return false;
+        }
+        let Some(less) = left.checked_sub(1) else { return true };
+        *left = less;
+        // Nobody looked at it yet.
+        if let Value::Lazy(l) = v {
+            if l.by.outside && l.either.is_none() && l.cell.get().is_none() {
+                return false;
+            }
+        }
+        let mut one = |v: &Value, ty: &Ty| self.is_code_of_ours(cx, v, ty, left);
+        match (cx.layouts.shape(ty), cx.force(v)) {
+            (_, Value::Brought(_)) => false,
+            // It is looked at by itself.
+            (_, Value::Cell(_)) => false,
+            (Shape::Pointer { to, .. }, Value::Ref(at) | Value::Ptr(at)) => {
+                at.cases().iter().any(|(_, loc)| one(&self.held(cx, loc), &to))
+            }
+            (Shape::Box(to), Value::Boxed(v)) => one(&v, &to),
+            (Shape::Record(def), Value::Record(_, parts)) => {
+                parts.iter().zip(&def.fields).any(|(v, f)| one(v, &f.ty))
+            }
+            (Shape::Enum(def), Value::Enum(e)) => {
+                let held = e.payload.iter().filter(|(k, _)| e.admits(**k));
+                let mut held = held.filter_map(|(k, parts)| {
+                    Some(parts.iter().zip(&def.variants.get(*k as usize)?.payload.fields))
+                });
+                held.any(|mut parts| parts.any(|(v, f)| one(v, &f.ty)))
+            }
+            (Shape::Vec(t) | Shape::Slice(t) | Shape::Array(t, _), Value::Seq(s)) => {
+                match &*s.contents {
+                    Contents::Base { rest, writes } => {
+                        let is_others = match rest {
+                            Rest::Nothing => true,
+                            Rest::Origin(n) => cx.is_from_outside(*n),
+                            _ => false,
+                        };
+                        !is_others || writes.iter().any(|(_, v)| one(v, &t))
+                    }
+                    _ => true,
+                }
+            }
+            _ => true,
         }
     }
 
@@ -1121,6 +1200,7 @@ impl Machine<'_, '_> {
     pub(super) fn others_run(&mut self, st: &mut State, given: &[Value], free: bool) {
         self.others_may_write(st);
         let found = self.cx.gives_out(&mut st.mem, given);
+        st.mem.gives_code(self.cx);
         if self.cx.cells.borrow().is_empty() {
             return;
         }
@@ -1245,7 +1325,7 @@ impl Machine<'_, '_> {
             .collect();
         let is_whole = |(_, how): &(Slot, Alikeness)| *how == Alikeness::Whole;
         let is_simple = alike.len() <= MAX_ALIKE && alike.iter().all(is_whole);
-        let outside = !st.mem.shaken.by.is_any();
+        let outside = !st.mem.shaken.by.is_any() && !st.mem.is_code_of_ours_out();
         let was = match self.cx.is_count(slot) {
             true => st.mem.counted_before(self.cx, slot),
             false => None,
@@ -1353,7 +1433,7 @@ impl Memory {
 impl Symbols<'_> {
     /// Anything that can be in a cell, for one of which it is not known who wrote there.
     pub(crate) fn any_in(&self, mem: &Memory, slot: Slot) -> Option<Value> {
-        self.left_in(slot, !mem.shaken.by.is_any(), false, None)
+        self.left_in(slot, !mem.shaken.by.is_any() && !mem.is_code_of_ours_out(), false, None)
     }
 
     /// Any value in a cell that somebody left there: code from `outside`, or this. If it is not

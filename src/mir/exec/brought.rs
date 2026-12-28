@@ -35,6 +35,11 @@ const MAX_DEPTH: u32 = 6;
 /// code it has to keep them.
 const LEFT: Maker = Maker { outside: true, ..Maker::KEEPER };
 
+/// The same, where a function in it can be one of the crate that they found somewhere.
+fn left_by_others(st: &State) -> Maker {
+    Maker { outside: !st.mem.is_code_of_ours_out(), ..LEFT }
+}
+
 /// A call of it.
 pub(super) struct Visit<'c> {
     /// How the report calls what is run.
@@ -229,7 +234,7 @@ impl<'a> Machine<'_, 'a> {
             // It does not come back.
             return Ok(Vec::new());
         }
-        let ret = self.cx.any_at(v.ret, &v.label, None, LEFT);
+        let ret = self.cx.any_at(v.ret, &v.label, None, left_by_others(&st));
         st.absorb(self.cx);
         Ok(vec![(st, ret)])
     }
@@ -237,6 +242,7 @@ impl<'a> Machine<'_, 'a> {
     /// Whoever can write to these places leaves anything there, called `left`, that has the
     /// invariant of its type.
     fn leaves_any(&self, st: &mut State, open: Vec<(Target, Ty)>, left: &str) -> Result<(), ()> {
+        let by = left_by_others(st);
         for (at, ty) in open {
             let old = self.cx.force(&st.mem.read_target(self.cx, &at));
             let old = self.cx.as_seen_by(old, Some(&ty));
@@ -251,9 +257,9 @@ impl<'a> Machine<'_, 'a> {
                 // It can write its elements, and not how many there are.
                 Value::Seq(s) if !s.growable => {
                     let kind = if s.is_text() { Kind::Str } else { Kind::Fixed };
-                    self.cx.sequence(s.elem.clone(), s.len, kind, left, None, LEFT)
+                    self.cx.sequence(s.elem.clone(), s.len, kind, left, None, by)
                 }
-                _ => self.cx.any_at(&ty, left, None, LEFT),
+                _ => self.cx.any_at(&ty, left, None, by),
             };
             st.mem.write_target(self.cx, &at, any).map_err(|_| ())?;
         }
@@ -296,7 +302,12 @@ impl<'a> Machine<'_, 'a> {
             st.assume(called);
             let mut args = c.args.clone();
             for (v, ty) in args.iter_mut().zip(&c.tys).skip(1) {
-                *v = self.cx.any_at(ty, &format!("{GUESSED}what {by} gives"), None, LEFT);
+                *v = self.cx.any_at(
+                    ty,
+                    &format!("{GUESSED}what {by} gives"),
+                    None,
+                    left_by_others(&st),
+                );
             }
             for (st, _) in self.dispatch(st, &Call { args, ..c.clone() })? {
                 self.passes_invariants(&st, this, &has)?;
