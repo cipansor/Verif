@@ -218,10 +218,11 @@ programs that were wrong for one reason.
 | 176 | a method of a generic type that declares a constant, or a type with a method, was `verified` for the value of the constant or for the method that the type itself has under that name: `const K: u8 = 2; K` was 1 where `V::K` is | false proof | `what_a_method_has_in_it_is_not_what_its_type_has` (`tests/mir/inner.rs`) | `a7ce13a` | 2026-12-26 |
 | 177 | a true assertion in a loop over a slice and then the same slice again was `FAILED`, with an input in which `ys[0]` is both 0 and 1 | false refutation | `an_element_that_is_read_twice_is_the_same_one` (`tests/mir/library.rs`) | `48f4eec` | 2026-12-26 |
 | 178 | the closure of a `take_while` in the first part of a `chain` was run again for the item that it ended at, once for each item of the second part: `ret == 4` was `verified` for a count that is 3 | false proof | `what_is_run_for_the_end_of_a_part_is_run_once` (`tests/mir/library.rs`) | `2047e7c` | 2026-12-26 |
+| 179 | a function that stores a pointer to its own memory in an `AtomicPtr` that others have was `verified` to find there what it had put there, though another thread can load the pointer and write | false proof | `what_a_pointer_in_an_atomic_leads_to_can_change` (`tests/mir/shared.rs`) | `30d3c92` | 2026-12-28 |
 
 ## What this says about a proof
 
-The last row is of 2026-12-26, and there were rows in every week before it in which somebody
+The last row is of 2026-12-28, and there were rows in every week before it in which somebody
 looked. So a `verified` is good evidence, and it is not certain. What makes it better evidence
 than the length of this list suggests:
 
