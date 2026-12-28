@@ -1192,7 +1192,8 @@ impl<'a> Machine<'_, 'a> {
     /// What the part of a `chain` that is asked first is after that. The library never asks it
     /// again once it had none, and here it says so again. One that had none can stay as it was for
     /// that, unless a closure in it was run that can be noticed: `take_while` runs its closure for
-    /// the item that it ends at, and would do so once more.
+    /// the item that it ends at, and would do so once more. Where steps are counted, those of a
+    /// `filter` that finds none have to show as well.
     fn once_asked(
         &self,
         st: &State,
@@ -1201,7 +1202,8 @@ impl<'a> Machine<'_, 'a> {
         some: Pred,
         (mark, before): (&Mark, &Memory),
     ) -> Iter {
-        match self.is_noticed(mark, before, st) {
+        let is_counted = st.mem.steps().is_some() && !ends_at_once(was);
+        match is_counted || self.is_noticed(mark, before, st) {
             true => next,
             false => self.moved(some, next, was),
         }
@@ -1730,5 +1732,17 @@ fn uncalled(it: &Iter) -> Iter {
         Iter::Chain(a, b) => Iter::Chain(inner(a), inner(b)),
         // How many these have depends on what they are.
         it => it.clone(),
+    }
+}
+
+/// Whether finding that an iterator has nothing left takes no step: it goes over nothing on the
+/// way there.
+fn ends_at_once(it: &Iter) -> bool {
+    match it {
+        Iter::Elements { .. } | Iter::Range(_) | Iter::Chars(_) => true,
+        Iter::Copied(i) | Iter::Enumerate(i, _) | Iter::Rev(i) => ends_at_once(i),
+        Iter::Map(i, _) | Iter::Take(i, _) => ends_at_once(i),
+        Iter::Chain(a, b) => ends_at_once(a) && ends_at_once(b),
+        _ => false,
     }
 }

@@ -4,7 +4,7 @@
 //! What must not be proved is as much of this as what must: time is easily hidden, in a call
 //! of the library, in a closure, or in what happens at the end of a scope.
 
-use crate::support::{Files, SPEC, none_is_proved, probe_opts, rustc, told_apart};
+use crate::support::{Files, SPEC, none_is_proved, probe_opts, rustc, sorted, told_apart};
 use verif::mir::verify::{FnOutcome, MirOptions};
 
 /// What verif says of each function of a source, or nothing without a compiler.
@@ -1062,6 +1062,56 @@ fn id(x: &u8) -> u8 { *x }
 /// requires: x.len() == 12
 /// steps: 11
 pub fn kept_cannot_prove_this(x: &[u8]) -> bool { x.iter().map(id).take(2).rev().filter(|a| *a == 1).next().is_some() }
+"#,
+    );
+}
+
+/// A `chain` whose first part finds nothing has gone over all of it.
+#[test]
+fn what_a_chain_begins_with_and_finds_nothing_in_is_counted() {
+    sorted(
+        r#"
+fn id(x: u8) -> u8 { x }
+/// requires: x.len() == 2
+/// steps: 11
+pub fn first(x: &[u8]) -> bool { x.iter().copied().filter(|v| id(*v) > 7).chain(x.iter().copied()).next().is_some() }
+/// requires: x.len() == 2 && x[0] == 1 && x[1] == 1
+/// steps: 5
+pub fn first_cannot_prove_this(x: &[u8]) -> bool { x.iter().copied().filter(|v| id(*v) > 7).chain(x.iter().copied()).next().is_some() }
+/// requires: x.len() == 2
+/// steps: 11
+pub fn last(x: &[u8]) -> bool { x.iter().copied().chain(x.iter().copied().filter(|v| id(*v) > 7)).next_back().is_some() }
+/// requires: x.len() == 2 && x[0] == 1 && x[1] == 1
+/// steps: 5
+pub fn last_cannot_prove_this(x: &[u8]) -> bool { x.iter().copied().chain(x.iter().copied().filter(|v| id(*v) > 7)).next_back().is_some() }
+/// requires: x.len() == 2
+/// steps: 12
+pub fn round(x: &[u8]) -> u8 { for v in x.iter().copied().filter(|v| id(*v) > 7).chain(x.iter().copied()) { return v; } 0 }
+/// requires: x.len() == 2 && x[0] == 1 && x[1] == 1
+/// steps: 5
+pub fn round_cannot_prove_this(x: &[u8]) -> u8 { for v in x.iter().copied().filter(|v| id(*v) > 7).chain(x.iter().copied()) { return v; } 0 }
+/// requires: x.len() == 2
+/// steps: 11
+pub fn skipped(x: &[u8]) -> bool { x.iter().copied().skip_while(|v| id(*v) < 7).chain(x.iter().copied()).next().is_some() }
+/// requires: x.len() == 2 && x[0] == 1 && x[1] == 1
+/// steps: 5
+pub fn skipped_cannot_prove_this(x: &[u8]) -> bool { x.iter().copied().skip_while(|v| id(*v) < 7).chain(x.iter().copied()).next().is_some() }
+/// requires: x.len() == 4
+/// steps: 13
+pub fn beyond(x: &[u8]) -> bool { x.iter().map(|v| id(*v)).skip(5).chain(x.iter().copied()).next().is_some() }
+/// requires: x.len() == 4
+/// steps: 11
+pub fn beyond_cannot_prove_this(x: &[u8]) -> bool { x.iter().map(|v| id(*v)).skip(5).chain(x.iter().copied()).next().is_some() }
+/// requires: s.len() == 6
+/// steps: 14
+pub fn words(s: &str) -> bool { s.split_whitespace().chain(["a"]).next().is_some() }
+/// requires: s == "      "
+/// steps: 5
+pub fn words_cannot_prove_this(s: &str) -> bool { s.split_whitespace().chain(["a"]).next().is_some() }
+/// steps: 2
+pub fn short(x: &[u8], y: &[u8]) -> bool { x.iter().map(|v| id(*v)).chain(y.iter().map(|v| id(*v))).next().is_some() }
+/// steps: 1
+pub fn short_cannot_prove_this(x: &[u8], y: &[u8]) -> bool { x.iter().map(|v| id(*v)).chain(y.iter().map(|v| id(*v))).next().is_some() }
 "#,
     );
 }
