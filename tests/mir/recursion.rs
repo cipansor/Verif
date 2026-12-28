@@ -189,6 +189,38 @@ pub fn plain(r: &Ring) -> u32 { r.v }
     );
 }
 
+/// One that breaks an invariant leaves values without it, and its callers know that.
+#[test]
+fn what_breaks_an_invariant_is_not_known_to_keep_it() {
+    sorted(
+        r#"
+/// invariant: self.at <= 5
+pub struct Place { at: usize }
+/// breaks: Place
+fn far(p: &mut Place, n: u32) { if n > 0 { p.at = 1000; far(p, n - 1) } }
+/// breaks: Place
+fn made(n: u32) -> Place { if n == 0 { Place { at: 1000 } } else { made(n - 1) } }
+pub fn leaves_it_cannot_prove_this(p: &mut Place, n: u32) { far(p, n) }
+pub fn is_near_cannot_prove_this(n: u32) {
+    let mut p = Place { at: 0 };
+    far(&mut p, n);
+    let at = p.at;
+    p.at = 0;
+    assert!(at <= 5);
+}
+pub fn is_made_cannot_prove_this(n: u32) { let mut p = made(n); let at = p.at; p.at = 0; assert!(at <= 5) }
+
+fn near(p: &mut Place, n: u32) { if n > 0 { p.at = 4; near(p, n - 1) } }
+pub fn keeps(p: &mut Place, n: u32) { near(p, n); assert!(p.at <= 5) }
+pub fn is_where_it_was_cannot_prove_this(p: &mut Place, n: u32) {
+    let at = p.at;
+    near(p, n);
+    assert!(p.at == at);
+}
+"#,
+    );
+}
+
 /// A caller is told that such a function ends and does not panic, and nothing of what it gives
 /// or of what it writes.
 #[test]

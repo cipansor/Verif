@@ -289,6 +289,11 @@ fn prove(env: &Linked<'_>, of: &About, options: RunOptions) -> Option<Fact> {
     if !claim.as_ref().is_none_or(is_plain) {
         return None;
     }
+    // Whoever calls one would take what it leaves behind to have every invariant that there is.
+    let breaks = |c: &Claim<'_>| !c.contract.breaks.is_empty();
+    if claim.as_ref().is_some_and(breaks) || !env.source(body)?.loosens.is_empty() {
+        return None;
+    }
     let Found { mut contract, size, report } = match &claim {
         Some(c) if !c.contract.decreases.is_empty() => {
             let report = verify_fn(env, &subject, Some(c), options.again()).ok()?;
