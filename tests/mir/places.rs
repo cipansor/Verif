@@ -1,7 +1,7 @@
 //! Fields, elements, references and writes: one store for a place, however it is spelled.
 
 use crate::support::probe_opts;
-use crate::support::{assert_refuted, outcome, rustc, verify_realistic, verify_src};
+use crate::support::{assert_refuted, outcome, rustc, sorted, verify_realistic, verify_src};
 use verif::mir::verify;
 use verif::mir::verify::FnOutcome;
 
@@ -2379,4 +2379,67 @@ pub fn chain_must_be_read(a: [u8; 4], i: usize) -> u8 {
         other => panic!("`chain_must_be_read` must FAIL (ret <= 9 is false), got: {other}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A write through a reference to one of two places, where paths have come together because there
+/// are too many of them. One place can be in the other, as the end of a list is, and two elements
+/// can be the same one. What was written is there after that, and nothing else changed.
+#[test]
+fn what_is_written_to_one_of_two_places_is_there() {
+    let bits: String = (0..16).map(|k| format!("if x >> {k} & 1 > 0 {{ s[{k}] = x }}\n")).collect();
+    let many = format!("let mut s = [0u32; 16];\n{bits}");
+    let source = r#"
+pub struct N { v: u32, next: Option<Box<N>> }
+fn leaf(v: u32) -> Option<Box<N>> { Some(Box::new(N { v, next: None })) }
+fn second(n: &N) -> Option<u32> { Some(n.next.as_ref()?.next.as_ref()?.v) }
+pub fn end(mut n: N, c: bool, x: u32) -> u32 {
+    if n.next.is_none() { return 0; }
+    let at = if c { &mut n.next.as_mut().unwrap().next } else { &mut n.next };
+    *at = leaf(7);
+    MANY
+    assert!(second(&n) == if c { Some(7) } else { None });
+    s[3]
+}
+pub fn end_cannot_prove_this(mut n: N, c: bool, x: u32) -> u32 {
+    if second(&n) != Some(3) { return 0; }
+    let at = if c { &mut n.next.as_mut().unwrap().next } else { &mut n.next };
+    *at = leaf(7);
+    MANY
+    if !c { assert!(second(&n) == Some(3)); }
+    s[3]
+}
+pub fn begin(mut n: N, c: bool, x: u32) -> u32 {
+    if n.next.is_none() { return 0; }
+    let at = if c { &mut n.next } else { &mut n.next.as_mut().unwrap().next };
+    *at = leaf(7);
+    MANY
+    assert!(second(&n) == if c { None } else { Some(7) });
+    s[3]
+}
+pub fn begin_cannot_prove_this(mut n: N, c: bool, x: u32) -> u32 {
+    if second(&n) != Some(3) { return 0; }
+    let at = if c { &mut n.next } else { &mut n.next.as_mut().unwrap().next };
+    *at = leaf(7);
+    MANY
+    if c { assert!(second(&n) == Some(3)); }
+    s[3]
+}
+pub fn element(mut v: [u32; 4], c: bool, i: usize, j: usize, x: u32) -> u32 {
+    if i > 3 || j > 3 { return 0; }
+    let at = if c { &mut v[i] } else { &mut v[j] };
+    *at = 7;
+    MANY
+    assert!(v[if c { i } else { j }] == 7);
+    s[3]
+}
+pub fn element_cannot_prove_this(mut v: [u32; 4], c: bool, i: usize, j: usize, x: u32) -> u32 {
+    if i > 3 || i != j || v[i] != 3 { return 0; }
+    let at = if c { &mut v[i] } else { &mut v[j] };
+    *at = 7;
+    MANY
+    if !c { assert!(v[i] == 3); }
+    s[3]
+}
+"#;
+    sorted(&source.replace("MANY", &many));
 }

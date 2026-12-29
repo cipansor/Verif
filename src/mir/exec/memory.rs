@@ -9,6 +9,7 @@ use crate::mir::exec::value::{
 };
 use crate::mir::parse::{Num, Ty};
 use crate::smt::{self, Pred, Var};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -635,17 +636,24 @@ impl Memory {
         None
     }
 
-    /// Put a value in a place. When that can be one of two, each keeps its old value under
-    /// the condition that it is not the one.
+    /// Put a value in a place. When that can be one of several, each keeps what it has under the
+    /// condition that it is not the one.
+    ///
+    /// They can be the same, as two elements, and one can be in another one, as the end of a list
+    /// is. So what one of them has is looked at when those before it are written, or it would
+    /// undo that. What is further in is first, for it is found where it was as long as nobody
+    /// wrote over what is around it.
     pub(crate) fn put(&mut self, cx: &Symbols<'_>, t: &Target, value: Value) -> Result<(), Lost> {
-        match t.there() {
-            Target::At(loc) => self.write(cx, loc, value, || Value::Unknown),
-            Target::Either(c, a, b) => {
-                let (old_a, old_b) = (self.held_target(cx, a), self.held_target(cx, b));
-                self.put(cx, a, cx.select(*c, &value, &old_a))?;
-                self.put(cx, b, cx.select(*c, &old_b, &value))
-            }
+        let mut cases = t.cases_there();
+        if let [(_, loc)] = cases[..] {
+            return self.write(cx, loc, value, || Value::Unknown);
         }
+        cases.sort_by_key(|(_, loc)| Reverse(loc.path.len()));
+        for (is, loc) in cases {
+            let old = self.held(cx, loc);
+            self.write(cx, loc, cx.select(is, &value, &old), || Value::Unknown)?;
+        }
+        Ok(())
     }
 
     /// Put a value in a place whose old value is gone: the buffer of the `Vec` that was

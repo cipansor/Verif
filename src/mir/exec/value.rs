@@ -802,6 +802,19 @@ impl Target {
         }
     }
 
+    /// The same without the addresses that nothing is at, as [`Self::there`].
+    pub(crate) fn cases_there(&self) -> Vec<(Pred, &Loc)> {
+        match self.there() {
+            Target::At(loc) => vec![(smt::truth(true), loc)],
+            Target::Either(c, a, b) => {
+                let when = |c: Pred, all: Vec<_>| {
+                    all.into_iter().map(move |(p, l): (Pred, _)| (smt::and(c, p), l))
+                };
+                when(*c, a.cases_there()).chain(when(smt::not(*c), b.cases_there())).collect()
+            }
+        }
+    }
+
     /// How many places it can lead to.
     pub(crate) fn places(&self) -> usize {
         match self {
