@@ -236,6 +236,7 @@ programs that were wrong for one reason.
 | 194 | a function was `FAILED` that uses a reference to no bytes, such as `&()` or an empty slice, after what was there was freed. That is allowed | false refutation | `a_reference_to_no_bytes_outlives_what_was_there` (`tests/mir/unsafe_code.rs`) | `05efd15` | 2026-12-28 |
 | 195 | in a function with so many paths that they are joined, a write through a reference that leads to one of two places was lost when one of them is in the other, as the end of a list is, or when both are the same element. So `if c {} else { assert!(n.next.next.is_some()) }` was proved after `n.next` got a last node | false proof | `what_is_written_to_one_of_two_places_is_there` (`tests/mir/places.rs`) | `2584dda` | 2026-12-29 |
 | 196 | a box that is an element of an array or a `Vec`, of which `ptr::read` makes a copy, was freed with the copy and then again with the sequence, and the function was proved | false proof | `an_element_is_not_freed_twice` (`tests/mir/unsafe_code.rs`) | `2368368` | 2026-12-29 |
+| 197 | a reference made with `mem::transmute` or out of a raw pointer to a box, a `Vec` or a variable that was freed or moved by then was looked through, returned or kept, where a call, a struct or an earlier round of a loop had it in between | false proof | `no_reference_from_an_earlier_round_is_looked_through` (`tests/mir/loose.rs`) | `a6db839` | 2026-12-29 |
 
 ## What this says about a proof
 
