@@ -21,7 +21,7 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
 use crate::mir::exec::steps::number;
 use crate::mir::exec::symbols::{GUESSED, Kind, Show, Symbols};
-use crate::mir::exec::value::{Elements, Iter, Maker, Sink, Target, Value};
+use crate::mir::exec::value::{self, Elements, Iter, Maker, Sink, Target, Value};
 use crate::mir::parse::path::{split_as, split_last, tail, type_args, type_head};
 use crate::mir::parse::{Int, Real, Ty};
 use crate::mir::spec::krate::Owner;
@@ -151,11 +151,20 @@ impl<'a> Machine<'_, 'a> {
                 _ => return None,
             };
             let name = self.param_of(of.referent());
-            return Some(self.visit_function(st.clone(), &name, &args, &tys, &c.ret));
+            let mut st = st.clone();
+            // It is given itself, and one that can be called once is gone then.
+            self.passes_all(&st, &c.args[..1], &c.tys[..1]);
+            st.mem.gives_away(self.cx, &c.args[0], c.tys.first());
+            self.changes_inside(&mut st, Some((&c.args[..1], &c.tys[..1])));
+            return Some(self.visit_function(st, &name, &args, &tys, &c.ret));
         }
         // `impl<T> From<T> for T` and the like are the library's.
         let same = ["From", "Into", "TryFrom", "TryInto", "Borrow", "BorrowMut"];
         if path.trait_args.first() == Some(of) && is(&same) {
+            return None;
+        }
+        // The value in a `ManuallyDrop` is not asked where it is.
+        if is(&["Deref", "DerefMut"]) && self.cx.layouts.wrapped(of).is_some() {
             return None;
         }
         let comes_with = match modelled {
@@ -314,9 +323,11 @@ impl<'a> Machine<'_, 'a> {
         self.report.brought.insert(name.to_string());
         self.seen_after_a_panic(&st, st.path);
         self.at_start = false;
+        self.passes_all(&st, v.args, v.tys);
         for (arg, ty) in v.args.iter().zip(v.tys) {
-            st.mem.free(self.cx, arg, Some(ty), smt::truth(true), false);
+            st.mem.gives_away(self.cx, arg, Some(ty));
         }
+        self.changes_inside(&mut st, Some((v.args, v.tys)));
         // What a value of a type parameter leads to was there before, or was shown before.
         let known = v.args.iter().zip(v.tys).filter(|(_, ty)| !self.is_brought(ty.referent()));
         let known: Vec<Value> = known.map(|(v, _)| v.clone()).collect();
@@ -361,10 +372,11 @@ impl<'a> Machine<'_, 'a> {
             let old = self.cx.as_seen_by(old, Some(&ty));
             let owned = st.mem.held_target(self.cx, &at);
             st.mem.free(self.cx, &owned, Some(&ty), smt::truth(true), false);
+            let has_a_name = matches!(owned, Value::Owned(_, value::Owner::Own));
             let any = match old {
-                // There is nothing known to begin with.
-                Value::Brought(_) => continue,
-                Value::Unknown if self.is_brought(&ty) => continue,
+                // There is nothing known to begin with, but which one it is.
+                Value::Brought(_) if !has_a_name => continue,
+                Value::Unknown if !has_a_name && self.is_brought(&ty) => continue,
                 // It is still the text that it was.
                 Value::Sink(s) => Value::Sink(Rc::new(Sink { wrote: None, ..(*s).clone() })),
                 // It can write its elements, and not how many there are.
@@ -395,6 +407,7 @@ impl<'a> Machine<'_, 'a> {
         let has = [(String::new(), of.1.clone())];
         let this = std::slice::from_ref(of.0);
         self.passes_invariants(st, this, &has)?;
+        self.changes_inside(st, Some((this, std::slice::from_ref(of.1))));
         self.others_run(st, this, false);
         self.cx.begins_to_guess();
         self.often.insert(by.to_string());
@@ -466,7 +479,7 @@ impl<'a> Machine<'_, 'a> {
         }
         let mut each = |v: &Value, ty: &Ty, shared| self.opens(st, v, ty, shared, depth + 1, out);
         match (self.cx.layouts.shape(ty), self.cx.force(v)) {
-            (_, Value::Brought(_)) => Ok(()),
+            (_, Value::Brought(_) | Value::Owned(_, value::Owner::Own)) => Ok(()),
             (_, Value::Fn(_) | Value::Closure(..)) => Err("a function of the crate"),
             (_, Value::Message(m)) if m.is_plain() => Ok(()),
             (_, Value::Sink(_)) => Ok(()),
@@ -568,6 +581,8 @@ impl<'a> Machine<'_, 'a> {
         }
         let ty = without_modules(&ty_label(ty));
         self.report.brought.insert(format!("the {what} of `{ty}`"));
+        // What it drops is its own, and of what else it looks at only the type is known here.
+        self.changes_inside(st, (what == "drop").then_some((&[], &[])));
         // A `Clone` promises something.
         self.others_run(st, &[], what == "drop");
         self.seen_after_a_panic(st, st.path);
@@ -596,7 +611,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// Whether dropping a value of this type frees what a raw pointer can lead to.
     pub(super) fn frees(&self, ty: &Ty) -> bool {
-        self.cx.heaps.get() > 0 && self.cx.may_own(ty)
+        self.cx.minds_owners() && self.cx.may_own(ty)
     }
 
     /// The same for one who frees what they have.

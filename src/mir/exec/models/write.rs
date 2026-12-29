@@ -105,6 +105,8 @@ impl Machine<'_, '_> {
 
     /// Something is printed that the caller made with `format_args!`.
     pub(super) fn prints_brought(&mut self, st: &mut State, label: &str) {
+        // It can only lead to what was there before the function began.
+        self.changes_inside(st, Some((&[], &[])));
         self.others_run(st, &[], false);
         let label = label.replace(GUESSED, "");
         self.report.brought.insert(format!("the printing of `{label}`"));

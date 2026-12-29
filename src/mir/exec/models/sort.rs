@@ -233,6 +233,7 @@ impl Machine<'_, '_> {
             }
         }
         let left = format!("{GUESSED}what `{}` leaves", c.method());
+        self.are_mixed(&mut st, &s.elem);
         let (contents, are_there) = self.cx.arranged(&s, &left);
         let sorted = Seq { contents, text: Text::No, ..s };
         let up: Relation = {

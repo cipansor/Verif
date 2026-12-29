@@ -13,15 +13,16 @@
 use crate::mir::contract::{Clause, Expr, Need, Scope, Truth, Words, show};
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::closed::Written;
+use crate::mir::exec::copies::{Owning, Typed};
 use crate::mir::exec::layout::{Layouts, RecordDef, Shape, ty_label};
 use crate::mir::exec::machine::Machine;
-use crate::mir::exec::memory::Memory;
+use crate::mir::exec::memory::{Freed, Memory};
 use crate::mir::exec::obligation::ObligationKind;
 use crate::mir::exec::root::{Promises, Root, Whose, each_of};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::{Kind, Symbols};
 use crate::mir::exec::value::{
-    Elements, Index, Iter, Loc, Maker, Seq, Slot, Target, Value, constant,
+    Elements, Index, Iter, Loc, Maker, Owner, Seq, Slot, Target, Value, constant,
 };
 use crate::mir::link::Linked;
 use crate::mir::parse::path::{tail, type_args, type_head};
@@ -290,6 +291,8 @@ struct Left {
     when: Pred,
     value: Value,
     promise: Rc<Promise>,
+    /// Whether it is behind a pointer, so that somebody else owns it.
+    lent: bool,
 }
 
 /// Something that can still be written when the function has returned.
@@ -336,6 +339,16 @@ struct Way {
     /// Whether it is behind a `&`, through which nothing is written.
     shared: bool,
     hidden: bool,
+    /// Whether it is behind any pointer.
+    lent: bool,
+}
+
+impl Way {
+    /// The way to what somebody has.
+    fn own() -> Way {
+        let when = smt::truth(true);
+        Way { when, moved: false, shared: false, hidden: false, lent: false }
+    }
 }
 
 impl<'a> Machine<'_, 'a> {
@@ -365,7 +378,7 @@ impl<'a> Machine<'_, 'a> {
         }
         // The callee relies on what was found too.
         let mut w = Walk { every: true, ..Walk::new(st, BTreeMap::new()) };
-        let way = Way { when: smt::truth(true), moved: false, shared: false, hidden: false };
+        let way = Way::own();
         for (i, (v, (_, ty))) in args.iter().zip(params).enumerate() {
             self.look(&mut w, i, v, ty, way);
         }
@@ -383,6 +396,58 @@ impl<'a> Machine<'_, 'a> {
         Ok(())
     }
 
+    /// What the structs in a value own as their invariants say it. What is in a `MaybeUninit`
+    /// is dropped by nobody, but a method of the struct takes what is `written` to be there.
+    pub(super) fn claimed_in(&self, st: &State, (v, ty): &Typed) -> Vec<Owning> {
+        let Some(ty) = ty.as_ref().filter(|_| self.cx.layouts.have_invariants()) else {
+            return Vec::new();
+        };
+        let mut w = Walk { every: true, ..Walk::new(st, BTreeMap::new()) };
+        self.look(&mut w, 0, v, ty, Way::own());
+        let mut out = Vec::new();
+        for one in w.left.iter().filter(|one| !one.lent) {
+            let outer = self.cx.claimed.replace(Some(Vec::new()));
+            // One that cannot be read is reported where it has to be shown.
+            let _ = self.cx.said_of(&one.promise, &one.value, &st.mem);
+            let said = self.cx.claimed.replace(outer).unwrap_or_default();
+            let mut own: Vec<(Value, Pred)> = Vec::new();
+            for (v, when) in said {
+                let when = smt::and(one.when, when);
+                // Two clauses can be about the same.
+                if !own.iter().any(|had| self.has_all_of(st, had, (&v, when))) {
+                    let now = (v, when);
+                    own.retain(|(v, when)| !self.has_all_of(st, &now, (v, *when)));
+                    own.push(now);
+                }
+            }
+            out.extend(own.into_iter().map(|(v, when)| {
+                let ty = match &v {
+                    Value::Seq(s) => Some(Ty::Slice(Box::new(self.cx.layouts.bare(&s.elem)))),
+                    _ => None,
+                };
+                (v, ty, Freed { surely: smt::truth(false), maybe: when })
+            }));
+        }
+        out
+    }
+
+    /// Whether what a clause says is written is part of what another one says.
+    fn has_all_of(&self, st: &State, (all, p): &(Value, Pred), (part, q): (&Value, Pred)) -> bool {
+        let within = match (all, part) {
+            (Value::Seq(a), Value::Seq(b)) => {
+                let whole = |s: &Seq| s.whole().unwrap_or((smt::word(0, 64), s.clone()));
+                let ((from, of_a), (by, of_b)) = (whole(a), whole(b));
+                if of_a.contents != of_b.contents {
+                    return false;
+                }
+                let off = smt::sub(by, from);
+                smt::and(smt::ule(off, a.len), smt::ule(b.len, smt::sub(a.len, off)))
+            }
+            _ => smt::truth(all == part),
+        };
+        self.always(smt::and(st.path, q), smt::and(*p, within))
+    }
+
     /// Find out which clauses of a guess hold of what a function of the crate is given. It is run
     /// with the value as it is there, but for others it is said what is true of every one.
     pub(super) fn gives(&mut self, st: &State, body: usize, f: &MirFn, args: &[Value]) {
@@ -390,7 +455,7 @@ impl<'a> Machine<'_, 'a> {
             return;
         }
         let mut w = Walk::new(st, BTreeMap::new());
-        let way = Way { when: smt::truth(true), moved: false, shared: true, hidden: false };
+        let way = Way { shared: true, ..Way::own() };
         for (i, (v, l)) in args.iter().zip(&f.arg_locals).enumerate() {
             if let Some(ty) = f.ty_of(*l) {
                 self.look(&mut w, i, v, ty, way);
@@ -598,7 +663,7 @@ impl<'a> Machine<'_, 'a> {
         if !self.env.some_destructor(&|ty| self.cx.layouts.owes_invariant(ty)) {
             return w;
         }
-        let way = Way { when: smt::truth(true), moved: false, shared: false, hidden: false };
+        let way = Way::own();
         let calls = self.active.iter().copied().chain([0]);
         for (n, (call, f)) in calls.filter_map(|c| Some((c, *self.frames.get(&c)?))).enumerate() {
             for (local, ty) in f.locals.iter().filter(|(_, ty)| self.cx.layouts.owes_invariant(ty))
@@ -620,7 +685,7 @@ impl<'a> Machine<'_, 'a> {
     fn left_behind<'s>(&self, st: &'s State, any: BTreeMap<Vec<usize>, Var>) -> Walk<'s> {
         let mut w = Walk::new(st, any);
         let Some(f) = self.root.f else { return w };
-        let way = Way { when: smt::truth(true), moved: false, shared: false, hidden: false };
+        let way = Way::own();
         let ret = st.mem.read(self.cx, &Loc::slot(Slot::Local { call: 0, local: 0 }));
         self.look(&mut w, 0, &ret, &f.ret_ty, way);
         self.look_at_arguments(&mut w);
@@ -630,7 +695,7 @@ impl<'a> Machine<'_, 'a> {
     /// Look at what the function was given and somebody else still has.
     fn look_at_arguments(&self, w: &mut Walk<'_>) {
         let Some(f) = self.root.f else { return };
-        let way = Way { when: smt::truth(true), moved: true, shared: false, hidden: false };
+        let way = Way { moved: true, ..Way::own() };
         for (i, (name, l)) in self.root.param_names.iter().zip(&f.arg_locals).enumerate() {
             if let (Some(v), Some(ty)) = (self.root.args.get(name), f.ty_of(*l)) {
                 self.look(w, i + 1, v, ty, way);
@@ -702,7 +767,7 @@ impl<'a> Machine<'_, 'a> {
                     let (path, to) = (w.path.clone(), Target::At(at.clone()));
                     w.leaks.push(Leak { path, when, at: to, ty: ty.clone(), hidden: true });
                     let held = w.st.mem.held(self.cx, &at);
-                    self.look(w, n, &held, &ty, Way { when, moved: false, ..way });
+                    self.look(w, n, &held, &ty, Way { when, moved: false, lent: true, ..way });
                 }
             }
             // Nobody can write behind a `&` that was passed, not even with a `&mut` there.
@@ -713,7 +778,7 @@ impl<'a> Machine<'_, 'a> {
                     w.leaks.push(Leak { path, when, at: at.clone(), ty: to.clone(), hidden });
                 }
                 let held = w.st.mem.held_target(self.cx, &at);
-                let way = Way { moved: false, shared: way.shared || !mutable, ..way };
+                let way = Way { moved: false, shared: way.shared || !mutable, lent: true, ..way };
                 self.look(w, 0, &held, &to, way);
             }
             // The types are those of the place. What was made in the body need not know its own.
@@ -722,7 +787,8 @@ impl<'a> Machine<'_, 'a> {
                     Some(Ok(p)) if !p.owed && !w.every => {}
                     Some(Ok(promise)) => {
                         let value = Value::Record(def, fields.clone());
-                        w.left.push(Left { path: w.path.clone(), when: way.when, value, promise });
+                        let (path, when, lent) = (w.path.clone(), way.when, way.lent);
+                        w.left.push(Left { path, when, value, promise, lent });
                     }
                     Some(Err(why)) => {
                         self.cx.trouble.borrow_mut().get_or_insert(why);
@@ -760,7 +826,7 @@ impl<'a> Machine<'_, 'a> {
             },
             (Shape::Chars, _) => {}
             // What it does with a value is what everybody outside of the crate can do.
-            (Shape::Opaque(_), Value::Brought(_)) => {}
+            (Shape::Opaque(_), Value::Brought(_) | Value::Owned(_, Owner::Own)) => {}
             // Whoever calls a function of the crate finds the invariants kept.
             (Shape::Opaque(_), Value::Fn(name)) if self.is_checked(&name) => {}
             (Shape::Opaque(name), v) => {

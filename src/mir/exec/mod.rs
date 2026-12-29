@@ -28,6 +28,7 @@ mod cfg;
 mod closed;
 mod closures;
 mod constants;
+mod copies;
 mod cost;
 mod destructor;
 mod features;

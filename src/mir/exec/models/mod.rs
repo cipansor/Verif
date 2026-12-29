@@ -221,7 +221,7 @@ impl<'a> Machine<'_, 'a> {
         match (module, c.method()) {
             ("mem", "drop") => {
                 let ty = c.path.generics.first()?.clone();
-                self.not_freed(&st, &c.arg(0), FREED);
+                self.not_freed(&st, &c.arg(0), Some(&ty), FREED);
                 let done = self.drop_loose(st, c.arg(0), &ty, c.call.depth);
                 Some(done.map(|sts| {
                     let gone = |mut st: State| {

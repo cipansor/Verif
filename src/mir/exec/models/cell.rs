@@ -132,7 +132,7 @@ impl Machine<'_, '_> {
         let mut out = Vec::new();
         for (st, old) in self.exchanged(st, place, v)? {
             let certain = !self.cx.layouts.keeps_some(ty);
-            self.not_freed(&st, &old, FREED);
+            self.not_freed(&st, &old, Some(ty), FREED);
             for mut st in self.drop_loose(st, old.clone(), ty, depth)? {
                 st.mem.free(self.cx, &old, Some(ty), smt::truth(true), certain);
                 out.push((st, Value::unit()));

@@ -277,6 +277,20 @@ impl Linked<'_> {
         own.iter().filter(types).map(|g| one(g, own)).chain(outer).collect()
     }
 
+    /// The type parameters of a function that are `Copy`, as is written there.
+    pub(super) fn copied_params(&self, f: &SourceFn) -> BTreeSet<String> {
+        let krate = &self.specs.krate;
+        let is_one = |p: &Param| {
+            let me = Ty::Other(p.name.clone());
+            // A method can ask more of a parameter of its `impl`.
+            let more = f.wheres.iter().filter(|w| w.ty == me);
+            let more = more.flat_map(|w| krate.asked(&w.bounds, f.scope, &f.generics).written);
+            let all: Vec<Bound> = p.bounds.iter().cloned().chain(more).collect();
+            all.iter().flat_map(|b| krate.with_supers(b, &me)).any(|b| b.is_copy())
+        };
+        self.asked_of(f).into_iter().filter(is_one).map(|p| p.name).collect()
+    }
+
     /// What is known of the types in a contract that calls these methods. `own` is what the
     /// parameters stand for, where that is known.
     pub(crate) fn typed(

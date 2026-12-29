@@ -295,9 +295,9 @@ impl<'a> Machine<'_, 'a> {
         let ty = self
             .place_ty(frame, place)
             .ok_or_else(|| "drop of a value whose type is not known".to_string())?;
-        if self.cx.heaps.get() > 0 {
+        if self.cx.minds_owners() {
             if let Some(at) = self.locate(frame, &st, place) {
-                self.not_freed(&st, &st.mem.held_target(self.cx, &at), FREED);
+                self.not_freed(&st, &st.mem.held_target(self.cx, &at), Some(&ty), FREED);
             }
         }
         if !ty_label(&ty).starts_with(CLOSURE) && !self.needs_drop(&ty)? {
@@ -357,7 +357,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// What a value that was dropped owned is not there any more.
     pub(crate) fn freed_by_drop(&self, frame: &Frame<'a>, st: &mut State, place: &Place) {
-        if self.cx.heaps.get() == 0 {
+        if !self.cx.minds_owners() {
             return;
         }
         let ty = self.place_ty(frame, place);

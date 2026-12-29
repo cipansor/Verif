@@ -5,10 +5,11 @@
 //! whose end was looked for takes as long as there are ways to get there. Here each place is
 //! looked at once, after all of those that lead to it, with what is so on any of these ways.
 
-use crate::mir::exec::layout::Field;
+use crate::mir::exec::copies::Owning;
+use crate::mir::exec::layout::{Field, Shape};
 use crate::mir::exec::memory::{Freed, Memory};
 use crate::mir::exec::symbols::Symbols;
-use crate::mir::exec::value::{Contents, Index, Loc, Rest, Seq, Slot, Value, constant};
+use crate::mir::exec::value::{Contents, Index, Loc, Owner, Rest, Seq, Slot, Value, constant};
 use crate::mir::parse::Ty;
 use crate::smt::{self, Pred, Var};
 use std::rc::Rc;
@@ -21,6 +22,51 @@ struct Ways {
     to: Vec<(Loc, Option<Ty>, Freed)>,
     /// When it owns something of which nothing is known.
     lost: Vec<Pred>,
+    /// What it has that is in no place of its own.
+    bare: Vec<Bare>,
+    /// The sequences in it.
+    rows: Vec<(Seq, Freed)>,
+    /// Where an `Rc` or an `Arc` in it has what it is of.
+    shared: Vec<(Loc, Ty, Pred)>,
+}
+
+/// Something in a value that can own what is on the heap, and that nothing but the place where it
+/// is says of which one it is.
+#[derive(Clone)]
+pub(super) struct Bare {
+    pub(super) when: Pred,
+    pub(super) ty: Option<Ty>,
+    /// When nothing is known of it, though its type is.
+    pub(super) is_lost: bool,
+}
+
+/// All that some values own.
+pub(super) struct Owned {
+    /// Each place, with when one of them or of the others leads to it. What was freed on every
+    /// path is one of them, and what it owned only where that was asked for.
+    pub(super) places: Vec<(Loc, Freed)>,
+    /// When something is owned of which nothing is known.
+    lost: Pred,
+    /// Each way to a place on its own.
+    pub(super) claims: Vec<(Loc, Freed)>,
+    pub(super) bare: Vec<Bare>,
+    pub(super) rows: Vec<(Seq, Freed)>,
+    /// What it may be one of several owners of. Nothing in there is among the others.
+    pub(super) shared: Vec<(Loc, Ty, Pred)>,
+}
+
+/// What is looked at of what a value owns.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Look {
+    /// What a value owns that is not freed yet.
+    There,
+    /// The same without what is not dropped with it, as what is in a `MaybeUninit`.
+    Dropped,
+    /// What somebody can drop who is given the value. Everybody can take what is in a
+    /// `ManuallyDrop` to be there.
+    Given,
+    /// Also what was owned by something that is freed on every path.
+    Past,
 }
 
 /// A place whose ways are followed one after another.
@@ -40,7 +86,7 @@ const MAX_WRITES: usize = 16;
 /// The elements of a sequence that were written, each with when it is one of them still: not when
 /// it is behind the end, and not when another one was written over it. Of one that is not sure
 /// nobody can tell.
-fn elements(s: &Seq) -> Vec<(Pred, Value, bool)> {
+pub(super) fn elements(s: &Seq) -> Vec<(Pred, Value, bool)> {
     if let Some(vs) = constant(s.len).and_then(|n| s.written(0..n)) {
         return vs.into_iter().map(|v| (smt::truth(true), v, true)).collect();
     }
@@ -114,7 +160,23 @@ fn written(
     }
 }
 
+impl Seq {
+    /// Whether each of its elements was written, and has a place of its own.
+    pub(super) fn is_all_placed(&self) -> bool {
+        let all = constant(self.len).and_then(|n| self.written(0..n));
+        all.is_some_and(|vs| vs.iter().all(|v| matches!(v, Value::Owned(..))))
+    }
+}
+
 impl Memory {
+    /// Note that code which is not here has a value from now on. It can take out and drop what is
+    /// in a `MaybeUninit` as well, if it was told that it is there.
+    pub(crate) fn gives_away(&mut self, cx: &Symbols<'_>, v: &Value, ty: Option<&Ty>) {
+        let maybe = Freed::always().at_most();
+        self.frees_rows(cx, &[(v.clone(), ty.cloned(), maybe)], Look::There);
+        self.free(cx, v, ty, smt::truth(true), false);
+    }
+
     /// Free what a value of a type owns, where `when` holds. Nothing is known through a pointer
     /// that leads there. It is not `certain` where some of it may be left.
     pub(crate) fn free(
@@ -125,12 +187,14 @@ impl Memory {
         when: Pred,
         certain: bool,
     ) {
-        if cx.heaps.get() == 0 {
+        if !cx.minds_owners() {
             return;
         }
         let surely = if certain { when } else { smt::truth(false) };
-        let (all, lost) = self.owned_by(cx, (v, ty), Freed { surely, maybe: when }, true);
-        for (loc, freed) in all {
+        let roots = [(v.clone(), ty.cloned(), Freed { surely, maybe: when })];
+        self.frees_rows(cx, &roots, Look::Dropped);
+        let Owned { places, lost, .. } = self.owned_by(cx, &roots, Look::Past);
+        for (loc, freed) in places {
             if cx.frozen.borrow().contains(&loc.slot) {
                 cx.thawed.set(true);
             }
@@ -144,49 +208,59 @@ impl Memory {
     }
 
     /// When each of the places that a value owns has nothing in it any more.
-    pub(crate) fn freed_in(&self, cx: &Symbols<'_>, v: &Value) -> Vec<Freed> {
-        let always = Freed { surely: smt::truth(true), maybe: smt::truth(true) };
-        let (all, _) = self.owned_by(cx, (v, None), always, false);
+    pub(super) fn freed_in(&self, cx: &Symbols<'_>, roots: &[Owning], look: Look) -> Vec<Freed> {
+        let all = self.owned_by(cx, roots, look).places;
         all.into_iter().map(|(loc, when)| self.freed(loc.slot).and(when)).collect()
     }
 
-    /// The places that a value leads to which is there `when` that says so, each with when it or
-    /// another one of them does, and when it owns something of which nothing is known. What was
-    /// freed on every path is one of them, and what it owned only where the walk goes `past` it.
-    fn owned_by(
-        &self,
-        cx: &Symbols<'_>,
-        (v, ty): (&Value, Option<&Ty>),
-        when: Freed,
-        past: bool,
-    ) -> (Vec<(Loc, Freed)>, Pred) {
-        let ways = self.ways(cx, v, ty);
-        let below = |ways: &Ways, when: Freed| -> Vec<(Loc, Freed)> {
+    /// What some values own, each of which is there `when` that says so.
+    pub(super) fn owned_by(&self, cx: &Symbols<'_>, roots: &[Owning], look: Look) -> Owned {
+        let (mut claims, mut bare, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+        let mut shared = Vec::new();
+        let mut ways = Ways::default();
+        for (v, ty, when) in roots {
+            let of_it = self.ways(cx, v, ty.as_ref(), look);
+            ways.to.extend(of_it.to.into_iter().map(|(loc, ty, way)| (loc, ty, way.and(*when))));
+            ways.lost.extend(of_it.lost.into_iter().map(|w| smt::and(w, when.maybe)));
+            let bare = of_it.bare.into_iter();
+            ways.bare.extend(bare.map(|b| Bare { when: smt::and(b.when, when.maybe), ..b }));
+            ways.rows.extend(of_it.rows.into_iter().map(|(s, way)| (s, way.and(*when))));
+            let of_it = of_it.shared.into_iter();
+            ways.shared.extend(of_it.map(|(loc, ty, way)| (loc, ty, smt::and(way, when.maybe))));
+        }
+        let mut lost = Vec::new();
+        let mut below = |ways: &Ways, when: Freed| -> Vec<(Loc, Freed)> {
+            lost.extend(ways.lost.iter().map(|w| smt::and(*w, when.maybe)));
+            let of_it = ways.bare.iter().cloned();
+            bare.extend(of_it.map(|b| Bare { when: smt::and(b.when, when.maybe), ..b }));
+            rows.extend(ways.rows.iter().map(|(s, way)| (s.clone(), way.and(when))));
+            let of_it = ways.shared.iter().cloned();
+            shared.extend(of_it.map(|(loc, ty, way)| (loc, ty, smt::and(way, when.maybe))));
             ways.to.iter().map(|(loc, _, way)| (loc.clone(), way.and(when))).collect()
         };
-        let mut lost: Vec<Pred> = ways.lost.iter().map(|w| smt::and(*w, when.maybe)).collect();
-        let mut led = below(&ways, when);
+        let mut led = below(&ways, Freed::always());
         let mut all = Vec::new();
         // From the first one that others lead to, to the last.
-        for (loc, ways) in self.down_from(cx, ways, past).into_iter().rev() {
+        for (loc, ways) in self.down_from(cx, ways, look).into_iter().rev() {
             let mut when = Freed::never();
             led.retain(|(at, way)| {
                 if *at == loc {
                     when = when.or(*way);
+                    claims.push((loc.clone(), *way));
                 }
                 *at != loc
             });
-            lost.extend(ways.lost.iter().map(|w| smt::and(*w, when.maybe)));
             led.extend(below(&ways, when));
             all.push((loc, when));
         }
         // One that something leads back to.
+        claims.extend(led.iter().cloned());
         all.extend(led.into_iter().map(|(at, way)| (at, way.at_most())));
-        (all, smt::any(&lost))
+        Owned { places: all, lost: smt::any(&lost), claims, bare, rows, shared }
     }
 
     /// All places that some ways lead to and what each of them leads to, the last ones first.
-    fn down_from(&self, cx: &Symbols<'_>, ways: Ways, past: bool) -> Vec<(Loc, Ways)> {
+    fn down_from(&self, cx: &Symbols<'_>, ways: Ways, look: Look) -> Vec<(Loc, Ways)> {
         let mut found: Vec<Loc> = Vec::new();
         let mut done = Vec::new();
         let mut open = vec![Open { at: None, ways, next: 0 }];
@@ -194,8 +268,8 @@ impl Memory {
             if let Some((loc, ty, _)) = last.ways.to.get(last.next).cloned() {
                 last.next += 1;
                 if !found.contains(&loc) {
-                    let ways = match past || !self.freed(loc.slot).is_all() {
-                        true => self.ways(cx, &self.held(cx, &loc), ty.as_ref()),
+                    let ways = match look == Look::Past || !self.freed(loc.slot).is_all() {
+                        true => self.ways(cx, &self.held(cx, &loc), ty.as_ref(), look),
                         false => Ways::default(),
                     };
                     found.push(loc.clone());
@@ -210,10 +284,71 @@ impl Memory {
     }
 
     /// Where a value of a type leads to that owns something.
-    fn ways(&self, cx: &Symbols<'_>, v: &Value, ty: Option<&Ty>) -> Ways {
+    fn ways(&self, cx: &Symbols<'_>, v: &Value, ty: Option<&Ty>, look: Look) -> Ways {
         let mut out = Ways::default();
         let mut all = vec![(v.clone(), ty.cloned(), smt::truth(true), true)];
+        let minds = !self.copies.is_none();
         while let Some((v, ty, when, certain)) = all.pop() {
+            let stays = |ty: &Ty| match look {
+                Look::Dropped => cx.layouts.is_never_dropped(ty),
+                Look::Given => cx.layouts.is_uninit(ty),
+                Look::There | Look::Past => false,
+            };
+            if ty.as_ref().is_some_and(stays) {
+                continue;
+            }
+            // Nobody has to drop it.
+            let is_kept = ty.as_ref().is_some_and(|ty| cx.layouts.is_never_dropped(ty));
+            let certain = certain && !(look == Look::Given && is_kept);
+            // A tuple that was made here does not say of what types it is.
+            let ty = ty.filter(|ty| !matches!(ty, Ty::Other(name) if name == "_"));
+            let ty = ty.map(|ty| cx.layouts.bare(&ty));
+            // The row itself can be known as one of what is in the wrappers.
+            let elem = |s: &Seq| match ty.as_ref().map(|ty| cx.layouts.shape(ty)) {
+                Some(Shape::Array(elem, _) | Shape::Slice(elem) | Shape::Vec(elem)) => elem,
+                _ => s.elem.clone(),
+            };
+            if minds && ty.as_ref().is_none_or(|ty| cx.has_owners(ty)) {
+                let is_lost = matches!(v, Value::Unknown);
+                match &v {
+                    Value::Unknown
+                    | Value::Brought(_)
+                    | Value::Boxed(_)
+                    | Value::Iter(_)
+                    | Value::Cell(_)
+                    | Value::Guard(..) => {
+                        out.bare.push(Bare { when, ty: ty.clone(), is_lost });
+                    }
+                    Value::Record(def, vs) if def.is_shared() => {
+                        out.bare.push(Bare { when, ty: ty.clone(), is_lost });
+                        let to = def.fields.first().map(|f| cx.layouts.bare(f.ty.referent()));
+                        if let (Some(Value::Ref(at)), Some(to)) = (vs.first(), to) {
+                            let each = at.cases().into_iter();
+                            out.shared.extend(
+                                each.map(|(is, at)| (at.clone(), to.clone(), smt::and(when, is))),
+                            );
+                        }
+                    }
+                    Value::Lazy(l) => {
+                        out.bare.push(Bare { when, ty: Some(l.ty.clone()), is_lost });
+                    }
+                    Value::Seq(s) => {
+                        if s.growable {
+                            out.bare.push(Bare { when, ty: ty.clone(), is_lost });
+                        }
+                        let some = smt::and(when, smt::not(smt::eq_const(s.len, 0)));
+                        if cx.has_owners(&s.elem) && !s.is_all_placed() && !stays(&elem(s)) {
+                            let ty = Some(s.elem.clone());
+                            out.bare.push(Bare { when: some, ty, is_lost });
+                        }
+                        if !stays(&elem(s)) {
+                            let surely = if certain { some } else { smt::truth(false) };
+                            out.rows.push((s.clone(), Freed { surely, maybe: some }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let inner = ty.as_ref().and_then(|ty| cx.layouts.leads_to(ty));
             let way = |case: Pred| {
                 let maybe = smt::and(when, case);
@@ -224,11 +359,19 @@ impl Memory {
                 all.extend(vs.into_iter().enumerate().map(|(i, v)| (v, ty(i), when, certain)));
             };
             match v {
-                // It can be anything that is there.
-                Value::Unknown if ty.as_ref().is_none_or(|ty| cx.may_own(ty)) => {
+                // It can be anything that is there. What a value of a parameter owns was given to
+                // the code that made it.
+                Value::Unknown
+                    if ty.as_ref().is_none_or(|ty| cx.may_own(ty) && !cx.is_a_param(ty)) =>
+                {
                     out.lost.push(when);
                 }
-                Value::Owned(at, _) => {
+                Value::Owned(at, owner) => {
+                    // Of another type than a parameter nobody knows whether it owns anything.
+                    let is_param = ty.as_ref().is_some_and(|ty| cx.is_a_param(ty));
+                    let is_known = owner != Owner::Own || is_param;
+                    let way = |case| if is_known { way(case) } else { way(case).at_most() };
+                    let inner = if owner == Owner::Own { ty } else { inner };
                     let each = at.cases().into_iter();
                     out.to.extend(each.map(|(case, at)| (at.clone(), inner.clone(), way(case))));
                 }
@@ -246,9 +389,14 @@ impl Memory {
                 Value::Held(written, v) => {
                     let when = smt::and(when, smt::not(written.no));
                     let certain = certain && written.yes == smt::not(written.no);
-                    all.push((*v, ty.and_then(|ty| cx.layouts.wrapped(&ty)), when, certain));
+                    all.push((*v, ty, when, certain));
                 }
-                Value::Record(def, vs) => parts(vs, &def.fields, when, certain),
+                Value::Record(def, vs) => match ty.map(|ty| cx.layouts.shape(&ty)) {
+                    Some(Shape::Record(of)) if of.fields.len() == vs.len() => {
+                        parts(vs, &of.fields, when, certain);
+                    }
+                    _ => parts(vs, &def.fields, when, certain),
+                },
                 Value::Closure(name, vs) => {
                     let tys = cx.captured.borrow().get(&*name).cloned().flatten();
                     let ty = |i: usize| tys.as_ref().and_then(|tys| tys.get(i).cloned());
@@ -267,8 +415,9 @@ impl Memory {
                     }
                 }
                 Value::Seq(s) if s.owns() => {
+                    let elem = elem(&s);
                     all.extend(elements(&s).into_iter().map(|(is, v, sure)| {
-                        (v, Some(s.elem.clone()), smt::and(when, is), certain && sure)
+                        (v, Some(elem.clone()), smt::and(when, is), certain && sure)
                     }));
                 }
                 Value::Iter(it) => {

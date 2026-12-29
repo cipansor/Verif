@@ -1,6 +1,7 @@
 //! What every place holds on one path.
 
 use crate::mir::exec::cells::Shaken;
+use crate::mir::exec::copies::Copies;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
     Contents, EnumValue, Grant, Index, Loc, Owner, Rest, Seq, Slot, Step, Target, Text, Value,
@@ -23,6 +24,10 @@ pub(crate) struct Freed {
 impl Freed {
     pub(super) fn never() -> Freed {
         Freed { surely: smt::truth(false), maybe: smt::truth(false) }
+    }
+
+    pub(super) fn always() -> Freed {
+        Freed { surely: smt::truth(true), maybe: smt::truth(true) }
     }
 
     /// The same where `when` holds.
@@ -91,11 +96,19 @@ pub(crate) struct Memory {
     last: Rc<BTreeMap<Slot, Rc<Value>>>,
     /// Which cells may have been written where they are another one.
     pub(super) shaken: Rc<Shaken>,
+    /// What `unsafe` code made copies of.
+    pub(super) copies: Rc<Copies>,
 }
 
 /// Why a write could not be carried out.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Lost;
+
+/// Whether a step only says that something was written, of what has a place of its own. In a
+/// `MaybeUninit` there is what was put there.
+fn is_there_already(v: &Value, step: Step) -> bool {
+    step == Step::Written && matches!(v, Value::Owned(..))
+}
 
 impl Memory {
     /// Whether nothing was written since one of the two was the other.
@@ -110,6 +123,7 @@ impl Memory {
             && self.own == other.own
             && self.kept == other.kept
             && self.shaken == other.shaken
+            && self.copies == other.copies
             && self.slots.len() == other.slots.len()
             && self
                 .slots
@@ -130,6 +144,9 @@ impl Memory {
     pub(crate) fn held(&self, cx: &Symbols<'_>, loc: &Loc) -> Value {
         let mut v = self.root(cx, loc.slot);
         for (i, step) in loc.path.iter().enumerate() {
+            if is_there_already(&v, *step) {
+                continue;
+            }
             if let Value::Owned(at, owner) = &v {
                 let to = at.inside(*owner, &loc.path[i..]).filter(|_| self.has(at, *owner));
                 return to.map_or(Value::Unknown, |to| self.held_target(cx, &to));
@@ -151,6 +168,7 @@ impl Memory {
         let mut v = self.root(cx, loc.slot);
         for (i, step) in loc.path.iter().enumerate() {
             let next = match &v {
+                v if is_there_already(v, *step) => v.clone(),
                 Value::Owned(at, owner) => {
                     let to = at.inside(*owner, &loc.path[i..=i]);
                     let to = to.filter(|_| self.has(at, *owner));
@@ -179,6 +197,9 @@ impl Memory {
         let Target::At(loc) = t.there() else { return None };
         let mut v = self.root(cx, loc.slot);
         for (i, step) in loc.path.iter().enumerate() {
+            if is_there_already(&v, *step) {
+                continue;
+            }
             if let Value::Owned(at, owner) = &v {
                 let to = at.inside(*owner, &loc.path[i..]).filter(|_| self.has(at, *owner));
                 return self.unread(cx, &to?);
@@ -206,7 +227,7 @@ impl Memory {
         self.slots.insert(slot, Rc::new(has));
     }
 
-    fn root(&self, cx: &Symbols<'_>, slot: Slot) -> Value {
+    pub(super) fn root(&self, cx: &Symbols<'_>, slot: Slot) -> Value {
         match self.slots.get(&slot) {
             Some(v) => (**v).clone(),
             None => cx.at_entry(slot).unwrap_or(Value::Unknown),
@@ -226,6 +247,7 @@ impl Memory {
     pub(crate) fn opened(&self, cx: &Symbols<'_>, v: Value) -> Value {
         match v {
             Value::Owned(at, Owner::Box) => Value::Boxed(Rc::new(self.held_target(cx, &at))),
+            Value::Owned(at, Owner::Own) => self.held_target(cx, &at),
             Value::Owned(at, owner) if !self.has(&at, owner) => Value::Unknown,
             Value::Owned(at, Owner::Vec(_)) => match self.held_target(cx, &at) {
                 Value::Seq(s) => Value::Seq(Seq { growable: true, room: self.room_of(&at), ..s }),
@@ -237,12 +259,23 @@ impl Memory {
 
     /// The same value with everything it owns in it, which is what a clone of it is.
     pub(crate) fn whole(&self, cx: &Symbols<'_>, v: &Value) -> Value {
-        let each = |vs: &[Value]| vs.iter().map(|v| self.whole(cx, v)).collect();
+        self.with_all_in_it(cx, v, false)
+    }
+
+    /// The same value with everything it owns in it, but for what is known by its name only.
+    pub(crate) fn same_whole(&self, cx: &Symbols<'_>, v: &Value) -> Value {
+        self.with_all_in_it(cx, v, true)
+    }
+
+    fn with_all_in_it(&self, cx: &Symbols<'_>, v: &Value, keeps_names: bool) -> Value {
+        let one = |v: &Value| self.with_all_in_it(cx, v, keeps_names);
+        let each = |vs: &[Value]| vs.iter().map(one).collect();
         match v {
-            Value::Owned(..) => self.whole(cx, &self.opened(cx, v.clone())),
+            Value::Owned(_, Owner::Own) if keeps_names => v.clone(),
+            Value::Owned(..) => one(&self.opened(cx, v.clone())),
             Value::Cell(at) => cx.cell_again(self, at),
-            Value::Boxed(v) => Value::Boxed(Rc::new(self.whole(cx, v))),
-            Value::Held(written, v) => Value::Held(*written, Box::new(self.whole(cx, v))),
+            Value::Boxed(v) => Value::Boxed(Rc::new(one(v))),
+            Value::Held(written, v) => Value::Held(*written, Box::new(one(v))),
             Value::Record(def, vs) => Value::Record(def.clone(), each(vs)),
             Value::Closure(ty, vs) => Value::Closure(ty.clone(), each(vs)),
             Value::Enum(e) => {
@@ -250,7 +283,7 @@ impl Memory {
                 Value::Enum(EnumValue { payload, ..e.clone() })
             }
             Value::Seq(s) if s.owns() => {
-                let contents = s.contents.map(&mut |v| self.whole(cx, v));
+                let contents = s.contents.map(&mut |v| one(v));
                 Value::Seq(Seq { contents, ..s.clone() })
             }
             v => v.clone(),
@@ -258,8 +291,17 @@ impl Memory {
     }
 
     /// Give what is at a place a place of its own on the heap, and leave a pointer to it.
-    fn spill(&mut self, cx: &Symbols<'_>, loc: &Loc, held: Value, owner: Owner) -> Option<Target> {
+    pub(super) fn spill(
+        &mut self,
+        cx: &Symbols<'_>,
+        loc: &Loc,
+        held: Value,
+        owner: Owner,
+    ) -> Option<Target> {
         let slot = cx.new_heap();
+        if self.copies.is_doubted(owner) {
+            self.forget_heap(slot);
+        }
         cx.was_in.borrow_mut().insert(slot, loc.slot);
         if cx.is_alone(loc.slot) {
             cx.alone.borrow_mut().insert(slot);
@@ -489,11 +531,12 @@ impl Memory {
             cx.thawed.set(true);
         }
         cx.notes_gaps(loc.slot, &value);
+        self.is_back(loc);
         self.replace(cx, loc, value, shape)?;
         self.written_as_lent(cx, loc.slot)
     }
 
-    fn replace(
+    pub(super) fn replace(
         &mut self,
         cx: &Symbols<'_>,
         loc: &Loc,
@@ -518,9 +561,16 @@ impl Memory {
     }
 
     /// The place on the heap that a path leads to, from the first value on it that owns one.
-    fn owned_on_the_way(&self, cx: &Symbols<'_>, loc: &Loc) -> Option<Result<Target, Lost>> {
+    pub(super) fn owned_on_the_way(
+        &self,
+        cx: &Symbols<'_>,
+        loc: &Loc,
+    ) -> Option<Result<Target, Lost>> {
         let mut v = self.root(cx, loc.slot);
         for (i, step) in loc.path.iter().enumerate() {
+            if is_there_already(&v, *step) {
+                continue;
+            }
             if let Value::Owned(at, owner) = v {
                 let to = at.inside(owner, &loc.path[i..]).filter(|_| self.has(&at, owner));
                 return Some(to.ok_or(Lost));
@@ -574,7 +624,7 @@ impl Memory {
     }
 
     fn free_one(&mut self, v: &Value, certain: bool) {
-        let Value::Owned(at, _) = v else { return };
+        let Value::Owned(at, Owner::Box | Owner::Vec(_)) = v else { return };
         for (case, loc) in at.cases() {
             if matches!(loc.slot, Slot::Heap(_)) {
                 self.end(loc.slot, case, certain);
@@ -892,6 +942,10 @@ impl Memory {
     }
 
     /// The places on the heap that something is in.
+    pub(super) fn all_slots(&self) -> impl Iterator<Item = Slot> + '_ {
+        self.slots.keys().copied()
+    }
+
     pub(crate) fn heap(&self) -> impl Iterator<Item = Slot> + '_ {
         self.slots.keys().copied().filter(|s| matches!(s, Slot::Heap(_)))
     }
@@ -1021,7 +1075,8 @@ impl Memory {
             slots.insert(*slot, merged);
         }
         let shaken = Memory::both_shaken(cx, a, b, false);
-        Memory { slots, freed, room, owner, spare, lives, left, own, kept, last, shaken }
+        let copies = Copies::select(c, &a.copies, &b.copies);
+        Memory { slots, freed, room, owner, spare, lives, left, own, kept, last, shaken, copies }
     }
 
     /// A reference to a whole sequence as one to the part that is all of it, where the other one

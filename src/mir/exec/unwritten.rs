@@ -13,8 +13,8 @@ use crate::mir::exec::quantifier::Property;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::{Kind, Show, Symbols, covers};
 use crate::mir::exec::value::{
-    Contents, EnumValue, Grant, Index, Loc, Rest, Seq, Slot, Step, Target, Text, Value, Written,
-    constant,
+    Contents, EnumValue, Grant, Index, Loc, Owner, Rest, Seq, Slot, Step, Target, Text, Value,
+    Written, constant,
 };
 use crate::mir::parse::Ty;
 use crate::smt::{self, Pred, Var};
@@ -121,6 +121,14 @@ impl<'a> Symbols<'a> {
             _ => (Written::of(smt::truth(true)), v.clone()),
         };
         let ((x, a), (y, b)) = (parts(a), parts(b));
+        // One that gets a place of its own is as much written there as it was.
+        let beside = |other: &Value, written: Written, v: Value| match (&v, other) {
+            (Value::Unknown | Value::Brought(_), Value::Owned(_, Owner::Own)) => {
+                Value::Owned(self.owned(Value::Held(written, Box::new(v))), Owner::Own)
+            }
+            _ => v,
+        };
+        let (a, b) = (beside(&b, x, a.clone()), beside(&a, y, b));
         let v = match (x.never(), y.never()) {
             (true, _) => b,
             (_, true) => a,
@@ -183,6 +191,15 @@ impl<'a> Symbols<'a> {
             Value::Lazy(l) if !self.layouts.can_be_empty_in(&l.ty) => always,
             Value::Lazy(_) => self.whole_when(&self.force(v), &ty),
             Value::Unknown => Written::unsure(),
+            Value::Owned(at, Owner::Own) => {
+                let is = |loc: &Loc| match self.at_entry(loc.slot) {
+                    Some(Value::Brought(_)) => always,
+                    Some(v @ Value::Held(..)) => self.whole_when(&v, &ty),
+                    _ => Written::unsure(),
+                };
+                let each = at.cases().into_iter().map(|(case, loc)| is(loc).when(case));
+                each.fold(always, Written::and)
+            }
             Value::Held(written, v) => match **v {
                 Value::Unknown => *written,
                 _ => written.and(self.whole_when(v, &ty)),

@@ -6,6 +6,7 @@ use crate::mir::exec::below::{Below, is_large};
 use crate::mir::exec::budget::DEFAULT_INLINE_DEPTH;
 use crate::mir::exec::callee::{CalleeName, Resolved};
 use crate::mir::exec::closed::Written;
+use crate::mir::exec::closures::moves_only;
 use crate::mir::exec::induction::{About, Size, own_calls};
 use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
@@ -16,7 +17,7 @@ use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::{number, plus};
 use crate::mir::exec::symbols::GUESSED;
 use crate::mir::exec::untouched::{self, Fields};
-use crate::mir::exec::value::{Loc, Maker, Step, Target, Value};
+use crate::mir::exec::value::{Loc, Maker, Owner, Step, Target, Value};
 use crate::mir::link::{Bindings, library};
 use crate::mir::parse::path::{split_as, split_last, type_head};
 use crate::mir::parse::{Callee, MirFn, Operand, Place, Ty};
@@ -183,7 +184,7 @@ impl<'a> Machine<'_, 'a> {
         }
         let (mut st, mut args) = (st, c.args.clone());
         self.begins_to_look_away(&mut st, &mut args, (&c.tys, &c.ret));
-        if self.cx.reaches_code(&st.mem, &args, &c.tys) {
+        if !moves_only(&c.name) && self.cx.reaches_code(&st.mem, &args, &c.tys) {
             self.may_be_kept(&mut st, &args, &c.tys);
         }
         let c = &Call { args, ..c.clone() };
@@ -624,7 +625,10 @@ impl<'a> Machine<'_, 'a> {
 
     fn unchanging_value(&self, st: &State, v: &Value, ty: &Ty, depth: usize) -> bool {
         match (self.cx.layouts.shape(ty), v) {
-            (Shape::Opaque(_), Value::Unknown | Value::Brought(_)) => true,
+            (
+                Shape::Opaque(_),
+                Value::Unknown | Value::Brought(_) | Value::Owned(_, Owner::Own),
+            ) => true,
             (Shape::Opaque(_), Value::Cell(_)) => {
                 self.cx.layouts.cell(ty).is_some_and(|c| self.only_shares(&c.of))
             }
@@ -702,7 +706,7 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Returns, Stuck> {
         let mut args = c.args.clone();
         self.begins_to_look_away(&mut st, &mut args, (&c.tys, &c.ret));
-        if self.cx.reaches_code(&st.mem, &args, &c.tys) {
+        if !moves_only(&c.name) && self.cx.reaches_code(&st.mem, &args, &c.tys) {
             self.may_be_kept(&mut st, &args, &c.tys);
         }
         let c = &Call { args, ..c.clone() };
@@ -798,10 +802,13 @@ impl<'a> Machine<'_, 'a> {
 
         let entry = st.mem.clone();
         self.at_start = false;
+        self.passes_all(&st, &c.args, &c.tys);
         // What the callee is given it can free.
         for (i, arg) in c.args.iter().enumerate() {
-            st.mem.free(self.cx, arg, c.tys.get(i), smt::truth(true), false);
+            st.mem.gives_away(self.cx, arg, c.tys.get(i));
         }
+        self.changes_inside(&mut st, Some((&c.args, &c.tys)));
+        self.may_be_copied(&mut st, c);
         self.others_run(&mut st, &c.args, false);
         for (i, at) in &written {
             let (param, ty) = &params[*i];

@@ -1343,31 +1343,6 @@ impl<'a> Machine<'_, 'a> {
         stays
     }
 
-    /// What is at the end of a raw pointer, to be put elsewhere. Both own the same then.
-    pub(crate) fn read_out(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
-        if !self.cx.layouts.owns_heap(ty) {
-            return st.mem.moved(self.cx, at);
-        }
-        match at {
-            Target::At(loc) => st.mem.handed_over(self.cx, loc).unwrap_or(Value::Unknown),
-            Target::Either(c, a, b) => {
-                let (a, b) = (self.read_out(st, a, ty), self.read_out(st, b, ty));
-                self.cx.select(*c, &a, &b)
-            }
-        }
-    }
-
-    /// Report a value that owns what was freed already. `unsafe` code can make a copy of what
-    /// owns something, and drop both.
-    pub(crate) fn not_freed(&mut self, st: &State, v: &Value, message: &str) {
-        if self.cx.heaps.get() == 0 {
-            return;
-        }
-        for freed in st.mem.freed_in(self.cx, v) {
-            self.none_gone(st, freed, message, "whether what is owned was freed already");
-        }
-    }
-
     /// Report that something is not there any more, or that this is not known.
     pub(crate) fn none_gone(&mut self, st: &State, freed: Freed, message: &str, open: &str) {
         self.memory_if(st, freed.surely, message);

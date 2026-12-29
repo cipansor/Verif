@@ -73,6 +73,10 @@ pub(crate) enum Owner {
     /// A `Vec` or a `String`. The place holds the elements and how many there are, and that
     /// is so for one `Vec` at a time: the one with the last number that the place gave.
     Vec(u32),
+    /// A value of a type of which nothing is known, as a type parameter, that `unsafe` code made
+    /// a copy of. The place has what is known of it, and is there to tell that both are one: who
+    /// drops one of them has dropped the other one too.
+    Own,
 }
 
 /// Whether something was written: when it certainly was, and when some part of it certainly was
@@ -923,7 +927,8 @@ impl Target {
         let path = match (owner, path.split_first()) {
             (Owner::Box, Some((Step::Unbox, rest))) => rest,
             (Owner::Box, _) => return None,
-            (Owner::Vec(_), _) => path,
+            (Owner::Vec(_), _) | (Owner::Own, None) => path,
+            (Owner::Own, _) => return None,
         };
         Some(self.map(&mut |loc| {
             let mut loc = loc.clone();

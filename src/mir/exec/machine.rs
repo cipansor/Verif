@@ -812,6 +812,7 @@ impl<'m, 'a> Machine<'m, 'a> {
                 let states = self.drop_place(frame, flow.state.clone(), place)?;
                 for mut state in states.into_iter().rev() {
                     self.freed_by_drop(frame, &mut state, place);
+                    self.moves_out(frame, &mut state, place);
                     let next = Flow { state, unchecked: true, ..flow.clone() };
                     self.enter(frame, block.id, *target, next, region);
                 }

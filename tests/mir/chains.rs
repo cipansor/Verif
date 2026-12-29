@@ -10,7 +10,7 @@
 //!
 //! `VERIF_RANDOM_SEED` and `VERIF_RANDOM_CASES` sweep further than the suite does.
 
-use crate::support::{Dice, SPEC, agrees, compile_and_run, rustc, sweep};
+use crate::support::{Dice, SPEC, agrees_within, compile_and_run, rustc, sweep};
 use std::fmt::Write;
 
 /// How a result is said in a contract.
@@ -473,5 +473,5 @@ fn compare(items: &str, cases: u64, chain: fn(&mut Dice) -> (String, String, boo
         let (x, says) = runs[(i + seed as usize) % runs.len()];
         add(format!("bad{i}"), i, false, &of, &[format!("!{} || !({says})", x.is())]);
     }
-    agrees(&dir, &text, &wanted, |i| format!("{}\nrust: {}", chains[i].0, rows[&i]));
+    agrees_within(8, &dir, &text, &wanted, |i| format!("{}\nrust: {}", chains[i].0, rows[&i]));
 }

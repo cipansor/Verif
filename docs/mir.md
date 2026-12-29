@@ -1042,7 +1042,15 @@ What is checked is that a pointer
   no bytes at all, as `&[]` is;
 - is not written through if it was made of a `&`, or of a variable that is not `mut`;
 - is aligned where it has to be, also in a `#[repr(packed)]` struct;
-- frees nothing twice, and that nothing which is returned owns what was freed;
+- frees nothing twice. What `ptr::read`, `ptr::copy`, `assume_init_read` or `from_raw_parts` make
+  owns the same as what it was made of, so only one of the two may be dropped, returned or given to
+  other code, and the other one has to be forgotten or written over. A `T` can be a `Box`, so the
+  same goes for it unless it is `Copy`. A safe function has to leave each value that it was lent
+  with one owner. An `unsafe` one need not, as whoever calls it has to know what it does. Code that
+  only sees one of the two can change a cell in it, and then the other one is of what is not there
+  any more. So `f(&x)` between `let y = ptr::read(&x)` and `mem::forget(x)` has no proof for any
+  `T`. Of a copy of an `Rc` or of a cell, and where a loop does not leave each value with one owner
+  in every round, the function is `incomplete`;
 - makes no reference that lives longer than what it leads to. Neither does `mem::transmute`. Such a
   reference may not be used, copied, returned or given to anybody. Where one is left behind a
   pointer or in a cell, or a call that is not followed could have looked at one, the function is
@@ -1135,8 +1143,10 @@ impl<T, const CAP: usize> ArrayVec<T, CAP> {
 ```
 
 That holds for each `T` and each `CAP`. A `push` that forgets to write is refuted, with `CAP = 1,
-self.len = 0, written(self.items[0]) = false`. A loop that fills such a row, or what is behind a
-`Vec` before a `set_len`, needs nothing written over it when it goes from one end to the other.
+self.len = 0, written(self.items[0]) = false`. What is `written` there belongs to the struct. So a
+`pop` that does not count down is `incomplete`, as the next one gives the same element once more. A
+loop that fills such a row, or what is behind a `Vec` before a `set_len`, needs nothing written over
+it when it goes from one end to the other.
 
 Two `&` that a function is given can lead to one place, and where `std::ptr::eq(a, b)` holds, there
 is one value in it. That is known of a whole number, `bool`, struct or enum, of the cells in it, and

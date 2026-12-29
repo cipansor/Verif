@@ -142,6 +142,7 @@ impl<'a> Machine<'_, 'a> {
             let left = format!("{GUESSED}what {} leaves", Self::short_name(&c.name));
             let lost = || format!("`{}` of a place that could not be followed", c.name);
             let Value::Ref(at) = self.cx.force(&c.args[0]) else { return Err(lost()) };
+            self.are_mixed(&mut st, &s.elem);
             let any =
                 self.cx.sequence(s.elem.clone(), len, Kind::Fixed, &left, None, self.cx.anybody());
             let Value::Seq(any) = any else { return Err(lost()) };

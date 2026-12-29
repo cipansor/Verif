@@ -10,9 +10,9 @@ use crate::mir::exec::destructor::Runs;
 use crate::mir::exec::layout::ty_label;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{Elements, EnumValue, Iter, Loc, Step, Target, Value};
+use crate::mir::exec::value::{Elements, EnumValue, Iter, Loc, Owner, Step, Target, Value};
 use crate::mir::parse::Ty;
-use crate::mir::parse::path::{split_last, tail, type_head};
+use crate::mir::parse::path::{split_last, std_path, tail, type_head};
 use crate::smt::{self, Pred};
 use std::borrow::Cow;
 
@@ -338,7 +338,7 @@ impl<'a> Machine<'_, 'a> {
         let of = CalleeName::parse(&c.name).trait_path;
         let of = of.map(|tr| tail(type_head(&tr)).to_string());
         // An iterator does that itself.
-        if self.cx.heaps.get() == 0 || of.is_some_and(|tr| ITERATES.contains(&tr.as_str())) {
+        if !self.cx.minds_owners() || of.is_some_and(|tr| ITERATES.contains(&tr.as_str())) {
             return;
         }
         let functions = |v: &Value| match self.cx.force(v) {
@@ -359,7 +359,7 @@ impl<'a> Machine<'_, 'a> {
         left: &[Option<&Value>; 2],
         spent: &[(String, Pred)],
     ) {
-        if self.cx.heaps.get() == 0 {
+        if !self.cx.minds_owners() {
             return;
         }
         let always = smt::truth(true);
@@ -404,7 +404,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// Note where such a closure is called.
     pub(super) fn spends(&mut self, st: &State, f: &Value, when: Pred) {
-        if self.cx.heaps.get() == 0 && self.counting(st).is_none() {
+        if !self.cx.minds_owners() && self.counting(st).is_none() {
             return;
         }
         if let Some((ty, _)) = self.closure_in(f) {
@@ -453,11 +453,12 @@ impl<'a> Machine<'_, 'a> {
             let v = c.args.get(i).map_or(Value::Unknown, |v| self.cx.force(v));
             let runs = match self.dropped(ty) {
                 Ok(Runs::Nothing) => Runs::Nothing,
-                _ if matches!(v, Value::Brought(_)) => Runs::Brought,
+                _ if matches!(v, Value::Brought(_) | Value::Owned(_, Owner::Own)) => Runs::Brought,
                 runs => runs.unwrap_or(Runs::Something),
             };
             let frees = self.frees(ty);
-            if matches!(v, Value::Iter(_)) || is_closure(ty) {
+            let stays = self.cx.layouts.is_never_dropped(ty);
+            if matches!(v, Value::Iter(_)) || is_closure(ty) || stays {
                 continue;
             }
             for (st, _) in done.iter_mut().filter(|_| frees) {
@@ -475,6 +476,87 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// Functions of the library that put values elsewhere, or say where they are, and run nothing that
+/// came with a type.
+const MOVES: [(&str, &[&str]); 5] = [
+    (
+        "ptr",
+        &[
+            "add",
+            "addr_eq",
+            "as_mut",
+            "as_ref",
+            "cast",
+            "copy",
+            "copy_from",
+            "copy_from_nonoverlapping",
+            "copy_nonoverlapping",
+            "copy_to",
+            "copy_to_nonoverlapping",
+            "eq",
+            "from_mut",
+            "from_ref",
+            "is_null",
+            "offset",
+            "offset_from",
+            "read",
+            "read_unaligned",
+            "read_volatile",
+            "replace",
+            "sub",
+            "swap",
+            "wrapping_add",
+            "wrapping_sub",
+            "write",
+            "write_unaligned",
+            "write_volatile",
+        ],
+    ),
+    (
+        "NonNull",
+        &[
+            "add",
+            "as_mut",
+            "as_ptr",
+            "as_ref",
+            "cast",
+            "new",
+            "new_unchecked",
+            "read",
+            "sub",
+            "write",
+        ],
+    ),
+    ("mem", &["forget", "replace", "swap", "transmute_copy"]),
+    ("ManuallyDrop", &["into_inner", "new", "take"]),
+    (
+        "MaybeUninit",
+        &[
+            "as_mut_ptr",
+            "as_ptr",
+            "assume_init",
+            "assume_init_mut",
+            "assume_init_read",
+            "assume_init_ref",
+            "new",
+            "write",
+        ],
+    ),
+];
+
+/// Whether a function that is not in the crate only moves values, whatever they are.
+pub(super) fn moves_only(name: &str) -> bool {
+    let path = CalleeName::parse(name);
+    let is_std = path.self_ty.is_some() || std_path(&path.qualifier).is_some();
+    // Where the value in a `ManuallyDrop` is, nobody has to ask it.
+    let of_a_wrapper =
+        matches!(&path.self_ty, Some(Ty::Other(name)) if tail(type_head(name)) == "ManuallyDrop");
+    match &path.trait_path {
+        Some(_) => of_a_wrapper && matches!(&*path.method, "deref" | "deref_mut"),
+        None => is_std && is_among(&MOVES, &whose(&path), &path.method),
     }
 }
 

@@ -90,11 +90,16 @@ impl<'a> Machine<'_, 'a> {
         }
         self.reach(st, at, usize_word(1), false);
         let at = self.need_written(st, &at.landed(), ty);
+        self.read_out_whole(st, &at, ty)
+    }
+
+    fn read_out_whole(&mut self, st: &mut State, at: &Target, ty: &Ty) -> Value {
         // There would be two, each with a content of its own.
         if self.cx.layouts.has_a_cell(ty) {
+            self.is_copied(st, at, ty);
             return Value::Unknown;
         }
-        self.read_out(st, &at, ty)
+        self.read_out(st, at, ty)
     }
 
     /// Write a value through a raw pointer. What was there is not dropped.
@@ -188,6 +193,10 @@ impl<'a> Machine<'_, 'a> {
         }
         if apart {
             self.apart(st, from, to, n);
+        }
+        match constant(n).filter(|n| *n <= MAX_COPIED) {
+            Some(few) => (0..few).for_each(|k| self.is_copied(st, &from.nth(k).landed(), ty)),
+            None => self.are_copied(st, &from.landed(), ty),
         }
         let what = self.read_many(st, from, n, ty).ok_or("a copy of what is not known")?;
         match &what {
@@ -502,7 +511,8 @@ impl<'a> Machine<'_, 'a> {
         if lost {
             return Some(Err(c.refuse("of what owns more than can be followed")));
         }
-        self.not_freed(&st, &st.mem.held_target(self.cx, &at), FREED);
+        self.is_copied(&mut st, &at, ty);
+        self.not_freed(&st, &st.mem.held_target(self.cx, &at), Some(ty), FREED);
         let done = match self.needs_drop(ty) {
             Ok(false) => vec![st],
             Ok(true) => match self.drop_value(st, &at, ty, c.call.depth) {
@@ -731,8 +741,7 @@ impl<'a> Machine<'_, 'a> {
             m @ ("assume_init_ref" | "assume_init_mut" | "assume_init_read") => {
                 let at = self.need_written(&st, &at, &held);
                 let v = match m {
-                    "assume_init_read" if self.cx.layouts.has_a_cell(&held) => Value::Unknown,
-                    "assume_init_read" => self.read_out(&mut st, &at, &held),
+                    "assume_init_read" => self.read_out_whole(&mut st, &at, &held),
                     _ => Value::Ref(at),
                 };
                 Some(one(st, v))
@@ -795,6 +804,7 @@ impl<'a> Machine<'_, 'a> {
                     self.comes_from_box(&st, loc, case, held);
                 }
                 self.keeps_unwritten(&st, &st.mem.held_target(self.cx, &at), held);
+                self.has_another_owner(&mut st, c.path.self_ty.as_ref()?);
                 Some(one(st, Value::Owned(at.uncast(), Owner::Box)))
             }
             _ => None,
@@ -972,6 +982,7 @@ impl<'a> Machine<'_, 'a> {
         // Another one that was made of the same is left with a length that is not known.
         let of = Target::At(of);
         let owner = st.mem.another_owner(&of);
+        self.has_another_owner(&mut st, c.path.self_ty.as_ref()?);
         Some(one(st, Value::Owned(of, owner)))
     }
 }

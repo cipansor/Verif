@@ -4,6 +4,7 @@ use crate::mir::contract::{Clause, Need, Scope, Truth, Words};
 use crate::mir::exec::attempts::Mode;
 use crate::mir::exec::budget::TimeBudget;
 use crate::mir::exec::closed::{Subject, Written};
+use crate::mir::exec::copies::LEFT;
 use crate::mir::exec::float::Float;
 use crate::mir::exec::induction::{Facts, Size};
 use crate::mir::exec::layout::{Layouts, Shape};
@@ -184,6 +185,7 @@ pub(crate) fn run_fn(
         ));
     }
     cx.type_params = of.params.clone();
+    cx.copied = of.source.map(|s| env.copied_params(s)).unwrap_or_default();
     cx.layouts.promised = env.promised(of);
     if let Some(claim) = claim {
         cx.breaks = env.broken(claim)?;
@@ -463,18 +465,37 @@ impl<'a> Machine<'_, 'a> {
             return;
         }
         let ret = st.mem.held(self.cx, &Loc::slot(Slot::Local { call: 0, local: 0 }));
-        self.not_freed(st, &ret, "what is returned is not there any more");
         let ty = self.root.f.map(|f| f.ret_ty.clone());
         self.returns_none_loose(st, &ret, ty.as_ref(), Some(0));
         self.leaves_none_loose(st, 0);
         self.kept_none_loose(st, Some(0));
-        let left: Vec<Value> = self.root.args.values().cloned().collect();
-        for v in left {
-            if let Value::Ref(at) = self.cx.force(&v) {
-                let v = st.mem.held_target(self.cx, &at);
-                self.not_freed(st, &v, "what is left behind a reference is not there any more");
+        let mut all = vec![(ret, ty)];
+        // Who calls an `unsafe` function has to know what it does with what it is given.
+        let has = match self.root.source.is_some_and(|s| s.is_unsafe) {
+            true => Vec::new(),
+            false => self.given_values(),
+        };
+        for (v, ty) in has {
+            let Value::Ref(at) = self.cx.force(&v) else { continue };
+            let (v, ty) = (st.mem.held_target(self.cx, &at), ty.map(|ty| ty.referent().clone()));
+            // What is dropped is not looked at any more, but for what is dropped with it.
+            match self.root.f.is_some_and(|f| self.env.is_drop(f)) {
+                true => self.not_freed(st, &v, ty.as_ref(), "what is dropped was freed already"),
+                false => all.push((v, ty)),
             }
         }
+        self.hands_over(st, &all, &[], &LEFT);
+    }
+
+    /// The arguments with their types.
+    fn given_values(&self) -> Vec<(Value, Option<Ty>)> {
+        let named =
+            self.root.param_names.iter().zip(self.root.f.map_or(&[][..], |f| &f.arg_locals));
+        let ty = |name: &String| {
+            let (_, local) = named.clone().find(|(n, _)| *n == name)?;
+            self.root.f.and_then(|f| f.ty_of(*local)).cloned()
+        };
+        self.root.args.iter().map(|(name, v)| (v.clone(), ty(name))).collect()
     }
 
     /// The contract's clauses at entry, with `ret` standing for `ret` when given.

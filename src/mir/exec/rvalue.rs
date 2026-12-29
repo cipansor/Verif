@@ -183,15 +183,20 @@ impl<'a> Machine<'_, 'a> {
         if let (true, Operand::Move(p)) = (self.cx.lets_loose, o) {
             self.leaves_place(frame, st, p);
         }
-        let v = match self.watched(frame, st, o) {
+        let watched = self.watched(frame, st, o);
+        let is_seen = watched.is_some();
+        let v = match watched {
             Some(at) => {
                 let ty = o.place().and_then(|p| self.place_ty(frame, p));
-                return self.read_out(st, &at, &ty.unwrap_or(Ty::Other("_".into())));
+                self.moved_from(st, &at, &ty.unwrap_or(Ty::Other("_".into())))
             }
             None => self.operand(frame, st, o),
         };
-        if let (true, Operand::Move(p)) = (self.cx.lets_loose, o) {
-            self.is_left(frame, st, p);
+        if let Operand::Move(p) = o {
+            self.moves_out(frame, st, p);
+            if self.cx.lets_loose && !is_seen {
+                self.is_left(frame, st, p);
+            }
         }
         v
     }
@@ -200,7 +205,11 @@ impl<'a> Machine<'_, 'a> {
     /// What such a pointer sees after that is what was left.
     fn watched(&mut self, frame: &Frame<'a>, st: &State, o: &Operand) -> Option<Target> {
         let p = o.place().filter(|_| self.cx.minds_buffers)?;
-        self.place_ty(frame, p).filter(|t| self.cx.layouts.owns_heap(t))?;
+        let lets_loose = self.cx.lets_loose;
+        self.place_ty(frame, p).filter(|t| match lets_loose {
+            true => !self.cx.owners_of(t).is_empty(),
+            false => self.cx.layouts.owns_heap(t),
+        })?;
         self.follow_raw(frame, st, p, false);
         let at = self.locate(frame, st, p)?;
         let mut seen = false;

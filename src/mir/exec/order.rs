@@ -26,7 +26,7 @@ impl Symbols<'_> {
     pub(crate) fn follow(&self, mem: &Memory, v: &Value) -> Value {
         let mut v = self.force(v);
         while let Value::Ref(at) = &v {
-            v = mem.whole(self, &mem.read_target(self, at));
+            v = mem.same_whole(self, &mem.read_target(self, at));
         }
         v
     }

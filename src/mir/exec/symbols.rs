@@ -2,6 +2,7 @@
 
 use crate::mir::exec::agree::Learnt;
 use crate::mir::exec::cells::{Alike, Home, Kept, Shared, Tally};
+use crate::mir::exec::copies::{Element, Owners};
 use crate::mir::exec::destructor::is_function;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
@@ -68,6 +69,12 @@ pub(crate) struct Symbols<'a> {
     eithers: RefCell<Vec<Lazy>>,
     /// What was in a box when it was made to be somewhere, by the number of the place.
     born: RefCell<BTreeMap<u32, Value>>,
+    /// What owns something in values of each type that was asked about.
+    pub(super) owners: RefCell<BTreeMap<String, Rc<Owners>>>,
+    /// Whether nobody can tell of some values whether they are there still.
+    pub(super) doubts: Cell<bool>,
+    /// What an invariant says is written, with when it does, while somebody asks for that.
+    pub(super) claimed: RefCell<Option<Vec<(Value, Pred)>>>,
     /// Variable index to the source expression it stands for.
     names: RefCell<BTreeMap<u32, (String, Show)>>,
     /// Facts true of every input that the current step relied on: a tag is one of
@@ -126,6 +133,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) laid_out: RefCell<BTreeMap<u32, LaidOut>>,
     /// The type and const parameters of the function that is verified.
     pub(crate) type_params: BTreeSet<String>,
+    /// Those of them that are `Copy`.
+    pub(super) copied: BTreeSet<String>,
     /// The types of what each closure that was made here took with it, by its own. `None` where
     /// two that are made at one place differ in them.
     pub(super) captured: RefCell<BTreeMap<String, Option<Vec<Ty>>>>,
@@ -152,6 +161,10 @@ pub(crate) struct Symbols<'a> {
     pub(super) led_from: RefCell<BTreeMap<Slot, u32>>,
     /// How many places on the heap have a name.
     pub(super) heaps: Cell<u32>,
+    /// Whether `unsafe` code made a copy of something that owns.
+    pub(super) has_copied: Cell<bool>,
+    /// Which elements of inputs have what has a name.
+    pub(super) elements_named: RefCell<BTreeMap<Slot, Vec<Element>>>,
     /// Whether something was taken out of a `Vec` with `drain`.
     pub(super) drains: Cell<bool>,
     /// The number that each address is which nothing is at.
@@ -319,6 +332,9 @@ impl<'a> Symbols<'a> {
             detected: RefCell::default(),
             eithers: RefCell::default(),
             born: RefCell::default(),
+            owners: RefCell::default(),
+            doubts: Cell::new(false),
+            claimed: RefCell::default(),
             names: RefCell::default(),
             facts: RefCell::default(),
             true_of_guesses: RefCell::default(),
@@ -345,6 +361,7 @@ impl<'a> Symbols<'a> {
             sizes: RefCell::default(),
             laid_out: RefCell::default(),
             type_params: BTreeSet::new(),
+            copied: BTreeSet::new(),
             captured: RefCell::default(),
             behind: RefCell::default(),
             counts: RefCell::default(),
@@ -360,6 +377,8 @@ impl<'a> Symbols<'a> {
             unaligned: RefCell::default(),
             recast: RefCell::default(),
             heaps: Cell::new(0),
+            has_copied: Cell::new(false),
+            elements_named: RefCell::default(),
             drains: Cell::new(false),
             nowheres: RefCell::default(),
             unsaid: RefCell::default(),
@@ -665,7 +684,7 @@ impl<'a> Symbols<'a> {
     }
 
     /// A box that is somewhere on the heap, on every path, until it is freed.
-    fn owned(&self, held: Value) -> Target {
+    pub(super) fn owned(&self, held: Value) -> Target {
         let slot = self.new_heap();
         if let Slot::Heap(n) = slot {
             self.born.borrow_mut().insert(n, held);
@@ -683,6 +702,18 @@ impl<'a> Symbols<'a> {
     pub(crate) fn new_heap(&self) -> Slot {
         self.heaps.set(self.heaps.get() + 1);
         Slot::Heap(self.heaps.get())
+    }
+
+    /// Note that a clause says that this is written `when` something holds.
+    pub(crate) fn claims(&self, of: &Value, when: Pred) {
+        if let Some(all) = self.claimed.borrow_mut().as_mut() {
+            all.push((of.clone(), when));
+        }
+    }
+
+    /// Whether it matters who owns what: when something has a place on the heap, or a copy.
+    pub(crate) fn minds_owners(&self) -> bool {
+        self.heaps.get() > 0 || self.has_copied.get()
     }
 
     /// Whether others may read what is at a place, so that nobody writes there.
@@ -1393,6 +1424,22 @@ impl<'a> Symbols<'a> {
     }
 
     pub(super) fn element_of(&self, origin: u32, at: Index) -> Value {
+        let value = self.element_as_given(origin, at);
+        if !self.has_copied.get() || !matches!(value, Value::Lazy(_)) {
+            return value;
+        }
+        let ty = self.elements.borrow()[origin as usize].elem.clone();
+        let Some(named) = self.element_with_names(&value, &ty, origin, at.word()) else {
+            return value;
+        };
+        let read = &mut self.elements.borrow_mut()[origin as usize].read;
+        if let Some((_, v)) = read.iter_mut().find(|(i, _)| *i == at) {
+            v.clone_from(&named);
+        }
+        named
+    }
+
+    fn element_as_given(&self, origin: u32, at: Index) -> Value {
         let mut elements = self.elements.borrow_mut();
         let o = &mut elements[origin as usize];
         if let Some((_, v)) = o.read.iter().find(|(i, _)| *i == at) {
@@ -1727,6 +1774,12 @@ impl<'a> Symbols<'a> {
             (Value::Owned(x, k), Value::Owned(y, l)) if k == l => {
                 Value::Owned(Target::one_of(c, x, y), k)
             }
+            (Value::Owned(_, Owner::Box), Value::Boxed(_))
+            | (Value::Boxed(_), Value::Owned(_, Owner::Box))
+                if self.doubts.get() =>
+            {
+                Value::Unknown
+            }
             // No raw pointer leads to a box that is in no place, and one can lead to the other.
             (Value::Owned(x, Owner::Box), Value::Boxed(y)) => {
                 Value::Owned(Target::one_of(c, x, self.owned(Rc::unwrap_or_clone(y))), Owner::Box)
@@ -1734,6 +1787,17 @@ impl<'a> Symbols<'a> {
             (Value::Boxed(x), Value::Owned(y, Owner::Box)) => {
                 Value::Owned(Target::one_of(c, self.owned(Rc::unwrap_or_clone(x)), y), Owner::Box)
             }
+            // No copy was made of one that is in no place.
+            (Value::Owned(x, Owner::Own), y @ (Value::Unknown | Value::Brought(_))) => {
+                Value::Owned(Target::one_of(c, x, self.owned(self.of_an_input(b, y))), Owner::Own)
+            }
+            (x @ (Value::Unknown | Value::Brought(_)), Value::Owned(y, Owner::Own)) => {
+                Value::Owned(Target::one_of(c, self.owned(self.of_an_input(a, x)), y), Owner::Own)
+            }
+            (
+                x @ (Value::Unknown | Value::Brought(_)),
+                y @ (Value::Unknown | Value::Brought(_)),
+            ) => self.either_brought((a, x), (b, y)),
             (Value::Tag(d, x), Value::Tag(e, y)) if d == e => Value::Tag(d, smt::ite(c, x, y)),
             (Value::Held(..), _) | (_, Value::Held(..)) => self.either_held(c, a, b),
             (Value::Iter(x), Value::Iter(y)) => match self.select_iter(c, &x, &y) {

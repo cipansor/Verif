@@ -25,7 +25,9 @@ use crate::mir::exec::machine::Machine;
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::{GUESSED, Show, Symbols, counted_as, plain};
-use crate::mir::exec::value::{Contents, Grant, Loc, Maker, Rest, Slot, Step, Target, Value};
+use crate::mir::exec::value::{
+    Contents, Grant, Loc, Maker, Owner, Rest, Slot, Step, Target, Value,
+};
 use crate::mir::parse::{BinOp, Int, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred, Var};
 use std::collections::{BTreeMap, BTreeSet};
@@ -756,6 +758,7 @@ impl Symbols<'_> {
         match v {
             Value::Word(..) | Value::Float(_) | Value::Bool(_) | Value::Tag(..) => false,
             Value::Fn(_) | Value::Message(_) | Value::Brought(_) => false,
+            Value::Owned(_, Owner::Own) => false,
             Value::Lazy(l) if l.either.is_none() && l.cell.get().is_none() => match l.by.home {
                 Home::Own => self.leads_somewhere(&self.force(v), depth + 1, left),
                 home => matches!(home, Home::Round(_)),
@@ -1114,7 +1117,7 @@ impl Memory {
         }
         let mut one = |v: &Value, ty: &Ty| self.is_code_of_ours(cx, v, ty, left);
         match (cx.layouts.shape(ty), cx.force(v)) {
-            (_, Value::Brought(_)) => false,
+            (_, Value::Brought(_) | Value::Owned(_, Owner::Own)) => false,
             // It is looked at by itself.
             (_, Value::Cell(_)) => false,
             (Shape::Pointer { to, .. }, Value::Ref(at) | Value::Ptr(at)) => {

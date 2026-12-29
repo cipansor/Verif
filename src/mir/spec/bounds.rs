@@ -184,9 +184,17 @@ impl Crate {
 impl Bound {
     /// Whether what has this trait has a size.
     pub(crate) fn implies_size(&self) -> bool {
-        let TraitId::External(path) = &self.id else { return false };
+        self.of_std().is_some_and(|name| matches!(name, "Sized" | "Copy" | "Clone" | "Default"))
+    }
+
+    pub(crate) fn is_copy(&self) -> bool {
+        self.of_std() == Some("Copy")
+    }
+
+    /// The last word of its path, for a trait of the standard library.
+    fn of_std(&self) -> Option<&str> {
+        let TraitId::External(path) = &self.id else { return None };
         let std = path.split("::").next().is_some_and(|p| matches!(p, "std" | "core"));
-        let name = path.rsplit("::").next().unwrap_or("");
-        std && matches!(name, "Sized" | "Copy" | "Clone" | "Default")
+        path.rsplit("::").next().filter(|_| std)
     }
 }

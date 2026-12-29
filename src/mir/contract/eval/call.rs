@@ -113,6 +113,8 @@ impl<'a> Eval<'_, 'a> {
             return Err("`written` takes a `MaybeUninit`, or a row of them".into());
         };
         let of = self.known(x, None)?;
+        let when = self.under.borrow().iter().fold(of.given, |a, b| smt::and(a, *b));
+        self.s.cx.claims(&of.value, when);
         let written = self.s.cx.says_written(&self.settled(&of)).ok_or_else(|| {
             let x = show(x);
             format!("`{x}` has parts that need not have been written: say it of each of them")

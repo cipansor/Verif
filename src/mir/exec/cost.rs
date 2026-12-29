@@ -17,7 +17,7 @@ use crate::mir::exec::over::{Asked, looks_for};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::steps::{narrow, number, plus, times};
 use crate::mir::exec::symbols::GUESSED;
-use crate::mir::exec::value::{Elements, Index, Iter, Value, constant};
+use crate::mir::exec::value::{Elements, Index, Iter, Owner, Value, constant};
 use crate::mir::parse::path::{std_path, tail, type_args, type_head};
 use crate::mir::parse::{Block, Callee, Len, MirFn, Place, Rvalue, Stmt, Term, Ty};
 use crate::smt::{self, Var};
@@ -1199,7 +1199,7 @@ impl<'a> Machine<'_, 'a> {
                 Some(sum)
             }
             // Whoever brought it answers for what it does when it is dropped.
-            (_, Value::Brought(_)) => Some(number(0)),
+            (_, Value::Brought(_) | Value::Owned(_, Owner::Own)) => Some(number(0)),
             (_, Value::Closure(name, held)) => self.closure_drop(st, &name, &held),
             (_, Value::Iter(it)) => self.iter_drop(st, &it),
             _ => None,

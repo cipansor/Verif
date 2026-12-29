@@ -344,6 +344,8 @@ impl<'a> Machine<'_, 'a> {
         // Those that something may leave in a round, and how many places were given before.
         let given = self.cx.places_given();
         let mut left: BTreeSet<Slot> = BTreeSet::new();
+        // What was copied in a round, and what of it can have two owners after one.
+        let mut copied = Default::default();
         // Whether code that came from elsewhere is given something in a round that it can keep.
         let mut keeps = false;
         // Those of a `Vec` where what is behind it may be overwritten.
@@ -373,6 +375,7 @@ impl<'a> Machine<'_, 'a> {
                 Rc::make_mut(&mut head.mem.kept).insert(self.cx.any_source());
             }
             overwritten.iter().for_each(|slot| head.mem.overwrite_spare(*slot));
+            self.copied_before(&mut head, &copied);
             let around = self.cx.source.take();
             for loc in &changed {
                 let now = head.mem.held(self.cx, loc);
@@ -580,6 +583,14 @@ impl<'a> Machine<'_, 'a> {
                     settled = false;
                 }
             }
+            // What the head does not have is not to be told apart before it either.
+            let mut first = before.clone();
+            overwritten.iter().for_each(|slot| first.mem.overwrite_spare(*slot));
+            let mut behind = BTreeSet::new();
+            for st in std::iter::once(&first).chain(&inner.came_back) {
+                settled &= !self.has_copied(st, &mut copied, (&overwritten, &mut behind));
+            }
+            overwritten.extend(behind);
             for st in std::iter::once(&before).chain(&inner.came_back) {
                 for loc in &changed {
                     let any = head.mem.read(self.cx, loc);

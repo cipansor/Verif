@@ -53,6 +53,7 @@ mod closed;
 mod closures;
 mod consts;
 mod contract_reader;
+mod copies;
 mod corpus;
 mod cursors;
 mod derived;

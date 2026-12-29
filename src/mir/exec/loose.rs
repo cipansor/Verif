@@ -11,7 +11,7 @@ use crate::mir::exec::memory::{Freed, Memory};
 use crate::mir::exec::state::{Frame, State};
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
-    Contents, Index, Lazy, Loc, Maker, Rest, Seq, Slot, Step, Target, Value, constant,
+    Contents, Index, Lazy, Loc, Maker, Owner, Rest, Seq, Slot, Step, Target, Value, constant,
 };
 use crate::mir::parse::{Num, Place, Ty, USIZE_WIDTH};
 use crate::smt::{self, Pred};
@@ -180,6 +180,13 @@ impl Walk<'_, '_, '_> {
             Value::Seq(s) if self.deep || !s.growable => {
                 self.elements(s, when, sure, if s.growable { behind } else { how });
             }
+            // It is no place that anything can lead to, but the name of what is in this one.
+            Value::Owned(at, Owner::Own) => {
+                for (case, loc) in at.cases() {
+                    let v = self.mem.held(self.cx, loc);
+                    self.go(&v, ty, smt::and(when, case), sure, how);
+                }
+            }
             Value::Owned(at, _) => {
                 let to = ty.and_then(|ty| self.cx.layouts.leads_to(ty));
                 self.there(at, to.as_ref(), when, sure);
@@ -333,6 +340,9 @@ impl<'a> Symbols<'a> {
                 let ty = at.cases().first().and_then(|(_, loc)| self.type_in(loc.slot));
                 at_all(at, ty.as_ref(), true);
             }
+            Value::Owned(at, Owner::Own) => {
+                parts.extend(at.cases().iter().map(|(_, loc)| (mem.held(self, loc), ty.cloned())));
+            }
             Value::Owned(at, _) => at_all(at, to().as_ref(), false),
             Value::Boxed(v) => parts.push(((**v).clone(), to())),
             Value::Held(_, v) => {
@@ -414,21 +424,46 @@ impl<'a> Symbols<'a> {
 
     /// The places that somebody who has these values can make a reference to, but for those that
     /// are there as long as the function runs. The second is whether that is all.
-    fn reach(&self, mem: &Memory, all: &[(&Value, Option<&Ty>)]) -> (BTreeSet<Slot>, bool) {
+    pub(super) fn reach(
+        &self,
+        mem: &Memory,
+        all: &[(&Value, Option<&Ty>)],
+    ) -> (BTreeSet<Slot>, bool) {
+        let ends = |slot: &Slot| match slot {
+            Slot::Local { .. } | Slot::Heap(_) => true,
+            Slot::Outside(_) | Slot::Cell(_) => {
+                self.has_an_owner(&mem.held(self, &Loc::slot(*slot)))
+            }
+            Slot::Nowhere(_) | Slot::Steps | Slot::Lent(_) => false,
+        };
+        self.reach_those(mem, all, &ends)
+    }
+
+    /// The same of the places that are asked for.
+    pub(super) fn reach_those(
+        &self,
+        mem: &Memory,
+        all: &[(&Value, Option<&Ty>)],
+        is_one: &dyn Fn(&Slot) -> bool,
+    ) -> (BTreeSet<Slot>, bool) {
+        let (found, is_all) = self.parts_reached(mem, all);
+        (found.into_iter().map(|loc| loc.slot).filter(is_one).collect(), is_all)
+    }
+
+    /// The same, with which part of each place it is.
+    fn parts_reached(&self, mem: &Memory, all: &[(&Value, Option<&Ty>)]) -> (Vec<Loc>, bool) {
         let mut walk = self.walk(mem, true, true);
         all.iter().for_each(|(v, ty)| walk.go(v, *ty, smt::truth(true), true, How::Part));
-        let mut found = BTreeSet::new();
+        let mut found = Vec::new();
         let mut is_all = true;
         let mut open: Vec<Where> = walk.all.into_iter().map(|led| led.at).collect();
         open.extend(walk.seen.into_iter().map(|(at, _)| Where::At(at)));
         let mut lent = BTreeSet::new();
         while let Some(at) = open.pop() {
-            let slot = match at {
-                Where::At(at) => at.slot,
+            let loc = match at {
+                Where::At(at) => at,
                 Where::Among(n) => {
-                    let source = &self.sources.borrow()[n as usize];
-                    is_all &= source.is_all;
-                    found.extend(source.places.iter().map(|p| p.slot));
+                    is_all &= self.are_of(n, &mut found);
                     continue;
                 }
                 Where::Anywhere => {
@@ -437,25 +472,23 @@ impl<'a> Symbols<'a> {
                 }
             };
             // What it stands for is told for it, and none of those stands for another one.
-            if let Some(n) = self.led_from.borrow().get(&slot) {
+            if let Some(n) = self.led_from.borrow().get(&loc.slot) {
                 open.push(Where::Among(*n));
                 continue;
             }
-            if let Some(n) = self.lent_at.borrow().get(&slot).filter(|n| lent.insert(**n)) {
+            if let Some(n) = self.lent_at.borrow().get(&loc.slot).filter(|n| lent.insert(**n)) {
                 open.extend(self.lenders(*n).into_iter().map(|(loc, _)| Where::At(loc)));
             }
-            let ends = match slot {
-                Slot::Local { .. } | Slot::Heap(_) => true,
-                Slot::Outside(_) | Slot::Cell(_) => {
-                    self.has_an_owner(&mem.held(self, &Loc::slot(slot)))
-                }
-                Slot::Nowhere(_) | Slot::Steps | Slot::Lent(_) => false,
-            };
-            if ends {
-                found.insert(slot);
-            }
+            found.push(loc);
         }
         (found, is_all)
+    }
+
+    /// Take up the places of a source. False when it has others.
+    fn are_of(&self, n: u32, found: &mut Vec<Loc>) -> bool {
+        let source = &self.sources.borrow()[n as usize];
+        found.extend(source.places.iter().map(|p| Loc::slot(p.slot)));
+        source.is_all
     }
 
     /// Whether one of some values leads to code that is not here, which can keep what the others
@@ -467,6 +500,21 @@ impl<'a> Symbols<'a> {
             walk.go(v, tys.get(i), smt::truth(true), true, How::Part);
         }
         walk.code
+    }
+
+    /// The places that code which is not here can look at when it runs, given some values: what
+    /// these lead to, what it kept, and what was behind a `&` before the function ran.
+    pub(super) fn seen_by_others(
+        &self,
+        mem: &Memory,
+        given: &[(&Value, Option<&Ty>)],
+    ) -> (Vec<Loc>, bool) {
+        let (mut found, mut is_all) = self.parts_reached(mem, given);
+        for n in &*mem.kept {
+            is_all &= self.are_of(*n, &mut found);
+        }
+        found.extend(self.frozen.borrow().iter().map(|slot| Loc::slot(*slot)));
+        (found, is_all)
     }
 
     /// `unsafe` code can say of the references in a value that they live as long as it likes.

@@ -112,6 +112,17 @@ everything is decided. The gap is in what can be read and not in what can be pro
     and the ones for NEON are those for x86 with other names. *Done when* the searches of `memchr`
     are decided on ARM as they are on x86.
 
+16. **More of values that `unsafe` code moves.** A loop that takes one element after the other out
+    of a `ManuallyDrop<Vec<T>>`, or out of a `Vec` whose length was set to 0, for which it would
+    have to be known that all in front of `i` are gone and none behind it. The first of two `Vec`s,
+    once `ptr::read` made the second one of it. A `ptr::copy` of many boxes, a sort of a part of a
+    slice, a copy of an `Rc` or of a cell of which one is forgotten, `mem::take` of an `Option` that
+    was copied, and a struct whose invariant says of a row and of one of its elements that they are
+    `written`. Clones of a `Vec<T>`, an array or an `Option<T>` of which there is a copy, with `T:
+    Clone`. Of a reference that is made of a raw pointer in one round of a loop and used in a later
+    one, only that it leads to something which nobody freed or moved in between. *Done when* an
+    `into_iter` that somebody wrote for their own `Vec<T>` is proved.
+
 ## Trust
 
 1. **A proof that something else can check.** The SAT solver writes down what it learnt, in the

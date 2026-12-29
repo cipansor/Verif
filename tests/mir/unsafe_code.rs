@@ -398,33 +398,33 @@ fn an_element_is_not_freed_twice() {
 use core::mem::ManuallyDrop;
 use core::{mem, ptr};
 use std::cell::RefCell;
-fn dup(b: &Box<u32>) -> Box<u32> {
+unsafe fn dup(b: &Box<u32>) -> Box<u32> {
     unsafe { ptr::read(b) }
 }
 pub fn over(mut v: Vec<Box<u32>>, b: Box<u32>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         mem::forget(mem::replace(&mut v[1], b));
         drop(x);
     }
 }
 pub fn over_cannot_prove_this(mut v: Vec<Box<u32>>, b: Box<u32>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         mem::forget(mem::replace(&mut v[2], b));
         drop(x);
     }
 }
 pub fn over_at(mut v: Vec<Box<u32>>, b: Box<u32>, i: usize) {
     if i < v.len() {
-        let x = dup(&v[i]);
+        let x = unsafe { dup(&v[i]) };
         mem::forget(mem::replace(&mut v[i], b));
         drop(x);
     }
 }
 pub fn over_other_cannot_prove_this(mut v: Vec<Box<u32>>, b: Box<u32>, i: usize, j: usize) {
     if i < v.len() && j < v.len() {
-        let x = dup(&v[i]);
+        let x = unsafe { dup(&v[i]) };
         mem::forget(mem::replace(&mut v[j], b));
         drop(x);
     }
@@ -432,7 +432,7 @@ pub fn over_other_cannot_prove_this(mut v: Vec<Box<u32>>, b: Box<u32>, i: usize,
 pub fn cut(mut v: Vec<Box<u32>>) {
     let n = v.len();
     if n > 0 {
-        let x = dup(&v[n - 1]);
+        let x = unsafe { dup(&v[n - 1]) };
         unsafe { v.set_len(n - 1) }
         drop(x);
     }
@@ -440,21 +440,21 @@ pub fn cut(mut v: Vec<Box<u32>>) {
 pub fn cut_cannot_prove_this(mut v: Vec<Box<u32>>) {
     let n = v.len();
     if n > 1 {
-        let x = dup(&v[n - 2]);
+        let x = unsafe { dup(&v[n - 2]) };
         unsafe { v.set_len(n - 1) }
         drop(x);
     }
 }
 pub fn inserted_cannot_prove_this(mut v: Vec<Box<u32>>, b: Box<u32>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         v.insert(0, b);
         drop(x);
     }
 }
 pub fn inserted_then_cut(mut v: Vec<Box<u32>>, b: Box<u32>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         v.insert(0, b);
         mem::forget(v.remove(2));
         drop(x);
@@ -462,7 +462,7 @@ pub fn inserted_then_cut(mut v: Vec<Box<u32>>, b: Box<u32>) {
 }
 pub fn inserted_then_cut_cannot_prove_this(mut v: Vec<Box<u32>>, b: Box<u32>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         v.insert(0, b);
         mem::forget(v.remove(1));
         drop(x);
@@ -470,14 +470,14 @@ pub fn inserted_then_cut_cannot_prove_this(mut v: Vec<Box<u32>>, b: Box<u32>) {
 }
 pub fn removed(mut v: Vec<Box<u32>>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         mem::forget(v.remove(1));
         drop(x);
     }
 }
 pub fn removed_cannot_prove_this(mut v: Vec<Box<u32>>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         mem::forget(v.remove(0));
         drop(x);
     }
@@ -485,7 +485,7 @@ pub fn removed_cannot_prove_this(mut v: Vec<Box<u32>>) {
 pub fn turned(mut v: Vec<Box<u32>>) {
     let n = v.len();
     if n > 0 {
-        let x = dup(&v[0]);
+        let x = unsafe { dup(&v[0]) };
         v.reverse();
         unsafe { v.set_len(n - 1) }
         drop(x);
@@ -494,7 +494,7 @@ pub fn turned(mut v: Vec<Box<u32>>) {
 pub fn turned_cannot_prove_this(mut v: Vec<Box<u32>>) {
     let n = v.len();
     if n > 1 {
-        let x = dup(&v[n - 1]);
+        let x = unsafe { dup(&v[n - 1]) };
         v.reverse();
         unsafe { v.set_len(n - 1) }
         drop(x);
@@ -503,7 +503,7 @@ pub fn turned_cannot_prove_this(mut v: Vec<Box<u32>>) {
 pub fn swapped(mut v: Vec<Box<u32>>, i: usize) {
     let n = v.len();
     if i < n {
-        let x = dup(&v[i]);
+        let x = unsafe { dup(&v[i]) };
         v.swap(i, n - 1);
         unsafe { v.set_len(n - 1) }
         drop(x);
@@ -512,7 +512,7 @@ pub fn swapped(mut v: Vec<Box<u32>>, i: usize) {
 pub fn swapped_cannot_prove_this(mut v: Vec<Box<u32>>, i: usize) {
     let n = v.len();
     if i < n {
-        let x = dup(&v[i]);
+        let x = unsafe { dup(&v[i]) };
         v.swap(0, n - 1);
         unsafe { v.set_len(n - 1) }
         drop(x);
@@ -520,7 +520,7 @@ pub fn swapped_cannot_prove_this(mut v: Vec<Box<u32>>, i: usize) {
 }
 pub fn chosen(mut v: Vec<Box<u32>>, c: bool, b: Box<u32>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         if c {
             mem::forget(mem::replace(&mut v[1], b));
         }
@@ -533,7 +533,7 @@ pub fn chosen(mut v: Vec<Box<u32>>, c: bool, b: Box<u32>) {
 }
 pub fn chosen_cannot_prove_this(mut v: Vec<Box<u32>>, c: bool, b: Box<u32>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         if c {
             mem::forget(mem::replace(&mut v[1], b));
         }
@@ -542,25 +542,25 @@ pub fn chosen_cannot_prove_this(mut v: Vec<Box<u32>>, c: bool, b: Box<u32>) {
 }
 pub fn returned_cannot_prove_this(v: Vec<Box<u32>>) -> Vec<Box<u32>> {
     if v.len() > 2 {
-        drop(dup(&v[1]));
+        drop(unsafe { dup(&v[1]) });
     }
     v
 }
 pub fn left_behind_cannot_prove_this(v: &mut Vec<Box<u32>>) {
     if v.len() > 2 {
-        drop(dup(&v[1]));
+        drop(unsafe { dup(&v[1]) });
     }
 }
 pub fn appended_to_is_not_known(mut v: Vec<Box<u32>>, mut w: Vec<Box<u32>>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         w.append(&mut v);
         drop(x);
     }
 }
 pub fn appended_and_kept_is_not_known(mut v: Vec<Box<u32>>, mut w: Vec<Box<u32>>) {
     if v.len() > 2 {
-        let x = dup(&v[1]);
+        let x = unsafe { dup(&v[1]) };
         w.append(&mut v);
         drop(v);
         mem::forget(w);

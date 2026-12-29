@@ -190,6 +190,23 @@ that it has still, and not in one that was cut off or written over. Many paths c
 place, as down a list whose end was looked for, so each place is looked at once
 (`src/mir/exec/owned.rs`).
 
+**So has a value of which nothing is known.** A `T` that is copied by `ptr::read` can be dropped
+twice, and nothing in it says that it is the same one. So a value gets a name as soon as such a copy
+is made of it: a place on the heap that nobody can point to, which both of them own from then on
+(`src/mir/exec/copies.rs`). Who drops one of them has freed that place. The elements of a row get
+their names by where they came from, and two of them are the same when they are the same element of
+the same input. Where a value cannot be given a name, as an `Rc`, a cell and what is in a sequence
+of any length after a loop, it is noted what types of owners there are copies of, and whoever drops
+one of those is not known to do right. What the function returns, what it leaves behind the
+references that it got, and what it gives to code that is not here, may not own anything twice.
+
+Three things own something and do not look like it. What the invariant of a struct says is
+`written(…)` is owned by the struct, though it is in a `MaybeUninit`. What is behind the end of a
+`Vec`, where `set_len` left it, is owned by nobody, and its own again when the length is set back,
+so a loop may not count on it unless each round leaves it alone. And a value that code which is not
+here has seen can be another one afterwards, as there may be a cell in it: it gets a new name then,
+what it owned before may be gone, and with it every copy that was made before.
+
 **The size of a type parameter is a number like any other.** What is known of it is that the
 alignment is a power of two, that the size is a multiple of it, and that it has room for its
 fields. So `size_of::<T>()` can be 0, and code that divides by it is found out.

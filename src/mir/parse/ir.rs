@@ -525,8 +525,9 @@ impl MirFn {
             })
     }
 
-    /// Whether the body can make a reference that lives longer than the compiler knows of: it
-    /// looks through a raw pointer or passes one on, or it makes something of another type.
+    /// Whether the body can make a reference that lives longer than the compiler knows of, or a
+    /// copy of a value that has an owner: it looks through a raw pointer or passes one on, makes
+    /// something of another type, or takes what is in a `ManuallyDrop` or a `MaybeUninit`.
     pub(crate) fn lets_loose(&self) -> bool {
         let is_raw = |ty: &Ty| matches!(ty, Ty::Ptr { .. }) || ty.label().contains("NonNull<");
         let is_one = |p: &Place| match p.proj.is_empty() {
@@ -546,13 +547,23 @@ impl MirFn {
             let mut places = b.stmts.iter().flat_map(Stmt::places).chain(b.term.places());
             let calls = match &b.term {
                 Term::Call { callee, args, .. } => {
-                    matches!(callee, Callee::Name(name) if name.contains("transmute"))
+                    let copies =
+                        |name: &str| name.contains("transmute") || Self::makes_a_copy(name);
+                    matches!(callee, Callee::Name(name) if copies(name))
                         || args.iter().filter_map(Operand::place).any(is_one)
                 }
                 _ => false,
             };
             calls || places.any(through) || b.stmts.iter().any(is_made)
         })
+    }
+
+    /// Whether a function makes a copy of what may not be copied, or drops something in its place,
+    /// without a raw pointer.
+    fn makes_a_copy(name: &str) -> bool {
+        let is_one = |all: &[&str]| all.contains(&last_name(name));
+        is_one(&["assume_init_read", "assume_init_drop"])
+            || name.contains("ManuallyDrop") && is_one(&["take", "drop"])
     }
 
     /// Whether a raw pointer is one that rustc makes in safe code: to what a box owns, or to a

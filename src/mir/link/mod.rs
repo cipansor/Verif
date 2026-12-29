@@ -30,9 +30,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Traits of `core` that a dump names without a path. None has a method that says how long a
+/// Traits of the library that a dump names without a path. None has a method that says how long a
 /// reference lives which it is given.
-const OF_CORE: [&str; 58] = [
+const OF_CORE: [&str; 65] = [
     "Add",
     "AddAssign",
     "AsMut",
@@ -65,6 +65,7 @@ const OF_CORE: [&str; 58] = [
     "FnOnce",
     "From",
     "FromIterator",
+    "FromResidual",
     "FromStr",
     "Hash",
     "Hasher",
@@ -80,6 +81,7 @@ const OF_CORE: [&str; 58] = [
     "Ord",
     "PartialEq",
     "PartialOrd",
+    "Product",
     "RangeBounds",
     "Rem",
     "RemAssign",
@@ -89,8 +91,13 @@ const OF_CORE: [&str; 58] = [
     "ShrAssign",
     "Sub",
     "SubAssign",
+    "Sum",
+    "ToOwned",
+    "ToString",
+    "Try",
     "TryFrom",
     "TryInto",
+    "Write",
 ];
 
 /// What each type and const parameter of a function stands for in one call.
@@ -184,7 +191,8 @@ pub(crate) struct Pairs<'a> {
     /// Whether some function has a raw pointer or asks for a capacity. Where none does, it is
     /// of no matter to which buffer the elements of a `Vec` are in.
     pub(crate) minds_buffers: bool,
-    /// Whether some function can say of a reference how long it lives.
+    /// Whether some function can say of a reference how long it lives, or make a copy of a value
+    /// that the compiler does not know of.
     pub(crate) lets_loose: bool,
     /// Whether code that came from elsewhere may keep a reference. See [`Linked::lets_keep`].
     lets_keep: OnceLock<bool>,
@@ -289,7 +297,9 @@ impl<'a> Pairs<'a> {
             closed: OnceLock::new(),
             drops: OnceLock::new(),
             held: OnceLock::new(),
-            lets_loose: prog.fns.iter().any(MirFn::lets_loose),
+            // Nobody sees what an `unsafe` function without a body does.
+            lets_loose: prog.fns.iter().any(MirFn::lets_loose)
+                || krate.fns.iter().any(|f| f.is_unsafe && !f.has_body),
             lets_keep: OnceLock::new(),
             gives_addresses: prog.fns.iter().any(MirFn::gives_addresses),
             minds_buffers: prog.fns.iter().any(|f| f.minds_buffers() || f.lets_loose())
@@ -617,7 +627,7 @@ impl<'a> Linked<'a> {
             let path = without_arguments(path);
             let is_std = match path.split_once("::") {
                 Some((first, _)) => matches!(first, "std" | "core" | "alloc"),
-                None => OF_CORE.contains(&&*path),
+                None => OF_CORE.contains(&&*path) && !krate.is_of_another(&path),
             };
             krate.traits_ending(&path).is_empty() && !is_std
         };

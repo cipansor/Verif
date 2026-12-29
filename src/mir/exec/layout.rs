@@ -900,6 +900,12 @@ impl<'a> Layouts<'a> {
         self.is_library(name, "mem", &SAME).then(|| type_args(name).into_iter().next())?
     }
 
+    /// Whether what is in a value of this type stays when that is dropped.
+    pub(crate) fn is_never_dropped(&self, ty: &Ty) -> bool {
+        const KEEP: [&str; 2] = ["MaybeUninit", "ManuallyDrop"];
+        matches!(ty, Ty::Other(name) if self.is_library(name, "mem", &KEEP))
+    }
+
     /// How many bits there are in a type that is a vector of x86. What an `__m128` or an
     /// `__m128d` stands for is only looked at as bits.
     fn vector_bits(&self, name: &str) -> Option<u32> {
