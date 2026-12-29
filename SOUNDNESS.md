@@ -234,10 +234,11 @@ programs that were wrong for one reason.
 | 192 | what a function that calls itself and says `breaks:` leaves behind was taken by its callers to have the invariant | false proof | `what_breaks_an_invariant_is_not_known_to_keep_it` (`tests/mir/recursion.rs`) | `2a9af36` | 2026-12-28 |
 | 193 | a crate with `mod u8 { pub const MAX: u32 = 5; }` was shown to return 255 for `u8::MAX`, which rustc prints like that number; in a contract `u8::BITS` was 8 whatever the module has | false proof | `a_constant_that_prints_like_a_number_is_not_taken_for_one` (`tests/mir/consts.rs`) | `cb59f72` | 2026-12-28 |
 | 194 | a function was `FAILED` that uses a reference to no bytes, such as `&()` or an empty slice, after what was there was freed. That is allowed | false refutation | `a_reference_to_no_bytes_outlives_what_was_there` (`tests/mir/unsafe_code.rs`) | `05efd15` | 2026-12-28 |
+| 195 | in a function with so many paths that they are joined, a write through a reference that leads to one of two places was lost when one of them is in the other, as the end of a list is, or when both are the same element. So `if c {} else { assert!(n.next.next.is_some()) }` was proved after `n.next` got a last node | false proof | `what_is_written_to_one_of_two_places_is_there` (`tests/mir/places.rs`) | `2584dda` | 2026-12-29 |
 
 ## What this says about a proof
 
-The last row is of 2026-12-28, and there were rows in every week before it in which somebody
+The last row is of 2026-12-29, and there were rows in every week before it in which somebody
 looked. So a `verified` is good evidence, and it is not certain. What makes it better evidence
 than the length of this list suggests:
 
