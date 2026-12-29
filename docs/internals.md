@@ -61,7 +61,9 @@ took. Where the MIR asserts something, the question to the engine is whether the
 there with the assertion false. Each path is followed on its own first, which keeps the formulas
 small. When there are too many, as after ten `if`s in a row, the function is run again and paths
 that meet are joined into one, so that there is one for each block and not twice as many for
-each `if`.
+each `if`. A reference can lead to one of several places then, and a write through it is one to
+each of them that leaves the place as it is where the reference does not lead there. They can be in
+one another, or the same, so each is looked at after the write to the one before it.
 
 **Memory is a tree of places.** A reference is the place that it points at, and a write goes to
 that place. Two `&mut` to one place cannot be alive at once in Rust, and that is what makes this
@@ -173,7 +175,10 @@ returned, in no constant and in no closure.
 **Each buffer has one owner.** A `Vec` or a `Box` that is copied by `ptr::read` or moved out under
 a raw pointer is another owner of the same buffer, and the first one is none any more. Reading it
 through that one gives nothing that is known, and freeing it again is an error, as it is in the
-program.
+program. What a value owns is looked for in all that is in it, and of a sequence in the elements
+that it has still, and not in one that was cut off or written over. Many paths can lead to one
+place, as down a list whose end was looked for, so each place is looked at once
+(`src/mir/exec/owned.rs`).
 
 **The size of a type parameter is a number like any other.** What is known of it is that the
 alignment is a power of two, that the size is a multiple of it, and that it has room for its

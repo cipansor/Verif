@@ -1678,17 +1678,15 @@ impl<'a> Symbols<'a> {
                 Value::Cell(Target::either(c, x, y))
             }
             (Value::Owned(x, k), Value::Owned(y, l)) if k == l => {
-                Value::Owned(Target::Either(c, Rc::new(x), Rc::new(y)), k)
+                Value::Owned(Target::one_of(c, x, y), k)
             }
             // No raw pointer leads to a box that is in no place, and one can lead to the other.
-            (Value::Owned(x, Owner::Box), Value::Boxed(y)) => Value::Owned(
-                Target::Either(c, Rc::new(x), Rc::new(self.owned(Rc::unwrap_or_clone(y)))),
-                Owner::Box,
-            ),
-            (Value::Boxed(x), Value::Owned(y, Owner::Box)) => Value::Owned(
-                Target::Either(c, Rc::new(self.owned(Rc::unwrap_or_clone(x))), Rc::new(y)),
-                Owner::Box,
-            ),
+            (Value::Owned(x, Owner::Box), Value::Boxed(y)) => {
+                Value::Owned(Target::one_of(c, x, self.owned(Rc::unwrap_or_clone(y))), Owner::Box)
+            }
+            (Value::Boxed(x), Value::Owned(y, Owner::Box)) => {
+                Value::Owned(Target::one_of(c, self.owned(Rc::unwrap_or_clone(x)), y), Owner::Box)
+            }
             (Value::Tag(d, x), Value::Tag(e, y)) if d == e => Value::Tag(d, smt::ite(c, x, y)),
             (Value::Held(..), _) | (_, Value::Held(..)) => self.either_held(c, a, b),
             (Value::Iter(x), Value::Iter(y)) => match self.select_iter(c, &x, &y) {

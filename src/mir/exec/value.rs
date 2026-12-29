@@ -750,7 +750,23 @@ impl Target {
                 }
             }
         }
-        Target::Either(c, Rc::new(a), Rc::new(b))
+        Target::one_of(c, a, b)
+    }
+
+    /// Whichever of two, where no place is one of them twice. Otherwise one that many paths have
+    /// in common would be there once for every way to come together, and it doubles with each.
+    pub(crate) fn one_of(c: Pred, a: Target, b: Target) -> Target {
+        let both = Target::Either(c, Rc::new(a), Rc::new(b));
+        let mut cases = both.cases();
+        if cases.len() == both.places() {
+            return both;
+        }
+        let Some((_, last)) = cases.pop() else { return both.clone() };
+        let mut one = Target::At(last.clone());
+        for (case, loc) in cases.into_iter().rev() {
+            one = Target::Either(case, Rc::new(Target::At(loc.clone())), Rc::new(one));
+        }
+        one
     }
 
     /// Whichever of two that references lead to. Two parts of one sequence are one part of it,
@@ -766,7 +782,7 @@ impl Target {
                 }
             }
         }
-        if a == b { a } else { Target::Either(c, Rc::new(a), Rc::new(b)) }
+        if a == b { a } else { Target::one_of(c, a, b) }
     }
 
     /// Without the addresses that nothing is at. Whoever looks through a pointer has shown, or
@@ -790,14 +806,20 @@ impl Target {
 
     /// Each place that this can be, with the condition that it is the one.
     pub(crate) fn cases(&self) -> Vec<(Pred, &Loc)> {
+        let mut all = Vec::new();
+        self.cases_when(smt::truth(true), &mut all);
+        all
+    }
+
+    fn cases_when<'t>(&'t self, when: Pred, all: &mut Vec<(Pred, &'t Loc)>) {
         match self {
-            Target::At(loc) => vec![(smt::truth(true), loc)],
+            Target::At(loc) => match all.iter_mut().find(|(_, at)| *at == loc) {
+                Some((case, _)) => *case = smt::or(*case, when),
+                None => all.push((when, loc)),
+            },
             Target::Either(c, a, b) => {
-                let mut all: Vec<(Pred, &Loc)> =
-                    a.cases().into_iter().map(|(p, l)| (smt::and(*c, p), l)).collect();
-                let not = smt::not(*c);
-                all.extend(b.cases().into_iter().map(|(p, l)| (smt::and(not, p), l)));
-                all
+                a.cases_when(smt::and(when, *c), all);
+                b.cases_when(smt::and(when, smt::not(*c)), all);
             }
         }
     }

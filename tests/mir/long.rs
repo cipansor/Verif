@@ -362,3 +362,24 @@ impl Tree {
     // One question that is under way is not broken off.
     assert!(took < Duration::from_secs(60), "{took:?}\n{report}");
 }
+
+/// Each step down a list can be the last one, and the ends that these ways have are many times the
+/// same. There are as many ways down as steps, and not twice as many for each.
+#[test]
+fn the_end_of_a_list_is_as_many_ways_away_as_it_has_steps() {
+    told_apart_in(
+        Duration::from_secs(20),
+        "pub unsafe fn raw(p: *const u32) -> u32 { *p }
+        pub struct N { v: u32, next: Option<Box<N>> }
+        type L = Option<Box<N>>;
+        fn end(n: u32, at: &mut L) -> &mut L {
+            if n == 0 { return at }
+            match at { Some(_) => end(n - 1, &mut at.as_mut().unwrap().next), None => at }
+        }",
+        [
+            "/// requires: k < 24\n/// ensures: result == k",
+            "/// requires: k < 24\n/// ensures: result != 23",
+        ],
+        "pub fn NAME(mut n: N, k: u32) -> u32 { let at = end(k, &mut n.next); *at = None; k }",
+    );
+}

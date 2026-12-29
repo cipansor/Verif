@@ -1,7 +1,6 @@
 //! What every place holds on one path.
 
 use crate::mir::exec::cells::Shaken;
-use crate::mir::exec::layout::Field;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::{
     Contents, EnumValue, Grant, Index, Loc, Owner, Rest, Seq, Slot, Step, Target, Text, Value,
@@ -36,13 +35,26 @@ impl Freed {
         smt::and(self.maybe, smt::not(self.surely))
     }
 
-    fn or(self, other: Freed) -> Freed {
+    /// Where two things are so.
+    pub(super) fn and(self, other: Freed) -> Freed {
+        Freed {
+            surely: smt::and(self.surely, other.surely),
+            maybe: smt::and(self.maybe, other.maybe),
+        }
+    }
+
+    /// The same where nobody can tell whether it is so.
+    pub(super) fn at_most(self) -> Freed {
+        Freed { surely: smt::truth(false), ..self }
+    }
+
+    pub(super) fn or(self, other: Freed) -> Freed {
         let either = |a, b| smt::or(a, b);
         Freed { surely: either(self.surely, other.surely), maybe: either(self.maybe, other.maybe) }
     }
 
     /// Whether nothing can be there.
-    fn is_all(self) -> bool {
+    pub(super) fn is_all(self) -> bool {
         smt::truth_of(self.maybe) == Some(true)
     }
 }
@@ -384,105 +396,6 @@ impl Memory {
         has
     }
 
-    /// Free what a value of a type owns, where `when` holds. Nothing is known through a pointer
-    /// that leads there. It is not `certain` where some of it may be left.
-    pub(crate) fn free(
-        &mut self,
-        cx: &Symbols<'_>,
-        v: &Value,
-        ty: Option<&Ty>,
-        when: Pred,
-        certain: bool,
-    ) {
-        if cx.heaps.get() == 0 {
-            return;
-        }
-        let mut all = vec![(v.clone(), ty.cloned(), when, certain)];
-        while let Some((v, ty, when, certain)) = all.pop() {
-            let inner = ty.as_ref().and_then(|ty| cx.layouts.leads_to(ty));
-            let mut parts = |vs: Vec<Value>, tys: &[Field], when, certain| {
-                let ty = |i: usize| tys.get(i).map(|f| f.ty.clone());
-                all.extend(vs.into_iter().enumerate().map(|(i, v)| (v, ty(i), when, certain)));
-            };
-            match v {
-                // It can be anything that is there.
-                Value::Unknown if ty.as_ref().is_none_or(|ty| cx.may_own(ty)) => {
-                    self.free_anything(cx, when);
-                }
-                Value::Owned(at, _) => {
-                    for (case, loc) in at.cases() {
-                        let when = smt::and(when, case);
-                        all.push((self.held(cx, loc), inner.clone(), when, certain));
-                        if cx.frozen.borrow().contains(&loc.slot) {
-                            cx.thawed.set(true);
-                        }
-                        if matches!(loc.slot, Slot::Heap(_)) && loc.path.is_empty() {
-                            self.end(loc.slot, when, certain);
-                        }
-                    }
-                }
-                Value::Boxed(v) => all.push((Rc::unwrap_or_clone(v), inner, when, certain)),
-                Value::Cell(at) if self.is_any_stale(cx, &at) => {
-                    let ty = at.cases().first().and_then(|(_, loc)| cx.type_in(loc.slot));
-                    all.push((Value::Unknown, ty, when, false));
-                }
-                Value::Cell(at) => {
-                    for (case, loc) in at.cases() {
-                        let when = smt::and(when, case);
-                        all.push((self.held(cx, loc), cx.type_in(loc.slot), when, certain));
-                    }
-                }
-                Value::Held(written, v) => {
-                    let when = smt::and(when, smt::not(written.no));
-                    let certain = certain && written.yes == smt::not(written.no);
-                    all.push((*v, ty.and_then(|ty| cx.layouts.wrapped(&ty)), when, certain));
-                }
-                Value::Record(def, vs) => parts(vs, &def.fields, when, certain),
-                Value::Closure(name, vs) => {
-                    let tys = cx.captured.borrow().get(&*name).cloned().flatten();
-                    let ty = |i: usize| tys.as_ref().and_then(|tys| tys.get(i).cloned());
-                    let each = vs.into_iter().enumerate();
-                    all.extend(each.map(|(i, v)| (v, ty(i), when, certain)));
-                }
-                // What another variant held is somewhere else by now.
-                Value::Enum(e) => {
-                    for k in (0..e.def.variants.len() as u32).filter(|k| e.admits(*k)) {
-                        let tys = &e.def.variants[k as usize].payload.fields;
-                        let lost = || vec![Value::Unknown; tys.len()];
-                        let is = e.is(k);
-                        let when = is.map_or(when, |is| smt::and(when, is));
-                        let held = e.payload.get(&k).cloned().unwrap_or_else(lost);
-                        parts(held, tys, when, certain && is.is_some());
-                    }
-                }
-                Value::Seq(s) if s.owns() => {
-                    let elem = Some(s.elem.clone());
-                    match constant(s.len).and_then(|n| s.written(0..n)) {
-                        Some(vs) => {
-                            all.extend(vs.into_iter().map(|v| (v, elem.clone(), when, certain)));
-                        }
-                        None => {
-                            s.contents.map(&mut |v| {
-                                all.push((v.clone(), elem.clone(), when, false));
-                                v.clone()
-                            });
-                        }
-                    }
-                }
-                Value::Iter(it) => {
-                    let functions = it.functions().into_iter();
-                    let functions = functions.filter_map(|f| self.of_its_own(cx, &f, certain));
-                    all.extend(functions.map(|(f, certain)| (f, None, when, certain)));
-                    let items = it.items_left(cx).into_iter();
-                    all.extend(items.map(|(is, v, ty)| {
-                        (v, ty, is.map_or(when, |is| smt::and(when, is)), certain && is.is_some())
-                    }));
-                }
-                _ => {}
-            }
-        }
-    }
-
     /// Free what a `Box` is in, and not what is in it.
     pub(crate) fn free_the_box(&mut self, cx: &Symbols<'_>, v: &Value) {
         match v {
@@ -535,38 +448,6 @@ impl Memory {
     /// Whether something was freed that was not `before`.
     pub(crate) fn freed_since(&self, before: &Memory) -> bool {
         self.freed != before.freed
-    }
-
-    /// When each of the places that a value owns has nothing in it any more.
-    pub(crate) fn freed_in(&self, cx: &Symbols<'_>, v: &Value) -> Vec<Freed> {
-        let mut out = Vec::new();
-        let mut all = vec![(smt::truth(true), v.clone())];
-        while let Some((when, v)) = all.pop() {
-            match v {
-                Value::Owned(at, _) => {
-                    for (case, loc) in at.cases() {
-                        let freed = self.freed(loc.slot).within(smt::and(when, case));
-                        out.push(freed);
-                        if !self.freed(loc.slot).is_all() {
-                            all.push((smt::and(when, case), self.held(cx, loc)));
-                        }
-                    }
-                }
-                Value::Boxed(v) => all.push((when, Rc::unwrap_or_clone(v))),
-                Value::Held(written, v) => all.push((smt::and(when, smt::not(written.no)), *v)),
-                Value::Record(_, vs) | Value::Closure(_, vs) => {
-                    all.extend(vs.into_iter().map(|v| (when, v)));
-                }
-                Value::Enum(e) => {
-                    for (k, vs) in &e.payload {
-                        let is = e.is(*k).unwrap_or(smt::truth(true));
-                        all.extend(vs.iter().map(|v| (smt::and(when, is), v.clone())));
-                    }
-                }
-                _ => {}
-            }
-        }
-        out
     }
 
     pub(crate) fn read_target(&self, cx: &Symbols<'_>, t: &Target) -> Value {
@@ -691,7 +572,11 @@ impl Memory {
     /// Nothing is at a place on the heap from now on, where `when` holds.
     fn end(&mut self, slot: Slot, when: Pred, certain: bool) {
         let surely = if certain { when } else { smt::truth(false) };
-        let now = self.freed(slot).or(Freed { surely, maybe: when });
+        self.ends(slot, Freed { surely, maybe: when });
+    }
+
+    pub(super) fn ends(&mut self, slot: Slot, freed: Freed) {
+        let now = self.freed(slot).or(freed);
         if now.is_all() {
             if let Some(last) = self.slots.remove(&slot) {
                 Rc::make_mut(&mut self.last).insert(slot, last);
