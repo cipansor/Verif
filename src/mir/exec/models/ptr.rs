@@ -491,7 +491,10 @@ impl<'a> Machine<'_, 'a> {
     /// Run the destructor of what is behind a raw pointer, and leave it as it is after that.
     fn drop_behind(&mut self, st: State, c: &StdCall<'_>, at: &Target, ty: &Ty) -> Model {
         self.reach(&st, at, usize_word(1), false);
-        let at = at.landed();
+        let at = match self.cx.may_own(ty) || c.method() == "assume_init_drop" {
+            true => self.need_written(&st, &at.landed(), ty),
+            false => at.landed(),
+        };
         let mut st = st;
         // It can be looked at after that, so it has to be known that it was freed.
         let mut lost = false;

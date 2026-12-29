@@ -1,7 +1,7 @@
 //! What was never written: a `MaybeUninit` that a loop leaves empty, and one that a value is lent
 //! as.
 
-use crate::support::{SPEC, none_is_proved, pick, verify_all_src};
+use crate::support::{SPEC, none_is_proved, pick, sorted, verify_all_src};
 
 /// Where something was written, that is so after a loop, and after a copy to somewhere else and
 /// back.
@@ -330,4 +330,45 @@ pub fn an_element() -> u8 {
         assert_eq!(o.is_verified(), name.starts_with("may_empty"), "`{name}`: {o}");
     }
     assert!(pick(&outcomes, "a_row").to_string().contains("where a value has to be"));
+}
+
+/// What is dropped where it is was written there before.
+#[test]
+fn nothing_is_dropped_that_was_not_written() {
+    sorted(
+        r#"
+use core::{mem::MaybeUninit, ptr};
+pub fn a_box_cannot_prove_this() {
+    let mut m = MaybeUninit::<Box<u32>>::uninit();
+    unsafe { m.assume_init_drop() }
+}
+pub fn a_parameter_cannot_prove_this<T>() {
+    let mut m = MaybeUninit::<T>::uninit();
+    unsafe { m.assume_init_drop() }
+}
+pub fn by_a_pointer_cannot_prove_this<T>() {
+    let mut m = MaybeUninit::<T>::uninit();
+    unsafe { ptr::drop_in_place(m.as_mut_ptr()) }
+}
+pub fn after_it_was_written<T>(x: T) {
+    let mut m = MaybeUninit::<T>::uninit();
+    m.write(x);
+    unsafe { ptr::drop_in_place(m.as_mut_ptr()) }
+}
+pub fn in_the_same_place<T>(x: T, i: usize) {
+    let mut m = [const { MaybeUninit::<T>::uninit() }; 4];
+    if i < 4 {
+        m[i].write(x);
+        unsafe { m[i].assume_init_drop() }
+    }
+}
+pub fn in_another_place_cannot_prove_this<T>(x: T, i: usize) {
+    let mut m = [const { MaybeUninit::<T>::uninit() }; 4];
+    if i < 4 {
+        m[i].write(x);
+        unsafe { m[0].assume_init_drop() }
+    }
+}
+"#,
+    );
 }
