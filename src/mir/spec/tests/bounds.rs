@@ -110,3 +110,40 @@ fn a_trait_has_no_dyn_only_if_that_is_certain() {
         assert_eq!(specs.krate.may_be_dyn(t), expected, "{src}");
     }
 }
+
+/// Code that came with a type, or behind a `dyn`, can keep a reference that it was told the life
+/// of, and nothing else that is given one does it matter for.
+#[test]
+fn code_can_keep_a_reference_whose_life_has_a_name() {
+    let cases = [
+        ("fn f(k: impl Fn(&'static u8)) {}", true),
+        ("fn f(k: &mut dyn FnMut(&'static u8)) {}", true),
+        ("fn f<F: FnMut(&'static u8)>(k: F) {}", true),
+        ("fn f<F>(k: F) where F: FnMut(&'static u8) {}", true),
+        ("fn f<'a, F: FnMut(&'a u8)>(k: F, x: &'a u8) {}", true),
+        ("fn f<'a>(k: impl FnMut(W<'a>), x: &'a u8) {}", true),
+        ("fn f<'a, K>(k: K) where K: Keep<'a>, {}", true),
+        ("fn f<'a>(k: fn(&'a u8), x: &'a u8) {}", true),
+        ("impl<'a, F: FnMut(&'a u8)> S<F> { fn f(&self) {} }", true),
+        ("trait K { fn k(&mut self, x: &'static u8); }", true),
+        ("trait K { fn k(&mut self, x: W<'static>); }", true),
+        ("struct S { k: fn(&'static u8) }", true),
+        ("struct S<'a> { k: Box<dyn Fn(&'a u8) + 'a> }", true),
+        ("type K = dyn Fn(&'static u8);", true),
+        ("struct W(&'static u8);", true),
+        ("fn f(k: impl Fn(&u8)) {}", false),
+        ("fn f(k: impl Fn(&'_ u8)) {}", false),
+        ("fn f(k: impl for<'a> Fn(&'a u8) -> &'a u8) {}", false),
+        ("fn f<F>(k: F) where F: for<'a> Fn(&'a u8) {}", false),
+        ("fn f<F: Fn(u8) + 'static>(k: F) {}", false),
+        ("fn f<'a, F: Fn(u8) + 'a>(k: F, x: &'a u8) {}", false),
+        ("fn f<'a>(x: &'a u8, y: &'a u8) -> &'a u8 { x }", false),
+        ("fn f(x: &'static u8) -> &'static u8 { x }", false),
+        ("trait K { fn k<'a>(&mut self, x: &'a u8) -> &'a u8; }", false),
+        ("struct S<'a> { x: &'a u8 }", false),
+        ("impl<'a> S<'a> { fn f(&self) {} }", false),
+    ];
+    for (src, want) in cases {
+        assert_eq!(read(src, &[]).krate.lets_keep, want, "{src}");
+    }
+}

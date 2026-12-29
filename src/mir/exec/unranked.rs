@@ -15,7 +15,7 @@ use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
 use crate::mir::exec::steps::number;
 use crate::mir::exec::symbols::{GUESSED, Kind};
-use crate::mir::exec::value::{Maker, Seq, Text, Value};
+use crate::mir::exec::value::{Seq, Text, Value};
 use crate::mir::parse::Ty;
 use crate::mir::parse::path::std_path;
 use crate::smt::{self, Var};
@@ -143,7 +143,7 @@ impl<'a> Machine<'_, 'a> {
             let lost = || format!("`{}` of a place that could not be followed", c.name);
             let Value::Ref(at) = self.cx.force(&c.args[0]) else { return Err(lost()) };
             let any =
-                self.cx.sequence(s.elem.clone(), len, Kind::Fixed, &left, None, Maker::ANYWHERE);
+                self.cx.sequence(s.elem.clone(), len, Kind::Fixed, &left, None, self.cx.anybody());
             let Value::Seq(any) = any else { return Err(lost()) };
             let sorted = Seq { contents: any.contents, text: Text::No, ..s };
             st.mem.refill(self.cx, &at, sorted).map_err(|_| lost())?;

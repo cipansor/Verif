@@ -78,6 +78,15 @@ pub(crate) struct Memory {
     /// The variables that were in the place of another one of theirs, which is gone, by a
     /// number that no other has.
     lives: Rc<BTreeMap<Slot, u32>>,
+    /// How often something may have left what a place has in it.
+    left: Rc<BTreeMap<Slot, u32>>,
+    /// How many of these times it was through a place that can stand for it, which is there still.
+    own: Rc<BTreeMap<(Slot, Slot), u32>>,
+    /// The numbers of the [`Source`]s that code which came from elsewhere can have kept references
+    /// to.
+    ///
+    /// [`Source`]: crate::mir::exec::loose::Source
+    pub(super) kept: Rc<BTreeSet<u32>>,
     /// What was last in the places that nothing is in any more, where that is one thing.
     last: Rc<BTreeMap<Slot, Rc<Value>>>,
     /// Which cells may have been written where they are another one.
@@ -97,6 +106,9 @@ impl Memory {
             && self.owner == other.owner
             && self.spare == other.spare
             && self.lives == other.lives
+            && self.left == other.left
+            && self.own == other.own
+            && self.kept == other.kept
             && self.shaken == other.shaken
             && self.slots.len() == other.slots.len()
             && self
@@ -248,6 +260,7 @@ impl Memory {
     /// Give what is at a place a place of its own on the heap, and leave a pointer to it.
     fn spill(&mut self, cx: &Symbols<'_>, loc: &Loc, held: Value, owner: Owner) -> Option<Target> {
         let slot = cx.new_heap();
+        cx.was_in.borrow_mut().insert(slot, loc.slot);
         if cx.is_alone(loc.slot) {
             cx.alone.borrow_mut().insert(slot);
         }
@@ -673,7 +686,7 @@ impl Memory {
     /// place is another one.
     pub(crate) fn bury(&mut self, cx: &Symbols<'_>, slot: Slot) {
         let last = self.slots.remove(&slot);
-        if !cx.exposed.borrow().contains(&slot) {
+        if !cx.exposed.borrow().contains(&slot) && !cx.borrowed.borrow().contains(&slot) {
             return;
         }
         let grave = cx.new_heap();
@@ -695,6 +708,145 @@ impl Memory {
                 Rc::make_mut(&mut self.last).insert(grave, last);
             }
         }
+    }
+
+    /// Let each reference that leads through a box or a `Vec` in one of these places lead to where
+    /// what that owns is, for it is there when the place has it no more. A place is a slot and how
+    /// many owners are on the way to it. `others` are values that are nowhere yet. One that leads
+    /// through an owner in a slot which `may` be meant leads to where nothing may be.
+    pub(super) fn repoint(
+        &mut self,
+        cx: &Symbols<'_>,
+        places: &BTreeSet<(Slot, usize)>,
+        may: &dyn Fn(Slot) -> bool,
+        others: &mut [Value],
+    ) {
+        let is_past = |loc: &Loc| {
+            let way = self.owners_on(cx, loc);
+            let is = |(slot, n): &(Slot, usize)| {
+                let mut of_it = places.iter().filter(|(at, _)| slot == at).peekable();
+                match of_it.peek() {
+                    Some(_) => of_it.any(|(_, own)| n > own).then_some(true),
+                    None => (*n > 0 && may(*slot)).then_some(false),
+                }
+            };
+            way.iter().filter_map(is).max()
+        };
+        let (mut all, mut none): (Vec<(Loc, bool)>, Vec<Loc>) = (Vec::new(), Vec::new());
+        let mut find = |v: &Value| {
+            led(v, &mut |loc, is_raw| {
+                // What a raw pointer leads to has a place of its own since that was made, but for
+                // those of rustc to what a box has.
+                let is_new = !all.iter().any(|(at, _)| at == loc) && !none.contains(loc);
+                if !is_raw && !loc.path.is_empty() && is_new {
+                    match is_past(loc) {
+                        Some(sure) => all.push((loc.clone(), sure)),
+                        None => none.push(loc.clone()),
+                    }
+                }
+                Target::At(loc.clone())
+            });
+        };
+        self.slots.values().for_each(|v| find(v));
+        others.iter().for_each(find);
+        let mut new = Vec::new();
+        for (loc, sure) in all {
+            let to = match sure {
+                true => self.pointed_at(cx, &loc, false),
+                false => {
+                    let at = self.nowhere(cx);
+                    cx.let_loose.borrow_mut().insert(at.slot);
+                    Target::At(at)
+                }
+            };
+            if to != Target::At(loc.clone()) {
+                new.push((loc, to));
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        let mut is_led = false;
+        let mut to = |loc: &Loc, _: bool| {
+            let to = new.iter().find(|(from, _)| from == loc).map(|(_, to)| to.clone());
+            is_led |= to.is_some();
+            to.unwrap_or_else(|| Target::At(loc.clone()))
+        };
+        for v in self.slots.values_mut() {
+            let now = led(v, &mut to);
+            if now != **v {
+                *v = Rc::new(now);
+            }
+        }
+        others.iter_mut().for_each(|v| *v = led(v, &mut to));
+        if is_led {
+            // An iterator over them is one that nothing is known of.
+            cx.loosened.set(true);
+        }
+    }
+
+    /// The slots on the way to a place, each with how many owners what is there goes through from
+    /// there on. The last ones are where it is.
+    pub(super) fn owners_on(&self, cx: &Symbols<'_>, loc: &Loc) -> Vec<(Slot, usize)> {
+        let mut n = 0;
+        let mut next = self.root(cx, loc.slot);
+        for (i, step) in loc.path.iter().enumerate() {
+            let v = cx.force(&next);
+            next = cx.part(&v, *step);
+            if !matches!(step, Step::Unbox | Step::Elem(_) | Step::Window(..) | Step::Cursor(_)) {
+                continue;
+            }
+            match v {
+                Value::Owned(at, owner) => {
+                    let to = at.inside(owner, &loc.path[i..]);
+                    let mut all = vec![(loc.slot, n + 1)];
+                    to.iter().for_each(|to| {
+                        to.each(&mut |loc| {
+                            let rest = self.owners_on(cx, loc);
+                            all[0].1 = all[0].1.max(n + 1 + rest[0].1);
+                            all.extend(rest);
+                        });
+                    });
+                    return all;
+                }
+                Value::Seq(s) if !s.growable => {}
+                _ => n += 1,
+            }
+        }
+        vec![(loc.slot, n)]
+    }
+
+    /// How often something may have left what a place has in it, but for the times that it was
+    /// through `by`, where that is another one that can stand for this one. The places in here are the
+    /// [`Symbols::first_home`] of others.
+    pub(super) fn left_but(&self, by: Option<Slot>, slot: Slot) -> u32 {
+        // How often it may have left any place at all is counted where the steps are.
+        let any = self.left.get(&Slot::Steps).copied().unwrap_or(0);
+        self.left_by_others(by, slot) + any
+    }
+
+    fn left_by_others(&self, by: Option<Slot>, slot: Slot) -> u32 {
+        let own = by.and_then(|by| self.own.get(&(by, slot)).copied()).unwrap_or(0);
+        self.left.get(&slot).copied().unwrap_or(0) - own
+    }
+
+    /// Something may leave what a place has in it.
+    pub(super) fn leaves(&mut self, slot: Slot) {
+        *Rc::make_mut(&mut self.left).entry(slot).or_insert(0) += 1;
+    }
+
+    /// The same, through a place that can stand for it.
+    pub(super) fn leaves_by(&mut self, by: Option<Slot>, slot: Slot) {
+        self.leaves(slot);
+        if let Some(by) = by {
+            *Rc::make_mut(&mut self.own).entry((by, slot)).or_insert(0) += 1;
+        }
+    }
+
+    /// The places that something may have left since a state was `before`.
+    pub(super) fn left_since(&self, before: &Memory) -> Vec<Slot> {
+        let is_new = |(slot, n): &(&Slot, &u32)| before.left.get(slot) != Some(*n);
+        self.left.iter().filter(is_new).map(|(slot, _)| *slot).collect()
     }
 
     /// Whether two places are there at once and have nothing in common.
@@ -727,6 +879,16 @@ impl Memory {
     /// Which of the variables that were in a place it is.
     pub(crate) fn life(&self, slot: Slot) -> u32 {
         self.lives.get(&slot).copied().unwrap_or(0)
+    }
+
+    /// The places that whoever called the function can look at and that something was written to.
+    pub(crate) fn written_outside(&self, cx: &Symbols<'_>) -> Vec<Slot> {
+        let open = |slot: &&Slot| match slot {
+            Slot::Outside(_) => true,
+            Slot::Cell(_) => !cx.is_ours(**slot),
+            _ => false,
+        };
+        self.slots.keys().filter(open).copied().collect()
     }
 
     /// The places on the heap that something is in.
@@ -811,6 +973,29 @@ impl Memory {
                 *last = (*last).max(*life);
             }
         }
+        let mut left = a.left.clone();
+        if !Rc::ptr_eq(&a.left, &b.left) {
+            let all = Rc::make_mut(&mut left);
+            for (slot, n) in b.left.iter() {
+                let last = all.entry(*slot).or_insert(*n);
+                *last = (*last).max(*n);
+            }
+        }
+        let mut own = a.own.clone();
+        if !Rc::ptr_eq(&a.own, &b.own) || !Rc::ptr_eq(&a.left, &b.left) {
+            let all = Rc::make_mut(&mut own);
+            all.extend(b.own.keys().map(|key| (*key, 0)));
+            for ((by, slot), n) in all.iter_mut() {
+                // What was not through it stays at least as often as in either.
+                let by_others = |m: &Memory| m.left_by_others(Some(*by), *slot);
+                let others = by_others(a).max(by_others(b));
+                *n = left.get(slot).copied().unwrap_or(0) - others;
+            }
+        }
+        let mut kept = a.kept.clone();
+        if !b.kept.is_subset(&kept) {
+            Rc::make_mut(&mut kept).extend(&*b.kept);
+        }
         let mut last = a.last.clone();
         if !Rc::ptr_eq(&a.last, &b.last) {
             let all = Rc::make_mut(&mut last);
@@ -836,7 +1021,7 @@ impl Memory {
             slots.insert(*slot, merged);
         }
         let shaken = Memory::both_shaken(cx, a, b, false);
-        Memory { slots, freed, room, owner, spare, lives, last, shaken }
+        Memory { slots, freed, room, owner, spare, lives, left, own, kept, last, shaken }
     }
 
     /// A reference to a whole sequence as one to the part that is all of it, where the other one
@@ -887,6 +1072,31 @@ impl Memory {
                 && vec_of(&cx.force(&before.held(cx, at)))
         });
         all
+    }
+
+    /// The boxes and `Vec`s of another memory whose content is in one of some places here, and was
+    /// in none of its own there.
+    pub(super) fn placed_in(
+        &self,
+        cx: &Symbols<'_>,
+        before: &Memory,
+        slots: &BTreeSet<Slot>,
+    ) -> Vec<Loc> {
+        let mut all = Vec::new();
+        for (slot, v) in &before.slots {
+            // Where there are too many of them none is looked for.
+            let _ = owners_in(cx, v, &Loc::slot(*slot), true, &mut all);
+        }
+        let step = |loc: Loc| match self.held(cx, &loc) {
+            Value::Owned(at, owner) => {
+                let mut is_one = false;
+                at.each(&mut |at| is_one |= slots.contains(&at.slot));
+                let inside = if owner == Owner::Box { loc.step(Step::Unbox) } else { loc };
+                is_one.then_some(inside)
+            }
+            _ => None,
+        };
+        all.into_iter().filter_map(step).collect()
     }
 
     fn differences(&self, cx: &Symbols<'_>, old: &Value, now: &Value, at: Loc, out: &mut Vec<Loc>) {
@@ -1045,18 +1255,18 @@ pub(crate) fn update(
 /// is none in it.
 fn led_elsewhere(v: &Value, from: Slot, to: Slot) -> Option<Value> {
     let mut found = false;
-    let new = led(v, &mut |loc| {
+    let new = led(v, &mut |loc, _| {
         found |= loc.slot == from;
-        Loc { slot: if loc.slot == from { to } else { loc.slot }, ..loc.clone() }
+        Target::At(Loc { slot: if loc.slot == from { to } else { loc.slot }, ..loc.clone() })
     });
     found.then_some(new)
 }
 
-/// The same value with each pointer in it changed.
-fn led(v: &Value, f: &mut dyn FnMut(&Loc) -> Loc) -> Value {
-    let mut to = |at: &Target| at.map(&mut |loc| Target::At(f(loc)));
+/// The same value with each pointer in it changed. `f` is told whether it is a raw one.
+fn led(v: &Value, f: &mut dyn FnMut(&Loc, bool) -> Target) -> Value {
+    let mut to = |at: &Target| at.map(&mut |loc| f(loc, false));
     match v {
-        Value::Ptr(at) => return Value::Ptr(to(at)),
+        Value::Ptr(at) => return Value::Ptr(at.map(&mut |loc| f(loc, true))),
         Value::Ref(at) => return Value::Ref(to(at)),
         // One over what is not there any more gives nothing that is known.
         Value::Iter(it) => {

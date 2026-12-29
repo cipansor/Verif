@@ -4,6 +4,7 @@ use crate::mir::exec::arith::{binary, overflow_pred};
 use crate::mir::exec::cells::MOVES;
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::layout::{EnumDef, RecordDef, Shape, ty_label};
+use crate::mir::exec::loose::{GONE, MAYBE_GONE};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::models::shared::VALUE;
 use crate::mir::exec::pointer::NOWHERE;
@@ -179,13 +180,20 @@ impl<'a> Machine<'_, 'a> {
 
     /// What is passed on: to a call, or by a `move`.
     pub(crate) fn passed(&mut self, frame: &Frame<'a>, st: &mut State, o: &Operand) -> Value {
-        match self.watched(frame, st, o) {
+        if let (true, Operand::Move(p)) = (self.cx.lets_loose, o) {
+            self.leaves_place(frame, st, p);
+        }
+        let v = match self.watched(frame, st, o) {
             Some(at) => {
                 let ty = o.place().and_then(|p| self.place_ty(frame, p));
-                self.read_out(st, &at, &ty.unwrap_or(Ty::Other("_".into())))
+                return self.read_out(st, &at, &ty.unwrap_or(Ty::Other("_".into())));
             }
             None => self.operand(frame, st, o),
+        };
+        if let (true, Operand::Move(p)) = (self.cx.lets_loose, o) {
+            self.is_left(frame, st, p);
         }
+        v
     }
 
     /// Where something is that is moved and owns something, when a raw pointer can lead there.
@@ -210,13 +218,18 @@ impl<'a> Machine<'_, 'a> {
         match o {
             Operand::Copy(p) | Operand::Move(p) => {
                 self.follow_raw(frame, st, p, false);
-                match self.locate(frame, st, p) {
+                let v = match self.locate(frame, st, p) {
                     Some(at) => {
                         let at = self.check_written(frame, st, p, at);
                         st.mem.moved(self.cx, &at)
                     }
                     None => self.read_place(frame, st, p),
+                };
+                if self.may_have_loose(st, &v) {
+                    let ty = self.place_ty(frame, p);
+                    self.none_loose(st, &v, ty.as_ref());
                 }
+                v
             }
             Operand::Const(c) => {
                 let v = self.constant(c);
@@ -255,9 +268,10 @@ impl<'a> Machine<'_, 'a> {
                 Some(Ty::Ptr { to, .. }) => to,
                 Some(Ty::Ref { to, .. }) => {
                     // One that was made of a raw pointer lives as long as `unsafe` code says.
-                    if let Value::Ref(at) = self.read_place(frame, st, &head) {
-                        let gone = "a reference is used after what it pointed at was freed";
-                        self.still_there(st, &at, &to, gone);
+                    match self.read_place(frame, st, &head) {
+                        Value::Ref(at) => self.still_there(st, &at, &to, GONE),
+                        Value::Unknown if self.cx.loosened.get() => self.unknown(MAYBE_GONE),
+                        _ => {}
                     }
                     continue;
                 }
@@ -344,7 +358,7 @@ impl<'a> Machine<'_, 'a> {
         if passing || self.box_pointer(frame, st, p).is_none() {
             return v;
         }
-        self.raw(st, at)
+        self.raw(st, at, None)
     }
 
     /// A raw pointer to a place where a `to` is. `shared` is whether it is made of a `&`.
@@ -356,19 +370,42 @@ impl<'a> Machine<'_, 'a> {
         to: &Ty,
     ) -> Value {
         match shared {
-            true => self.raw(st, &at.clone().granted(self.cx.layouts.behind_shared(to))),
-            false => self.raw(st, at),
+            true => self.raw(st, &at.clone().granted(self.cx.layouts.behind_shared(to)), Some(to)),
+            false => self.raw(st, at, Some(to)),
         }
     }
 
-    /// A raw pointer to a place, which allows what the place does.
-    pub(crate) fn raw(&mut self, st: &mut State, at: &Target) -> Value {
+    /// A raw pointer to a place, which allows what the place does. `to` is what it points at,
+    /// where that is known.
+    pub(crate) fn raw(&mut self, st: &mut State, at: &Target, to: Option<&Ty>) -> Value {
         if self.cx.is_in_shared(at) {
             self.unknown(MOVES);
             return Value::Unknown;
         }
-        let at = st.mem.pointed(self.cx, at, false);
+        let shape = to.map(|to| self.cx.layouts.shape(to));
+        let at = match shape {
+            // Those that a `Vec` has are gone when it gets others, and the `Vec` is still there.
+            Some(Shape::Slice(_) | Shape::Str) => at.map(&mut |loc| self.elements_at(st, loc)),
+            _ => at.clone(),
+        };
+        let at = st.mem.pointed(self.cx, &at, false);
         if self.expose(&at) { Value::Ptr(at) } else { Value::Unknown }
+    }
+
+    /// The elements that a `Vec` or a `String` has now, where one of these is at the place.
+    pub(super) fn elements_at(&self, st: &State, loc: &Loc) -> Target {
+        Target::At(match self.cx.force(&st.mem.held(self.cx, loc)) {
+            Value::Seq(s) if s.growable => {
+                loc.step(Step::Window(smt::word(0, USIZE_WIDTH), s.len, s.is_text()))
+            }
+            Value::Owned(_, Owner::Vec(_)) => {
+                let Value::Seq(s) = st.mem.read(self.cx, loc) else {
+                    return Target::At(loc.clone());
+                };
+                loc.step(Step::Window(smt::word(0, USIZE_WIDTH), s.len, s.is_text()))
+            }
+            _ => loc.clone(),
+        })
     }
 
     fn is_box(&self, frame: &Frame<'a>, p: &Place) -> bool {
@@ -550,12 +587,17 @@ impl<'a> Machine<'_, 'a> {
                     Some(at) if raw => {
                         let to = self.place_ty(frame, dest);
                         let is_const = matches!(to, Some(Ty::Ptr { mutable: false, .. }));
-                        match self.grant(frame, p, is_const) {
-                            Some(grant) => self.raw(st, &at.granted(grant)),
-                            None => self.raw(st, &at),
-                        }
+                        let at = match self.grant(frame, p, is_const) {
+                            Some(grant) => at.granted(grant),
+                            None => at,
+                        };
+                        self.raw(st, &at, to.as_ref().and_then(pointee))
                     }
                     Some(at) => {
+                        if self.cx.lets_loose {
+                            let mut all = self.cx.borrowed.borrow_mut();
+                            at.each(&mut |loc| all.extend([loc.slot]));
+                        }
                         if matches!(self.place_ty(frame, dest), Some(Ty::Ref { mutable: true, .. }))
                         {
                             let n = self.length(st, &at).unwrap_or(usize_word(1));
@@ -730,6 +772,7 @@ impl<'a> Machine<'_, 'a> {
             if !self.all_outlive(&v, was) {
                 return Value::Unknown;
             }
+            self.cx.lets_go(&st.mem, (&v, was));
             return self.transmuted(st, v, was, ty);
         }
         if let Some(int) = Int::of(ty) {

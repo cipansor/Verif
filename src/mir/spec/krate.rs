@@ -57,6 +57,8 @@ pub(crate) struct Crate {
     pub(crate) features: Vec<String>,
     /// Whether some function is for a processor that has more, or could be.
     pub(crate) minds_features: bool,
+    /// Whether code that came from elsewhere may be given a reference that it can keep.
+    pub(crate) lets_keep: bool,
 }
 
 /// What the items that a macro makes can be about, where the macro was not expanded.

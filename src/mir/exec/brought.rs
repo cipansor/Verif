@@ -20,7 +20,7 @@ use crate::mir::exec::layout::{Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
 use crate::mir::exec::steps::number;
-use crate::mir::exec::symbols::{GUESSED, Kind, Show};
+use crate::mir::exec::symbols::{GUESSED, Kind, Show, Symbols};
 use crate::mir::exec::value::{Elements, Iter, Maker, Sink, Target, Value};
 use crate::mir::parse::path::{split_as, split_last, tail, type_args, type_head};
 use crate::mir::parse::{Int, Real, Ty};
@@ -38,8 +38,8 @@ const MAX_DEPTH: u32 = 6;
 const LEFT: Maker = Maker { outside: true, ..Maker::KEEPER };
 
 /// The same, where a function in it can be one of the crate that they found somewhere.
-fn left_by_others(st: &State) -> Maker {
-    Maker { outside: !st.mem.is_code_of_ours_out(), ..LEFT }
+fn left_by_others(cx: &Symbols<'_>, st: &State) -> Maker {
+    Maker { outside: !st.mem.is_code_of_ours_out(), source: cx.source.get(), ..LEFT }
 }
 
 /// A call of it.
@@ -288,6 +288,18 @@ impl<'a> Machine<'_, 'a> {
         if self.exact {
             return Err(format!("a constant is made of what {name} gives, which is not here"));
         }
+        let mut args = v.args.to_vec();
+        let around = self.cx.source.take();
+        self.kept_none_loose(&st, None);
+        self.begins_to_look_away(&mut st, &mut args, (v.tys, v.ret));
+        self.may_be_kept(&mut st, &args, v.tys);
+        let done = self.visited(st, &Visit { args: &args, label: v.label.clone(), ..*v });
+        self.cx.source.set(around);
+        done
+    }
+
+    fn visited(&mut self, mut st: State, v: &Visit<'_>) -> Result<Returns, Stuck> {
+        let name = v.name;
         let mut open = Vec::new();
         for (i, arg) in v.args.iter().enumerate() {
             let ty = v.tys.get(i).ok_or_else(|| {
@@ -335,7 +347,7 @@ impl<'a> Machine<'_, 'a> {
             // It does not come back.
             return Ok(Vec::new());
         }
-        let ret = self.cx.any_at(v.ret, &v.label, None, left_by_others(&st));
+        let ret = self.cx.any_at(v.ret, &v.label, None, left_by_others(self.cx, &st));
         st.absorb(self.cx);
         Ok(vec![(st, ret)])
     }
@@ -343,7 +355,7 @@ impl<'a> Machine<'_, 'a> {
     /// Whoever can write to these places leaves anything there, called `left`, that has the
     /// invariant of its type.
     fn leaves_any(&self, st: &mut State, open: Vec<(Target, Ty)>, left: &str) -> Result<(), ()> {
-        let by = left_by_others(st);
+        let by = left_by_others(self.cx, st);
         for (at, ty) in open {
             let old = self.cx.force(&st.mem.read_target(self.cx, &at));
             let old = self.cx.as_seen_by(old, Some(&ty));
@@ -407,7 +419,7 @@ impl<'a> Machine<'_, 'a> {
                     ty,
                     &format!("{GUESSED}what {by} gives"),
                     None,
-                    left_by_others(&st),
+                    left_by_others(self.cx, &st),
                 );
             }
             for (st, _) in self.dispatch(st, &Call { args, ..c.clone() })? {
@@ -535,6 +547,7 @@ impl<'a> Machine<'_, 'a> {
 
     /// Drop a value when that runs nothing but code that came with a type.
     pub(super) fn drop_brought(&mut self, mut st: State, ty: &Ty) -> State {
+        self.kept_none_loose(&st, None);
         self.runs_inside(&mut st, "drop", ty);
         st
     }

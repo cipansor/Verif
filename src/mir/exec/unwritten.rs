@@ -13,8 +13,8 @@ use crate::mir::exec::quantifier::Property;
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::{Kind, Show, Symbols, covers};
 use crate::mir::exec::value::{
-    Contents, EnumValue, Grant, Index, Loc, Maker, Rest, Seq, Slot, Step, Target, Text, Value,
-    Written, constant,
+    Contents, EnumValue, Grant, Index, Loc, Rest, Seq, Slot, Step, Target, Text, Value, Written,
+    constant,
 };
 use crate::mir::parse::Ty;
 use crate::smt::{self, Pred, Var};
@@ -274,7 +274,7 @@ impl<'a> Symbols<'a> {
             Value::Seq(s) if s.growable || self.layouts.can_be_empty(&s.elem) => v.clone(),
             Value::Seq(s) => {
                 let elem = self.layouts.uninit_of(&s.elem);
-                let any = self.sequence(elem, s.len, Kind::Fixed, label, None, Maker::ANYWHERE);
+                let any = self.sequence(elem, s.len, Kind::Fixed, label, None, self.anybody());
                 match any {
                     Value::Seq(any) => Value::Seq(Seq { elem: s.elem.clone(), ..any }),
                     any => any,

@@ -288,6 +288,8 @@ pub(crate) struct Layouts<'a> {
     nested: RefCell<BTreeMap<String, bool>>,
     /// Which types a cell is in, or behind a reference in them.
     reach: RefCell<BTreeMap<String, bool>>,
+    /// Which types have something in them that only a name is known of, or behind a reference.
+    unseen: RefCell<BTreeMap<String, bool>>,
     /// The same of [`Self::leads_to_code`].
     runs: RefCell<BTreeMap<String, bool>>,
     /// The one struct whose invariant counts, where not all do.
@@ -356,6 +358,7 @@ impl<'a> Layouts<'a> {
             with: RefCell::default(),
             nested: RefCell::default(),
             reach: RefCell::default(),
+            unseen: RefCell::default(),
             runs: RefCell::default(),
             only: None,
             guesses: false,
@@ -572,6 +575,37 @@ impl<'a> Layouts<'a> {
         let is_code = |s: &Shape| matches!(s, Shape::Opaque(name) if is_code(name) || name.starts_with(CLOSURE));
         let leads = self.reaches(ty, &is_code);
         self.runs.borrow_mut().insert(label, leads);
+        leads
+    }
+
+    /// The same, or whether it has something of which only a name is known, as a type parameter,
+    /// so that it can be code or have some.
+    pub(crate) fn may_lead_to_code(&self, ty: &Ty) -> bool {
+        let label = ty_label(ty);
+        if let Some(known) = self.unseen.borrow().get(&label) {
+            return *known;
+        }
+        // One in a cell can have a cell of the same type in it.
+        let (mut left, mut seen) = (vec![ty.clone()], BTreeSet::new());
+        let mut leads = false;
+        while let Some(ty) = left.pop().filter(|_| !leads) {
+            if !seen.insert(ty_label(&ty)) {
+                continue;
+            }
+            let in_cells = RefCell::new(Vec::new());
+            leads = self.reaches(&ty, &|s| match s {
+                Shape::Opaque(name) => match self.cell(&Ty::Other(name.clone())) {
+                    Some(cell) => {
+                        in_cells.borrow_mut().push(cell.of);
+                        false
+                    }
+                    None => true,
+                },
+                _ => false,
+            });
+            left.append(&mut in_cells.borrow_mut());
+        }
+        self.unseen.borrow_mut().insert(label, leads);
         leads
     }
 
@@ -899,6 +933,25 @@ impl<'a> Layouts<'a> {
     /// Whether a type is that of what `format_args!` makes, which runs what its parts have for that.
     pub(crate) fn is_arguments(&self, name: &str) -> bool {
         self.is_library(name, "fmt", &["Arguments"])
+    }
+
+    /// Whether a type of the library has no reference in it that somebody else put there: a
+    /// `Formatter` only has one to where it writes.
+    pub(crate) fn takes_no_reference(&self, name: &str) -> bool {
+        let known: [(&str, &[&str]); 11] = [
+            ("fmt", &["Formatter", "Error"]),
+            ("num", &["ParseIntError", "ParseFloatError", "TryFromIntError", "IntErrorKind"]),
+            ("str", &["Utf8Error", "ParseBoolError"]),
+            ("string", &["FromUtf8Error", "FromUtf16Error"]),
+            ("char", &["ParseCharError", "CharTryFromError", "TryFromCharError"]),
+            ("alloc", &["Layout", "LayoutError"]),
+            ("time", &["Duration", "Instant", "SystemTime", "SystemTimeError"]),
+            ("array", &["TryFromSliceError"]),
+            ("cell", &["BorrowError", "BorrowMutError"]),
+            ("collections", &["TryReserveError"]),
+            ("any", &["TypeId"]),
+        ];
+        known.iter().any(|(module, all)| self.is_library(name, module, all))
     }
 
     /// Whether a printed type is one of these in a module of the library.

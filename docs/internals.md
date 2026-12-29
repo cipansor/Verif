@@ -172,6 +172,16 @@ number on each path, and the features of the processor that were asked for on th
 every later `load` that finds it. The address of the `static` must not be anywhere else: not
 returned, in no constant and in no closure.
 
+**A reference to what is gone is an error by itself.** Safe code cannot have one. Where a function
+of the crate looks through a raw pointer, or makes a reference of something with `transmute`, each
+reference that is copied, returned or given away is asked whether what it leads to was freed
+(`src/mir/exec/loose.rs`). One that leads into a `Vec` or a `Box` goes with what is in there, which
+is somewhere else as soon as the variable is moved from, dropped, or given to something that can
+write to it. Of a reference that a call gave back, or that is left of an earlier round of a loop, it
+is not known where it leads. It is only known to be one of the places that whoever made it could get
+at, so when one of those is gone, or something may have left it since, the answer is that it is not
+known.
+
 **Each buffer has one owner.** A `Vec` or a `Box` that is copied by `ptr::read` or moved out under
 a raw pointer is another owner of the same buffer, and the first one is none any more. Reading it
 through that one gives nothing that is known, and freeing it again is an error, as it is in the

@@ -19,7 +19,7 @@ mod tests;
 use crate::mir::exec::{Below, Facts};
 use crate::mir::link::instances::{Instances, fill};
 use crate::mir::link::pairing::{Places, invert, pair};
-use crate::mir::parse::path::{split_last, tail, type_head, without_arguments};
+use crate::mir::parse::path::{split_as, split_last, tail, type_head, without_arguments};
 use crate::mir::parse::{At, Callee, Const, ConstItem, MirFn, MirProgram, Operand, Term, Ty};
 use crate::mir::spec::krate::{
     Generic, Item, LoopDef, Owner, Place, Pos, SourceFn, TraitId, TraitRef,
@@ -29,6 +29,69 @@ use crate::mir::spec::{FnContract, Specs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// Traits of `core` that a dump names without a path. None has a method that says how long a
+/// reference lives which it is given.
+const OF_CORE: [&str; 58] = [
+    "Add",
+    "AddAssign",
+    "AsMut",
+    "AsRef",
+    "BitAnd",
+    "BitAndAssign",
+    "BitOr",
+    "BitOrAssign",
+    "BitXor",
+    "BitXorAssign",
+    "Borrow",
+    "BorrowMut",
+    "BuildHasher",
+    "Clone",
+    "Debug",
+    "Default",
+    "Deref",
+    "DerefMut",
+    "Display",
+    "Div",
+    "DivAssign",
+    "DoubleEndedIterator",
+    "Drop",
+    "Eq",
+    "Error",
+    "ExactSizeIterator",
+    "Extend",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "From",
+    "FromIterator",
+    "FromStr",
+    "Hash",
+    "Hasher",
+    "Index",
+    "IndexMut",
+    "Into",
+    "IntoIterator",
+    "Iterator",
+    "Mul",
+    "MulAssign",
+    "Neg",
+    "Not",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "RangeBounds",
+    "Rem",
+    "RemAssign",
+    "Shl",
+    "ShlAssign",
+    "Shr",
+    "ShrAssign",
+    "Sub",
+    "SubAssign",
+    "TryFrom",
+    "TryInto",
+];
 
 /// What each type and const parameter of a function stands for in one call.
 pub(crate) type Bindings = BTreeMap<String, Ty>;
@@ -121,6 +184,10 @@ pub(crate) struct Pairs<'a> {
     /// Whether some function has a raw pointer or asks for a capacity. Where none does, it is
     /// of no matter to which buffer the elements of a `Vec` are in.
     pub(crate) minds_buffers: bool,
+    /// Whether some function can say of a reference how long it lives.
+    pub(crate) lets_loose: bool,
+    /// Whether code that came from elsewhere may keep a reference. See [`Linked::lets_keep`].
+    lets_keep: OnceLock<bool>,
     /// Whether some function makes a number of an address, or puts one in an atomic.
     pub(crate) gives_addresses: bool,
     /// The traits whose every `impl` is known.
@@ -222,8 +289,10 @@ impl<'a> Pairs<'a> {
             closed: OnceLock::new(),
             drops: OnceLock::new(),
             held: OnceLock::new(),
+            lets_loose: prog.fns.iter().any(MirFn::lets_loose),
+            lets_keep: OnceLock::new(),
             gives_addresses: prog.fns.iter().any(MirFn::gives_addresses),
-            minds_buffers: prog.fns.iter().any(MirFn::minds_buffers)
+            minds_buffers: prog.fns.iter().any(|f| f.minds_buffers() || f.lets_loose())
                 || krate.fns.iter().any(|f| {
                     let of_loops = f.loops.iter().map(|l| &l.contract);
                     let mut all = f.contract.iter().chain(of_loops).flat_map(|c| c.clauses());
@@ -537,6 +606,39 @@ impl<'a> Linked<'a> {
             })
         };
         *self.widths_are_u16.get_or_init(|| self.bodies().any(|(_, f)| is_one(f)))
+    }
+
+    /// Whether code that came from elsewhere may be given a reference that it can keep, for it was
+    /// told how long that lives. A dump has no word of it, so the source has to say so, and it has
+    /// to be there: a trait of another crate can ask for any, and so can what a macro makes.
+    pub(crate) fn lets_keep(&self) -> bool {
+        let krate = &self.specs.krate;
+        let is_elsewhere = |path: &str| {
+            let path = without_arguments(path);
+            let is_std = match path.split_once("::") {
+                Some((first, _)) => matches!(first, "std" | "core" | "alloc"),
+                None => OF_CORE.contains(&&*path),
+            };
+            krate.traits_ending(&path).is_empty() && !is_std
+        };
+        let asks = |name: &str| {
+            let of = split_last(name).0.strip_prefix('<').and_then(|of| of.strip_suffix('>'));
+            of.and_then(|of| split_as(of).1).is_some_and(is_elsewhere)
+        };
+        let calls = |f: &MirFn| {
+            f.blocks.iter().any(|b| match &b.term {
+                Term::Call { callee: Callee::Name(name), .. } => asks(name),
+                _ => false,
+            })
+        };
+        *self.lets_keep.get_or_init(|| {
+            krate.lets_keep
+                || krate.not_seen.files
+                || krate.not_seen.others
+                || krate.not_seen.attributes
+                || krate.not_seen.calls.iter().any(|name| krate.macros.contains(name))
+                || self.prog.fns.iter().any(calls)
+        })
     }
 
     /// The functions the dump prints under exactly this name.

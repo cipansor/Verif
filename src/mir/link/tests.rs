@@ -181,3 +181,30 @@ fn an_item_in_a_method_is_printed_with_the_path_of_its_declaration() {
     assert_eq!(shown("drop of `impl#0::f::S<u8>`"), "drop of `V::f::S<u8>`");
     assert_eq!(shown("`m::impl#1::t::g`, `nobody#::f::h`"), "`m::<V as Tr>::t::g`, `f::h`");
 }
+
+/// What a trait of another crate is given, and what a macro makes, is not in the source.
+#[test]
+fn code_of_which_nothing_is_read_can_keep_what_it_is_given() {
+    let of = |callee: &str| {
+        let text = format!(
+            "fn f(_1: &mut K, _2: &u32) -> () {{\n    let mut _0: ();\n\n    bb0: {{\n        \
+             _0 = {callee}(copy _1, copy _2) -> [return: bb1, unwind continue];\n    }}\n\n    \
+             bb1: {{\n        return;\n    }}\n}}\n"
+        );
+        parse_program(&text)
+    };
+    let own = "trait Keep { fn keep(&mut self, x: &u32); } fn f<K: Keep>(k: &mut K, x: &u32) {}";
+    let cases = [
+        (own, "<K as Keep>::keep", false),
+        (own, "<K as Extend<&u32>>::extend_one", false),
+        (own, "<K as std::io::Write>::write", false),
+        (own, "<K as Log>::log", true),
+        (own, "<K as other::Keep>::keep", true),
+        ("fn f(k: &mut K, x: &u32) {} other::make!(g);", "g", true),
+        ("fn f(k: &mut K, x: &u32) {}", "g", false),
+    ];
+    for (src, callee, want) in cases {
+        let (prog, specs) = (of(callee), extract(src));
+        assert_eq!(Linked::new(&prog, &specs).lets_keep(), want, "{callee} in {src}");
+    }
+}

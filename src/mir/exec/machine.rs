@@ -806,6 +806,9 @@ impl<'m, 'a> Machine<'m, 'a> {
                 if self.counting(&flow.state).is_some() {
                     self.drop_takes(frame, &mut flow.state, place);
                 }
+                if self.cx.lets_loose {
+                    self.leaves_place(frame, &mut flow.state, place);
+                }
                 let states = self.drop_place(frame, flow.state.clone(), place)?;
                 for mut state in states.into_iter().rev() {
                     self.freed_by_drop(frame, &mut state, place);
@@ -1006,13 +1009,15 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.run(&frame, &mut region);
         self.active.pop();
         self.trace.truncate(depth as usize);
-        let done = region.returned.into_iter().map(|mut st| {
+        let mut done = Vec::with_capacity(region.returned.len());
+        for mut st in region.returned {
             let value = st.mem.moved(self.cx, &Target::At(frame.local(0)));
             st.absorb(self.cx);
             st.mem.release(frame.call);
-            (st, value)
-        });
-        Ok(done.collect())
+            self.returns_none_loose(&st, &value, Some(&f.ret_ty), None);
+            done.push((st, value));
+        }
+        Ok(done)
     }
 }
 

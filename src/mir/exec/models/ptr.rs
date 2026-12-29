@@ -40,7 +40,7 @@ impl<'a> Machine<'_, 'a> {
     pub(super) fn as_pointer(&mut self, st: &mut State, v: &Value) -> Option<Target> {
         match self.cx.force(v) {
             Value::Ptr(at) => Some(at),
-            Value::Ref(at) => match self.raw(st, &at) {
+            Value::Ref(at) => match self.raw(st, &at, None) {
                 Value::Ptr(at) => Some(at),
                 _ => None,
             },
@@ -558,6 +558,7 @@ impl<'a> Machine<'_, 'a> {
                 let (from, to) = (ty?, c.path.generics.get(1)?.clone());
                 let at = self.cast_pointer(&st, &at, Some(&from), &to);
                 let v = self.read_through(&mut st, &at, &to);
+                self.cx.lets_go(&st.mem, (&v, Some(&to)));
                 Some(one(st, v))
             }
             ("ptr" | "", "eq" | "addr_eq") => {

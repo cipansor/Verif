@@ -899,6 +899,7 @@ impl<'s> Items<'_, '_, 's> {
         let word = t.text(k);
         let name = t.ident(k + 1).unwrap_or("");
         let after = item_end(t, k, end);
+        self.r.krate.lets_keep |= self.lets_keep(word, k, after);
         if word == "fn" {
             let contract = self.contract(&mut front);
             if presence == Presence::No {
@@ -1227,6 +1228,55 @@ impl<'s> Items<'_, '_, 's> {
             self.r.krate.fns[id].loops = std::mem::replace(&mut self.r.loops, outer);
         }
         (t.after(stop)).min(end)
+    }
+
+    /// Whether an item says of code that came with a type, or behind a `dyn`, that it is given a
+    /// reference which lives for some time that has a name. It can keep that one, and has to do
+    /// without one that may live for any time.
+    fn lets_keep(&self, word: &str, k: usize, after: usize) -> bool {
+        let t = self.t;
+        let is_life = |i: usize| t.kind(i) == Some(Kind::Lifetime);
+        // `&'a T`, `Tr<'a>` and not `T: 'a`
+        let names = |from: usize, to: usize| {
+            let is_named = |i: &usize| {
+                is_life(*i) && t.text(*i) != "'_" && matches!(t.text(i - 1), "&" | "<" | ",")
+            };
+            let any = |i: usize| t.text(i) == "for" && t.text(i + 1) == "<";
+            let of_any: Vec<&str> = (from..to)
+                .filter(|i| any(*i))
+                .flat_map(|i| i + 2..t.after_angles(i + 1, to))
+                .map(|i| t.text(i))
+                .collect();
+            let named = (from..to).filter(is_named).map(|i| t.text(i));
+            named.filter(|name| !of_any.contains(name)).collect::<Vec<_>>()
+        };
+        let has_code =
+            |from: usize, to: usize| (from..to).any(|i| matches!(t.text(i), "dyn" | "impl" | "fn"));
+        let parts = |from: usize, to: usize| t.split(from, to, ",", true).into_iter();
+        match word {
+            "fn" | "impl" => {
+                let open = if word == "fn" { k + 2 } else { k + 1 };
+                let mut stop = open;
+                while stop < after && !matches!(t.text(stop), "{" | ";") {
+                    stop = t.after(stop);
+                }
+                let close = if t.text(open) == "<" { t.after_angles(open, stop) } else { open };
+                let asked = t.find(close, stop, "where").unwrap_or(stop);
+                let bounds = parts(open + 1, close.saturating_sub(1)).chain(parts(asked + 1, stop));
+                let params = match t.text(close) {
+                    "(" if word == "fn" => parts(close + 1, t.close(close)).collect(),
+                    _ => Vec::new(),
+                };
+                bounds.filter(|(from, _)| !is_life(*from)).any(|(a, b)| !names(a, b).is_empty())
+                    || params.into_iter().any(|(a, b)| has_code(a, b) && !names(a, b).is_empty())
+            }
+            "trait" => names(k, after).contains(&"'static"),
+            "struct" | "enum" | "union" | "type" => {
+                let all = names(k, after);
+                all.contains(&"'static") || has_code(k, after) && !all.is_empty()
+            }
+            _ => false,
+        }
     }
 
     /// The macros that are called between two places.

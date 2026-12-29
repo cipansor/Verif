@@ -8,6 +8,7 @@
 use crate::mir::exec::arith::compare;
 use crate::mir::exec::cells::MOVES;
 use crate::mir::exec::layout::{Aligned, Shape};
+use crate::mir::exec::loose::MAYBE_GONE;
 use crate::mir::exec::machine::{Machine, Stuck, UNDEFINED};
 use crate::mir::exec::memory::{Freed, Memory, set_element};
 use crate::mir::exec::obligation::ObligationKind;
@@ -914,7 +915,7 @@ impl<'a> Machine<'_, 'a> {
     /// Report a pointer to a `to` that is not there any more.
     pub(crate) fn still_there(&mut self, st: &State, at: &Target, to: &Ty, message: &str) {
         for (case, loc) in at.cases() {
-            let freed = st.mem.freed(loc.slot);
+            let freed = self.lost(st, loc.slot);
             if freed == Freed::never() {
                 continue;
             }
@@ -923,7 +924,7 @@ impl<'a> Machine<'_, 'a> {
             if !is_sure {
                 freed.surely = smt::truth(false);
             }
-            self.none_gone(st, freed, message, "whether what is used was freed");
+            self.none_gone(st, freed, message, MAYBE_GONE);
         }
     }
 
@@ -1168,7 +1169,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// When what was in a place is not there any more.
-    fn gone(&self, st: &State, slot: Slot) -> Freed {
+    pub(crate) fn gone(&self, st: &State, slot: Slot) -> Freed {
         match slot {
             // The calls of a run that asked for this one are not known here.
             Slot::Local { call, .. } if !st.mem.holds(&slot) => {
@@ -1305,6 +1306,7 @@ impl<'a> Machine<'_, 'a> {
             if matches!(loc.slot, Slot::Local { .. }) {
                 self.cx.exposed.borrow_mut().insert(loc.slot);
             }
+            self.cx.let_loose.borrow_mut().insert(loc.slot);
         });
         self.outlives(at)
     }
@@ -1367,7 +1369,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// Report that something is not there any more, or that this is not known.
-    fn none_gone(&mut self, st: &State, freed: Freed, message: &str, open: &str) {
+    pub(crate) fn none_gone(&mut self, st: &State, freed: Freed, message: &str, open: &str) {
         self.memory_if(st, freed.surely, message);
         if smt::truth_of(freed.maybe) != Some(false) {
             self.unless(st, freed.unsure(), open);

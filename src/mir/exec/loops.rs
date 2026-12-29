@@ -332,7 +332,20 @@ impl<'a> Machine<'_, 'a> {
         let mut shaken = None;
         // Those in which something need not have been written, and was before.
         let mut emptied: Vec<Loc> = Vec::new();
+        // Those with a reference in them to what need not be there any more.
+        let mut loose: Vec<Loc> = Vec::new();
+        // Where the references in the others lead that can be gone at some time.
+        let mut led: Vec<(Loc, BTreeSet<Slot>)> = Vec::new();
+        // And which of these something can be taken out of through any of them.
+        let mut writes: BTreeSet<Slot> = BTreeSet::new();
         let mut freed: Vec<Slot> = Vec::new();
+        // The owners whose content was given a place of its own in front of the loop.
+        let mut tried: Vec<Loc> = Vec::new();
+        // Those that something may leave in a round, and how many places were given before.
+        let given = self.cx.places_given();
+        let mut left: BTreeSet<Slot> = BTreeSet::new();
+        // Whether code that came from elsewhere is given something in a round that it can keep.
+        let mut keeps = false;
         // Those of a `Vec` where what is behind it may be overwritten.
         let mut overwritten: Vec<Slot> = Vec::new();
         let marks = (self.report.obligations.len(), self.report.unknown_paths.len());
@@ -355,7 +368,12 @@ impl<'a> Machine<'_, 'a> {
             for slot in &freed {
                 head.mem.forget_heap(*slot);
             }
+            left.iter().for_each(|slot| head.mem.leaves(*slot));
+            if keeps {
+                Rc::make_mut(&mut head.mem.kept).insert(self.cx.any_source());
+            }
             overwritten.iter().for_each(|slot| head.mem.overwrite_spare(*slot));
+            let around = self.cx.source.take();
             for loc in &changed {
                 let now = head.mem.held(self.cx, loc);
                 let of_iter = |(_, iter): &&(String, _)| loc.slot == frame.local(*iter).slot;
@@ -384,6 +402,10 @@ impl<'a> Machine<'_, 'a> {
                     },
                     _ => None,
                 };
+                let places = led.iter().find(|(l, _)| l == loc).map(|(_, places)| places);
+                let source = places
+                    .and_then(|places| self.cx.new_source(&head.mem, (places, &writes), true));
+                self.cx.source.set(source);
                 let any = match (&any, room.filter(|_| replaced.contains(loc)), later) {
                     (_, _, Some(it)) => Value::Iter(Box::new(it)),
                     (Value::Seq(s), Some(room), _) => self.cx.any_within(s, room, &label),
@@ -398,6 +420,13 @@ impl<'a> Machine<'_, 'a> {
                     true => self.cx.opened_up(&any, &label),
                     false => any,
                 };
+                let any = match loose.contains(loc) {
+                    true => {
+                        self.cx.loosened.set(true);
+                        Value::Unknown
+                    }
+                    false => any,
+                };
                 if head.mem.write(self.cx, loc, any, || Value::Unknown).is_err() {
                     let what = match label.is_empty() {
                         true => "something without a name".to_string(),
@@ -406,6 +435,7 @@ impl<'a> Machine<'_, 'a> {
                     return Err(format!("{what} changes in the loop and cannot be followed"));
                 }
             }
+            self.cx.source.set(around);
             for loc in &changed {
                 let any = head.mem.held(self.cx, loc);
                 head.assume(self.cx.bounded(&head.mem, &any));
@@ -448,11 +478,22 @@ impl<'a> Machine<'_, 'a> {
             // A `Vec` to whose elements a pointer is made in the loop has them at a place of
             // their own from then on. That it had one before is the same, and then what the loop
             // writes there is no change of the `Vec`.
-            let placed: Vec<Loc> = inner
+            let mut placed: Vec<Loc> = inner
                 .came_back
                 .iter()
                 .flat_map(|st| st.mem.placed_since(self.cx, &head.mem))
                 .collect();
+            // The same goes for one that a reference leads into which a round leaves.
+            if self.cx.lets_loose {
+                for st in &inner.came_back {
+                    for loc in &changed {
+                        let of_a_round = self.leads_to_new_ones((&before, st), loc);
+                        let owners = st.mem.placed_in(self.cx, &before.mem, &of_a_round);
+                        placed.extend(owners.into_iter().filter(|loc| !tried.contains(loc)));
+                    }
+                }
+                tried.extend(placed.iter().cloned());
+            }
             if !placed.is_empty() {
                 for loc in placed {
                     flow.state.mem.pointed(self.cx, &Target::At(loc.clone()), true);
@@ -469,10 +510,23 @@ impl<'a> Machine<'_, 'a> {
                 let gone: Vec<Slot> = head.mem.heap().filter(gone).collect();
                 settled &= gone.is_empty();
                 freed.extend(gone);
+                for slot in st.mem.left_since(&head.mem) {
+                    // No reference that is there at the head leads to one that a round made.
+                    let is_new = match slot {
+                        Slot::Outside(n) => n >= given,
+                        Slot::Local { .. } | Slot::Heap(_) => before.mem.there(slot).is_none(),
+                        _ => false,
+                    };
+                    settled &= is_new || !left.insert(slot);
+                }
                 if !st.mem.is_shaken_as(self.cx, &head.mem) || self.cx.given_out_since(&cells) {
                     let mut now = head.mem.clone();
                     now.shaken = shaken.clone().unwrap_or(now.shaken);
                     shaken = Some(Memory::both_shaken(self.cx, &now, &st.mem, true));
+                    settled = false;
+                }
+                if !keeps && st.mem.kept != head.mem.kept {
+                    keeps = true;
                     settled = false;
                 }
                 let lost = head.mem.spare_lost_in(&st.mem);
@@ -533,6 +587,34 @@ impl<'a> Machine<'_, 'a> {
                     if !replaced.contains(loc) && !self.is_covered(&any, st, &now) {
                         replaced.push(loc.clone());
                         settled = false;
+                    }
+                    let ty = self.type_at(frame, &head.mem, loc);
+                    if !loose.contains(loc) && self.may_be_loose(st, &now, ty.as_ref()) {
+                        loose.push(loc.clone());
+                        settled = false;
+                    }
+                    if self.cx.lets_loose && !loose.contains(loc) {
+                        let new = self.led_to_in_a_round((&before, st), &now, ty.as_ref());
+                        if let Some(new) = &new {
+                            for slot in self.cx.writable(&st.mem, (&now, ty.as_ref()), new) {
+                                settled &= !writes.insert(slot);
+                            }
+                        }
+                        match (new, led.iter_mut().find(|(l, _)| l == loc)) {
+                            (None, _) => {
+                                loose.push(loc.clone());
+                                settled = false;
+                            }
+                            (Some(new), Some((_, had))) if !new.is_subset(had) => {
+                                had.extend(new);
+                                settled = false;
+                            }
+                            (Some(new), None) if !new.is_empty() => {
+                                led.push((loc.clone(), new));
+                                settled = false;
+                            }
+                            _ => {}
+                        }
                     }
                     if !emptied.contains(loc)
                         && self.cx.layouts.has_uninit()

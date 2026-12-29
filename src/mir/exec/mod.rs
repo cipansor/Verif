@@ -45,6 +45,7 @@ mod lent;
 mod library;
 mod limits;
 mod loops;
+mod loose;
 mod machine;
 mod memory;
 mod models;

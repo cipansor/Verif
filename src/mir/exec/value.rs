@@ -1149,6 +1149,16 @@ impl Iter {
         }
     }
 
+    /// Where the elements are that it gives references to, of each one that it asks.
+    pub(crate) fn each_borrowed(&mut self, f: &mut dyn FnMut(&mut Target)) {
+        if let Iter::Elements { of: Elements::Borrowed(at), .. } = self {
+            f(at);
+        }
+        for i in self.asks_mut().into_iter().flatten() {
+            i.each_borrowed(f);
+        }
+    }
+
     /// The function that it calls for an item.
     pub(crate) fn closure_mut(&mut self) -> Option<&mut Value> {
         match self {
@@ -1419,6 +1429,9 @@ pub(crate) struct Maker {
     pub(crate) round: bool,
     /// Which others the cells in it can be.
     pub(crate) home: Home,
+    /// The number of the places that a reference in it can lead to, where one that is gone can
+    /// be among them.
+    pub(crate) source: Option<u32>,
 }
 
 impl Maker {
@@ -1431,6 +1444,7 @@ impl Maker {
         lent: None,
         round: false,
         home: Home::Own,
+        source: None,
     };
     /// An earlier round of a loop.
     pub(crate) const ROUND: Maker = Maker { round: true, ..Maker::ANYWHERE };

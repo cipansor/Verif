@@ -7,6 +7,7 @@ use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, VariantDef, ty_label};
 use crate::mir::exec::lent::Lender;
+use crate::mir::exec::loose::Source;
 use crate::mir::exec::pointer::Near;
 use crate::mir::exec::pure::{Asked, Code};
 use crate::mir::exec::quantifier::Quantifiers;
@@ -135,6 +136,20 @@ pub(crate) struct Symbols<'a> {
     pub(crate) counts: RefCell<BTreeMap<String, Var>>,
     /// Whether it matters which buffer the elements of a `Vec` are in.
     pub(crate) minds_buffers: bool,
+    /// Whether there can be a reference of which the compiler does not see how long it lives.
+    pub(crate) lets_loose: bool,
+    /// Whether code that came from elsewhere can keep a reference that it is given.
+    pub(crate) lets_keep: bool,
+    /// Whether a value of which nothing is known can have one that leads to nothing any more.
+    pub(crate) loosened: Cell<bool>,
+    /// The places that a reference can lead to which a loop or a call left.
+    pub(super) sources: RefCell<Vec<Source>>,
+    /// Where what is in a place on the heap was before it got that place.
+    pub(super) was_in: RefCell<BTreeMap<Slot, Slot>>,
+    /// The number of those that one leads to which is made now.
+    pub(super) source: Cell<Option<u32>>,
+    /// The same for each place that stands for one of them.
+    pub(super) led_from: RefCell<BTreeMap<Slot, u32>>,
     /// How many places on the heap have a name.
     pub(super) heaps: Cell<u32>,
     /// Whether something was taken out of a `Vec` with `drain`.
@@ -155,6 +170,11 @@ pub(crate) struct Symbols<'a> {
     pub(super) shown: RefCell<Vec<(Loc, u32)>>,
     /// The variables that a raw pointer was made to.
     pub(super) exposed: RefCell<BTreeSet<Slot>>,
+    /// The places of which `unsafe` code can say that a reference to them lives as long as it
+    /// likes.
+    pub(super) let_loose: RefCell<BTreeSet<Slot>>,
+    /// Those that a reference was made to, where one can live for longer than the variable.
+    pub(super) borrowed: RefCell<BTreeSet<Slot>>,
     /// The places that are no other one: what a `&mut` that was given points at, and what a
     /// value owns that nothing else does.
     pub(super) alone: RefCell<BTreeSet<Slot>>,
@@ -329,6 +349,13 @@ impl<'a> Symbols<'a> {
             behind: RefCell::default(),
             counts: RefCell::default(),
             minds_buffers: false,
+            lets_loose: false,
+            lets_keep: false,
+            loosened: Cell::new(false),
+            sources: RefCell::default(),
+            was_in: RefCell::default(),
+            source: Cell::new(None),
+            led_from: RefCell::default(),
             aligned: RefCell::default(),
             unaligned: RefCell::default(),
             recast: RefCell::default(),
@@ -346,6 +373,8 @@ impl<'a> Symbols<'a> {
             told: RefCell::default(),
             shown: RefCell::default(),
             exposed: RefCell::default(),
+            let_loose: RefCell::default(),
+            borrowed: RefCell::default(),
             alone: RefCell::default(),
             anywhere: RefCell::default(),
             lenders: RefCell::default(),
@@ -601,11 +630,19 @@ impl<'a> Symbols<'a> {
         Slot::Outside(outside.len() as u32 - 1)
     }
 
+    /// How many of these there are.
+    pub(super) fn places_given(&self) -> u32 {
+        self.outside.borrow().len() as u32
+    }
+
     /// The same, of what a reference leads to that `by` made.
     pub(super) fn lent_by(&self, by: Maker, value: Value) -> Slot {
         let slot = self.outside(value);
         if !by.alone {
             self.anywhere.borrow_mut().insert(slot);
+            if let Some(source) = by.source {
+                self.led_from.borrow_mut().insert(slot, source);
+            }
         }
         slot
     }
@@ -708,7 +745,7 @@ impl<'a> Symbols<'a> {
     /// An arbitrary value that comes from a callee or an earlier round of a loop. What a
     /// `&mut` in it points at is not known: it may be a variable that is read later.
     pub(crate) fn given(&self, ty: &Ty, label: &str) -> Value {
-        self.any_at(ty, label, None, Maker::ANYWHERE)
+        self.any_at(ty, label, None, self.anybody())
     }
 
     /// Note that a value of this type is seen as a `dyn Tr` from here on.
@@ -863,6 +900,9 @@ impl<'a> Symbols<'a> {
             Shape::Pointer { raw: true, .. } => Value::Unknown,
             Shape::Iter { mutable, .. } if mutable && !by.alone => Value::Unknown,
             Shape::Pointer { mutable, .. } if mutable && !by.alone && by.lent.is_none() => {
+                if by.source.is_some() {
+                    self.loosened.set(true);
+                }
                 Value::Unknown
             }
             Shape::Pointer { to, mutable, .. } => {
@@ -1318,6 +1358,12 @@ impl<'a> Symbols<'a> {
         self.elements.borrow_mut()[origin as usize].among = Some(of);
     }
 
+    /// Who made the elements of an origin, those that were read, and those that each is one of.
+    pub(super) fn known_of(&self, origin: u32) -> (Maker, Vec<Value>, Option<Rc<Seq>>) {
+        let o = &self.elements.borrow()[origin as usize];
+        (o.by, o.read.iter().map(|(_, v)| v.clone()).collect(), o.among.clone())
+    }
+
     pub(super) fn is_of_text(&self, origin: u32) -> bool {
         self.elements.borrow()[origin as usize].text
     }
@@ -1609,6 +1655,7 @@ impl<'a> Symbols<'a> {
             lent: a.by.lent.filter(|_| is_one),
             home: a.by.home,
             round: a.by.round || b.by.round,
+            source: a.by.source.or(b.by.source),
         };
         let either = Some(Rc::new((c, a.clone(), b.clone())));
         let new = Lazy { place: None, by, cell: Rc::default(), either, among: None, ..a.clone() };
@@ -1945,7 +1992,7 @@ impl<'a> Symbols<'a> {
     /// may be another one that is not known either.
     pub(crate) fn havoc(&self, v: &Value, ty: Option<&Ty>, label: &str, keeps: Keeps<'_>) -> Value {
         let whole = keeps.nothing();
-        let given = |ty: &Ty| self.any_at(ty, label, None, Maker::ROUND);
+        let given = |ty: &Ty| self.any_at(ty, label, None, self.a_round());
         match v {
             Value::Word(_, int) => self.word(self.var(int.width(), label, Show::Int(*int)), *int),
             Value::Float(Float { real, .. }) => {
@@ -1980,12 +2027,12 @@ impl<'a> Symbols<'a> {
             }
             Value::Seq(s) if s.growable => {
                 let kind = if s.is_text() && !whole { Kind::String } else { Kind::Vec };
-                self.sized(s.elem.clone(), kind, label, None, Maker::ANYWHERE)
+                self.sized(s.elem.clone(), kind, label, None, self.anybody())
             }
             Value::Seq(_) if whole => Value::Unknown,
             Value::Seq(s) => {
                 let kind = if s.is_text() { Kind::Str } else { Kind::Fixed };
-                self.sequence(s.elem.clone(), s.len, kind, label, None, Maker::ANYWHERE)
+                self.sequence(s.elem.clone(), s.len, kind, label, None, self.anybody())
             }
             Value::Boxed(v) => Value::Boxed(Rc::new(self.havoc(v, None, label, keeps))),
             Value::Held(_, v) => {
@@ -2051,7 +2098,7 @@ impl<'a> Symbols<'a> {
 
     /// Any number of elements where those of a `Vec` are, as many as there is room for.
     pub(crate) fn any_within(&self, s: &Seq, room: Var, label: &str) -> Value {
-        match self.sized(s.elem.clone(), Kind::Vec, label, None, Maker::ANYWHERE) {
+        match self.sized(s.elem.clone(), Kind::Vec, label, None, self.anybody()) {
             Value::Seq(s) => {
                 self.assume(smt::ule(s.len, room));
                 Value::Seq(Seq { growable: false, room: None, ..s })

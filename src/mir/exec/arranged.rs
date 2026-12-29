@@ -6,7 +6,7 @@
 use crate::mir::exec::order::in_both;
 use crate::mir::exec::quantifier::{Property, Range};
 use crate::mir::exec::symbols::{Kind, Symbols};
-use crate::mir::exec::value::{Among, Contents, Index, Lazy, Maker, Rest, Seq, Value};
+use crate::mir::exec::value::{Among, Contents, Index, Lazy, Rest, Seq, Value};
 use crate::smt::{self, Pred, Var};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use std::rc::Rc;
 impl Symbols<'_> {
     /// The elements of `s` in some other order, and that each of them is still there.
     pub(crate) fn arranged(&self, s: &Seq, label: &str) -> (Rc<Contents>, Pred) {
-        let any = self.sequence(s.elem.clone(), s.len, Kind::Fixed, label, None, Maker::ANYWHERE);
+        let any = self.sequence(s.elem.clone(), s.len, Kind::Fixed, label, None, self.anybody());
         let Value::Seq(any) = any else { unreachable!("a sequence") };
         let Contents::Base { rest: Rest::Origin(n), .. } = &*any.contents else {
             return (any.contents, smt::truth(true));

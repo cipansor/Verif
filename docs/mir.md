@@ -1043,6 +1043,10 @@ What is checked is that a pointer
 - is not written through if it was made of a `&`, or of a variable that is not `mut`;
 - is aligned where it has to be, also in a `#[repr(packed)]` struct;
 - frees nothing twice, and that nothing which is returned owns what was freed;
+- makes no reference that lives longer than what it leads to. Neither does `mem::transmute`. Such a
+  reference may not be used, copied, returned or given to anybody. Where one is left behind a
+  pointer or in a cell, or a call that is not followed could have looked at one, the function is
+  `incomplete`;
 - goes to `copy_nonoverlapping` only with places that do not overlap;
 - leaves no place without a value that has to have one, as a `*mut T` that is cast to a
   `*mut MaybeUninit<T>` can.

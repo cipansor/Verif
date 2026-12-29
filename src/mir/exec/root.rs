@@ -175,6 +175,8 @@ pub(crate) fn run_fn(
     cx.layouts.guesses = mode.keeps;
     cx.code = Some((env, options.overflow_checks));
     cx.minds_buffers = env.minds_buffers;
+    cx.lets_loose = env.lets_loose;
+    cx.lets_keep = env.lets_loose && env.lets_keep();
     if let Some(p) = of.params.iter().find(|p| cx.layouts.is_ambiguous(p)) {
         return Err(format!(
             "its type parameter `{p}` has the name of a type, and the MIR does not say which \
@@ -457,11 +459,15 @@ impl<'a> Machine<'_, 'a> {
     /// Show that what a function gives back, and what it leaves in what it was given, is
     /// there still. Only `unsafe` code can do otherwise.
     fn nothing_dangles(&mut self, st: &State) {
-        if !self.cx.minds_buffers || self.out_of_budget() {
+        if !self.cx.lets_loose || self.out_of_budget() {
             return;
         }
         let ret = st.mem.held(self.cx, &Loc::slot(Slot::Local { call: 0, local: 0 }));
         self.not_freed(st, &ret, "what is returned is not there any more");
+        let ty = self.root.f.map(|f| f.ret_ty.clone());
+        self.returns_none_loose(st, &ret, ty.as_ref(), Some(0));
+        self.leaves_none_loose(st, 0);
+        self.kept_none_loose(st, Some(0));
         let left: Vec<Value> = self.root.args.values().cloned().collect();
         for v in left {
             if let Value::Ref(at) = self.cx.force(&v) {

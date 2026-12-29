@@ -1468,7 +1468,8 @@ impl Symbols<'_> {
             self.begins_to_guess();
         }
         let what = format!("{guessed}what is in {which} by then");
-        let by = Maker { outside, ..Maker::ANYWHERE };
+        let source = self.lets_loose.then(|| self.any_source());
+        let by = Maker { outside, source, ..Maker::ANYWHERE };
         Some(self.any_content(&of, &what, &format!("{guessed}{which} by then"), by))
     }
 

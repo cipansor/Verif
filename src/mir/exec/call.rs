@@ -137,8 +137,21 @@ impl<'a> Machine<'_, 'a> {
 
     /// Make a call by name.
     pub(crate) fn dispatch(&mut self, st: State, c: &Call) -> Result<Returns, Stuck> {
+        if !self.cx.lets_loose {
+            return self.dispatched(st, c);
+        }
+        let around = self.cx.source.take();
+        let mut done = self.dispatched(st, c);
+        self.cx.source.set(around);
+        for (st, v) in done.iter_mut().flatten() {
+            *v = self.by_elements(st, v, Some(&c.ret));
+        }
+        done
+    }
+
+    fn dispatched(&mut self, st: State, c: &Call) -> Result<Returns, Stuck> {
         if let Some(c) = self.of_what_is_behind(c) {
-            return self.dispatch(st, &c);
+            return self.dispatched(st, &c);
         }
         if let Some(done) = self.recursive_call(&st, c) {
             return done;
@@ -168,6 +181,12 @@ impl<'a> Machine<'_, 'a> {
                 return Ok(vec![(st, v)]);
             }
         }
+        let (mut st, mut args) = (st, c.args.clone());
+        self.begins_to_look_away(&mut st, &mut args, (&c.tys, &c.ret));
+        if self.cx.reaches_code(&st.mem, &args, &c.tys) {
+            self.may_be_kept(&mut st, &args, &c.tys);
+        }
+        let c = &Call { args, ..c.clone() };
         let declared = self.env.declared(&self.cx.layouts, &c.name);
         if declared.is_none_or(|f| f.contract.is_none()) {
             if let Some(done) = self.call_brought(&st, c, true) {
@@ -681,6 +700,12 @@ impl<'a> Machine<'_, 'a> {
         params: &[(String, Ty)],
         why: Why,
     ) -> Result<Returns, Stuck> {
+        let mut args = c.args.clone();
+        self.begins_to_look_away(&mut st, &mut args, (&c.tys, &c.ret));
+        if self.cx.reaches_code(&st.mem, &args, &c.tys) {
+            self.may_be_kept(&mut st, &args, &c.tys);
+        }
+        let c = &Call { args, ..c.clone() };
         let name = &c.name;
         let gives_code = self.gives_code_of_its_own(&st, c, params);
         let given = self.code_given_on(&st, c);
@@ -720,6 +745,7 @@ impl<'a> Machine<'_, 'a> {
         // One that was verified keeps every invariant, and by induction another call of the one
         // that is does.
         let by = if let Why::Said = why { Maker::ANYWHERE } else { Maker::KEEPER };
+        let by = Maker { source: self.cx.source.get(), ..by };
         let measure = match why {
             Why::ByInduction(measure) => Some(measure),
             Why::Said | Why::Shown => None,

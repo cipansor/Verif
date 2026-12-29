@@ -1,7 +1,9 @@
 //! The IR a dump is read into: types, places, statements, terminators, functions.
 
 use crate::mir::parse::constant::printed_bound;
-use crate::mir::parse::path::{is_path_suffix, split_last, tail, type_head, without_arguments};
+use crate::mir::parse::path::{
+    is_path_suffix, split_last, std_path, tail, type_head, without_arguments,
+};
 use crate::mir::parse::ty::{Len, Num, Real, Ty};
 use std::collections::BTreeMap;
 
@@ -521,6 +523,69 @@ impl MirFn {
                 Term::Call { callee: Callee::Name(name), .. } => name.ends_with("::capacity"),
                 _ => false,
             })
+    }
+
+    /// Whether the body can make a reference that lives longer than the compiler knows of: it
+    /// looks through a raw pointer or passes one on, or it makes something of another type.
+    pub(crate) fn lets_loose(&self) -> bool {
+        let is_raw = |ty: &Ty| matches!(ty, Ty::Ptr { .. }) || ty.label().contains("NonNull<");
+        let is_one = |p: &Place| match p.proj.is_empty() {
+            true => self.ty_of(p.local).is_some_and(is_raw) && !self.is_of_rustc(p.local),
+            false => self.field_types.iter().any(|(at, ty)| at == p && is_raw(ty)),
+        };
+        let through = |p: &Place| {
+            p.proj.contains(&Proj::Deref) && is_one(&Place { local: p.local, proj: Vec::new() })
+        };
+        let is_made = |s: &Stmt| match s {
+            Stmt::Assign(_, Rvalue::Cast(_, ty, kind)) => {
+                kind.contains("Transmute") && !is_raw(ty) && Num::of(ty).is_none()
+            }
+            _ => false,
+        };
+        self.blocks.iter().any(|b| {
+            let mut places = b.stmts.iter().flat_map(Stmt::places).chain(b.term.places());
+            let calls = match &b.term {
+                Term::Call { callee, args, .. } => {
+                    matches!(callee, Callee::Name(name) if name.contains("transmute"))
+                        || args.iter().filter_map(Operand::place).any(is_one)
+                }
+                _ => false,
+            };
+            calls || places.any(through) || b.stmts.iter().any(is_made)
+        })
+    }
+
+    /// Whether a raw pointer is one that rustc makes in safe code: to what a box owns, or to a
+    /// slice of which nothing but the length is asked.
+    fn is_of_rustc(&self, l: LocalIdx) -> bool {
+        let is_inside = |ty: &Ty| {
+            let of =
+                |name: &str| name.starts_with("ptr::Unique<") || name.starts_with("boxed::BoxRaw<");
+            std_path(&ty.label()).is_some_and(of)
+        };
+        let of_a_box = |p: &Place| {
+            let mut of_it = self.field_types.iter().filter(|(at, _)| {
+                at.local == p.local && !at.proj.is_empty() && p.proj.starts_with(&at.proj)
+            });
+            of_it.any(|(_, ty)| is_inside(ty))
+        };
+        let (mut is_boxed, mut is_measured) = (true, true);
+        for b in &self.blocks {
+            for s in &b.stmts {
+                let Stmt::Assign(dest, value) = s else { continue };
+                let all = s.places();
+                let is_read = all[1..].iter().any(|p| p.local == l);
+                is_measured &= !is_read || matches!(value, Rvalue::Len(_));
+                if dest.local == l {
+                    is_measured &= dest.proj.is_empty();
+                    is_boxed &= matches!(all[1..], [of] if of_a_box(of));
+                }
+            }
+            if b.term.places().iter().any(|p| p.local == l) {
+                (is_boxed, is_measured) = (false, false);
+            }
+        }
+        l != 0 && !self.arg_locals.contains(&l) && (is_boxed || is_measured)
     }
 
     /// Whether the body makes a number of an address, or has to do with an atomic that has one in

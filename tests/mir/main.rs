@@ -81,6 +81,7 @@ mod limits;
 mod long;
 mod loop_contracts;
 mod loops;
+mod loose;
 mod macros;
 mod numbers;
 mod orders;
