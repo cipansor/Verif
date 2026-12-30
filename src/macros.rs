@@ -6,7 +6,6 @@
 //!
 //! ```
 //! use verif::prelude::*;
-//! use verif::sym::*;
 //!
 //! verif::smt::with_fresh(|| {
 //!     let x = var(8);
@@ -30,12 +29,7 @@
 macro_rules! verify {
     ($p:expr $(,)?) => {{
         let verdict = $crate::smt::prove($p);
-        assert!(
-            verdict.is_proved(),
-            "verif: verification obligation failed: {}",
-            verdict
-        );
-        verdict
+        assert!(verdict.is_proved(), "verif: verification obligation failed: {}", verdict);
     }};
 }
 
@@ -44,12 +38,7 @@ macro_rules! verify {
 macro_rules! verify_implies {
     ($pre:expr, $post:expr $(,)?) => {{
         let verdict = $crate::smt::prove_implies($pre, $post);
-        assert!(
-            verdict.is_proved(),
-            "verif: implication failed: {}",
-            verdict
-        );
-        verdict
+        assert!(verdict.is_proved(), "verif: implication failed: {}", verdict);
     }};
 }
 
@@ -68,15 +57,12 @@ macro_rules! verify_implies {
 /// ```
 #[macro_export]
 macro_rules! contract {
-    (requires $pre:expr, ensures $post:expr $(,)?) => {{
-        $crate::vc::ensures($crate::vc::requires($pre), $post).discharge()
-    }};
+    (requires $pre:expr, ensures $post:expr $(,)?) => {{ $crate::vc::ensures($crate::vc::requires($pre), $post).discharge() }};
 }
 
 /// Produce a [`Certificate`](crate::proof::Certificate) for a predicate, or
 /// panic if the prover could not establish it. The certificate is a value you
-/// can pass around and compose, and its existence is what lets you build a
-/// [`Verified`](crate::vc::Verified).
+/// can pass around and compose.
 #[macro_export]
 macro_rules! proof {
     ($p:expr $(,)?) => {{
@@ -103,9 +89,7 @@ macro_rules! assert_proof {
 /// deployed build for obligations that are checked, not proved.
 #[macro_export]
 macro_rules! check {
-    ($p:expr, $value:expr $(,)?) => {{
-        $crate::contract::assert_that($p, $value)
-    }};
+    ($p:expr, $value:expr $(,)?) => {{ $crate::contract::assert_that($p, $value) }};
 }
 
 /// Complete proof by enumeration over a small domain, panicking with the smallest
@@ -113,7 +97,6 @@ macro_rules! check {
 ///
 /// ```
 /// use verif::prelude::*;
-/// use verif::sym::*;
 /// // ∀ a b:u8. (a + b) wraps  <=>  result < a
 /// verify_exhaustive!(a: u8, b: u8 => (a as u16 + b as u16 > 255) == (a.wrapping_add(b) < a));
 /// ```
@@ -162,54 +145,35 @@ macro_rules! verify_exhaustive {
     }};
 }
 
-/// State a contract **inside the code**, as a block the build-time verifier reads
-/// from the source text.
-///
-/// The macro expands to nothing. That is the whole point: the clauses are data
-/// for `verif::mir::verify`, not code that runs, so a `spec!` block costs a
-/// deployed artifact exactly zero bytes and leaves no symbol behind. Verification
-/// happens in a `build.rs` (see `tools/build-verify/run.sh`), where a contract that
-/// does not hold is a **compile error**, and the shipped binary is the crate's own
-/// code with nothing of the prover in it.
+/// The contract of the function below it, for `cargo verif`.
 ///
 /// ```
-/// # use verif::spec;
+/// use verif::spec;
+///
 /// spec! {
 ///     requires: n <= 200,
 ///     ensures: ret == n + 1,
 /// }
-/// pub fn inc(n: u8) -> u8 { n + 1 }
+/// pub fn inc(n: u8) -> u8 {
+///     n + 1
+/// }
 /// ```
 ///
-/// The matcher is deliberately **structured** (`$clause:ident : $body:expr`), not
-/// a token soup. That is what makes this more than a comment: `rustc` parses each
-/// clause body as a real Rust expression, so `requires: n <=,` is
-/// `error: expected expression, found ','` at the contract line rather than a
-/// sentence a reader has to notice is wrong. A `///` clause gets no such check.
+/// The clauses are `requires`, `ensures`, `steps`, `invariant`, `variant`, `decreases` and
+/// `unwind`, and `docs/mir.md` in the repository has what can be written in them. The macro expands to
+/// nothing, so a contract costs nothing in the program and needs no feature of this crate.
+/// It is not a comment either. The compiler parses each clause, so a contract that is not
+/// Rust does not build:
 ///
-/// Both spellings feed the same clause parser, so they cannot disagree about what
-/// a clause means; the difference is that one is verified syntax and the other is
-/// unchecked prose.
+/// ```compile_fail
+/// verif::spec! { requires: n <= }
+/// ```
 ///
-/// # Using it from a `build.rs`
-///
-/// The macro is real code, so `verif` must be an ordinary dependency for the
-/// `use verif::spec;` to resolve. The frontend then compiles the file itself with
-/// `rustc`, which needs to be told where `verif` is: `verif::mir::verify::extern_options`
-/// supplies that, and the README's "Shape A" section has the full recipe. Without
-/// it the frontend's single-file run cannot resolve the crate and reports
-/// `E0432: unresolved import` rather than silently skipping the block.
-///
-/// That helper is `std`-only (it reads the build directory), so this note is plain
-/// text rather than an intra-doc link: in the default `no_std` build the item does
-/// not exist, and a link to it would be a `broken_intra_doc_links` warning there.
+/// The names in a clause mean something only to `cargo verif`, which reports the ones that it
+/// does not know.
 #[macro_export]
 macro_rules! spec {
-    // `ret` is a contract-only name, so a clause body is *not* required to be a
-    // Rust expression that compiles -- it is only parsed. `$body:expr` still
-    // rejects a body that is not expression-shaped (`n <=,`), which is the check
-    // that matters; `ret` reaches the verifier as text.
-    ($($clause:ident : $body:expr,)*) => {};
+    ($($clause:ident : $body:expr),* $(,)?) => {};
 }
 
 #[cfg(test)]

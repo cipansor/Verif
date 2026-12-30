@@ -128,20 +128,12 @@ impl Contract {
 /// Assert a runtime predicate, returning a structured error rather than
 /// panicking. Useful in `no_std` code where a panic means a reset.
 pub fn assert_that(p: Pred, value: u64) -> Result<(), ContractError> {
-    if p.eval(value) {
-        Ok(())
-    } else {
-        Err(ContractError { kind: Obligation::Assertion, value })
-    }
+    if p.eval(value) { Ok(()) } else { Err(ContractError { kind: Obligation::Assertion, value }) }
 }
 
 /// Check a loop invariant on a concrete state.
 pub fn check_invariant(p: Pred, value: u64) -> Result<(), ContractError> {
-    if p.eval(value) {
-        Ok(())
-    } else {
-        Err(ContractError { kind: Obligation::Invariant, value })
-    }
+    if p.eval(value) { Ok(()) } else { Err(ContractError { kind: Obligation::Invariant, value }) }
 }
 
 #[cfg(test)]

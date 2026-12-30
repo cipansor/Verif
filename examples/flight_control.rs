@@ -32,18 +32,10 @@ pub const fn map_reading(raw: u32) -> u32 {
 pub const fn rate_limit(current: u32, target: u32) -> u32 {
     if target > current {
         let step = target - current;
-        if step > RATE_LIMIT {
-            current + RATE_LIMIT
-        } else {
-            target
-        }
+        if step > RATE_LIMIT { current + RATE_LIMIT } else { target }
     } else {
         let step = current - target;
-        if step > RATE_LIMIT {
-            current - RATE_LIMIT
-        } else {
-            target
-        }
+        if step > RATE_LIMIT { current - RATE_LIMIT } else { target }
     }
 }
 
@@ -68,10 +60,7 @@ pub const fn rate_limit(current: u32, target: u32) -> u32 {
 /// proof below come back `Unknown` -- the scope hazard this crate documents.
 pub fn the_bound_is_refutable_at(width: u8) -> bool {
     let raw = var(width);
-    matches!(
-        smt::find_model((raw * 1000u32).gt_val(4_095_000)),
-        Verdict::Counterexample(_)
-    )
+    matches!(smt::find_model((raw * 1000u32).gt_val(4_095_000)), Verdict::Counterexample(_))
 }
 
 /// ∀ raw:u16. map_reading(raw) <= PWM_MAX
@@ -87,7 +76,7 @@ pub fn the_bound_is_refutable_at(width: u8) -> bool {
 fn prove_output_bound() -> Verdict {
     smt::with_fresh(|| {
         let raw = var(22);
-        let max = word(ADC_MAX as u64, 22);
+        let max = word(ADC_MAX.into(), 22);
         let clamped = ite(raw.gt(max), max, raw);
         // out = 1000 + clamped * 1000 / 4095. Integer division is not in the
         // symbolic vocabulary, so we prove the stronger, division-free bound
@@ -117,7 +106,7 @@ fn prove_rate_limit_bound() -> Verdict {
     smt::with_fresh(|| {
         let current = var(12);
         let target = var(12);
-        let limit = word(RATE_LIMIT as u64, 12);
+        let limit = word(RATE_LIMIT.into(), 12);
         let next = rate_limit_symbolic(current, target, limit);
         let delta = ite(next.ge(current), next - current, current - next);
         delta.le(limit).prove()
@@ -218,38 +207,27 @@ fn main() {
         failures += 1;
     }
 
-    // 3. A kernel-checked certificate, used to build a `Verified` value.
-    let cert = smt::with_fresh(|| {
+    // 3. A certificate, and what follows from it.
+    let follows = smt::with_fresh(|| {
         let raw = var(16);
-        let max = word(ADC_MAX as u64, 16);
-        Certificate::discharge(implies(raw.le(max), raw.le(max)))
+        let clamped = ite(raw.gt_val(ADC_MAX.into()), word(ADC_MAX.into(), 16), raw);
+        let certificate = Certificate::discharge(clamped.le_val(ADC_MAX.into()))?;
+        certificate.weaken_to(clamped.lt_val(1 << 12))
     });
-    match cert {
-        Some(c) => {
-            let v = Verified::from_certificate(map_reading(2048), c);
-            match v {
-                Some(v) => println!("[kernel]    certificate accepted, value = {}", v.get()),
-                None => println!("[kernel]    certificate was stale, refused"),
-            }
-        }
-        None => {
-            println!("[kernel]    certificate rejected");
-            failures += 1;
-        }
+    println!("[kernel]    a clamped reading has 12 bits  : {}", follows.is_some());
+    if follows.is_none() {
+        failures += 1;
     }
 
     // 4. A deliberately false claim, to show the tools *do* refute.
     let bad = smt::with_fresh(|| {
         let raw = var(12);
-        raw.lt_val(ADC_MAX as u64).prove()
+        raw.lt_val(ADC_MAX.into()).prove()
     });
     match bad {
         Verdict::Counterexample(c) => {
             let witness = c.value_of(0).unwrap();
-            println!(
-                "[refuted]   raw < ADC_MAX is false, witness raw = {}",
-                witness
-            );
+            println!("[refuted]   raw < ADC_MAX is false, witness raw = {}", witness);
         }
         other => {
             println!("[refuted]   expected a refutation, got {}", other);

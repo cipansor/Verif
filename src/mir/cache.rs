@@ -1,186 +1,313 @@
-//! The proof cache (U7).
+//! Verdicts from earlier runs.
 //!
-//! A verdict is a *pure* function of the MIR the compiler emitted, the source text
-//! (the contracts), the edition, the `--cfg` set the source was read with and the
-//! engine. [`file_key`] hashes all five, so a change to any of them is a cache miss
-//! and never a stale hit — the engine is in the key via `VERIF_ENGINE_HASH`, which
-//! `build.rs` bakes from `src/**`. That is what makes reuse sound: a cached
-//! `verified` cannot survive a change to the rule that produced it.
+//! A verdict is a function of the dump, the source, the build they are of and the engine.
+//! A [`Store`] is named by a hash of all of it, so nothing that could change a verdict
+//! leaves the name as it was. The engine is part of it through `VERIF_ENGINE_HASH`, which
+//! `build.rs` makes of the crate's sources.
 //!
-//! The cfg set is in the key because the reader now *evaluates* it: a `#[cfg]`-gated
-//! enum variant is present or absent exactly as in the compiled code, so turning a
-//! feature on can widen the tag domain without changing a byte of MIR or source. A
-//! key without it let the old proof survive that change — a false proof.
-//!
-//! Only `Verified` and `Failed` are stored. They carry no arena handles, so a
-//! cached copy is the whole answer. `Incomplete` is re-derived every run — it holds
-//! a `MirReport` whose obligations are term ids into an arena that is gone — and
-//! `Skipped` is cheap.
+//! Only `Verified` and `Failed` are kept. What was not decided might be next time, with more
+//! time for it.
 
+use crate::mir::verify::{Bound, FnOutcome, Found, Site};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
 
-use super::verify::FnOutcome;
-
-/// The engine hash `build.rs` baked in.
-pub fn engine_hash() -> &'static str {
-    env!("VERIF_ENGINE_HASH")
-}
-
-/// A decided outcome, free of arena handles so it can be stored and reloaded.
+/// A decided outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Cached {
-    /// Every obligation proved.
+pub(crate) enum Cached {
     Verified {
-        /// Obligations discharged.
         obligations: usize,
-        /// Rustc-emitted panic conditions ruled out.
         panics_ruled_out: usize,
+        as_long_as: Vec<String>,
+        one_step_each: Vec<String>,
+        given: Vec<String>,
+        processor: Vec<String>,
     },
-    /// A definite failure.
     Failed {
-        /// Which obligation failed.
         kind: String,
-        /// The counterexample.
         detail: String,
+        clause: Option<String>,
+        at: Vec<Site>,
     },
 }
 
 impl Cached {
-    /// The `FnOutcome` a cache hit stands for.
-    pub fn to_outcome(&self) -> FnOutcome {
-        match self {
-            Cached::Verified { obligations, panics_ruled_out } => FnOutcome::Verified {
-                obligations: *obligations,
-                panics_ruled_out: *panics_ruled_out,
+    pub(crate) fn to_outcome(&self) -> FnOutcome {
+        match self.clone() {
+            Cached::Verified {
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                given,
+                processor,
+            } => FnOutcome::Verified {
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                given,
+                processor,
             },
-            Cached::Failed { kind, detail } => FnOutcome::Failed {
-                kind: kind.clone(),
-                detail: detail.clone(),
-            },
-        }
-    }
-
-    /// The cache form of a fresh outcome, or `None` for one that is not cached
-    /// (`Incomplete`, `Skipped`).
-    pub fn of(outcome: &FnOutcome) -> Option<Cached> {
-        match outcome {
-            FnOutcome::Verified { obligations, panics_ruled_out } => Some(Cached::Verified {
-                obligations: *obligations,
-                panics_ruled_out: *panics_ruled_out,
-            }),
-            FnOutcome::Failed { kind, detail } => Some(Cached::Failed {
-                kind: kind.clone(),
-                detail: detail.clone(),
-            }),
-            _ => None,
-        }
-    }
-}
-
-/// The cached outcomes for one file, keyed by report name.
-pub type Entries = BTreeMap<String, Cached>;
-
-/// A key over everything a verdict depends on: the whole file's MIR, the source
-/// text, the edition, the `--cfg` set the source was read with and the engine hash.
-///
-/// Coarse (the whole file) on purpose: a change to one function re-verifies the
-/// file, which is sound and simple, rather than a per-function key that could miss
-/// a dependency two functions share.
-pub fn file_key(mir: &str, source: &str, edition: &str, cfgs: &[String]) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    // The cfg list is one part, so `["a","b"]` and `["ab"]` cannot collide.
-    let cfg_part = cfgs.join("\u{1f}");
-    for part in [mir, source, edition, cfg_part.as_str(), engine_hash()] {
-        for b in part.as_bytes() {
-            h ^= *b as u64;
-            h = h.wrapping_mul(0x100_0000_01b3);
-        }
-        // A separator, so two parts cannot concatenate into one.
-        h ^= 0xff;
-        h = h.wrapping_mul(0x100_0000_01b3);
-    }
-    format!("{h:016x}")
-}
-
-/// Read the cache entry for `key` under `dir`. A missing or unreadable entry is an
-/// empty map (a miss), never an error: a broken cache must not stop a verification.
-pub fn load(dir: &Path, key: &str) -> Entries {
-    let mut out = Entries::new();
-    let Ok(text) = std::fs::read_to_string(dir.join(key)) else { return out };
-    for line in text.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        match f.as_slice() {
-            ["V", name, o, p] => {
-                if let (Ok(o), Ok(p)) = (o.parse(), p.parse()) {
-                    out.insert(
-                        unescape(name),
-                        Cached::Verified { obligations: o, panics_ruled_out: p },
-                    );
-                }
+            Cached::Failed { kind, detail, clause, at } => {
+                FnOutcome::Failed { kind, detail, clause, at }
             }
-            ["F", name, kind, detail] => {
-                out.insert(
-                    unescape(name),
-                    Cached::Failed { kind: unescape(kind), detail: unescape(detail) },
-                );
-            }
-            _ => {}
         }
     }
-    out
+
+    /// `None` for an outcome that is not kept.
+    pub(crate) fn of(outcome: &FnOutcome) -> Option<Cached> {
+        match outcome.clone() {
+            FnOutcome::Verified {
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                given,
+                processor,
+            } => Some(Cached::Verified {
+                obligations,
+                panics_ruled_out,
+                as_long_as,
+                one_step_each,
+                given,
+                processor,
+            }),
+            FnOutcome::Failed { kind, detail, clause, at } => {
+                Some(Cached::Failed { kind, detail, clause, at })
+            }
+            FnOutcome::Incomplete { .. } | FnOutcome::Skipped { .. } => None,
+        }
+    }
 }
 
-/// Write the cache entry for `key` under `dir`.
-pub fn store(dir: &Path, key: &str, entries: &Entries) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let mut text = String::new();
-    for (name, c) in entries {
-        match c {
-            Cached::Verified { obligations, panics_ruled_out } => {
-                text.push_str(&format!(
-                    "V\t{}\t{}\t{}\n",
-                    escape(name),
+/// What is known of a function from an earlier run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Known {
+    Outcome(Cached),
+    /// The bound on its steps that was found, or `None` where its contract says one.
+    Bound(Option<Bound>),
+    /// What was found to be true of a struct. It says nothing where that is nothing.
+    Found(Found),
+}
+
+/// What is known of one crate, by the name the dump gives each function, or by what is known
+/// and that name.
+pub(crate) type Entries = BTreeMap<String, Known>;
+
+/// The file the verdicts of one build of one crate are in.
+pub(crate) struct Store {
+    file: PathBuf,
+}
+
+impl Store {
+    /// The store for these inputs. Each is hashed with its length, so that two lists of
+    /// them are told apart wherever one ends and the next begins.
+    pub(crate) fn new(dir: &Path, inputs: &[&str]) -> Store {
+        let mut all = Vec::new();
+        for part in inputs.iter().chain([&env!("VERIF_ENGINE_HASH")]) {
+            all.extend((part.len() as u64).to_be_bytes());
+            all.extend(part.as_bytes());
+        }
+        let name = sha256(&all).iter().fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        });
+        Store { file: dir.join(name) }
+    }
+
+    /// The verdicts in the store. One that cannot be read has none.
+    pub(crate) fn load(&self) -> Entries {
+        let text = std::fs::read_to_string(&self.file).unwrap_or_default();
+        text.lines().filter_map(entry).collect()
+    }
+
+    pub(crate) fn save(&self, entries: &Entries) -> std::io::Result<()> {
+        let mut text = String::new();
+        for (name, c) in entries {
+            let mut fields = vec![name.clone()];
+            match c {
+                Known::Outcome(Cached::Verified {
                     obligations,
-                    panics_ruled_out
-                ));
-            }
-            Cached::Failed { kind, detail } => {
-                text.push_str(&format!(
-                    "F\t{}\t{}\t{}\n",
-                    escape(name),
-                    escape(kind),
-                    escape(detail)
-                ));
-            }
+                    panics_ruled_out,
+                    as_long_as,
+                    one_step_each,
+                    given,
+                    processor,
+                }) => {
+                    fields.insert(0, "V".into());
+                    fields.extend([obligations.to_string(), panics_ruled_out.to_string()]);
+                    fields.extend(lists([as_long_as, one_step_each, given, processor]));
+                }
+                Known::Found(Found { of, says, as_long_as, but_for }) => {
+                    fields.insert(0, "S".into());
+                    fields.push(of.clone());
+                    fields.extend(lists([says, as_long_as, but_for]));
+                }
+                Known::Bound(bound) => {
+                    fields.insert(0, "B".into());
+                    let all = |b: &Bound| [vec![b.most.clone()], b.one_step_each.clone()].concat();
+                    fields.extend(bound.as_ref().map(all).unwrap_or_default());
+                }
+                Known::Outcome(Cached::Failed { kind, detail, clause, at }) => {
+                    fields.insert(0, "F".into());
+                    let clause = clause.as_ref().map_or(String::new(), |c| format!("`{c}"));
+                    fields.extend([kind.clone(), detail.clone(), clause]);
+                    fields.extend(at.iter().map(|s| {
+                        let file = s.file.as_deref().map_or("".into(), Path::to_string_lossy);
+                        format!("{}:{}:{file}", s.line, s.col)
+                    }));
+                }
+            };
+            let fields: Vec<String> = fields.iter().map(|f| escape(f)).collect();
+            text.push_str(&fields.join("\t"));
+            text.push('\n');
         }
+        let dir = self.file.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        // Written whole or not at all: another run may be reading it.
+        let part = self.file.with_extension(std::process::id().to_string());
+        std::fs::write(&part, text)?;
+        std::fs::rename(&part, &self.file)
     }
-    std::fs::write(dir.join(key), text)
+}
+
+/// Some lists in one, with how long each is in front. A line that ends too early must not be a
+/// proof of more.
+fn lists<const N: usize>(all: [&Vec<String>; N]) -> Vec<String> {
+    let sizes = all.iter().map(|l| l.len().to_string());
+    sizes.chain(all.iter().flat_map(|l| l.iter().cloned())).collect()
+}
+
+fn listed<const N: usize>(fields: &[String]) -> Option<[Vec<String>; N]> {
+    let (sizes, mut rest) = fields.split_at_checked(N)?;
+    let mut out = [const { Vec::new() }; N];
+    for (list, size) in out.iter_mut().zip(sizes) {
+        let (these, others) = rest.split_at_checked(size.parse().ok()?)?;
+        (*list, rest) = (these.to_vec(), others);
+    }
+    rest.is_empty().then_some(out)
+}
+
+fn entry(line: &str) -> Option<(String, Known)> {
+    let fields: Vec<String> = line.split('\t').map(unescape).collect();
+    let site = |text: &String| {
+        let (line, rest) = text.split_once(':')?;
+        let (col, file) = rest.split_once(':')?;
+        let file = (!file.is_empty()).then(|| PathBuf::from(file));
+        Some(Site { file, line: line.parse().ok()?, col: col.parse().ok()? })
+    };
+    let (name, c) = match fields.as_slice() {
+        [tag, name, a, b, names @ ..] if tag == "V" => {
+            let (obligations, panics_ruled_out) = (a.parse().ok()?, b.parse().ok()?);
+            let [as_long_as, one_step_each, given, processor] = listed(names)?;
+            (
+                name,
+                Known::Outcome(Cached::Verified {
+                    obligations,
+                    panics_ruled_out,
+                    as_long_as,
+                    one_step_each,
+                    given,
+                    processor,
+                }),
+            )
+        }
+        [tag, name, of, names @ ..] if tag == "S" => {
+            let [says, as_long_as, but_for] = listed(names)?;
+            (name, Known::Found(Found { of: of.clone(), says, as_long_as, but_for }))
+        }
+        [tag, name] if tag == "B" => (name, Known::Bound(None)),
+        [tag, name, most, one_step_each @ ..] if tag == "B" => {
+            let (most, one_step_each) = (most.clone(), one_step_each.to_vec());
+            (name, Known::Bound(Some(Bound { most, one_step_each })))
+        }
+        [tag, name, kind, detail, clause, at @ ..] if tag == "F" => {
+            let clause = clause.strip_prefix('`').map(str::to_string);
+            let at = at.iter().map(site).collect::<Option<_>>()?;
+            let (kind, detail) = (kind.clone(), detail.clone());
+            (name, Known::Outcome(Cached::Failed { kind, detail, clause, at }))
+        }
+        _ => return None,
+    };
+    Some((name.clone(), c))
 }
 
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n")
+    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r")
 }
 
 fn unescape(s: &str) -> String {
     let mut out = String::new();
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        if c == '\\' {
-            match it.next() {
-                Some('t') => out.push('\t'),
-                Some('n') => out.push('\n'),
-                Some('\\') => out.push('\\'),
-                Some(o) => {
-                    out.push('\\');
-                    out.push(o);
-                }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        out.push(match (c, c == '\\') {
+            (_, true) => match chars.next() {
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                other => other.unwrap_or('\\'),
+            },
+            (c, false) => c,
+        });
     }
+    out
+}
+
+/// SHA-256. A weaker hash would do against accidents, and not against a source written to
+/// have the name of another one.
+fn sha256(data: &[u8]) -> [u8; 32] {
+    // The first 32 bits of the fractional parts of the cube roots of the first 64 primes,
+    // and of the square roots of the first 8.
+    let primes: Vec<u128> = (2..312).filter(|n| (2..*n).all(|d| n % d != 0)).collect();
+    let root = |n: u128, power: u32| {
+        // The largest `r` with `r^power <= n * 2^(32 * power)`.
+        let limit = n << (32 * power);
+        let r = (0..36).rev().fold(0u128, |r, bit| {
+            let more = r | 1 << bit;
+            if more.pow(power) <= limit { more } else { r }
+        });
+        r as u32
+    };
+    let k: Vec<u32> = primes.iter().map(|&p| root(p, 3)).collect();
+    let mut h: Vec<u32> = primes[..8].iter().map(|&p| root(p, 2)).collect();
+
+    let mut text = data.to_vec();
+    text.push(0x80);
+    text.resize(text.len().next_multiple_of(64), 0);
+    if text.len() - data.len() < 9 {
+        text.resize(text.len() + 64, 0);
+    }
+    let end = text.len() - 8;
+    text[end..].copy_from_slice(&(data.len() as u64 * 8).to_be_bytes());
+
+    for block in text.chunks_exact(64) {
+        let mut w: Vec<u32> =
+            block.chunks_exact(4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).collect();
+        for i in 16..64 {
+            let (a, b) = (w[i - 15], w[i - 2]);
+            let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
+            let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
+            w.push(w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1));
+        }
+        let mut v = h.clone();
+        for i in 0..64 {
+            let (a, e) = (v[0], v[4]);
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let choice = (e & v[5]) ^ (!e & v[6]);
+            let t1 =
+                v[7].wrapping_add(s1).wrapping_add(choice).wrapping_add(k[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let most = (a & v[1]) ^ (a & v[2]) ^ (v[1] & v[2]);
+            v.rotate_right(1);
+            v[4] = v[4].wrapping_add(t1);
+            v[0] = t1.wrapping_add(s0).wrapping_add(most);
+        }
+        h.iter_mut().zip(&v).for_each(|(h, v)| *h = h.wrapping_add(*v));
+    }
+    let mut out = [0; 32];
+    out.chunks_exact_mut(4).zip(&h).for_each(|(o, h)| o.copy_from_slice(&h.to_be_bytes()));
     out
 }
 
@@ -188,36 +315,86 @@ fn unescape(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Every input that affects a verdict must be in the key, or a stale hit is
-    /// possible. The engine hash is constant within a build, so it cannot be varied
-    /// here, but it is one of the five parts [`file_key`] folds in.
-    ///
-    /// The cfg set is the one that *became* an input when the reader learned to
-    /// evaluate `#[cfg]`: an enum that gains a variant under a feature changes the
-    /// tag domain while the MIR and the source stay byte-identical, so a key
-    /// without it reuses a proof about a different program.
+    /// The examples of FIPS 180-2, and the lengths around the end of a block.
     #[test]
-    fn the_key_changes_with_every_input() {
-        let none: [String; 0] = [];
-        let extra = ["--cfg".to_string(), "feature=\"extra\"".to_string()];
-        let base = file_key("mir", "src", "Rust2024", &none);
-        assert_ne!(base, file_key("mir2", "src", "Rust2024", &none), "the MIR is in the key");
-        assert_ne!(base, file_key("mir", "src2", "Rust2024", &none), "the source is in the key");
-        assert_ne!(base, file_key("mir", "src", "Rust2021", &none), "the edition is in the key");
-        assert_ne!(base, file_key("mir", "src", "Rust2024", &extra), "the cfg set is in the key");
-        assert_ne!(
-            file_key("mir", "src", "Rust2024", &extra),
-            file_key("mir", "src", "Rust2024", &["--cfg".to_string(), "feature=extra".to_string()]),
-            "the cfg parts are separated, so two lists cannot concatenate into one"
-        );
-        assert_eq!(base, file_key("mir", "src", "Rust2024", &none), "same inputs, same key");
+    fn the_hash_is_sha_256() {
+        let hex = |s: &[u8]| sha256(s).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let two = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        for (text, want) in [
+            (&b""[..], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (two, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"),
+            (&[b'a'; 55], "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"),
+            (&[b'a'; 64], "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"),
+        ] {
+            assert_eq!(hex(text), want, "of {} bytes", text.len());
+        }
     }
 
-    /// A tab or newline in a name/kind/detail must round-trip through the line format.
     #[test]
-    fn a_tab_and_newline_round_trip_through_escape() {
-        for s in ["plain", "a\tb", "a\nb", "a\\b"] {
-            assert_eq!(unescape(&escape(s)), s, "round trip for {s:?}");
+    fn the_name_changes_with_every_input_and_with_where_one_ends() {
+        let name = |inputs: &[&str]| Store::new(Path::new("d"), inputs).file;
+        let all = [name(&["ab", "c"]), name(&["a", "bc"]), name(&["ab", "d"]), name(&["abc"])];
+        for (i, a) in all.iter().enumerate() {
+            assert!(all[..i].iter().all(|b| a != b));
         }
+        assert_eq!(all[0], name(&["ab", "c"]));
+    }
+
+    #[test]
+    fn what_is_saved_is_loaded() {
+        let dir = std::env::temp_dir().join(format!("verif-store-{}", std::process::id()));
+        let store = Store::new(&dir, &["x"]);
+        assert!(store.load().is_empty());
+        let failed = |detail: &str, clause: Option<&str>| {
+            let file = Some(PathBuf::from("a:b\t.rs"));
+            let at = vec![Site { file, line: 3, col: 4 }, Site { file: None, line: 1, col: 2 }];
+            let clause = clause.map(str::to_string);
+            let (kind, detail) = ("k\tk".into(), detail.into());
+            Known::Outcome(Cached::Failed { kind, detail, clause, at })
+        };
+        let proved = |obligations, names: &[&str]| {
+            let as_long_as: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            let processor = as_long_as.iter().take(1).cloned().collect();
+            Known::Outcome(Cached::Verified {
+                obligations,
+                panics_ruled_out: 1,
+                given: as_long_as.iter().skip(1).cloned().collect(),
+                one_step_each: as_long_as.iter().rev().cloned().collect(),
+                as_long_as,
+                processor,
+            })
+        };
+        let bound = |most: &str, names: &[&str]| {
+            let one_step_each = names.iter().map(|n| n.to_string()).collect();
+            Known::Bound(Some(Bound { most: most.into(), one_step_each }))
+        };
+        let entries: Entries = [
+            ("a", proved(3, &[])),
+            ("d", proved(0, &["`f`", "the drop of `T`"])),
+            ("steps of a", bound("2 * s.len() + 16", &[])),
+            ("steps of c", bound("16", &["`f`", "`clone` of `T`"])),
+            ("steps of b", Known::Bound(None)),
+            ("what is true of S", Known::Found(Found::default())),
+            (
+                "what is true of m::S",
+                Known::Found(Found {
+                    of: "m::S".into(),
+                    says: vec!["self.a <= self.b".into(), "self.a != 0".into()],
+                    as_long_as: Vec::new(),
+                    but_for: vec!["m::S::set".into()],
+                }),
+            ),
+            ("b\n", failed("line\nline\r\\t\\", Some(""))),
+            ("c", failed("", None)),
+        ]
+        .map(|(n, c)| (n.to_string(), c))
+        .into();
+        store.save(&entries).unwrap();
+        assert_eq!(store.load(), entries);
+        std::fs::write(&store.file, "V\ta\tx\t1\t0\t0\t0\nV\ta\t2\t1\nV\ta\t2\t1\t2\t0\t0\t`f`\nS\ta\tS\t1\t0\t0\nF\tshort\nF\ta\tk\td\t\t1:x:f\nnothing\n")
+            .unwrap();
+        assert!(store.load().is_empty(), "a line that is not whole is no verdict");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

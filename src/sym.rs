@@ -1,11 +1,8 @@
-//! A symbolic DSL for writing specifications the way you write expressions.
-//!
-//! `smt` gives you functions; this module adds operator overloading so a
-//! specification reads like the code it describes:
+//! Operators for the terms of [`smt`], so that a formula reads like the
+//! expression it is about.
 //!
 //! ```
 //! use verif::prelude::*;
-//! use verif::sym::*;
 //!
 //! verif::smt::with_fresh(|| {
 //!     let x = var(32);
@@ -17,7 +14,8 @@
 //! });
 //! ```
 //!
-//! Everything here is a thin, zero-cost wrapper over [`crate::smt`].
+//! Comparisons are unsigned, `>>` fills with zeros, and arithmetic wraps around, as on the
+//! unsigned types of Rust. The signed forms are functions of [`smt`].
 
 use crate::smt::{self, Pred, Var};
 use core::ops::{Add, BitAnd, BitOr, BitXor, Mul, Not, Shl, Shr, Sub};
@@ -80,63 +78,54 @@ impl Shr<u32> for Var {
     }
 }
 
-// `x & 0xff` should read as a mask, not require spelling out `word(0xff, 32)`.
-// Both `u32` and `u64` literals are accepted because Rust will infer either
-// depending on how the specification is written.
-//
-// The set of operators here has to be *complete*, not merely the convenient ones. It
-// originally covered `+`, `*`, `&` and `|` but not `-` or `^`, so `x - 1u32` and
-// `x ^ 0xffu32` were compile errors while `x + 1u32` and `x & 0xffu32` were fine. A user
-// cannot predict which literal operations exist from the ones that do, and the DSL's whole
-// claim is that a specification reads like the expression it describes. Subtraction and
-// XOR by a constant are as natural as addition and AND, so all six are provided.
+// A number on the right has the width of the word on the left.
 macro_rules! impl_word_literal_ops {
     ($($t:ty),*) => {$(
         impl BitAnd<$t> for Var {
             type Output = Var;
             fn bitand(self, rhs: $t) -> Var {
-                smt::band(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::band(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl BitOr<$t> for Var {
             type Output = Var;
             fn bitor(self, rhs: $t) -> Var {
-                smt::bor(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::bor(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl BitXor<$t> for Var {
             type Output = Var;
             fn bitxor(self, rhs: $t) -> Var {
-                smt::bxor(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::bxor(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl Add<$t> for Var {
             type Output = Var;
             fn add(self, rhs: $t) -> Var {
-                smt::add(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::add(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl Sub<$t> for Var {
             type Output = Var;
             fn sub(self, rhs: $t) -> Var {
-                smt::sub(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::sub(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
 
         impl Mul<$t> for Var {
             type Output = Var;
             fn mul(self, rhs: $t) -> Var {
-                smt::mul(self, smt::word(rhs as u64, smt::bits(self)))
+                smt::mul(self, smt::word(rhs as u128, smt::bits(self)))
             }
         }
     )*};
 }
 
-impl_word_literal_ops!(u32, u64);
+impl_word_literal_ops!(u32, u64, u128);
 
 // --- predicates ------------------------------------------------------------
 
@@ -202,7 +191,7 @@ impl Var {
         smt::eq(self, other)
     }
     /// `self == k`
-    pub fn eq_val(self, k: u64) -> Pred {
+    pub fn eq_val(self, k: u128) -> Pred {
         smt::eq_const(self, k)
     }
     /// `self != other`
@@ -226,25 +215,19 @@ impl Var {
         smt::ult(other, self)
     }
     /// `self < k`
-    pub fn lt_val(self, k: u64) -> Pred {
+    pub fn lt_val(self, k: u128) -> Pred {
         smt::ult_const(self, k)
     }
     /// `self <= k`
-    pub fn le_val(self, k: u64) -> Pred {
+    pub fn le_val(self, k: u128) -> Pred {
         smt::ule_const(self, k)
     }
     /// `self >= k`
-    pub fn ge_val(self, k: u64) -> Pred {
+    pub fn ge_val(self, k: u128) -> Pred {
         smt::uge_const(self, k)
     }
     /// `self > k`
-    pub fn gt_val(self, k: u64) -> Pred {
+    pub fn gt_val(self, k: u128) -> Pred {
         smt::ugt_const(self, k)
     }
-}
-
-/// Universal quantification is implicit: a `Pred` over symbolic variables is a
-/// statement about *all* values. This alias documents intent at call sites.
-pub fn forall(p: Pred) -> Pred {
-    p
 }

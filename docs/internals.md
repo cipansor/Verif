@@ -1,1137 +1,599 @@
-# Verification internals
+# How it works
 
-Part of the [`verif` README](../README.md).
+Part of the [`verif` README](../README.md). This is the way from a function to a verdict, and
+the reasons for it. The modules say more, each at its top.
 
-## Verification conditions are generated, not hand-written
+```text
+source ──► spec ─────► contracts ──► contract ─┐
+  │                                            ▼
+  └─ rustc ─► MIR ──► parse ──► link ──► exec ──► formulas ──► smt ──► verdict
+```
 
-`vc` lets you write an obligation by hand. `wp` derives it from the program, which
-is the part that actually feels like SPARK: you state `requires` and `ensures`,
-describe the body, and read a verdict *per rule*.
+## From source to formulas
+
+**The MIR is what is verified.** That is the form of a function in which `rustc` has made every
+overflow check, every index check and every drop explicit, and from which it goes on to machine
+code. It is read as text, which any `rustc` prints, so there is no compiler to install and
+nothing of the compiler to link. The price is that the text changes between versions. What is
+not understood becomes an unknown statement and leaves the function `incomplete`, and
+`tools/mir-oracle` compares what was understood with the compiler's own data.
+
+It is read as it is before anything is optimized. By default `rustc` prints it some passes later,
+also for a debug build, and by then a function has lost what nothing comes of: where a variable
+ends, or a read through a raw pointer whose value is not used. That read can be what is wrong.
+
+**The source has the rest**: contracts, the names and order of fields, the numbers of variants,
+which trait an `impl` is of. `src/mir/spec/` reads it with Rust's own tokens, follows the modules of
+the crate, leaves out what a `#[cfg]` leaves out, and expands the `macro_rules!` macros of the crate
+wherever an item can be, among statements too. Which rule of a macro is taken depends on where the
+compiler's parser says that an expression or a type ends, so `src/mir/spec/fragment.rs` follows that
+parser, and a macro is not expanded where it would need more of it than is there. Of the macros of
+other crates it knows `cfg_if!` and `cfg_select!`, whose arms it reads as if a `#[cfg]` stood over
+them. It does that only when nothing in the crate gives the name to another macro, and no `use
+other::*` or `#[macro_use]` could: that is known at the end, and if it is not so the crate is read
+once more without them. A type that cannot be read for certain is one about which nothing is known.
+The dump prints what is in the `impl`s that a macro makes under one name, for they are all in one
+place. It goes through the crate in the order that the reader does, so where both have as many of
+them, the first is the first.
+
+**A generic function is run as it is written, or once for each type that it can have.** What is true
+of it with a type of which nothing is known is true for all of them, and most of the time that is
+enough. That the crate has an `impl<U: Copy> Tr for U` does not say what a `T: Tr` does:
+`src/mir/exec/promised.rs` reads in the bounds for which types the caller settles the `impl`, and
+for those none is looked up. A call of a method of the trait is one of code that is not here:
+`src/mir/exec/brought.rs` gives any value for the result and for what is behind each `&mut` that the
+call passes. It is right to change no more, because a value of a type that is not known holds
+nothing that is known, and because what could lead further is looked for and refused. Two kinds of
+values look alike in that: a function that the caller gave, and one of the crate that was lost track
+of. The second must not be taken for the first, so one that comes with an argument is a value of its
+own, `Value::Brought`. A trait can promise more of a method than any value, and an input that needs
+a value which one gave is no counterexample for that reason. If the trait cannot be named outside of
+the crate, `src/mir/exec/closed.rs` puts each type that has it in the place of the parameter. Which
+types those are must not be guessed: one that is missed is a false proof. Whether a trait can be
+named is read in the source, through each `pub use`. That no `impl` was overlooked is what the dump
+says, for it has a body for everything that an `impl` has to have, whoever wrote that `impl`: a
+macro of the crate, a procedural one or a `derive`. Only where a trait asks for nothing does all of
+the source have to be understood.
+
+**A function is run with unknown inputs.** `src/mir/exec/` holds for each variable a value with
+the shape of its type, whose numbers are formulas, and for each path the conditions that it
+took. Where the MIR asserts something, the question to the engine is whether the path can get
+there with the assertion false. Each path is followed on its own first, which keeps the formulas
+small. When there are too many, as after ten `if`s in a row, the function is run again and paths
+that meet are joined into one, so that there is one for each block and not twice as many for
+each `if`. A reference can lead to one of several places then, and a write through it is one to
+each of them that leaves the place as it is where the reference does not lead there. They can be in
+one another, or the same, so each is looked at after the write to the one before it.
+
+**Memory is a tree of places.** A reference is the place that it points at, and a write goes to
+that place. Two `&mut` to one place cannot be alive at once in Rust, and that is what makes this
+right for what the function makes itself. A reference that comes from elsewhere, out of a
+contract or an earlier round of a loop, could point at something in sight, and then nothing is
+known of it.
+
+**A `Box` owns a place.** As long as nothing but the box leads to what it owns, that is a part
+of its value. Once a raw pointer is made to it, or rustc copies the box, which is how it
+reads through one, what it owns gets a place of its own on the heap, and the box is a
+pointer to it from then on. So a pointer goes on leading there when the box is moved, swapped or
+returned, and to nowhere when it is freed. The buffer of a `Vec` is treated alike: another one
+takes its place when the `Vec` may have grown.
+
+**What is in a sequence is what was done to it.** `src/mir/exec/value.rs` keeps the elements that a
+slice came with, a list of writes, and what was moved, put in or left out since then. An element is
+read by going back through that until it is found. A `Vec::insert`, or a write on one side of an
+`if`, refers to what was there before two or three times, so forty of them in a row are 2^40 ways
+back and still only forty steps of a history. Everything that goes through it therefore goes to each
+step once for each index that it is asked for, and an index is written in one form, or `(x - 1) + 1`
+would be another one than `x`. When a slice is one of two parts of the same sequence, it is one part
+whose ends are chosen, and not two that every write has to go to.
+
+**A table is looked up by halves.** `RANK[b]` is one of 256 numbers. Written as one `if` after the
+other, a comparison of two of them takes the solver far longer than with `b < 128` first, then `b <
+64`, and so on. The part that knows about sums does not go into it at all, and takes from it only
+what the least and the largest of the numbers are.
+
+**What is freed is freed where a condition holds.** A box can go into a closure that `map` calls
+for a `Some` and drops for a `None`, so each place on the heap has two conditions: when it is
+freed for certain, and when it can be. What a function of the library drops is written down with
+the function: the values that it does not give back, the closures and iterators that it is given,
+and what these hold. Of a value that nothing is known of, the type says whether it can own
+something, and if so then anything on the heap can be freed with it.
+
+**A name is looked up and not searched for.** Every call, every type and every constant is found
+in the source by a name, so going over all items for each of them takes four times as long for a
+crate of twice the size. `src/mir/spec/index.rs` has the items by every end of their paths, which
+is what `rustc` prints, and the `impl`s by their trait and by the kind of their type. What is under
+a name is a first choice, and is compared in full. `src/mir/link/` does the same for the bodies of
+the dump.
+
+**What a method declares in its body gets the path of its declaration.** rustc prints a constant in
+there as `V::<T>::f::K`, with the arguments that the type has around `f`, and one in a method of a
+trait as `<V<T> as Tr>::f::K`. Read by its two ends, the one is the `K` of `V`. So before the dump
+is read `src/mir/link/nested.rs` puts `impl#3::f::K` there, as the source reader calls it. What
+could be the item of two of them, or was made by a macro that nobody read, gets a path that no item
+has.
+
+**A raw pointer is a place and how far it was moved from there.** It counts in elements, or in the
+bytes of them after a cast. What it was made to reach goes with it, so that one from `split_at_mut`
+does not lead into the other half. Its address is a number of which only what Rust promises is
+known: not null, a multiple of the alignment, and as far from another one in the same place as they
+are apart. How far a field is from another one is only known where `repr(C)` says it, so an input
+that has them in some order is no counterexample. Neither is one at which something is that rustc
+could align to more, and does: such a place is a multiple of what its type asks for at least, and
+whoever asks for more gets no answer. Behind the elements of a `Vec` is the room that it has left,
+in which nothing was written. With the place goes whether anything may be written there: nothing if
+the way went over a `&`, unless there is a cell, which is not known of a type parameter.
+
+**The same bytes as another type are a step on the way to a place.** `src/mir/exec/sight.rs` takes a
+type apart into so many values of one type with nothing between them, where `repr(C)` or an array
+promises it. When the number of parts of one of two types is a multiple of that of the other, a row
+of the one is a row of the other. The path to a place that is looked at like this has a
+`Step::Seen` in it. A read takes the parts out of what is there and puts the other type together,
+and a write goes the same way back, so that two pointers of different types to one place see what
+the other one wrote.
+
+**A raw pointer that is given leads to a row of its own.** `src/mir/exec/given.rs` reads each
+`valid(p, n)` of the precondition before anything else does, and makes `p` a place in a sequence of
+some length, of which the clause then says that it is at least `n`. Where the clause may also be
+false, as in `p.is_null() || valid(p, 1)`, the pointer is either that place or a number that leads
+nowhere, by a bit that nobody knows. Whoever looks through it has to show that it is not the
+number, and goes on with the place. Two rows are apart if one of them is behind a `*mut`. Two that
+are behind a `*const` need not be, and nothing depends on it as long as nobody writes there or
+frees what is there: a function that does is undecided.
+
+**What was never written is no value.** A place that a loop changes has an arbitrary value at its
+head, and for a number that is one of all that there are. A `MaybeUninit` can also have none. So
+`src/mir/exec/unwritten.rs` compares what is there after a round with the arbitrary value: where
+something was never written that the arbitrary one has, the loop is read again with nothing in that
+place. The other way round, a pointer to a `MaybeUninit` can be made of one to an ordinary value.
+The place it leads to is remembered, and the function is undecided if something is put there that
+may not have been written, by whichever pointer. A copy of bytes has to have been written where it
+goes to a place that is no `MaybeUninit`.
+
+Of a row of them it is known for each element whether it was written, as a sequence of bits beside
+the one with the elements, and `written(xs[..n])` is a property of the first `n` of these. A loop
+that fills the row is guessed to have written all before or all from one of its numbers on
+(`filled.rs`). What is behind a `Vec` is no element of it. It is kept with the buffer, and the guess
+is that it was written from where the loop began up to where it is. Whoever makes the buffer another
+one, or shorter, takes that with it.
+
+**What an atomic has is asked anew each time.** `src/mir/exec/models/atomic.rs` gives each `load`
+and each `fetch_add` a value that nothing is known of. That is right for a proof whoever else
+writes there. A counterexample could need a value that nobody writes, and for an atomic in a
+`static` that can be told from the one it starts with: a failure that needs another one, or that
+comes after a write, is reported as undecided. As long as nobody else has a way to an atomic, it is
+a cell like that of a `Cell` (`src/mir/exec/cells.rs`).
+
+**What there can be in a `static` is found out before any function is checked**, for those that
+nobody else can write to. Each body of the dump that names the `static` may only have it as what
+`load` and `store` are called on, and each that has a `store` is run by itself, for all that it can
+be given, until it gets there (`src/mir/exec/held.rs`). What it has then is one function or one
+number on each path, and the features of the processor that were asked for on the way are those of
+every later `load` that finds it. The address of the `static` must not be anywhere else: not
+returned, in no constant and in no closure.
+
+**A reference to what is gone is an error by itself.** Safe code cannot have one. Where a function
+of the crate looks through a raw pointer, or makes a reference of something with `transmute`, each
+reference that is copied, returned or given away is asked whether what it leads to was freed
+(`src/mir/exec/loose.rs`). One that leads into a `Vec` or a `Box` goes with what is in there, which
+is somewhere else as soon as the variable is moved from, dropped, or given to something that can
+write to it. Of a reference that a call gave back, or that is left of an earlier round of a loop, it
+is not known where it leads. It is only known to be one of the places that whoever made it could get
+at, so when one of those is gone, or something may have left it since, the answer is that it is not
+known.
+
+**Each buffer has one owner.** A `Vec` or a `Box` that is copied by `ptr::read` or moved out under
+a raw pointer is another owner of the same buffer, and the first one is none any more. Reading it
+through that one gives nothing that is known, and freeing it again is an error, as it is in the
+program. What a value owns is looked for in all that is in it, and of a sequence in the elements
+that it has still, and not in one that was cut off or written over. Many paths can lead to one
+place, as down a list whose end was looked for, so each place is looked at once
+(`src/mir/exec/owned.rs`).
+
+**So has a value of which nothing is known.** A `T` that is copied by `ptr::read` can be dropped
+twice, and nothing in it says that it is the same one. So a value gets a name as soon as such a copy
+is made of it: a place on the heap that nobody can point to, which both of them own from then on
+(`src/mir/exec/copies.rs`). Who drops one of them has freed that place. The elements of a row get
+their names by where they came from, and two of them are the same when they are the same element of
+the same input. Where a value cannot be given a name, as an `Rc`, a cell and what is in a sequence
+of any length after a loop, it is noted what types of owners there are copies of, and whoever drops
+one of those is not known to do right. What the function returns, what it leaves behind the
+references that it got, and what it gives to code that is not here, may not own anything twice.
+
+Three things own something and do not look like it. What the invariant of a struct says is
+`written(…)` is owned by the struct, though it is in a `MaybeUninit`. What is behind the end of a
+`Vec`, where `set_len` left it, is owned by nobody, and its own again when the length is set back,
+so a loop may not count on it unless each round leaves it alone. And a value that code which is not
+here has seen can be another one afterwards, as there may be a cell in it: it gets a new name then,
+what it owned before may be gone, and with it every copy that was made before.
+
+**The size of a type parameter is a number like any other.** What is known of it is that the
+alignment is a power of two, that the size is a multiple of it, and that it has room for its
+fields. So `size_of::<T>()` can be 0, and code that divides by it is found out.
+
+**A loop with an invariant is not run.** One round is, from a state in which everything that a
+round can change is arbitrary. What it can change is found by running it: a place that is
+different afterwards is made arbitrary as well, until no other one is. So nothing has to be
+listed, and a write through three references and a `push` is found as an assignment is.
+
+**An invariant that nobody wrote is guessed and then proved.** `src/mir/exec/infer.rs` takes the
+numbers that a loop changes and everything simple that could be true of them: that one only goes up,
+is less than another one or at most as much, is never the same as another one, goes as fast, gets
+what another one loses, shares with another one what a third one does, goes by a multiple of what it
+is moved by, or stops at a constant that the function compares something with. That two of them
+together are not more than a third one, and that one, or the sum of two that the function adds, is
+a place in a text between two of its characters, are such guesses as well (`joint.rs`): a parser goes
+over the bytes of a `&str` and cuts it where it stopped. The number in a
+`Some` is one as well, for as long as it is there, and so is the one that `enumerate` gives next.
+How many elements are in front of a raw pointer is such a number, so that `while p < end` stays
+inside of the slice. A slice has two, how long it is and how much is in front of it, for a loop that
+makes it shorter: `rest = &rest[1..]`. Where such a variable leads is kept as any part of the
+sequence that it was in, when every round leaves it in there, and forgotten when one does not
+(`span.rs`). All that are true at the start are assumed for one round, the ones that it breaks are
+dropped, and so on until it breaks none. What is left holds in every round, by induction, and
+nothing has to be believed. A guess can only save work, so little is put into each: one that is hard
+to decide, as those about a checksum are, is dropped too. And what a loop inside of another one
+broke is not tried again in the next round of the outer one, which knows less than the last. Without
+that the rounds of loops inside of each other multiply. A function with such a loop counts as proved
+only when the loop is also shown to end, since nobody said that it need not. A search that begins
+again one place further ends as well: either the place moves on, or it stays and what is compared
+there does.
+
+**A loop over a list ends when there is less of it.** `src/mir/exec/trees.rs` counts the structs and
+enums that a value is made of. Every value has so many, for what owns something was made after it.
+To show that a round leaves fewer, the value from before it is taken apart as far as somebody looked
+into it, and so is the one after it. What is the same input on both sides is left out, and one enum
+more has to be left over from before. Where a choice between two values hangs on a number, both are
+gone through. What a `&` leads to counts only where the variable itself is the reference: further
+in there can be a way back.
+
+**A `&mut` that a loop moves leads to one of the places that it was made of.** After some rounds of
+`at = &mut node.next` nobody can say to which, so all of those places are arbitrary, and what is
+behind it is too (`src/mir/exec/lent.rs`). Which places these are is found like what a loop changes,
+by going round until there is no new one. That the two are one place is forgotten, and that is right
+because nothing reads the one while the other is in use. Only a raw pointer can, so a write through
+the `&mut` makes the places arbitrary again.
+
+**A cell is a place of its own, and its value says which one.** A `&Cell<T>`, a struct with a cell
+in it and a `Ref` lead to the same place, `Slot::Cell`, so no copy of what is in it is left that a
+write does not reach (`src/mir/exec/cells.rs`). Two places can be one cell, though: two arguments,
+or one that other code gave back. Which can be is said by where each comes from and by its type, and
+for two that can there is a variable that says whether they are. A write in the one is then one in
+the other where the variable is true. After code that is not here ran, what is in a cell that it can
+get at is not known, and is made up when it is read next. So that no such cell is missed, everything
+that such code was given is gone through, and what is in the cells there as well. It is only a
+counterexample if the made up value can be there: what a closure left is, what a method of a trait
+left may not be. And as nothing here knows how `a.x` and `b.x` come to be one cell, a counterexample
+has to hold with the two apart. While the function has a `Ref`, what is in the cell stays as it is,
+so those that it has are counted beside it.
+
+**An `Rc` is a `&` to what the library keeps for it**: two cells that say how many there are, and
+the value (`src/mir/exec/models/shared.rs`). So what holds of a cell holds of the counts, who can
+have changed one included, and that two `Rc`s are one is the same variable for all that is in them.
+How many there are when the function is called is any number that is not less than what it can see.
+When one goes away that somebody else gave, the last one may go with it, and then more `Rc`s go that
+are in it, without an end and without a trace. Instead of following that, `Recount` keeps under
+which condition it happened. The counts are what they were where it did not. Where it did they can
+be anything, and a counterexample may not hang on that. After other code ran, a counterexample says
+that this left every count as it was. So it has to be known what each was, that of an `Rc` included
+which the function changed by way of another one that is the same.
+
+**What gets less with each call of a function to itself is guessed and then proved**, in
+`src/mir/exec/induction.rs`: each number and each length, the distance or the sum of two, or an
+argument that is a tree. With one of them the function is run as if a `decreases` clause named it.
+What was shown is kept once for the whole run of `verif`, and it is all that a caller of the
+function gets to know: it ends, does not panic, takes no longer than a bound that was found, and may
+have written whatever its arguments lead to. When it does call itself in one place only and a caller
+needs more than that, it is run after all, as deep as it takes to go through the digits of a number.
+
+**A caller of large functions is proved by what was shown of each of them.** The paths of one call
+after another multiply, so a function with ten calls of a helper with a loop had more than there is
+time for, and one more call below doubled that. `below.rs` counts the blocks of all that is called
+below a function. Where running it all stops for want of paths or of time, or could only do so, each
+call of one that has a loop or many blocks is answered by what was shown of that one alone, with its
+own contract, as a call of a function to itself is. Each of these is proved once for the whole run
+of `verif`, so what a function needs grows with its own text and not with all that is below it.
+Only a proof counts, for what goes wrong may do so only for something that the helper never gives.
+
+What a helper is not known to do to what it was given a `&mut` to must not be more than it can do.
+`untouched.rs` goes through its body, and through those that it passes the reference on to, for the
+fields that it assigns to, borrows or gives away. The others are as they were. That is only said of
+a struct with no pointer in it but `&`, for through another one there can be a second way to a
+field, and not where the reference gets anywhere that is not followed.
+
+**What a contract says of all elements is guessed of those that the loop is done with.** A loop that
+fills a slice up to `i` has made `(0..a.len()).all(|k| a[k] == v)` true of the first `i`, so the
+guess is the clause with `i` in the place of its end (`said.rs`). Where a loop comes from behind it
+is the clause from `i` on, and where one element is compared with the next one, or with the one as
+far from the other end, the guess has these too. For what a loop looks for the guess is that it was
+not there yet. What is returned at the end stands for `ret`, as far as it is built, and what the
+contract compares with `old(..)` is as it was wherever the loop did not come to. A clause that is
+true all the time is guessed as it is. These guesses are proved like the others, and only the
+contract that somebody wrote says what to guess. A round in which one of them is wrong costs a
+question or two, and it is dropped.
+
+**Numbers that go together are one unknown.** In a round of `while i < j { …; i += 1; j -= 1; }` the
+one index goes as far as the other. That is not guessed but seen: `tied.rs` looks how far each
+number went from the head of the loop to its end, and whether one of these ways is always the same
+multiple of another one. At the head there is then no `j` but only `j0 - (i - i0)`, and what is
+asked about the elements at both places is about `i` alone. The multiple can be a variable that the
+loop leaves as it is, the width of a row for the place where the row begins. Of a number that is not
+tied to another one it is known how much it can grow in a round, from what it is made of: a sum of
+bytes by 255, so that a thousand of them fit into 32 bits.
+
+**What is returned for `n` is what there is after `n` rounds.** That is so of a loop that adds up,
+so `ret == n * (n + 1) / 2` is guessed with the number of rounds so far in the place of `n`, or with
+what the rounds that are left would add. Who writes the contract has written the invariant with it.
+
+A guess gets very little work at first, since most of them are wrong and there are many. One that is
+too hard for that stays for one more round, for what is wrong of the others makes the question hard
+as often as not. Then one that comes from the contract gets thirty times as much: there are few, and
+the proof hangs on them. Each condition of it is asked about on its own, which is easier than all of
+them at once.
+
+**An iterator at the head of a loop is the one before it some items later.** A loop asks it for one
+item after the other, so all that is in it went on together: both sides of a `zip`, what an
+`enumerate` counts and what it counts it for, what a `take` has left. `src/mir/exec/later.rs` says
+what it is `k` items later, or without `k` in front and `n` behind where a loop takes from both
+ends, and that for any `k` and `n` is what there is at the head. After a round it has to be one of
+those again, by numbers that can be read off it. Where it is not, because the loop put another one
+there, nothing is known of it. A `filter` goes past more items than it gives, so there `k` is how
+far it is, and how many it gave is at most that.
+
+**The first input that something is wrong for is the result.** Whatever else there is to find, no
+proof comes of the run any more, so it ends there, and panics are looked at before the paths that go
+on, which finds the shorter input first. The path that leaves a loop goes on before the one that
+goes round again, and every second block is one of the path that went round the least. A loop with
+three ways through it has more paths of nine rounds than there is time for, and the ones of two
+rounds are done long before. What the contract promises is asked about each path as soon as it
+returns, and not when all of them did. A run can take back what it found, where it tries one way
+and then another. So it is not remembered that something was found, but looked up in the report
+whether it is still there.
+
+**An invariant of a struct comes with the value, and not with the function.** Inputs are made when
+something looks at them, and `src/mir/exec/invariant.rs` gives each its invariant then. So one that
+is three references deep has it, and one in an `Option` has it only where the `Option` is not
+empty: with `len < CAP` and a `CAP` of 0 there is no value, and an empty slice of them must not say
+that `CAP` is not 0. Who made a value decides whether it has one. The caller did, or a call that is
+answered by a contract; a loop that made everything arbitrary did not, and there it is a guess like
+the others.
+
+At the end every value that others can get at is looked at twice: as it is, and then again after
+everything that can be written through what is given out was made arbitrary. A `&mut` to a field is
+found by that and not by what its type looks like. Only the fields that are `pub` can be set by
+somebody else, so for a way that goes through a private one the answer is not a counterexample.
+
+**One that nobody wrote is what is left of many.** `src/mir/verify/search.rs` takes all that it can
+think of for the invariant of a struct, runs what could break it as if it had been written, and
+strikes out what does not hold, until nothing has to go. What is left was assumed of what each
+function was given while it was shown of what it leaves, and that is all that an invariant asks for.
+What to begin with does not matter for that, so it can be guessed from the names of the fields. The
+functions that make a value and are given none go first, because they strike out the most.
+
+It has to be more careful with panics than one that is written. That one is believed as long as no
+function panics, and each is shown not to. Here some may, and are not verified; so at every place
+where a panic can begin it is asked what others could see if it was caught. A loop of which it is
+not known whether it ends does no harm: a function that does not return leaves nothing behind. Code
+that is not modelled and called without `unsafe` can do to a struct only what its crate lets it, so
+its result is taken to be anything instead of giving up. All of that depends on `Machine::careful`,
+and a function with an `unsafe` block or a macro of another crate in it is not that.
+
+What does not depend on the clauses is worked out once for the crate: which function of the dump is
+which of the source (`link::Pairs`), and which bodies have which structs in their hands
+(`touches::Bodies`). So twice as many structs take twice as long.
+
+**The number of steps is a variable of the program** that the program does not have. It is in the
+memory of each path, and a call, a round and a function of the library add to it. For a loop
+there is no number of rounds to add up, so `src/mir/exec/steps.rs` looks for something that gets
+less with each: a number on its way down, how far one is from where it stops, what an iterator
+has left, or the sum of two of these. If a round takes at most `c` steps for each that it goes
+down, all rounds together take at most `c` times as many as it went down by. That is also why a
+loop in a loop can be linear, when the inner one moves the same number on. A number that is only
+known to be at most something can prove a bound and cannot refute one. To refute it, the function
+is run on inputs of a few sizes, round by round.
+
+**Elements and quantifiers** do not exist in the engine. An element of an input is a variable
+of its own, and "all elements from `i` to `j` are below 10" is a variable too. With each query go
+the facts that make them what they are, for the indices that the query is about: equal indices
+have equal elements, a property of a range holds for the indices in it, and where it does not
+hold there is one that shows it. An input that is found may break a property somewhere that
+nobody asked about, so before it is reported it is looked for again with every element there, up
+to 32 of them.
+
+Where there are many elements, there are many more pairs of them. That equal indices have equal
+elements is said of all pairs when there are at most 512. Otherwise it is said of none at first,
+and then of those that the input that was found gets wrong (`agree.rs`). A proof without some of
+the facts is a proof, and an input that gets none of them wrong needs none of them.
+
+**A `str` is UTF-8**, and so is a `String`. The query is told of each byte it is about that it is
+in one whole character, which takes at most the three bytes before it and the three behind it
+(`text.rs`). That is all there is to know: two characters that share a byte are the same one, so
+whatever is found for a few bytes is part of some text. A `String` that a loop changes is still
+one as long as only the methods of `String` change it.
+
+`chars` is a walk over the bytes that leaves out those where no character begins, so all that is
+known of a `filter` is known of it: `chars().count()` is a count of bytes, and `chars().all(…)` a
+property of each. The position of what `find` gives is a variable, with the facts that the pattern
+is there and is nowhere in front of it. `split` and what is like it keeps how far it is and what it
+looks for, and each piece ends at the next hit (`pieces.rs`). A property that only characters of
+ASCII have tells of every byte that it is one of ASCII, since there is nothing left for a byte in
+the middle of a character to go on with. In a contract the same models are run, as a function of
+the crate is that a clause calls, so they mean there what they mean in the code.
+
+**Sums and counts** are treated alike. What `n` terms add up to is a variable, and the facts are
+that no terms add up to nothing, that one term more adds that term, and that two sums of the same
+terms are equal. A count is the sum of a one for each item that counts.
+
+**An iterator over any number of items** is not run either. What it gives at a position is worked
+out from the position, through its closures. Then `any` is that not every item fails, `max` an
+item that no other is above, and what a `filter` leaves at `k` is the item with `k` in front of
+it that were left. This needs closures that only compute something, which is found out by running
+each and looking at the memory afterwards.
+
+Where closures write or panic it matters which items are asked for, and the documentation does
+not always say. `std` may ask what is inside of a `zip` or a `skip` once more than it has to, or
+not, and from the back it asks a longer one for items that nobody gets. What is not documented has
+to make no difference, or the function is refused.
+
+**An iterator that the crate wrote is run, and so is all that the library does with it.** Nothing
+can be said there of the item at a position before the others were asked for. So `src/mir/link/` has
+in `library.mir` the bodies of the methods that come with `Iterator` and of the `next` of each
+adapter, in the MIR that `rustc` prints, which `tools/library/bodies.py` writes, and
+`src/mir/exec/library.rs` says which of them a call is about. They are followed like functions of
+the crate: their loops are cut, what is true in them is guessed, and their steps are counted. An
+adapter over such an iterator is a struct (`walkers.rs`) whose fields are what the library keeps, by
+what its documentation says. The same bodies stand in where an iterator over a sequence gets a
+closure that leaves something for the next item. What the library may do in one way or in another is
+not in a body. Which of its own methods it calls is one of those things, and it only shows where the
+crate has written one, so there the call is refused. The same file has `==` of an `Option` and of a
+`Box`, for what has a `PartialEq` that somebody wrote, and `retain`, for elements with a destructor.
+How far `eq` goes over what is only lent is another, and it changed between two versions of Rust.
+What `take` and `enumerate` have counted once there was no item is a third: it shows where the
+iterator goes on after that, so from there on it is any number that it can be.
+
+**An iterator that somebody else made** (`adapted.rs`) has to be one that there can be, or else a
+counterexample is of something that no program does. Each part of one can mostly be anything,
+whatever the others are. Where that is not so, what goes with it is assumed: that nothing comes
+after the end that a `peekable` saw, and that what it saw of a `CharIndices` is right in front of
+what is left. And where it is not worked out what goes together, the parts are named as guesses, so
+that a proof holds, since it is about more than there is, and a counterexample does not.
+
+**What a closure took** is dropped by whoever lets go of the closure, and nothing in the MIR says
+so when that is a function of the library or a `call_once`. `src/mir/exec/closures.rs` runs those
+drops where the closure is called by the crate. Of a function of the library it is not documented
+when it lets go, so one that is given a closure with a destructor in it is refused, unless that is
+code which came with a type. A closure that counts for itself, `move |_| { n += 1; n }`, has to be
+in one place for all of its calls. It is put there when an iterator is made of it, and where a
+model has no such place a call that leaves the closure other than it was is refused.
+
+**A sort** of a few elements is not run, since how the library does it is not documented. What
+it leaves is one of the orders that the elements can be in, chosen by the comparisons, and those
+have to be an order: for a closure that is asked about any three elements. Where two are equal an
+unstable sort may leave either first, and so both are looked at.
+
+Of any number of them a first attempt follows four lengths, to find what goes wrong. Another one
+makes a new sequence, of which `exec/arranged.rs` says where each element was: element `i` was at
+a fresh `p(i)`, and where a query is about an old element `k`, it is now at a fresh `q(k)`. An
+element that was read because of `p` is not asked for again, or the two would go round and round.
+That `p` and `q` are each other's inverse is not said. So what is found with such a sequence can be
+one that no sort leaves, and it is not reported as a counterexample.
+
+**A floating point number** is the word with its bits, and an operation a formula over them, in
+`src/float.rs`. What Rust leaves open is a variable: which NaN comes out of a calculation, and
+which zero of `max` of two. In a contract, or in a closure that is asked about every element,
+there is nobody to choose, so there a result that depends on it is refused.
+
+## Deciding a formula
+
+`src/smt/` answers whether a formula over words of 1 to 128 bits is true for every input.
+
+1. **While a term is made** a few rules apply. Constants are computed, `p && !p` is false, equal
+   terms are one term. Most checks that a guard in the code makes superfluous end here, since
+   the guard and the check are the same term. With `std` a term also knows from where to where it
+   can be, from what its operands can be (`rooms.rs`): a counter that was counted up 500 times is
+   at most 500, and nobody has to go through the 500 additions to see that it fits.
+2. **What single terms can be**, where all that the question says is true, is looked at next
+   (`usual.rs`). What the function requires is in every question about it, so what each term can be
+   under that is computed once and kept. What else is said adds to it, the last first, about the
+   terms that it says it of. Most checks of a long function end here, and one near its end takes no
+   longer than one at its beginning.
+3. **Before a search** the equations in the premise are used up: with `n == xs.len()` one of the
+   two is replaced, and `x < 4` leaves two bits of `x`. Sums of products are compared as
+   polynomials.
+4. **Arithmetic** is done with whole numbers (`linear/`). A word is a sum of numbers that are not
+   known, and where it can wrap, one of these says how often. What the premise says are sums that
+   are at most zero: `i < n` is `i - n + 1`. Each number has a room, from the least to the most,
+   which one such sum after another makes smaller. A product of sums is the sum of the products,
+   so the upper half of `a * b` that is made of four smaller ones is seen to be that, as long as
+   nothing reaches 2 to the 127th. There is no number for 2 to the 128th, so a difference of that
+   many bits is kept as what it is without it, and a comparison asks first whether that is below
+   zero. Then the simplex method takes them all
+   together, first for one case and then for the other where a number can be one of two. When
+   they contradict each other the sum of them that shows it is computed again, so no answer
+   depends on the search. When they do not, the point that was found is a guess at an input.
+   What a product is of is not seen by any of that: `n < k` and `k <= n + 1` leave one number for
+   `k`, but `k * k` is another one than `(n + 1) * (n + 1)`. So a question with such a product is
+   asked again once it is made smaller, and one case after another where the product is of something
+   chosen by an `if` (`cases.rs`).
+5. **Every input is tried** where up to sixteen bits are left and the formula is not too long.
+   Nothing about it can be hard then, not a division and not the rounding of a `f64`.
+6. **Products and quotients are set aside.** Each is at first any number with a few properties,
+   such as being below the product of the bounds. An input that is found is computed, and where
+   a product is wrong, a true fact that it breaks is added and the search goes on. Most proofs
+   about code need that a product is one number, and not which.
+7. **A decision diagram** is made of the rest. It is one and the same for equal functions, so a
+   true formula ends as the constant. It is fast for sums, comparisons and masks.
+8. **A SAT solver** with clause learning takes over when the diagram grows too large. It gets
+   the same circuits, which are written once. Its first try is what these give for one input, all
+   zeros, so that it begins with values that belong together. The clauses that a literal watches
+   are side by side in memory, each with another of its literals: where that one is true the
+   clause need not be read. It starts over when what it learns gets worse, and after a
+   while when it does not get better, and now and then it tries the other value of everything
+   first. Where products are set aside, that way and the one with all circuits take turns, each
+   four times as long as the last: which of the two ends is not known before.
+
+Most questions of the frontend are whether a path can be taken, and the next one is about the same
+path and a little more. The answers to those are kept, and an input that was found for one is
+tried on the next before anything is searched (`recall.rs`). What a term is for one input stays the
+same, so only what is new in the question is computed. Where it is none, the condition that
+fails is followed down to a variable, that is changed, and the formula is computed again, a few
+times over (`nearby.rs`). Of the paths of a long function hardly any needs more than that.
+
+What two paths have in common is kept on the outside when they go on as one: `p && (a || b)`, and
+not `(p && a) || (p && b)`. Else nothing would be known for certain after the first `if`.
+
+Every table has a fixed size and every loop a bound. At the bound the answer is `Unknown`, and
+never a guess. An input that is found is put into the formula with ordinary arithmetic before
+anybody sees it.
+
+A handle to a term knows the arena and the time it is from. After `with_fresh` starts over, or in
+another thread, it stands for nothing, and a question about it is `Unknown`.
+
+## Programs as data
+
+`src/wp/` has a second way to get to formulas, for a program that is written as a value: an
+algorithm that is planned, or one in another language. It needs no compiler and no `std`.
 
 ```rust
 use verif::prelude::*;
-use verif::smt::{self, var};
-use verif::wp::{self, Stmt};
+use verif::wp::{Established, Stmt, verify};
 
-let report = smt::with_fresh(|| {
-    let sum = var(4);
-    let i = var(4);
-    let n = var(4);
-    let step = var(4);
-
-    let pre = smt::and(n.le_val(3), step.le_val(3));      // requires
-
-    let init_sum = Stmt::Assign { var: sum, expr: smt::word(0, 4) };
-    let init_i   = Stmt::Assign { var: i,   expr: smt::word(0, 4) };
-    let bump_sum = Stmt::Assign { var: sum, expr: sum + step };
-    let bump_i   = Stmt::Assign { var: i,   expr: i + 1u32 };
-    let body     = Stmt::Seq { first: &bump_sum, second: &bump_i };
-
-    // The invariant carries the arithmetic link; this is the human's job.
-    let inv = smt::and(i.le(n), sum.eq(smt::mul(i, step)));
-    let loop_ = Stmt::While { cond: i.lt(n), invariant: inv, body: &body };
-    let prog = Stmt::Seq {
-        first: &init_sum,
-        second: &Stmt::Seq { first: &init_i, second: &loop_ },
+verif::smt::with_fresh(|| {
+    // i, s := 0, 0; while i < n { i, s := i + 1, s + 2 }
+    let (i, s, n) = (var(8), var(8), var(8));
+    let zero = word(0, 8);
+    let start = Stmt::AssignMany { binds: &[(i, zero), (s, zero)] };
+    let step = Stmt::AssignMany { binds: &[(i, i + 1u32), (s, s + 2u32)] };
+    let count = Stmt::While {
+        cond: i.lt(n),
+        invariant: i.le(n) & s.eq(i + i),
+        variant: Some(n - i),
+        body: &step,
     };
-
-    wp::verify(&prog, pre, sum.le(smt::mul(n, step)))     // ensures
-});
-
-for ob in report.obligations.iter().flatten() {
-    println!("{:?}: {}", ob.rule, ob.discharge());   // LoopPreserve: valid
-}                                                    // LoopExit: valid
-assert!(report.is_verified());
-```
-
-Run it: `cargo run --features std --example pipeline`.
-
-Three things about `wp` are worth knowing, because each is a place where a naive
-implementation quietly proves the wrong thing:
-
-1. **The walk starts at the postcondition.** Backward from `post`, through the
-   body, to a weakest precondition; the contract is `pre => wp(body, post)`.
-   Starting from `pre` instead yields a vacuous condition that "verifies" almost
-   anything.
-2. **Loop obligations are universally quantified over the loop-head state.** They
-   are recorded in loop-head terms and *not* rewritten by the assignments that
-   dominate the loop. Rewriting them makes them trivially true whenever the
-   initialisation pins the variables, which turns a broken invariant green.
-   Assertions are the opposite: they are checked where control reaches them, so
-   the dominating assignments *do* apply.
-3. **Termination is proved separately, by a variant.** Hoare logic alone says
-   "correct if it exits". Give the loop a `variant` and its progress is proved
-   too, which upgrades the result from partial to total correctness.
-
-### Termination: give the loop a variant
-
-A `variant` is an expression in loop-head terms that must strictly decrease each
-iteration. For an unsigned measure, `I && c => V' < V` is the whole rule: a
-strictly decreasing sequence in a well-founded order cannot be infinite.
-
-```rust
-let loop_ = Stmt::While {
-    cond: i.lt_val(10),
-    invariant: i.le_val(10),
-    variant: Some(smt::sub(smt::word(10, 8), i)),   // 10 - i decreases by one
-    body: &step,
-};
-```
-
-The value *after* one iteration is computed by symbolic evaluation of the body, so
-you write the measure once, not twice. Through an `if` it becomes
-`ite(cond, then_value, else_value)`; through a sequence it composes in execution
-order. That is what makes a conditional body work without extra annotation:
-
-```rust
-// while i < 10 { if i < 5 { i := i + 2 } else { i := i + 1 } }
-// V' is derived as ite(i < 5, 10 - (i + 2), 10 - (i + 1))
-```
-
-Because the measure is a bit-vector expression evaluated with wrapping, a measure
-that wraps around is caught rather than silently accepted. Take the divergent loop
-from `tests/wp.rs`, `while i != 0 { i := i + 2 }`: claim `variant: i` and the
-obligation is refuted, because from `i == 253` the next value is `255`, which is
-larger. The variant rule is what turns "this loop does not terminate" from a
-comment into a failed proof obligation.
-
-`Report::correctness()` tells you which claim you actually got:
-
-```rust
-assert_eq!(report.correctness(), Correctness::Total);    // every loop has a variant
-assert_eq!(report.correctness(), Correctness::Partial);  // some loop does not
-```
-
-`Total` requires *every* loop to carry a variant. One unannotated loop makes the
-whole report `Partial`, which is why the classification compares the number of
-loops against the number of variants rather than checking that a variant exists
-somewhere.
-
-A report can be `Total` and still `!is_verified()`: the two questions — does it
-terminate, and does it meet its contract — are answered independently.
-
-### Why `variant_after` must havoc a nested loop
-
-The variant obligation is `I && guard => V' < V`, where `V'` is the measure evaluated
-after one iteration of the body. The whole proof rests on `V'` being the measure's *real*
-value after that iteration, so `variant_after` must model the body's effect on the measure
-faithfully. For an assignment, a sequence, or a conditional that is substitution and
-`ite`. For a nested loop it is harder, because the loop runs an unknown number of times.
-
-The first version read a nested `while` as a no-op — the measure "survives" it. That is
-false whenever the inner body writes a variable the measure reads, and it is false in the
-worst possible direction. Consider:
-
-```text
-while i < 100 {
-    i := i + 1;
-    while i != 0 { i := 0 }   // resets i every outer iteration
-}
-```
-
-This diverges. But with the inner loop read as a no-op, the outer obligation became
-`100 - (i + 1) < 100 - i`, which is a tautology — so the engine returned `Valid` and the
-report claimed `Total` for a program that never halts. A termination proof for a divergent
-program is precisely the claim this crate exists to make honestly, so this is the worst
-class of defect in it: not a missing proof, but a wrong one.
-
-The fix is to havoc exactly the variables the inner body can write, since after the inner
-loop each holds the result of applying the body some unknown number of times. A measure
-that mentions one of them then reduces to a fresh variable and cannot be discharged, which
-is the honest answer — the caller must supply a measure the inner loop cannot disturb, or
-one that accounts for it. A measure that mentions none of them survives untouched, so the
-common nested shape (an inner scan over `j` under an outer counter `i`) still proves.
-`writes` supplies the write set; when it is incomplete, the effect is unknown outright
-rather than under-approximated.
-
-Two tests pin this: `a_nested_loop_cannot_make_the_outer_variant_look_healthy` (the
-divergent program above must be refuted) and
-`a_nested_loop_that_leaves_the_measure_alone_still_proves` (the sound nested shape must
-still verify). Reverting the fix fails the first and leaves the second passing, which is
-the signature of a soundness fix rather than a tightened heuristic.
-
-### When the engine says `Unknown`, hand the formula to a solver
-
-`smtscript` prints the *same* formula the engine reasoned about as SMT-LIB2, with
-variables declared and the goal negated, so `unsat` from any compliant solver is a
-proof:
-
-```rust
-let vars = [sum, i, n, step];
-let q = Query::new(&vars, report.contract.goal);
-println!("{}", q.to_smtlib2());
-```
-
-```text
-(set-logic QF_BV)
-(declare-fun x0_4 () (_ BitVec 4))
-...
-(assert (not (bvor ... )))
-(check-sat)
-(get-model)
-```
-
-Independence matters for a safety argument: a proof reproduced by a *different*
-tool from a textual artifact is stronger evidence than one produced by the same
-code that generated the obligation. The exporter needs no `std` — it writes into
-any `core::fmt::Write`, including a fixed buffer on bare metal.
-
-## Memory: `read`, `store`, and the frame condition
-
-Bit-vector logic cannot say "this array element is unchanged". `mem` adds the one
-theory that matters most for safety-critical code, without touching the decision
-procedure: a memory of `2^addr_width` cells, each cell an ordinary symbolic word.
-
-```rust
-use verif::mem::{declare, Mem};
-
-smt::with_fresh(|| {
-    let mut buf = [var(8); 4];
-    let n = declare(2, 8, &mut buf);          // 4 cells, 8 bits each
-    let m = Mem::new(&buf[..n], 8);
-
-    let addr = var(2);
-    let val  = var(8);
-    let at   = var(2);
-
-    // The frame condition, proved for every address and value.
-    assert_eq!(smt::prove(m.frame_lemma(addr, val, at)), Verdict::Valid);
-
-    // A write, then a read back.
-    let readback = m.store_wp(addr, val, smt::eq(m.read(addr), val));
-    assert_eq!(smt::prove(readback), Verdict::Valid);
+    let program = Stmt::Seq { first: &start, second: &count };
+    let report = verify(&program, n.lt_val(100), s.eq(n + n));
+    assert_eq!(report.establishes(), Established::Total);
 });
 ```
 
-Run it: `cargo run --features std --example memory`.
-
-Reading at a *concrete* address is a slice index. Reading at a *symbolic* address
-is an ite chain, `ite(a == 0, m[0], ite(a == 1, m[1], ...))`. Because the address
-has exactly `addr_width` bits, every value names exactly one cell: the encoding is
-exact, with no default cell and no aliasing.
-
-Writing is not mutation. `store(m, a, v)` is a *simultaneous* update of every
-cell, `m'[k] = ite(a == k, v, m[k])`, produced by `Mem::store_binds`. That is the
-same mechanism `wp` uses for assignment, which is why a memory write slots into
-verification-condition generation with no new machinery — hand the bindings to
-`Stmt::AssignMany` and the write becomes part of the program the engine reasons
-about.
-
-Two consequences are worth stating, because they are where people trip:
-
-1. **The frame condition is a theorem, not a chore.** "A write to `a` leaves `b`
-   alone" follows from `frame_lemma` rather than needing to be re-stated at every
-   call site.
-2. **Old values must be captured explicitly.** A postcondition is evaluated in the
-   final state, and substitution rewrites every cell variable in it, so
-   `m.read(i)` written directly in a postcondition means the *new* contents. To
-   talk about the old contents you assign them to fresh variables first — the same
-   discipline as SPARK's `m'Old`. `tests/mem.rs` verifies a swap this way.
-
-### The memory limit, stated plainly
-
-Bounds are *structural*: an address is `addr_width` bits, so it cannot name a cell
-outside the memory. Out-of-range access is unrepresentable rather than proved
-absent, which is a strong guarantee — but it means you must size the memory to the
-largest address the real code can produce, and if that is not known, this is the
-wrong tool.
-
-A loop over addresses (`for k in 0..n { m[k] := 0 }`) *is* verifiable, because
-its invariant needs a quantifier and bounded quantifiers can be expanded — see the
-next section.
-
-Cost: a symbolic read is `2^addr_width` ites and the BDD sees all of them, so
-`MAX_CELLS` caps a memory at 64 cells (6 address bits).
-
-The smallest memory is *two* cells, not one. A single cell is a power of two, so `new`
-used to accept it — but then `addr_width()` is 0, and no `Var` can be zero bits wide, so
-there was no address type with which to read or write it. `new` now refuses it, matching
-`declare`, whose `addr_width` is already `1..=MAX_ADDR_WIDTH`. `a_single_cell_memory_is_refused`
-pins it.
-
-## The exported query must mean what the engine proved
-
-The SMT-LIB export exists so an independent solver can reproduce a proof from a textual
-artifact. That is only worth anything if the artifact says the same thing the engine said,
-and twice it did not.
-
-A boolean is a one-bit word here, so the printer has to coerce one to the other. The coercion
-printed `(= w (_ bv0 1))` while its own comment said `w != 0` — the negation. A constant goal
-came out inverted: `truth(false)` was written as `(assert false)`, which every solver reports
-`unsat`, so an external checker would have called an impossible obligation *proved*. The
-spelling of `!=` is `distinct`.
-
-The operator choice was wrong too. `not`, `and`, `or` and `xor` exist in both readings, and
-the printer always used the bit-vector one, so `not(x == y)` became `(bvnot (= x y))` —
-ill-sorted, since `bvnot` wants a bit-vector and a comparison is a boolean. A solver rejects
-that file, and a lenient one reads something else.
-
-The first fix made the *node's own width* decide: at width 1 the boolean operator, above it the
-bit-vector one. That is still wrong, because a one-bit connective's sort depends on **where it
-sits**, not on how wide it is. As the goal, `x & y == 1` wants `and`; as an operand of `bvadd` it
-wants `bvand`, and `Bool` is not `(_ BitVec 1)`. The width rule emitted `(bvule (_ bv1 1) (or …))`,
-which z3 rejects as ill-sorted. The sort now decides: `Bool` prints comparisons natively and
-one-bit connectives as `and`/`or`/`xor`/`not`; `Bits` prints comparisons as
-`(ite <cmp> (_ bv1 1) (_ bv0 1))` and one-bit connectives as `bvand`/`bvor`/`bvxor`/`bvnot`.
-
-`examples/z3diff.rs` is the harness that settles this rather than an argument. It generates random
-predicates over 1-, 2-, 3-, 4-, 8- and 12-bit variables, with arithmetic, bitwise ops, shifts
-(including over-shifts), `truncate` in both directions, and `ite`; asks the engine; exports the
-same predicate; and asks z3. Measured with the current harness: 800 predicates — 0 parse errors,
-0 disagreements, 25 refused, 0 undecided; 3000 predicates — 0 parse errors, 0 disagreements,
-97 refused, 0 undecided.
-
-The random sweep alone was not enough, and the way it fell short is the point. It compares only
-sat/unsat, and a random predicate over free variables is essentially never a tautology, so a
-well-sorted *semantic* printer bug is invisible to it: changing the exporter's `Op::Sub` to print
-`bvadd` instead of `bvsub` left it at `mismatch=0`, even though `bvsub` appeared in 39 of the 800
-exports and every one was decided. The operator was exercised on every run and never *checked*.
-So the harness also carries a corpus of 42 *tautologies by construction* (`sub.self` is
-`x - x == 0`, `mul.one` is `x * 1 == x`, `shl.nibble` is `0x0f << 4 == 0xf0`, and so on, one or
-more per operator), each chosen so that at least one plausible mutation of the operator it names
-breaks the identity. The export asserts `(not p)`, so z3 must answer `unsat`; a wrong operator
-makes it `sat`. That is the dual of the random sweep and the only shape sensitive to a change that
-preserves satisfiability. Measured: 42 identities, 0 mismatches. Teeth verified by mutating the
-printer — `bvsub`→`bvadd`, `bvmul`→`bvadd`, `bvand`→`bvor`, `bvshl`→`bvlshr`, `bvxor`→`bvor`, and
-widening `zero_extend`→`sign_extend` each make the harness exit 1 with the failing identity named.
-
-"Refused" means the engine answered `Unknown` (typically a mixed-width term) and the exporter
-declined to write a query for it, so there is nothing for z3 to contradict. "Undecided" is the
-other way an `Unknown` can arise: the export *is* well formed, but the engine gave no verdict, so
-z3 is never asked. It is counted separately rather than folded into the agreement count, because a
-case z3 never saw is not a case z3 agreed with; it is 0 at both sizes. With the width-based
-printing rule restored the same harness gets 21 of 800 rejected outright by z3 as ill-sorted. The
-harness needs `z3-solver` installed; it is a development tool and the crate itself still has no
-dependencies.
-
-The harness also *fails* when it should. It exits 2 if the `z3` module is not importable, and
-exits 1 on any disagreement or any file z3 refuses, printing the failing query. That matters
-because the first version could not fail at all: it folded "the oracle is not installed" and "z3
-rejected the file we printed" into the same `parse_err` tally and exited 0 either way, so a
-broken exporter and a missing dependency produced the same green-looking line. A check that
-cannot fail is not evidence.
-
-The harness also has to be run against the *defect* to be worth anything: an oracle that passes
-both with and without the fix proves nothing, and the classification has to be right. My first
-version called `prove(p) == Unsat` a disagreement with z3's `sat`; it is not, since `prove`
-answers `Unsat` when `p` is identically false, which is a tautology failure like any
-counterexample. `Unknown` on our side is likewise never a disagreement — the engine is allowed to
-be conservative, and z3 deciding is a stronger result, not a conflict.
-
-This bug is worth the space because of how it hid. The engine was right the whole time — every
-verdict it returned was correct. Only the *text* was wrong, so nothing in the crate's own tests
-could see it, and the unit tests had been asserting the ill-sorted shape and passing. It took
-handing the artifact to a different solver to notice that the artifact did not say what the
-engine meant.
-
-A third export bug sat in the same printer. `truncate` changes a width in either direction,
-and the printer emitted `((_ extract w-1 0) x)` for both. That is only valid when the result is
-no wider than the source; for a *widening* `truncate` it produced `((_ extract 15 0) x0_8)` —
-extracting bit 15 from an 8-bit vector, which no solver accepts. Widening is `zero_extend`, and
-the source width now decides which form is printed.
-
-A fourth was not a printing bug at all, which is why it took longest to see. The engine
-*refuses* a mixed-width operation — it returns `Unknown` and sets an internal flag — but the
-term still exists, and the exporter printed its tree. So a query the engine had already
-declined to decide was written out as `(bvadd x0_12 x1_8)`, which z3 rejects as ill-sorted.
-The export is the artifact whose whole purpose is independent checking, and it was the one
-thing that could not be checked: a reviewer would see a file that failed to load and read it
-as a broken proof rather than a refused term.
-
-The fix is that the export consults the same flag the engine does. `smt::is_ill_formed` is
-public for exactly this reason, and a refused query writes a comment saying so and no
-`(check-sat)` — there is no formula to hand to a solver, and pretending otherwise is worse
-than saying nothing. `the_export_refuses_an_ill_formed_term_instead_of_printing_it` pins both
-halves, and `a_well_formed_query_is_still_exported_in_full` is the control, so the refusal
-cannot silently widen into refusing everything.
-
-This is the general shape to watch for: a refusal that lives in the *engine* but not in the
-*artifact*. The engine and the printer share a term representation, not a decision, so every
-refusal has to be re-applied on the printing side, and only a test on the printed text can
-show that it was.
-
-## Substitution must not walk a shift amount
-
-A shift node stores its amount in the same field every other binary node uses for a term id.
-`subst` walked that field regardless, so substituting through `x << 3` recursed into whatever
-term happened to have id 3. When that term contained the shift itself, the recursion never
-bottomed out: `wp` on a two-line program blew the stack. When it did not, the walk still
-touched an unrelated term, so a stale or oversized id there could flip the `stale` flag and
-turn a provable goal into `Unknown`.
-
-The differential test over the weakest-precondition transformer found it. It generates random
-straight-line and branching programs, evaluates the generated `wp` at every one of the 256
-inputs, and compares against running the same program concretely — exhaustive, and it does not
-depend on the BDD engine at all. The fix skips the payload field for `Trunc` and the three
-shifts, which the rebuild already carries across.
-
-## A DSL's operator set is a claim too
-
-The whole point of `sym` is that a specification reads like the expression it describes, so a
-gap in it is not cosmetic. The literal-operator impls covered `x + 1u32`, `x * 2u32`,
-`x & 0xffu32` and `x | 1u32` — but not `x - 1u32` or `x ^ 0xffu32`, which were compile errors.
-Nothing about the four that worked tells you the other two are missing; a user has to discover
-it by failing to compile, and a reader of the module cannot see the asymmetry at all.
-
-Subtraction and XOR by a constant are as natural as addition and AND, so all six are now
-provided, and `tests/sym.rs` pins each one against the `smt` primitive it is defined as. The
-same file's teeth: it also asserts the six are *different* from one another, so a future edit
-that wires every literal operator to `add` fails rather than passing six consistent
-identities. (The DSL had no test file before this, which is how the gap survived.)
-
-## Constant operands are folded, so a closed query is decided rather than refused
-
-A verifier reading real code meets a literal on almost every operation: a scaled index
-(`i * 4`), a masked flag (`x & 0xff`), a remainder by a literal (`n % 10`), and — the case
-that found this — a *dividend pinned to a literal by a precondition*. The engine used to
-build the full circuit for each of those and then refuse the query for the size of its own
-diagram. The measurement that makes the point is a query with no symbolic input at all:
-under `requires: a == -7`, `a / 3 == -2` at `i64` came back `Unknown` in ~1.1 s, because the
-64-bit divider was blasted and walked before anyone looked at the constant.
-
-Operations whose operands are both literals now fold to the literal they denote — the word
-operations, the comparisons, and the divider itself. The same closed query is `Valid` in
-0.000 s, and its term count falls from 660 to 5.
-
-Two folds are deliberately withheld, and each is a way to get a *wrong verdict* rather than
-a slow one, because the term arena is hash-consed and a fold that lands on an existing node
-does not just shorten the term — it *merges* two nodes the frontend needs to tell apart:
-
-- `0 - x` stays a `Sub` node. There is no unary negation in the term language, so a frontend
-  spells one that way, and it distinguishes `-128` (legal for an `i8`) from the bare literal
-  `128` (illegal) by the node's shape. Both are the same eight bits. Folding merged them and
-  refused valid `y == -128` contracts.
-- `truncate` does not fold a literal. A *named* bound (`i8::MIN`) is spelled
-  `truncate(word(k, 64), w)` precisely so it does not hash-cons with `word(k, w)`. Folding
-  made the bound inherit `128i8`'s out-of-range envelope and refused `y == i8::MIN`.
-
-The corpus caught both. That is the reason `examples/mir_targets/realistic.rs` exists: a fold
-is not a neutral optimisation, and the coverage baseline is what says so.
-
-## A pin is transitive, and a closed goal is decided without its assumption
-
-A precondition that fixes a variable is what makes a query with a wide divider decidable at
-all: `requires: a == 5` seeds `a` with the literal `5`, the body's operations fold, and the
-obligation is a fact about numbers rather than a circuit. The pin extraction used to be one
-pass, so it only saw a right-hand side that was closed on its own. `a == 5 && b == a + 1`
-left `b` symbolic, because `a + 1` does not evaluate until `a`'s pin exists — and the chain
-`a == 5 && b == a + 1 && c == b * 2` lost every link past the first.
-
-The extraction now runs to a *fixpoint*: each round re-scans the conjuncts with the pins
-found so far in scope, and a round that adds nothing ends it. Every pin is still a
-consequence of the precondition by transitivity — `b == a + 1` *and* `a == 5` are both
-conjuncts — so nothing is assumed beside `p`, and a value the conjuncts do not force stays
-unpinned.
-
-That closed the pin list but not the obligation. With `a`, `b`, `c` all pinned, the body
-`c / 4` folds to the literal `3` and the goal becomes the closed fact `12 / 4 == 3`, which
-the engine decides by evaluation in microseconds. `prove_implies` nevertheless built
-`!pre || post` first, and `pre` still carried `c == b * 2` — a 64-bit multiply whose diagram
-is refused for its own size. The query came back `Unknown` with a *trivial* goal.
-
-So `prove_implies` now checks the goal on its own before it builds the implication: a closed
-term that evaluates to true is a theorem unconditionally, whatever the assumption says, and
-the check is a walk over the goal's own (small) DAG. The assumption is not weakened — the
-path condition is untouched, so the ordinary route still sees it and nothing that used to be
-decided by the diagram is lost. The corpus confirms the direction: `realistic.rs` stays at
-264 of 490, with zero function changing verdict in either direction, and the
-`a == 5 && b == a + 1 && c == b * 2` with body `c / 4` moves from `incomplete` to `verified`.
-
-## A division by a power of two is a shift, on both signs
-
-The restoring divider is exact, and exact is expensive: the term it builds is ~`2 * w` deep,
-so an obligation that reads a *symbolic* dividend through it is refused for the size of its
-own diagram rather than for anything about the property. The shapes that pay for this are
-the ordinary ones — `n / 4`, `i / 8`, `x % 16` — where the divisor is a literal power of two
-and the identity is elementary.
-
-The signed case came first, because the *signed* divider is the worse of the two: its sign
-fixup negates and selects on a 64-bit value whose bits are the divider's symbolic output,
-and that is the shape that blows the diagram up. `sdiv(x, 2)` took 9.3 seconds against 47ms
-for `udiv(x, 2)`, so `a / 2` on an `i64` was `incomplete`. Dividing by `2^k` needs no
-divider at all: on the positive side it is a shift, and on the negative side it is a shift
-after adding `2^k - 1`, which turns truncation toward zero into a floor. The bias is that
-constant masked by the sign, and the sign mask is the sign bit replicated — one arithmetic
-shift.
-
-The unsigned case looked like the cheap one and was left alone, which was wrong in a way
-the corpus could not show: the general unsigned divider is *not* the signed one's wall, but
-it is still a `2 * w`-deep term, and a symbolic dividend through it is refused all the same.
-`requires: n <= 1000; n / 4` at `u64` was `incomplete` in 0.9 s while the *signed* twin of
-the same body was already decided. The unsigned identity is the simplest of the four: `x /
-2^k` is `x >> k` and `x % 2^k` is `x & (2^k - 1)`, two operators and no fixup.
-
-Both fast paths are guarded to `d >= 2` and a divisor that fits below the width. `d == 1`
-is deliberately left to the general path — the guard then reads the same on both sides — and
-`d == 0` never reaches either, so the general divider's *defined* zero case (all-ones
-quotient, dividend remainder) is the one that still answers. Neither path can shadow it.
-
-The tests are two-level, and the second level is the one that matters. A concrete sweep
-walks every dividend at a width where the whole domain fits, against Rust's own `/` and `%`.
-Then the engine is asked to prove the shift-and-mask expression *equal to the general
-divider* with `x` free — that is the property a splice into a body depends on, and it is a
-statement about all inputs rather than about the ones the sweep happened to try. The signed
-sweep includes the negatives, since the bias and the negation exist for exactly those.
-
-## Mixed-width operations are refused, not truncated
-
-A bit-vector operation has no natural width when its operands disagree. The engine used to
-take the *left* operand's width and truncate the right one silently. Fuzzing the predicate
-layer found what that costs: `trunc2(b) + (a + 115)` was computed in two bits, so the
-right-hand sum was masked to `y & 3`, the sum came out 2 instead of 142, and a predicate that
-is false at `(a, b) = (27, 144)` read as `Valid`. That is a proof of a false statement, found
-by a random predicate rather than by a test I would have written.
-
-The crate has no widening operation, so the honest answer is to refuse the term. Every
-binary operation — arithmetic, bitwise, comparison — and both branches of `ite` now check
-that their operands agree in width. When they do not, the query returns `Unknown`, the same
-way it does after an arena overflow or a stale handle. It never returns a wrong `Valid`.
-
-This is a behavioural change, and a deliberate one: a term that used to be silently truncated
-is now refused. The remedy at a call site is to write the intended width with `truncate`,
-which makes the intent visible where the truncation happens rather than in the middle of an
-arithmetic expression.
-
-## Differential fuzzing: the shapes I did not think to test
-
-The fixed harnesses check the cases I wrote down. A fuzzer checks the ones I did not: random
-expression trees over two 8-bit variables, each proved symbolically and compared against
-enumeration over all 65 536 inputs. `Valid` when enumeration finds a violation, a witness
-that does not violate, or `Unsat` for a satisfiable equation are all failures. The seed is
-fixed, so a failure is reproducible.
-
-It found a bug in the *test*, not the engine. The oracle used Rust's `wrapping_shl`, which
-masks the shift count by the width — `x << 8` on a `u8` is `x` — while this crate's
-documented semantics is that a shift by at least the width yields zero. The engine was
-right; the oracle was wrong. That is worth stating plainly: a differential test only says
-what its oracle says, and the first oracle here was wrong.
-
-The teeth are real. Making the BDD `Xor` arm behave like `And` makes the fuzzer report
-`(!b) == b` as `Valid`, which it is not. That mutation was applied, observed, and reverted.
-
-## The blasting is checked against Rust, not against itself
-
-The differential harness compared whole predicates at eight bits. Above four bits `mul`
-exhausts the BDD budget and `prove` returns `Unknown`, so the *blasting* of `mul` — the part
-that decides proofs — had never been exercised by a passing test. Only its evaluation had.
-A bug in that arm would be unsound, and nothing would have caught it.
-
-Every operation is now checked at widths the BDD can finish, with Rust's own wrapping
-arithmetic as the oracle: `add`, `sub`, `mul`, `and`, `or`, `xor`, all three shifts,
-`ult`/`ule`/`eq`, and `truncate`. Each equation is routed through `prove`, so the blast arm
-runs, and a deliberately wrong equation is asserted *not* to be proved, so an engine that
-proved everything would fail.
-
-Writing this found a hole in the test itself: the first version checked shifts through
-`evaluate`, which exercises `eval_term` and not `blast`. A mutation to the BDD shift arm
-passed. Routing through `prove` with a concrete constant catches it, and that is verified by
-mutation rather than assumed.
-
-## Staleness is caught once, in the arena
-
-Stamping proof objects with an arena generation raised the obvious follow-up: what *else*
-carries a term id? `Var`, `Pred`, `Mem`, `Query` — none of them stamped. Reusing one after a
-reset did not fail cleanly. It overflowed the stack, exactly as the `with_fresh` comment had
-always said it would:
-
-```
-use-after-free in the term arena ... typically shows up as unbounded recursion
-rather than a clean panic
-```
-
-The comment was right, and had been right for several rounds while I read past it. It
-described the *symptom* rather than the *invariant*, so it read like documentation of
-intended behaviour instead of a bug report about a missing check.
-
-Stamping each type would be whack-a-mole, and the next type would forget. Instead every term
-id records the generation that created it, the term accessors note a mismatch, and the
-traversals refuse to descend into a stale handle. One check covers every handle-carrying type
-at once, and a query that touches a stale handle returns `Unknown`.
-
-The subtlety that took two attempts: checking the *current* node is not enough. A constructor
-can read a stale node and then build a *current* node that refers back to the stale id, so
-the graph holds a cycle whose every node is current. Guarding the root is not guarding the
-traversal — once any stale handle is touched, the whole walk stops.
-
-## A proof object must not change meaning underneath you
-
-The twelfth hole, and the most serious: a proof whose *meaning* silently changed. A
-`Certificate` stores a `Pred`, which is a term **id**, and `with_fresh` resets the arena so
-ids restart at 0. So a certificate from one scope named a *different formula* in the next:
-
-```
-scope A statement id : Pred(Term(2))
-scope B predicate id : Pred(Term(2))     <- id recycled
-same id?             : true
-prove(cert.statement()) in scope B : Counterexample
-cert.weaken_to(y < 200) -> true          <- a certificate for a falsehood
-```
-
-The engine knew `y < 200` was false, and the certificate claimed it was proved. The comment on
-`with_fresh` had warned about exactly this — "use-after-free in the term arena" — but a warning
-is not a check, and the failure was silent rather than a panic.
-
-The arena now carries a `generation`, bumped by every reset, and `Certificate` and
-`Implication` record it. Every rule re-checks it: `statement()` and `antecedent()` return
-`None`, `weaken_to`/`and`/`apply`/`then` return `None`, and `Verified::from_certificate`
-returns `None`. A stale proof object composes into nothing rather than into a falsehood.
-
-A bare `Var` or `Pred` still carries no generation, so the "one `with_fresh` per proof" rule
-still stands for those — the type cannot catch it. What the generation covers is the case that
-outlives a scope *by construction*: the objects designed to be carried.
-
-## A wrapper must not overclaim
-
-The eleventh hole, and the one that undercut the crate's central promise: an overclaiming
-abstraction. `Verified<T>` documented itself as evidence that "the associated contract was
-proved", but it stored no contract, and `new(value, cert)` accepted *any* certificate. The
-kernel test had been doing the wrong thing and passing:
-
-```rust
-let cert = Certificate::discharge(x.le_val(255)).unwrap(); // proves x <= 255
-let v = Verified::new(42u32, cert);                        // value is 42u32
-```
-
-Nothing connected the two, and the type's name asserted a connection.
-
-The wrapper now stores the statement, so the claim is checkable: `from_certificate` takes the
-statement *from* the certificate (it cannot attest to anything else), `new` discharges the
-statement itself and returns `None` if it is not a theorem, and `statement()` hands the claim
-back.
-
-Two honest boundaries, because this is exactly where a proof wrapper invites overclaiming.
-First, the wrapper does not establish that `value` satisfies `statement` — the statement is
-over symbolic variables and the value is concrete, so no constructor can check the link.
-Second, and easier to miss: because the statement is a theorem it is equivalent to `true`, so
-it carries no semantic content about the value. Its value is bookkeeping — which theorem was
-discharged — and the type prevents mismatched bookkeeping, not an untrue claim.
-
-## A truncated witness has to say so
-
-The ninth hole, and the most consequential instance of the class: a *witness* presented as
-complete while missing variables. A model is the evidence for a refutation, so a truncated one
-is evidence with a hole in it.
-
-`Cex` inlines `MAX_CEX` (16) assignments, and `model` stopped filling at the cap with no record
-that it had. Worse, `value_of` returned `None` for a *dropped* variable exactly as it does for
-one that was never mentioned, so an incomplete model was indistinguishable from a complete one.
-The probe asks for a goal whose negation forces all twenty variables to be fixed:
-
-```
-assignments reported : 16
-variables touched    : 20
-is_complete()        : false
-rendered             : v0:u1 = 1, … v15:u1 = 1 … 16/20 shown (TRUNCATED)
-```
-
-`Cex` now carries `total`, the number of variables the model touched, and `is_complete()`
-reports whether every one of them is present. The `Display` impl marks a truncated model too,
-because a witness printed as if whole is the failure mode the flag exists to prevent.
-
-## A negative answer has to say what it swept
-
-The eighth hole, and the sharpest instance of the recurring class: a limit that silently means
-something weaker than it looks, in the one function whose whole job is to *catch* the symbolic
-engine being wrong.
-
-`enumerate_counterexample` took a `limit` and returned `Option<u64>`, so `None` meant
-two different things: "swept the whole domain and found nothing" and "stopped early and found
-nothing". A caller reading `None` as "no counterexample exists" was wrong for the second. The
-probe made it concrete — the claim `clamp(x, 20, 200) <= 100` is false, and the first witness is
-`x = 101`:
-
-```
-limit=100 (a prefix)  : None   <- reads as "no counterexample"
-limit=256 (the domain): Some(101)
-```
-
-The function now takes the **domain**, not a search budget — the domain *is* the search — and
-returns `Search`, which separates `Witness(u64)` from `NoWitness`. `NoWitness` is explicitly a
-statement about the domain that was searched, and `domain_of_bits(8)` derives `256` from the
-input width so the domain cannot drift from the symbolic width or be mistyped.
-
-`exhaustive.rs` was checked and is not affected: its domain is the whole type, derived from the
-type itself, and termination uses `checked_add` so it cannot wrap. `None` there unambiguously
-means "swept everything". The difference was the `limit` parameter, which let a caller pass a
-prefix.
-
-### A `verify_` name must not hand back a value the caller can drop
-
-The library is honest — `for_all_u8` returns `false` for a refuted property — but the *macro*
-built on it was not. `verify_exhaustive!` expanded to `for_all_u8(...)` and returned the
-boolean, so the natural way to write it, as a statement:
-
-```rust
-verify_exhaustive!(a: u8 => a < 128);   // false: 128..=255 violate it
-println!("still here");
-```
-
-ran to completion and printed `still here`. Every sibling macro in the module (`verify!`,
-`verify_implies!`, `contract!`, `proof!`) panics on a failed obligation, so the one macro whose
-name also begins with `verify` was the one that could be ignored — and a reader who trusts the
-name would not look for a returned boolean to check.
-
-The fix makes it a statement: it finds the smallest violation and panics with it, naming the
-witness (`counterexample a = 128`). Callers who want the boolean call `for_all_u8` directly. The
-teeth are `exhaustive_macro_rejects_falsehoods`, a `#[should_panic]` test that pins both the
-failure and the witness it reports.
-
-The general question, and the third time this class has appeared: **which of a function's
-results is a claim, and can the caller silently ignore it?** A returned `bool` is easy to drop; a
-`panic` or a type is not. When a name promises verification, the failure has to be unmissable.
-
-## An unreachable precondition is not a proof
-
-The seventh hole, and the second of the vacuity kind. `verify(s, pre, post)` generates one
-condition, `pre => wp(body, post)`. When `pre` is unsatisfiable that condition is a theorem
-whatever the body and postcondition say — so every obligation discharges, `is_verified()`
-returns true, and `establishes()` says `Total`, for a specification no run can ever reach:
-
-```
-pre satisfiable? : false
-is_verified()    : true
-establishes()    : Total
-```
-
-The body there was `x := 0` and the postcondition `x == 99`. The report called that `Total`.
-
-This is the same failure as the bound hole seen from the other end: the first five holes let
-a summary outrun its evidence, and these two give a proof with no evidence at all. Reachable
-preconditions are a precondition *of* verification, not an assumption *about* it, and nothing
-else in the tool was checking. The report now carries `Rule::VacuousPrecondition` as a
-failure, so `establishes()` returns `Nothing`.
-
-A note on where the check is needed. `verify_proc` uses a callee's `requires`, which is
-normally reachable, and a `CallRequires` obligation still reports a real problem on an
-unreachable path — so the gap is `verify` with a hand-written precondition, which is the case
-the probe hit. The check is applied in `verify`, where every precondition arrives.
-
-The teeth are two-sided: `an_unreachable_precondition_is_not_a_proof` pins the rejection, and
-`a_reachable_precondition_is_still_proved` pins that a satisfiable precondition with a valid
-contract still verifies, so the check cannot pass by rejecting everything.
-
-### A call to a procedure that never returns is not a proof either
-
-The third of the vacuity kind — reached through a `Call` rather than an
-`Assume`. A callee whose postcondition is unsatisfiable never returns: `ensures false` says
-there is no state in which the call completes. A `Call` is modelled as "assume `ensures`;
-continue", so that assumption is `false`, the continuation becomes vacuous (`false => Q` is a
-theorem), and every claim after the call discharges for free. With no loops in the program,
-the report said:
-
-```
-is_verified() : true
-establishes() : Total
-```
-
-for `boom(); x := 7` with postcondition `x == 7`, where `boom` is `requires true; ensures
-false`. The program cannot get past the call, so the postcondition is never reached — and the
-report called that progress.
-
-This is the call-shaped twin of the unreachable-`Assume` hole, and it takes the same fix: the
-walk records a `Rule::DivergentCall` finding at the call site, where the cut is, and reports
-it as a failure. `Report::terminates` refuses it too, because a divergent call is a
-termination finding and `correctness()` asks about termination on its own — otherwise
-`loops == variants == 0` would read as progress on the strength of loops the program does not
-have.
-
-Two tests pin it, a matched pair again: `a_call_to_a_never_returning_proc_is_not_total` and,
-as the control, `a_call_to_a_proc_that_merely_returns_nothing_is_still_total`. Reverting the
-check fails the first and leaves the second green, so the fix refuses divergence, not calls.
-
-The general shape, now seen three times: **a construct that cuts a path off makes everything
-downstream vacuously true, and vacuous truth is indistinguishable from proof unless the cut is
-recorded as a failure.** `Assume(false)`, an unsatisfiable precondition, and a never-returning
-call are the three ways this fragment can cut a path, and each needed its own finding because
-each is a different statement in the calculus.
-
-## A bound must be wider than the address, or "all cells" is vacuous
-
-The sixth hole, and the first of the *vacuity* kind. The previous five were summaries that
-outran their evidence — a proof stronger than what was proved. This one is the dual: a proof
-whose evidence is empty.
-
-`Mem::check_addr_width` accepted a bound exactly as wide as the address, while its own
-documentation told the caller to pass something wider. With a 4-cell memory the address is
-2 bits, so a 2-bit bound cannot hold 4 — and "every cell is filled" is stated at
-`bound == len`, i.e. `bound == 4`. The precondition was unsatisfiable, so the obligation was
-vacuously true: `bound == 4 => P` *and* `bound == 4 => !P` both proved. A fill loop's
-postcondition was "proved" without saying anything about the cells.
-
-The tell was an impossible precondition reported as valid:
-
-```
-narrow(2-bit) bound == 4 satisfiable? : Valid
-  pre_narrow => post_narrow          : Valid
-  pre_narrow => NOT post_narrow      : Valid
-```
-
-The check now requires strictly more bits than the address, which is what every intended use
-already passes — a loop counter must be wider than the address anyway, or `while k < len`
-never terminates. `tests/mem.rs` pins the refusal, and also checks the *sensitivity* the old
-behaviour lacked: at the intended width the property holds when the cells are zero and fails
-when one is not.
-
-## The memory family, positive side
-
-The random memory family is 90% refutations, which tests strength but barely tests
-soundness. A second family is therefore built the other way: templates that are *correct by
-construction*, one per non-trivial rule (ite-chain read at a symbolic address, the frame
-rule, `forall_below`, simultaneous bindings, read/write composition). Each must be proved by
-the engine and must satisfy its own postcondition on every sampled array.
-
-Each template also has a mutated twin — the same program with a false postcondition — which
-must *not* be proved, so a template that verified for the wrong reason (a goal that collapsed
-to `true`, say) cannot look like a success. 140 templates proved, 134 mutations refuted; the
-six survivors are all the `n: 0` boundary, which is genuinely vacuous and is asserted to be
-so explicitly rather than quietly skipped.
-
-## The differential harness now covers memory
-
-The harness in `tests/modular_differential.rs` compares the engine against concrete
-execution, and until now it covered calls, loops containing calls, and obligation pressure.
-The memory rules were the largest part of the crate with no such net, and they are the most
-algebraic: an ite-chain read, a simultaneous binding list for a store, a frame lemma derived
-by pushing one through the other, and a guarded quantifier for a prefix property. Each is a
-place where the symbolic form could quietly disagree with an array.
-
-The fourth family generates a program of stores — one of them at a *symbolic* address — plus
-a postcondition, then checks both directions against an enumerated state space of four 8-bit
-cells:
-
-* `Valid` means no sampled `(initial array, address)` may violate the postcondition.
-* anything else means some sampled input must violate it, and the search must find one.
-
-The state space is small and closed, so unlike the call family this is an equivalence rather
-than a one-way implication. Both directions are asserted, and the family fails if it is
-vacuous in either — no case proved, or no case refuted. A companion test feeds a
-deliberately wrong store rule (one that ignores the address and clobbers every cell) through
-the same comparison to confirm the family can see a bad rule at all; with `store_binds`
-actually broken, the family reports `VERIFIED but 4320 sampled (array, address) pairs
-violate`.
-
-## A guard compares an index, it does not truncate it
-
-`quant::forall_guarded` and `quant::exists_guarded` quantify over a range while the upper
-bound is a symbolic word — "every cell below the cursor". Their guard used to be built as
-`ult(word(k, bits(bound)), bound)`, which truncates the concrete index `k` to the bound's
-width. An index at or above `2^bits(bound)` then wrapped to a small value and satisfied the
-guard, so an index provably *outside* the bound was treated as inside it. For
-`exists_guarded` that is a soundness hole rather than a nuisance, because a satisfiable
-guard weakens the disjunction: the formula becomes provable while the real obligation is
-not. With `hi = 3` and a one-bit bound, `exists_guarded` came out `Valid` on an input whose
-true form had a counterexample.
-
-The guard now checks the index against the representable range first. An index that does
-not fit is at least `2^bits(bound)`, hence provably `>= bound`, so the guard is `false` —
-the truth rather than a wrap. The intended use, `Mem::forall_below` over a memory whose
-cells match the bound's width, was never affected; the hole was reachable only through the
-public `quant` API with a bound narrower than the range.
-
-`tests/quant.rs` pins both directions: the guarded expansion must agree with the truth at a
-narrow bound, and must be unchanged at a bound wide enough for every index.
-
-## A derived frame says whether it is complete
-
-The frame rule compares what a callee *claims* to write against what its body really
-writes. That second set is derived from the syntax, and it is capped at `MAX_WRITES`.
-Truncating it silently was a soundness hole that defeated the very check added to close
-the first one: an under-complete "real" frame is exactly the condition the rule exists to
-reject, so a callee writing more than `MAX_WRITES` variables looked like one writing
-exactly `MAX_WRITES`, and a caller could prove that a clobbered variable survived.
-
-So `writes` does not return `(array, count)` any more. It returns a `Frame`, whose
-`complete()` is `false` when the body writes more than the cap, and every consumer treats
-that as an unmodelled program rather than a partially modelled one:
-
-```rust
-let derived = wp::writes(callee.body);
-if !derived.complete() { return false; }   // `Stmt::frame` refuses the call
-```
-
-`unchanged_vars` returns nothing for such a call and `unchanged` answers `false` — no
-caller variable is known to survive a body the engine cannot fully see. A count that stops
-at the cap is indistinguishable from a body that writes exactly that many, which is why a
-flag had to be part of the type rather than a separate return value.
-
-`MAX_WRITES <= MAX_CALL_ARGS` is now a compile-time assertion, because `unchanged_vars`
-maps a complete frame into a buffer sized by `MAX_CALL_ARGS`; the two constants being
-independent was a latent version of the same bug.
-
-## The obligation cap fails loudly, never silently
-
-`verify` collects side obligations — loop preservation, variants, exits, assertions, call
-contracts — into a fixed-size buffer, `MAX_OBLIGATIONS`. It used to drop them silently once
-the buffer was full. That is unsound in the worst possible way: a program with more than
-sixteen side obligations could have a *failing* `LoopExit` land in the part that did not
-fit, and the report would still say `verified` — and `Total`. The probe that found it
-printed:
-
-```
-verified    : true
-establishes : Total
---- ground truth: loop exits at i=10, so '100 <= i' is FALSE
-```
-
-A proof of a false statement is the one outcome a verifier must never produce. So the cap
-now does two things:
-
-* **Claim-carrying obligations report the drop.** A dropped loop rule or call rule raises
-  `Rule::ObligationOverflow`, whose goal is `false`, so `verified` becomes false and the
-  claim shrinks to what was actually checked. Assertions raise the same flag. They were
-  once exempt, on the argument that the backward walk still conjoins a dropped `assert c`
-  into the weakest precondition, so the contract obligation catches it. That is true of
-  `verify`, but it left `wp::obligations`' `complete` flag lying -- it returned `true`
-  while dropping obligations -- and a truncated obligation list is not a fully checked
-  claim, so the report has to shrink here too. See
-  `assertions_beyond_the_cap_are_reported_not_hidden` in `tests/wp.rs`.
-* **The overflow notice itself cannot be dropped.** A `Report` carries one slot more than
-  `MAX_OBLIGATIONS`, reserved for a report-level finding. Without that reservation the
-  notice would be dropped by the same full buffer that caused it — which is exactly how
-  the first attempt at this fix failed.
-
-`tests/modular_differential.rs` has an obligation-pressure family that pads a program with
-assertions until the count crosses the cap and demands that nothing ever verifies; with the
-fix reverted it fails at padding 15.
-
-The low-level `wp::obligations` had the same shape of hole one level down. It returned a
-count that saturates at `MAX_OBLIGATIONS`, so a caller could not tell a complete set of
-that size from a truncated prefix — two different facts behind one number, exactly the
-defect `writes` was fixed for. It now returns a third value, `complete`, which is `true`
-only when every side obligation is in the buffer. `verify` already turned the flag into a
-failure; this makes the same information available to a caller inspecting obligations
-directly. `a_complete_obligation_set_reports_itself_complete` and
-`too_many_obligations_is_reported_not_swallowed` pin both directions, and
-`assertions_beyond_the_cap_are_reported_not_hidden` pins the assertion case, which was the
-one still returning `true` while dropping.
-
-## Differential testing: a proof must not outrun reality
-
-The two soundness holes in the call rule were found by accident — by writing a test
-that asserted the wrong thing and noticing the engine agreed. That is not a method, so
-`tests/modular_differential.rs` is the method: it generates programs containing calls,
-verifies them with the engine, and **interprets them concretely**, then demands:
-
-> if the engine reports the caller verified, no concrete execution in a bounded
-> enumeration violates the postcondition.
-
-That is the direction that matters, because soundness is the property that, if broken,
-lets a verifier certify a bug. The other direction — every reported failure has a real
-counterexample — is checked where it is cheap, but it cannot be complete, since a
-failure may come from a bound the enumeration does not reach.
-
-Three things make the harness trustworthy rather than decorative:
-
-1. **`smt::evaluate` is validated first.** The concrete evaluator is the oracle, so
-   `the_evaluator_agrees_with_the_engine_on_every_operator` pins it against the
-   bit-level engine for every operator and every input pair. An oracle that disagreed
-   would send you chasing bugs in the wrong place.
-2. **The search space targets the known failure shapes.** The generator varies what the
-   callee writes (directly or through a nested call), which caller variables the rename
-   maps, and whether the declared frame is correct, generous, or a lie. It also *seeds*
-   the result variable before the call — without that seeding, a missing havoc rule is
-   invisible, because there is no pre-call value to be confused with the post-call one.
-
-   The loop family does the same for the loop rules: it varies the callee's contract
-   (exact or merely true), the frame, the invariant and the variant, and it includes
-   bodies that never advance the counter. That last shape is what makes termination
-   observable: a diverging loop claimed total is a contradiction the harness can see.
-3. **The property has been observed to fail.** With the havoc rule disabled, the
-   harness fails at a specific case and input; with the frame-completeness check
-   disabled, two tests fail; with the termination check reduced to counting variants,
-   the loop family fails at case 4. `the_property_has_teeth` makes the same point inside
-   the suite, by running one case under a deliberately wrong semantics for calls and
-   requiring all 256 inputs to be caught. A check never seen to fail is not evidence.
-
-   Note what the loop defect teaches: a behavioural harness cannot see a *proof* defect
-   directly. A non-decreasing variant still terminates, so comparing against execution
-   is blind to it. It became visible only through the contradiction between a
-   termination claim and a divergence. When a rule's failure mode is "proves the wrong
-   thing" rather than "does the wrong thing", look for the contradiction it licenses.
-
-## Bounded quantification: the invariant a loop over memory needs
-
-A fill loop's invariant is "every cell below `k` is zero". That is a quantifier,
-and a bit-vector decision procedure has none. But it is a *bounded* quantifier, and
-a bounded quantifier is a finite conjunction, so it can simply be expanded:
-
-```text
-forall j < k { m[j] == 0 }   =>   (0 < k => m[0] == 0) && (1 < k => m[1] == 0) && ...
-```
-
-`Mem::forall_below` and `Mem::exists_below` do that expansion, which is what makes
-a loop over addresses verifiable at all rather than needing a hand unroll:
-
-```rust
-// for k := 0; k < 4; k += 1 { m[k] := 0 }
-let inv = m.forall_below(k, |cell| smt::eq_const(cell, 0));
-let post = m.forall_cells(|cell| smt::eq_const(cell, 0));
-```
-
-Run it: `cargo run --features std --example memory`. The invariant verifies with
-`Total` correctness; weakening it to "only `m[k]` is zero" makes the proof fail,
-which is the control that shows the quantifier is doing real work rather than being
-decorative. `tests/quant.rs` verifies a fill and a scan this way, and executes both
-on real arrays.
-
-Two details matter:
-
-1. **The loop counter must be wider than the address.** With 4 addresses, a 2-bit
-   counter cannot hold 4, so `while k < 4` would never exit. The counter is 3 bits
-   and `Mem::addr_of` truncates it back to an address at the point of use — a new
-   `truncate` primitive, since widths were previously immutable. Truncation wraps,
-   so it is only sound once you have proved the index is in range; a wrapped write
-   re-zeros an already-zero cell, which is why a fill survives it and a scan would
-   not.
-2. **A bound larger than the memory is fine, not a gap.** The quantifier ranges
-   over the cells that exist, and those are the only addresses that can be named, so
-   `forall k < 8` over four cells constrains exactly cells 0..3. My first version of
-   this documentation claimed the opposite, and the test that caught it is
-   `a_bound_larger_than_the_memory_is_not_a_problem`.
-
-`quant` also offers the plain `forall_range`/`exists_range` over a slice, which is
-useful outside the memory layer. The expansion is exact: a proof of the conjunction
-is a proof of the quantified formula, and a counterexample names the index that
-broke it.
-
-### The bound has to be a number the tool can count to
-
-`forall k < 1000` is a thousand copies of the predicate, so the cost is linear in
-the range. Unbounded quantification over an unknown domain would need a different
-decision procedure — that is the line between this crate and a real SMT solver, and
-it is not a small one.
-
-## Modular verification: procedures checked once, calls reasoned about through contracts
-
-Without contracts, verifying a call means inlining the callee's body — exponential in
-the call graph, and impossible for recursion. With them, a procedure is proved once
-against its own contract and every call site costs two implications.
-
-A `Proc` carries its body *and* its contract together, so it is impossible to assume
-a postcondition nobody ever proved:
-
-```rust
-let sat_inc = Proc {
-    name: "sat_inc",
-    requires: smt::ule_const(x, 20),                                  // caller must establish
-    ensures: smt::and(smt::ule_const(r, 20),                          // caller may assume
-                      smt::implies(x.lt_val(20), smt::eq(r, x + 1u32))),
-    body: &body,
-};
-
-assert!(wp::verify_proc(&sat_inc).is_verified());   // the "once" half
-
-let call = Stmt::Call { proc_: &sat_inc, actuals: &[(x, a), (r, tmp)], writes: &[r] };
-let report = wp::verify(&caller, smt::truth(true), post);   // the "many" half
-```
-
-`actuals` is a *simultaneous rename* of the callee's variables to the caller's, the
-same mechanism assignment and memory writes use. `writes` is the callee's frame, and
-`Stmt::frame` derives the check from it rather than trusting a hand-written list.
-
-Run it: `cargo run --features std --example contracts`.
-
-### Where a postcondition stops being bookkeeping
-
-Put a call in a loop and the callee's postcondition becomes load-bearing. With
-`sat_inc` above, the invariant `a <= 20 && k <= 4` is preserved *only* because the
-contract promises `r <= 20`. Weaken the contract to the equation alone and the loop
-stops being provable — `LoopPreserve` fails. The caller never reads the body, so that
-bound is the entire reason the proof goes through. Both directions are tests
-(`a_call_inside_a_loop_body_verifies` and its control
-`dropping_the_bound_from_the_postcondition_breaks_the_loop`), because a positive test
-alone would not show the postcondition was being used.
-
-### What a call is not allowed to do
-
-`Stmt::frame` rejects five things, and each is a real hole rather than tidiness. The
-declared frame is checked against the frame **derived from the body** by `wp::writes`,
-so it cannot be under-stated:
-
-0. **`writes` must be complete.** This one is the sharpest. A caller that declares an
-   empty frame for a callee that clobbers a variable is not making a bookkeeping
-   error — it is asking the engine to prove that the variable survived, and the
-   engine used to comply. I found this by probing rather than reasoning: the caller
-   "proved" `s == 7` after a call that had overwritten `s` with `6`. A proof about a
-   program that does not exist is worse than no proof, so the derived frame is now
-   computed from the body (recursing through branches, loops and nested calls, and
-   mapping a nested callee's writes through that call's actuals) and the declared
-   frame must cover it. Over-declaring is still fine: the rule is conservative.
-1. **A write the caller does not name.** The caller's state after the call would be
-   unknown. Reported as `Rule::CallFrame`.
-2. **A rename that is not a function** — a repeated callee variable.
-3. **Two writes landing on one caller variable**, which is an order-dependent
-   simultaneous assignment.
-4. **A write landing on a variable the call also reads.** This one is not obvious.
-   `ensures` is *assumed* after the call, so `x -> a, r -> a` would assume
-   `a == a + a`, silently forcing `a == 0` on the caller and letting the engine prove
-   anything about it. In-place update is not expressible by a rename; the caller must
-   capture the old value into a temporary first, exactly as it must for a memory swap.
-   I found this by writing a test that expected `frame` to accept the aliasing, and the
-   engine had already been accepting it.
-
-An unmodelled call is reported as an obligation that can never hold, not asserted
-away, so a whole program can be checked in one run.
-
-### A call havocs what it writes
-
-The other half of the frame rule, and a soundness fix rather than a refinement. The
-caller-side target of every write is renamed to a **fresh variable** in both the
-assumed postcondition and the continuation. Without that the two sides share a name,
-and the value the variable held *before* the call is mistaken for the value it holds
-after — so `c := 99; c := bump(a); assert c == 99` verified. It no longer does. The
-fresh name is universally quantified by the prover, which is exactly the right
-reading: the caller must be correct for every result the contract permits.
-
-### Two-state specifications need a snapshot, not an `old` operator
-
-"The result equals the argument that came in, plus one" is a two-state property, and
-it needs no new machinery. A variable the callee cannot write has the same value
-before and after, so `old(x)` *is* `x` — provided the frame is honest, which is now
-enforced. The snapshot is an ordinary assignment:
-
-```rust
-a := 5;  old_a := a;  c := bump(a)
-assert c == old_a + 1 && a == old_a
-```
-
-What was missing was not a way to *write* `old(v)` but a way to **ask** which
-variables survive, because the engine was already assuming it silently:
-
-```rust
-wp::unchanged(&bump, &actuals, a)    // true  -- read-only, so it survives
-wp::unchanged(&bump, &actuals, c)    // false -- written, so its old value is gone
-```
-
-Both answer from the *derived* frame, so a caller cannot talk the query into a wrong
-answer. For a written variable there is no query that helps: the caller must capture
-the entry value into a temporary first, exactly as for a memory swap. That is a
-discipline, not a convenience, and `the_snapshot_discipline_is_needed_for_written_variables`
-is its control.
-
-The havoc itself has a cap, and the cap has the same shape as the `writes` truncation it
-shares a buffer size with: `havoc_writes` renames into a `MAX_CALL_ARGS` buffer and stops
-at the end. That is sound only because `frame` refuses a declared frame with more than
-`MAX_CALL_ARGS` distinct targets *before* the havoc runs, so a call that reaches the
-rename can never overflow it. `a_declared_frame_longer_than_the_cap_is_refused` pins the
-refusal, and its teeth are deliberate: it uses a body that writes a single variable, so
-the derived-frame check passes and only the declared-frame cap can be what refuses the
-call. (The first version of that test used a body at the `MAX_WRITES` cap and passed for
-the wrong reason — check 0 refused it, not the cap — and did not fail when the cap was
-removed. A test whose teeth are never pulled is a test that documents, not one that
-guards.)
-
-### The sharp edge, stated rather than hidden
-
-`frame` checks the *shape* of the rename, not its meaning. A caller who wires the
-result onto the wrong variable passes the check and gets a proof about a program it
-did not write. And a caller that believes a contract whose body never established it
-verifies anyway, because the caller does not read the body. Both are pinned by tests.
-The discipline is therefore: verify every body against its contract with
-`verify_proc`, and trust nothing else.
-
-Recursion is supported for a *self-call* with a `decreases:` measure: the call is
-answered by the function's own contract, the measure is proved to shrink, and the
-postcondition is assumed for the result — well-founded induction, described in
-the MIR frontend section below. A mutually recursive cycle has no such measure to
-name here, so it is still refused rather than guessed.
+It goes backwards from what has to be true at the end. A loop and a call forget what they write
+and leave what the invariant or the contract says. `Total` is said only if every claim was
+proved and everything ends: a loop without a `variant`, or a call of a procedure that has one,
+makes it `Partial`.
+
+`mem` adds an array with addresses that are formulas, `quant` ranges that are written out, and
+`smtscript` prints any question as SMT-LIB 2, so that another solver can be asked the same.
+
+## Proofs without a formula
+
+`exhaustive` tries every input of a function with one or two small arguments, which is a proof as
+well, and one that uses the compiled function. `proof` has theorems that are types: a program
+that needs the proof of a false one does not compile. A `Certificate` is the proof of a formula
+as a value, which only the solver can make.
+
+## Why there are no dependencies
+
+What a proof rests on has to be small enough to be read, and a solver in another language, with its
+own build, is not. The engine is a few thousand lines of Rust, and safe but for the lock around its
+arena in a build without `std`. The price is that it is not as strong as z3 or CBMC on hard
+arithmetic. [The comparison](comparison.md) has the numbers.

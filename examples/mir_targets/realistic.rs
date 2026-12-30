@@ -1,82 +1,16 @@
-//! Realistic Rust shapes, as a *coverage baseline* rather than a gate.
+//! A corpus of functions with contracts, by what they need of the frontend.
 //!
-//! `actuator.rs` next to this file is a regression corpus: every function in it
-//! is expected to be decided, and the test suite asserts that. This file is the
-//! opposite. It is a sample of the Rust a verifier meets in the wild, most of
-//! which the frontend does *not* decide yet, and `examples/mir_coverage.rs`
-//! reports which. Nothing here asserts a verdict, so adding a shape that fails
-//! is the point rather than a broken test: it is how the gap is measured.
+//! Most contracts hold. One that does not is the twin of one that does, and its name says so:
+//! `..._cannot_prove_this`, `..._tripwire` or `..._is_refused`. The tests in `tests/mir/` have
+//! what is reported of each, and `cargo verif --edition 2024` on this file prints it.
 //!
-//! The contracts are written as `spec! { … }` blocks, inline above each item, so
-//! the specification and the code it describes are one artifact: the same file is
-//! compiled, executed and verified. The macro is defined locally as a no-op, so
-//! this file still builds with a bare `rustc` and imports nothing from `verif` --
-//! a coverage baseline is most useful when it is ordinary Rust a reader could
-//! paste into their own crate.
-//!
-//! Every shape below is decided: fields of by-value and by-reference structs,
-//! tuple components, slice lengths and elements, fixed-size array lengths and
-//! elements, `core::num` intrinsics and loops with invariants. The three
-//! tripwires (`field_alias_tripwire`, `slice_alias_tripwire`,
-//! `array_alias_tripwire`) *fail*, which is the evidence that two fields or two
-//! elements are two distinct inputs rather than one aliased variable.
-//!
-//! A second group at the end is the *soundness* tripwires: each is a false
-//! contract that the frontend once proved because a write updated one of two
-//! stores a place was held in, or because a generated binding could shadow a real
-//! argument. They must fail (or be refused) for the same reason the alias
-//! tripwires must: a `verified` verdict there is a proof of something untrue.
-//!
-//! The families this file was written to measure, and where each stands:
-//!
-//! * **Fields, elements and lengths.** *Closed.* A contract can name `c.lo` and
-//!   `c.hi` on a by-value struct, `xs[0]` and `xs.len()` on a slice, and `a[0]`
-//!   and `a.len()` on a fixed-size array. A slice's length is a symbolic input;
-//!   an array's length is a type constant, so it is bound to `N` rather than to
-//!   a fresh variable.
-//! * **Loops have no invariant.** *Partly closed.* A loop without one is
-//!   unwound to `DEFAULT_UNWIND` and reported incomplete; writing the invariant
-//!   makes the frontend cut on it instead (`sum_to`, `count_up` and
-//!   `count_evens` all carry one and verify). The invariant is not *inferred* —
-//!   you supply the induction hypothesis, as in SPARK.
-//! * **`core` is not modelled.** *Closed for the `num` intrinsics.*
-//!   `checked_*`, `saturating_*`, `wrapping_*` and `overflowing_*` are computed
-//!   in the frontend from their operands rather than by reading `core`'s MIR.
-//!   So are the unary operators — `neg` and `abs` in all four families — the
-//!   six bit counts (`count_ones`, `count_zeros`, `leading_zeros`,
-//!   `leading_ones`, `trailing_zeros` and `trailing_ones`), the `bool`
-//!   predicate `is_power_of_two`, and the mixed-signedness additions
-//!   (`wrapping_add_signed`, `saturating_add_signed`, `checked_add_signed`,
-//!   `overflowing_add_signed` and their `_unsigned` counterparts).
-//!   Division is the one narrowing: only `checked_div`/`checked_rem` are
-//!   modelled, because every other family — `overflowing_*` included — panics on
-//!   a zero divisor and hiding that panic is not something a proof may do. A
-//!   `(T, bool)` return read through `ret.1` reaches the component a modelled
-//!   call wrote, which is the tuple-family coverage the `overflowing_*` block at
-//!   the end pins.
-//!
-//! Keep the functions small. The point is to isolate one capability per
-//! function, so a change that adds it moves exactly one row from `incomplete`
-//! to `verified`.
+//! `spec!` is defined here, so that the file is one that `rustc` compiles on its own.
 
-// Some modelled shapes (`cast_unsigned`/`cast_signed`, `is_multiple_of`, the signed
-// `midpoint`) are unstable library features on the MSRV floor (1.85), so this corpus
-// needs the feature gate to compile there. `rustc` only honours the gate on a
-// bootstrap or a nightly, so `mir::verify` sets `RUSTC_BOOTSTRAP=1` for a source
-// that declares one -- see `emit_mir_with_opts`. The gate is inert on current
-// stable, where those methods are already stable.
+// Some of the methods are not stable in the oldest compiler that is supported. They are in
+// the newer ones, where this does nothing.
 #![feature(integer_sign_cast, unsigned_is_multiple_of, num_midpoint_signed)]
 #![allow(dead_code, clippy::all)]
 
-// ---------------------------------------------------------------------------
-// Must verify today: these are the shapes the frontend already decides.
-// They are here so the scoreboard has a floor that must not regress.
-// ---------------------------------------------------------------------------
-
-
-// The contract blocks below are *data for the verifier*, not code this file runs.
-// A no-op definition keeps the corpus ordinary Rust: it still builds with a bare
-// `rustc`, imports nothing from `verif`, and the macro expands to nothing.
 macro_rules! spec { ($($c:ident : $b:expr,)*) => {}; }
 
 spec! {
@@ -666,13 +600,9 @@ spec! {
     requires: i < xs.len(),
     ensures: ret == xs[i],
 }
-/// A slice whose *length* the precondition does not bound.
-///
-/// `i < xs.len()` puts the index in range, but says nothing about how long the
-/// slice is, and the chain can only enumerate `0..64`. An index past 64 would fall
-/// through it, so the subscript is refused rather than modelled. This is the half
-/// an index-only bound would miss.
-pub fn slice_unbounded_length_refused(xs: &[u8], i: usize) -> u8 {
+/// A subscript into a slice of any length. Elements are read by index from one table
+/// for the whole slice, so nothing has to be known about how long it is.
+pub fn slice_of_any_length(xs: &[u8], i: usize) -> u8 {
     xs[i]
 }
 
@@ -680,11 +610,8 @@ spec! {
     requires: xs.len() <= 64,
     ensures: ret == xs[i],
 }
-/// A slice whose *index* the precondition does not bound, with the length bounded.
-///
-/// The mirror of the entry above: `xs.len() <= 64` keeps the chain's range honest,
-/// but nothing says `i` is in it, so `xs[i]` is refused. Two separate obligations,
-/// each with its own refusal.
+/// A subscript nothing says is in range. `xs[i]` means nothing for an `i` past the end,
+/// so the contract is refused before the body, which would panic there, is looked at.
 pub fn slice_unbounded_index_refused(xs: &[u8], i: usize) -> u8 {
     xs[i]
 }
@@ -1420,34 +1347,39 @@ spec! {
     requires: i < 4,
     ensures: ret == a[i],
 }
-/// The same shape through a `&mut [u8; 4]`, which is how a helper that mutates
-/// its caller's array lowers.
-///
-/// The write goes through a reborrow, so it exercises the `(*_1)[0] = v` path
-/// rather than the by-value one. The contract is false for the same reason as
-/// `array_write_then_symbolic_read` -- with `i == 0` the body returns the `0` it
-/// wrote -- so it must FAIL.
+/// `ensures` reads the state the function leaves behind, so what a write through the
+/// reference put there is what `a[i]` names.
 pub fn mut_ref_array_write_then_symbolic_read(a: &mut [u8; 4], i: usize) -> u8 {
     a[0] = 0;
     a[i]
 }
 
 spec! {
-    requires: i < s.len() && s.len() <= 64 && i == 0,
+    requires: i < 4,
+    ensures: ret == old(a[i]),
+}
+/// With `i == 0` the body returns the `0` it wrote, not what was there before.
+pub fn mut_ref_array_write_cannot_prove_this(a: &mut [u8; 4], i: usize) -> u8 {
+    a[0] = 0;
+    a[i]
+}
+
+spec! {
+    requires: i < s.len(),
     ensures: ret == s[i],
 }
-/// The `&mut [u8]` *slice* form of the same shape.
-///
-/// This used to be a separate gap: rustc lowers the bounds check through a
-/// `&raw const (fake) (*_1)` reborrow whose `PtrMetadata` the frontend did not
-/// model, so the function was `incomplete` before any write was reached. The
-/// parser now reads `&raw const (fake) (place)` as the place it names, so the
-/// slice shape is modelled like the array one.
-///
-/// The contract is false for the same reason -- with `i == 0` the body returns
-/// the `0` it wrote, not `s[i]` -- so it must FAIL. A `verified` verdict would be
-/// a false contract proved.
+/// The slice form of `mut_ref_array_write_then_symbolic_read`.
 pub fn mut_ref_slice_write_then_symbolic_read(s: &mut [u8], i: usize) -> u8 {
+    s[0] = 0;
+    s[i]
+}
+
+spec! {
+    requires: i < s.len() && i == 0,
+    ensures: ret == old(s[i]),
+}
+/// And its false twin: the element read is the one that was written.
+pub fn mut_ref_slice_write_cannot_prove_this(s: &mut [u8], i: usize) -> u8 {
     s[0] = 0;
     s[i]
 }
@@ -1470,11 +1402,9 @@ pub fn mut_ref_slice_write_then_read(s: &mut [u8], v: u8) -> u8 {
 
 spec! {
     requires: s.len() > 0,
-    ensures: ret == s[0],
+    ensures: ret == old(s[0]),
 }
-/// The tripwire for the true half above: the same body claiming the *pre-write*
-/// value is false, so a model that dropped the write -- leaving the seeded
-/// element readable -- would prove it.
+/// The same body claiming the value from before the write.
 pub fn mut_ref_slice_write_then_read_tripwire(s: &mut [u8], v: u8) -> u8 {
     s[0] = v;
     s[0]
@@ -3105,15 +3035,27 @@ pub fn result_arg_match_tripwire(r: Result<u8, u16>) -> u8 {
 
 spec! {
     requires: true,
-    ensures: ret <= x.Some,
+    ensures: x.is_none() || ret == x.Some,
 }
 /// The `Option` payload read through the argument: `Some`'s payload is the type
-/// argument, so `Option<u8>::Some` carries a `u8`. The body's downcast read
-/// `((_1 as Some).0)` must name the same seeded payload variable the contract's
-/// `x.Some` does. A tautology like `ret <= 255` would hold even if the payload
-/// came back unconstrained, so it would pin nothing; `ret <= x.Some` fails on the
-/// `Some` arm whenever the body returns anything but the seeded payload.
+/// argument, so `Option<u8>::Some` carries a `u8`, and the body's downcast read and the
+/// contract's `x.Some` are one value.
+///
+/// `x.Some` means something only when `x` is `Some`, so the contract says so first.
 pub fn option_arg_payload_passthrough(x: Option<u8>) -> u8 {
+    match x {
+        Some(v) => v,
+        None => 0,
+    }
+}
+
+spec! {
+    requires: true,
+    ensures: ret == x.Some,
+}
+/// The same without the guard. `None` has no `Some` payload to compare with, and a
+/// comparison with nothing does not hold.
+pub fn an_unguarded_option_payload_cannot_prove_this(x: Option<u8>) -> u8 {
     match x {
         Some(v) => v,
         None => 0,
@@ -3698,15 +3640,22 @@ pub fn ret_err_payload_tripwire(r: Result<u8, u8>) -> Result<u8, u8> {
 
 spec! {
     requires: true,
+    ensures: ret.is_err() || ret.Ok == 9,
+}
+/// A payload compared where its variant is the one returned. `is_err()` answers for the
+/// other branch, whose value has no `Ok` payload.
+pub fn ret_payload_guarded(c: bool) -> Result<u8, u8> {
+    if c { Ok(9) } else { Err(5) }
+}
+
+spec! {
+    requires: true,
     ensures: ret.Ok == 9,
 }
-/// The guard is *load-bearing* here, and this is the fixture that shows it: the
-/// body reaches `Ok(9)` on one branch and `Err(5)` on the other, so the `Err` path
-/// has no `Ok` payload. The clause `ret.Ok == 9` is checked on the `Ok` path and is
-/// *vacuously* true on the `Err` path -- which is what verifies it. Drop the guard
-/// and the `Ok` payload is compared on the `Err` path too, against a value the
-/// variant does not have, and this is refuted.
-pub fn ret_payload_guarded_vacuous(c: bool) -> Result<u8, u8> {
+/// Without the guard the clause claims an `Ok(9)` on both branches, and one of them
+/// returns `Err(5)`. Taking a payload the value does not have for one that satisfies
+/// everything would prove `ret.Ok == 9` of a function that never returns `Ok`.
+pub fn an_unguarded_ret_payload_cannot_prove_this(c: bool) -> Result<u8, u8> {
     if c { Ok(9) } else { Err(5) }
 }
 
@@ -3717,7 +3666,7 @@ spec! {
 /// The tripwire: the `Ok` payload is `9` on the `Ok` path, so `ret.Ok == 200` is
 /// refuted -- a model that bound the payload to a constant, or dropped the guard,
 /// would prove it.
-pub fn ret_payload_guarded_vacuous_tripwire(c: bool) -> Result<u8, u8> {
+pub fn ret_payload_guarded_tripwire(c: bool) -> Result<u8, u8> {
     if c { Ok(9) } else { Err(5) }
 }
 
@@ -3784,12 +3733,22 @@ pub fn bool_ret_is_comparison_tripwire(x: u8) -> bool {
 }
 
 spec! {
-    requires: true,
+    requires: x < 255,
     ensures: ret == ((x + 1) == 2),
 }
 /// The group may hold an arithmetic expression: `((x + 1) == 2)` is `x == 1`, which
 /// the body returns.
 pub fn bool_ret_grouped_arithmetic(x: u8) -> bool {
+    x == 1
+}
+
+spec! {
+    requires: true,
+    ensures: ret == ((x + 1) == 2),
+}
+/// The tripwire: `x + 1` does not fit a `u8` for 255, so the clause has no value there and
+/// is not true.
+pub fn clause_that_overflows_cannot_prove_this(x: u8) -> bool {
     x == 1
 }
 
@@ -3839,16 +3798,20 @@ pub fn grouped_payload_conjunction_cannot_prove_this(r: Result<u8, u8>) -> Resul
 
 spec! {
     requires: r.is_err() && r.Err == 7,
+    ensures: ret.is_err() && (ret.Err == 7 || ret.Ok == 0),
+}
+/// A group that names both payloads and holds: the disjunct about `Err` is true, and
+/// the one about `Ok` does not matter then, whatever it is worth.
+pub fn grouped_payload_disjunction_ok(r: Result<u8, u8>) -> Result<u8, u8> {
+    r
+}
+
+spec! {
+    requires: r.is_err() && r.Err == 7,
     ensures: (ret.Ok == 0 && ret.Err == 7),
 }
-/// The true companion: a genuine *mixed-variant* conjunction that holds. The body
-/// passes `r` through under `requires: r.is_err() && r.Err == 7`, so on the `Err`
-/// path `ret.Err == 7` holds and `ret.Ok == 0` is vacuous (its variant is not
-/// taken). The group therefore verifies, and a fix that blanket-refused every
-/// mixed-variant group would *skip* it -- which is how this distinguishes
-/// preserved support from blanket rejection, where a single-variant control could
-/// not.
-pub fn grouped_payload_conjunction_ok(r: Result<u8, u8>) -> Result<u8, u8> {
+/// No value has both payloads, so this conjunction holds of none.
+pub fn a_conjunction_of_both_payloads_cannot_prove_this(r: Result<u8, u8>) -> Result<u8, u8> {
     r
 }
 
@@ -3864,16 +3827,30 @@ pub fn ungrouped_payload_conjunction_cannot_prove_this(r: Result<u8, u8>) -> Res
 
 spec! {
     requires: r.is_err() && r.Err == 7,
+    ensures: ret.is_err() || !(ret.Ok == 9),
+}
+/// A negated payload comparison beside the guard that gives it a meaning.
+pub fn negated_payload_comparison(r: Result<u8, u8>) -> Result<u8, u8> {
+    r
+}
+
+spec! {
+    requires: r.is_err() && r.Err == 7,
     ensures: !(ret.Ok == 9),
 }
-/// A *negated* payload comparison must read the discriminant guard from
-/// *outside* the negation. `!(ret.Ok == 9)` on a pass-through under
-/// `requires: r.is_err() && r.Err == 7` holds: `ret.Ok` has no value on the `Err`
-/// path, so the clause is vacuously true there. Before the fix the guard was
-/// applied inside the `!` (`!(tag == 0 => payload == 9)`), which is *false* on the
-/// `Err` path, so this valid contract was refuted while the equivalent
-/// `ret.Ok != 9` verified.
-pub fn negated_payload_comparison(r: Result<u8, u8>) -> Result<u8, u8> {
+/// Without the guard. A payload that is not there equals nothing and differs from
+/// nothing, so negating the comparison does not make it hold: `!(ret.Ok == 9)` and
+/// `ret.Ok == 9` are both refuted by an `Err`.
+pub fn a_negated_absent_payload_cannot_prove_this(r: Result<u8, u8>) -> Result<u8, u8> {
+    r
+}
+
+spec! {
+    requires: r.is_err() && r.Err == 7,
+    ensures: ret.is_err() || ret.Ok != 9,
+}
+/// The `!=` spelling of the same claim, which must agree with the negated `==`.
+pub fn negated_payload_comparison_inequality(r: Result<u8, u8>) -> Result<u8, u8> {
     r
 }
 
@@ -3881,9 +3858,8 @@ spec! {
     requires: r.is_err() && r.Err == 7,
     ensures: ret.Ok != 9,
 }
-/// The `!=` spelling of the same claim, which must agree with the negated `==`
-/// spelling: both verify.
-pub fn negated_payload_comparison_inequality(r: Result<u8, u8>) -> Result<u8, u8> {
+/// And without its guard it is refuted like the negated `==`.
+pub fn an_unequal_absent_payload_cannot_prove_this(r: Result<u8, u8>) -> Result<u8, u8> {
     r
 }
 
@@ -3902,9 +3878,9 @@ spec! {
     requires: true,
     ensures: !(ret.Ok == 9 && ret.Err == 8),
 }
-/// A negation spanning *two* variants has no single scope, so it is refused
-/// rather than given a contradictory guard. A skip, not a verdict.
-pub fn negated_payload_mixed_variant_is_refused() -> Result<u8, u8> {
+/// A negation over both payloads. `ret.Err == 8` has no answer for an `Ok(9)`, so
+/// neither has the conjunction, and negating it gives none either.
+pub fn negated_payload_mixed_variant_cannot_prove_this() -> Result<u8, u8> {
     Ok(9)
 }
 
@@ -5059,13 +5035,10 @@ spec! {
     requires: true,
     ensures: !0 == 255,
 }
-/// The false-proof tripwire for an *untyped* constant in an equality.
-///
-/// `!0` has no type of its own. Rust types an untyped constant as `i32`, so `!0`
-/// is `-1` and `!0 == 255` is `false` -- the postcondition holds for no input.
-/// The reader used to carry the complement as a bit pattern at the scope's width,
-/// build `255u8 == 255`, and *verify* this. With the refusal it is `skipped`.
-pub fn contract_untyped_complement_equality_is_refused(x: u8) -> u8 {
+/// `!0` with nothing beside it to give it a type is an `i32`, so it is `-1`, and this
+/// is false whatever the function does. Reading it at the width of the `u8` in scope
+/// would make it `255 == 255`.
+pub fn contract_untyped_complement_equality_cannot_prove_this(x: u8) -> u8 {
     x
 }
 
@@ -5372,11 +5345,12 @@ pub fn contract_negative_hex_literal(x: i16) -> i16 {
 }
 
 spec! {
-    requires: x == 0XFF,
-    ensures: ret == 255,
+    requires: x == 0xff,
+    ensures: ret == 0xFF,
 }
-/// An uppercase prefix is the same radix: `0XFF` is `255`.
-pub fn contract_uppercase_hex_prefix(x: u8) -> u8 {
+/// The digits of a hex literal may be of either case. The prefix may not: rustc
+/// rejects `0XFF`, so a contract that spells one is refused.
+pub fn contract_hex_digits_of_either_case(x: u8) -> u8 {
     x
 }
 
@@ -5930,70 +5904,60 @@ pub fn contract_precedence_mul_rem_left_assoc() -> u8 {
 }
 
 // ---------------------------------------------------------------------------
-// 128-bit types: wider than the engine, and refused as a whole function.
-//
-// The engine's words are 1..=64 bits, and every width-taking constructor
-// (`smt::var`, `truncate`, …) asserts that. A `u128`/`i128` argument, local,
-// return or *cast target* therefore has no width to model, and the function is
-// refused rather than half-modelled. The refusal is a `Skipped`, not a panic:
-// the guard runs before the argument seeding, the loop havoc and the contract
-// bindings, any of which would otherwise assert in whichever ran first and take
-// the whole run down with it. These entries pin that the *tool survives* a
-// 128-bit function and reports it, which is the property a crash would break.
+// 128-bit types: as an argument, as a result, as a local that a loop changes, and in the
+// contract alone.
 
 spec! {
     requires: true,
     ensures: ret == x,
 }
-/// A `u128` argument: refused, not panicked.
+/// A `u128` argument.
 pub fn wide_arg(x: u128) -> u128 {
     x
 }
 
 spec! {
     requires: true,
-    ensures: true,
+    ensures: ret <= 255 && ret as u8 == x,
 }
-/// A `u128` return with an ordinary argument: refused on the return type alone.
+/// A `u128` return with an ordinary argument.
 pub fn wide_return(x: u8) -> u128 {
     x as u128
 }
 
 spec! {
     requires: true,
-    invariant: x == 0,
-    ensures: ret == 0,
+    invariant: x == i as u128 && i <= 3,
+    ensures: ret == 3,
 }
-/// A `u128` *local* inside a loop: the loop havoc consults the type's width, so
-/// this is the path that would panic without the guard.
-pub fn wide_local_in_loop() -> u8 {
+/// A `u128` *local* inside a loop, which the loop leaves nothing known about but what the
+/// invariant says.
+pub fn wide_local_in_loop() -> u128 {
     let mut x: u128 = 0;
     let mut i = 0u8;
     while i < 3 {
         x = x + 1;
         i += 1;
     }
-    0
+    x
 }
 
 spec! {
     requires: true,
-    ensures: ret == x as u128,
+    ensures: ret as u128 == (x as u128) << 40,
 }
-/// A contract casting to `u128`, with no 128-bit local at all: the refusal has to
-/// come from the *parser*, since the function's own types are all 64-bit.
+/// A contract casting to `u128`, with no 128-bit local at all.
 pub fn wide_cast_in_contract(x: u8) -> u64 {
-    x as u64
+    (x as u64) << 40
 }
 
 spec! {
     requires: true,
-    ensures: ret == x as u64,
+    ensures: ret != 1 << 100,
 }
-/// A `u64` function next to the 128-bit ones, to show the guard does not spill:
-/// this one still verifies.
-pub fn narrow_64_still_works(x: u8) -> u64 {
-    x as u64
+/// The one argument that this is false of has a bit that no `u64` has.
+pub fn wide_arg_cannot_prove_this(x: u128) -> u128 {
+    x
 }
 
 // ---------------------------------------------------------------------------
@@ -8801,13 +8765,21 @@ spec! {
     requires: true,
     ensures: ret == 5,
 }
-/// A call through a reference to a reference is *refused*, not modelled.
-///
-/// `relay(&mut r)` with `relay(v: &mut &mut u8) { **v = 5 }` crosses two frames: the
-/// outer referent lives in the caller and the callee reaches it with its own local
-/// index. The write was dropped, so the false `ret == 0` was **proved**; refusing
-/// leaves the true contract unproved instead.
-pub fn a_call_through_a_reference_to_a_reference_is_refused(mut x: u8) -> u8 {
+/// A write through a reference to a reference, one call down. The outer reference is
+/// the caller's local and the inner one points at another, so the write has to be
+/// followed through two of the caller's places from inside the callee.
+pub fn a_call_through_a_reference_to_a_reference(mut x: u8) -> u8 {
+    let mut r = &mut x;
+    relay_two(&mut r);
+    x
+}
+
+spec! {
+    requires: x == 0,
+    ensures: ret == 0,
+}
+/// The write must not be lost on the way back.
+pub fn a_stale_reference_to_a_reference_cannot_prove_this(mut x: u8) -> u8 {
     let mut r = &mut x;
     relay_two(&mut r);
     x
@@ -14006,13 +13978,8 @@ spec! {
     requires: true,
     ensures: ret == 1,
 }
-/// An `Rc<T>` local: its destructor decrements a refcount and may free the
-/// allocation, which this tool cannot represent, so the `drop` is *refused* --
-/// never assumed to be a no-op. Assuming it were a no-op would be a false proof
-/// whenever the destructor's effect is observable, which is the one outcome this
-/// crate must never produce. (A `Box<u8>` and a `String` are glue-free and are
-/// modelled; `Rc` has no modelled field set.)
-pub fn rc_drop_is_refused(r: std::rc::Rc<u8>) -> u8 {
+/// The last `Rc` drops what it is of, and nothing says that this is not the last.
+pub fn rc_of_one_with_a_destructor_cannot_prove_this(r: std::rc::Rc<PanicGuard>) -> u8 {
     let _owned = r;
     1
 }
@@ -14535,10 +14502,7 @@ pub fn array_iter_any_gt_tripwire(xs: &[u8; 4]) -> bool {
 
 spec! {
     requires: v.len() <= 4,
-    requires: v[0] <= 10,
-    requires: v[1] <= 10,
-    requires: v[2] <= 10,
-    requires: v[3] <= 10,
+    requires: v.iter().all(|x| *x <= 10),
     ensures: true,
 }
 /// A *symbolic-length* sum is unrolled to a bound the precondition must prove

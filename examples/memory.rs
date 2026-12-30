@@ -6,8 +6,8 @@
 //!
 //! Run with: `cargo run --features std --example memory`
 
-use verif::mem::{declare, Mem, MAX_CELLS};
-use verif::smt::{self, var, Verdict};
+use verif::mem::{MAX_CELLS, Mem, declare};
+use verif::smt::{self, Verdict, var};
 use verif::wp::{self, Stmt};
 
 fn main() {
@@ -88,10 +88,7 @@ fn main() {
                 first: &save_j,
                 second: &Stmt::Seq {
                     first: &save_t,
-                    second: &Stmt::Seq {
-                        first: &write_i,
-                        second: &write_j,
-                    },
+                    second: &Stmt::Seq { first: &write_i, second: &write_j },
                 },
             },
         };
@@ -99,8 +96,6 @@ fn main() {
         // Postcondition: the two cells exchanged contents.
         let post = smt::and(smt::eq(m.read(i), oj), smt::eq(m.read(j), oi));
         let report = wp::verify(&prog, smt::truth(true), post);
-        println!("obligations : {}", report.count);
-        println!("contract    : {}", verdict(&report.contract.discharge()));
         println!("verified    : {}\n", report.is_verified());
 
         // The frame part, as a separate obligation: a cell that is neither i nor
@@ -162,9 +157,9 @@ fn main() {
         let report = wp::verify(&prog, smt::truth(true), post);
         println!("for k := 0; k < 4; k += 1 {{ m[k] := 0 }}");
         println!("  invariant: forall j < k {{ m[j] == 0 }}");
-        println!("  obligations : {}", report.count);
+        println!("  obligations : {}", report.claims().count());
         println!("  verified    : {}", report.is_verified());
-        println!("  termination : {:?}", report.correctness());
+        println!("  establishes : {:?}", report.establishes());
         if let Some((ob, _)) = report.first_failure() {
             println!("  FAILED      : {:?}", ob.rule);
         }
