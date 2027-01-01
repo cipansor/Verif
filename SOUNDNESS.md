@@ -239,10 +239,11 @@ programs that were wrong for one reason.
 | 197 | a reference made with `mem::transmute` or out of a raw pointer to a box, a `Vec` or a variable that was freed or moved by then was looked through, returned or kept, where a call, a struct or an earlier round of a loop had it in between | false proof | `no_reference_from_an_earlier_round_is_looked_through` (`tests/mir/loose.rs`) | `a6db839` | 2026-12-29 |
 | 198 | what is in a `MaybeUninit` to which nothing was written was dropped by `assume_init_drop` or `ptr::drop_in_place`, and the function was proved | false proof | `nothing_is_dropped_that_was_not_written` (`tests/mir/unwritten.rs`) | `1ee7eec` | 2026-12-29 |
 | 199 | a `T` that `ptr::read`, `ManuallyDrop::take` or `assume_init_read` made a copy of was dropped, returned or given away twice, and the function was proved, though a `T` can be a `Box` | false proof | `what_is_read_out_is_not_dropped_where_it_was` (`tests/mir/copies.rs`) | `3cca8b5` | 2026-12-29 |
+| 200 | a macro with a rule such as `$( a $(b)? )* b c` was expanded by a later rule where a turn has to leave something for what comes behind the repetition, and the contract of that one was `verified`. It was so on a branch, and never released | false proof | `random_macros_of_two_words_expand_to_what_rustc_says` (`tests/mir/macros.rs`) | `e600d7c` | 2027-01-02 |
 
 ## What this says about a proof
 
-The last row is of 2026-12-29, and there were rows in every week before it in which somebody
+The last row is of 2027-01-02, and there were rows in every week before it in which somebody
 looked. So a `verified` is good evidence, and it is not certain. What makes it better evidence
 than the length of this list suggests:
 
