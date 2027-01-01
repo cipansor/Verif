@@ -99,6 +99,47 @@ pub fn printed(n: NonZeroU8) -> String { format!("{n} {n:?}") }
 }
 
 /// 0 gets in no other way: rustc has a place for `None` in there.
+/// `NonZeroU32` is another name of `NonZero<u32>`, and rustc prints that one. Where the field is
+/// of a type that is called so and is the crate's own, they have nothing to do with each other.
+#[test]
+fn a_number_that_is_not_0_has_two_names() {
+    told_apart(
+        r#"
+use std::marker::PhantomData;
+pub struct Idx<T> { raw: core::num::NonZeroU32, of: PhantomData<fn() -> T> }
+impl<T> Idx<T> {
+    spec! { ensures: ret as u64 + 1 == self.raw.get() as u64 }
+    pub fn index(&self) -> usize { self.raw.get() as usize - 1 }
+    spec! { ensures: ret < 9 }
+    pub fn index_cannot_prove_this(&self) -> usize { self.raw.get() as usize - 1 }
+    spec! { requires: i < 1000, ensures: ret.index() == i }
+    pub fn new(i: usize) -> Self {
+        Idx { raw: core::num::NonZeroU32::new(i as u32 + 1).unwrap(), of: PhantomData }
+    }
+    spec! { requires: i < 1000, ensures: ret.index() == i + 1 }
+    pub fn new_cannot_prove_this(i: usize) -> Self {
+        Idx { raw: core::num::NonZeroU32::new(i as u32 + 1).unwrap(), of: PhantomData }
+    }
+}
+spec! { ensures: ret == xs.get(at.index()).copied() }
+pub fn find(xs: &[u8], at: &Idx<u8>) -> Option<u8> { xs.get(at.index()).copied() }
+spec! { ensures: ret == xs.get(at.index() + 1).copied() }
+pub fn find_cannot_prove_this(xs: &[u8], at: &Idx<u8>) -> Option<u8> { xs.get(at.index()).copied() }
+
+pub mod own {
+    pub struct NonZeroU32(pub u32);
+    pub struct Of<T> { pub raw: NonZeroU32, pub of: T }
+    impl<T> Of<T> {
+        spec! { ensures: ret == self.raw.0 }
+        pub fn raw(&self) -> u32 { self.raw.0 }
+        spec! { ensures: ret != 0 }
+        pub fn raw_cannot_prove_this(&self) -> u32 { self.raw.0 }
+    }
+}
+"#,
+    );
+}
+
 #[test]
 fn a_number_that_is_not_0_is_not_made_of_bytes() {
     none_is_proved(

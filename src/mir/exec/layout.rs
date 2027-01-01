@@ -453,6 +453,22 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// What is in a `NonZero` of the library: a `u32` for a `NonZero<u32>`, and for a
+    /// `NonZeroU32`, which is another name of it.
+    fn non_zero(&self, ty: &Ty) -> Option<Ty> {
+        let Ty::Other(name) = ty else { return None };
+        let head = type_head(name);
+        if !matches!(self.declared(head), Ok(None)) {
+            return None;
+        }
+        let path = std_path(head).unwrap_or(head);
+        match (path, type_args(name).as_slice()) {
+            ("num::NonZero" | "NonZero", [of]) => Some(of.clone()),
+            (path, []) => old_non_zero(path),
+            _ => None,
+        }
+    }
+
     /// What a `Cell`, a `RefCell`, an `UnsafeCell` or an atomic of the library is of.
     pub(crate) fn cell(&self, ty: &Ty) -> Option<CellOf> {
         if let Some(of) = self.atomic(ty) {
@@ -1590,12 +1606,8 @@ impl<'a> Layouts<'a> {
             ("rc::RcInner" | "sync::ArcInner", [t]) => {
                 Shape::Record(Rc::new(RecordDef::with_counts(path == "sync::ArcInner", t)))
             }
-            // What it was called before there was one for all of them.
-            (path, []) if path.strip_prefix("num::").unwrap_or(path).starts_with("NonZero") => {
-                let of = path.strip_prefix("num::").unwrap_or(path).strip_prefix("NonZero")?;
-                let of = Ty::parse(&of.to_ascii_lowercase());
-                Int::of(&of)?;
-                Shape::Record(RecordDef::non_zero(&of))
+            (path, []) if old_non_zero(path).is_some() => {
+                Shape::Record(RecordDef::non_zero(&old_non_zero(path)?))
             }
             (path, args) => {
                 let (name, fields) = match (path.strip_prefix("ops::").unwrap_or(path), args) {
@@ -1795,6 +1807,7 @@ impl<'a> Layouts<'a> {
         };
         match (ty, printed) {
             _ if self.atomic(ty).is_some_and(|of| Some(of) == self.atomic(printed)) => true,
+            _ if self.non_zero(ty).is_some_and(|of| Some(of) == self.non_zero(printed)) => true,
             (Ty::Other(a), Ty::Other(b)) => {
                 // A parameter, a projection, an `impl Tr` or a name nothing declares.
                 let open =
@@ -1881,6 +1894,14 @@ pub(crate) struct Counted {
     pub(crate) atomic: bool,
     pub(crate) weak: bool,
     pub(crate) of: Ty,
+}
+
+/// The `u32` of `NonZeroU32`, which was a type of its own before there was one for all of them.
+fn old_non_zero(path: &str) -> Option<Ty> {
+    let of = path.strip_prefix("num::").unwrap_or(path).strip_prefix("NonZero")?;
+    let is_old = of.starts_with(['U', 'I']);
+    let of = Ty::parse(&of.to_ascii_lowercase());
+    Int::of(&of).filter(|_| is_old).map(|_| of)
 }
 
 /// The element of `[T; N]` and its length, where that has a name.
