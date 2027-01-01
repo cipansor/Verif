@@ -127,11 +127,8 @@ impl Macro {
         let rules = self.rules.as_ref().ok_or(Unsure)?;
         let input = Tokens::of(attributes(&t.list[open + 1..t.close(open)])).map_err(|_| Unsure)?;
         for rule in rules {
-            let mut m = Matching { t: &input, events: Vec::new(), steps: 0 };
-            if !matches!(m.run(&rule.matcher, 0, &Then::End)?, Answer::Yes) {
-                continue;
-            }
-            let names = bind(&mut m.events.iter());
+            let Some(events) = Matching::run(&input, &rule.matcher)? else { continue };
+            let names = bind(&mut events.iter());
             let body: Vec<Token<'e>> = rule.body.iter().map(Owned::token).collect();
             let body = Tokens::of(body).map_err(|_| Unsure)?;
             let mut out = Writer { input: &input, out: Vec::new(), last: None, parts };
@@ -266,157 +263,140 @@ fn bound_in(of: &[Pattern], out: &mut Vec<String>) {
     }
 }
 
-/// What is to be matched after the patterns at hand.
-enum Then<'p, 'k> {
+/// What is to be matched after the patterns at hand. What follows that is the one at an index
+/// of [`Matching::after`].
+#[derive(Clone, Copy)]
+enum Then<'p> {
     End,
     /// The group that closes here, and then the rest.
-    Leave(usize, &'p [Pattern], &'k Then<'p, 'k>),
-    /// Another turn of the repetition whose last one started here, or the rest. The turn is
-    /// taken by [`Matching::turn`], which is the only one that knows where the rest is.
-    Again(&'p Repeat, usize),
+    Leave(usize, &'p [Pattern], usize),
+    /// Another turn of a repetition whose last one started here, or the rest.
+    Again(&'p Repeat, usize, &'p [Pattern], usize),
 }
 
-/// What a match came to.
-enum Answer<'p> {
-    /// All of the patterns, and what comes after them, hold.
-    Yes,
-    /// Not this way.
-    No,
-    /// A turn of this repetition was taken and ends here, and the repetition says what
-    /// follows. It goes out to the [`Matching::turn`] of that repetition.
-    Again(&'p Repeat, usize),
+/// Where a match has come to: these patterns have to take what there is from `at` on, and then
+/// comes what is at `then`.
+#[derive(Clone, Copy)]
+struct State<'p> {
+    of: &'p [Pattern],
+    at: usize,
+    then: usize,
 }
 
+/// A repetition that took one more turn, and could have ended. It goes on like this if that turn
+/// leads nowhere.
+struct Other<'p> {
+    state: State<'p>,
+    /// How many there were.
+    events: usize,
+    after: usize,
+}
+
+/// A match in progress. It tries every way there is, and remembers on the heap those that are
+/// left, for a macro can be given as many things as there is memory for. How a turn of a
+/// repetition was matched is one of them: for `$( a $(b)? )* b c`, what comes after the
+/// repetition can need the `b` that the turn took.
 struct Matching<'t> {
     t: &'t Tokens<'t>,
     events: Vec<Event<'t>>,
-    steps: usize,
+    after: Vec<Then<'t>>,
+    others: Vec<Other<'t>>,
 }
 
 impl<'t> Matching<'t> {
-    /// Whether the patterns, and then what comes after them, take all that is left at `i`.
-    fn run(
-        &mut self,
-        of: &'t [Pattern],
-        i: usize,
-        then: &Then<'t, '_>,
-    ) -> Result<Answer<'t>, Unsure> {
-        self.steps += 1;
-        if self.steps > MAX_STEPS {
-            return Err(Unsure);
+    /// What the patterns bind when they take all there is, if they do.
+    fn run(t: &'t Tokens<'t>, of: &'t [Pattern]) -> Result<Option<Vec<Event<'t>>>, Unsure> {
+        let mut m = Matching { t, events: Vec::new(), after: vec![Then::End], others: Vec::new() };
+        let mut state = State { of, at: 0, then: 0 };
+        for _ in 0..MAX_STEPS {
+            if state.of.is_empty() && matches!(m.after[state.then], Then::End) {
+                if state.at == t.list.len() {
+                    return Ok(Some(m.events));
+                }
+            } else if let Some(next) = m.step(state)? {
+                state = next;
+                continue;
+            }
+            let Some(other) = m.others.pop() else { return Ok(None) };
+            m.events.truncate(other.events);
+            m.after.truncate(other.after);
+            m.events.push(Event::Close);
+            state = other.state;
         }
+        Err(Unsure)
+    }
+
+    /// One pattern further, or `None` where that is not what is there.
+    fn step(&mut self, State { of, at, then }: State<'t>) -> Result<Option<State<'t>>, Unsure> {
         let Some((first, rest)) = of.split_first() else {
-            return Ok(match *then {
-                Then::End if i == self.t.list.len() => Answer::Yes,
-                Then::End => Answer::No,
-                Then::Leave(close, rest, then) => match i == close {
-                    true => self.run(rest, i + 1, then)?,
-                    false => Answer::No,
-                },
+            return match self.after[then] {
+                Then::End => Ok(None),
+                Then::Leave(close, rest, then) => {
+                    Ok((at == close).then_some(State { of: rest, at: at + 1, then }))
+                }
                 // Of nothing there is one turn between two separators, and without one there is
                 // no end to them, so `rustc` does not take such a rule.
-                Then::Again(r, from) => match i > from || r.separator.is_some() {
-                    true => Answer::Again(r, i),
-                    false => Answer::No,
-                },
-            });
+                Then::Again(r, from, rest, then) if at > from || r.separator.is_some() => {
+                    self.turn(r, true, State { of: rest, at, then })
+                }
+                Then::Again(..) => Ok(None),
+            };
         };
         match first {
-            Pattern::Exact(text) => match self.exact(text, i)? {
-                Some(next) => self.run(rest, next, then),
-                None => Ok(Answer::No),
-            },
+            Pattern::Exact(text) => {
+                Ok(self.exact(text, at)?.map(|next| State { of: rest, at: next, then }))
+            }
             Pattern::Group(open, inner) => {
-                let own = self.t.list.get(i).is_some_and(|t| t.part.is_none());
-                let is = own && self.t.kind(i) == Some(Kind::Open) && self.t.text(i) == open;
-                match is {
-                    true => self.run(inner, i + 1, &Then::Leave(self.t.close(i), rest, then)),
-                    false => Ok(Answer::No),
+                let t = self.t;
+                let own = t.list.get(at).is_some_and(|t| t.part.is_none());
+                if !own || t.kind(at) != Some(Kind::Open) || t.text(at) != open {
+                    return Ok(None);
                 }
+                let then = self.then(Then::Leave(t.close(at), rest, then));
+                Ok(Some(State { of: inner, at: at + 1, then }))
             }
             Pattern::Var(name, kind) => {
-                let Some(next) = fragment::end(self.t, *kind, i)? else { return Ok(Answer::No) };
-                self.events.push(Event::Bound(name, *kind, i, next));
-                match self.run(rest, next, then)? {
-                    Answer::No => {
-                        self.back(1);
-                        Ok(Answer::No)
-                    }
-                    answer => Ok(answer),
-                }
+                let Some(next) = fragment::end(self.t, *kind, at)? else { return Ok(None) };
+                self.events.push(Event::Bound(name, *kind, at, next));
+                Ok(Some(State { of: rest, at: next, then }))
             }
             Pattern::Repeat(r) => {
                 self.events.push(Event::Open(r));
-                match self.turn(r, false, i, rest, then)? {
-                    Answer::No => {
-                        self.back(1);
-                        Ok(Answer::No)
-                    }
-                    answer => Ok(answer),
-                }
+                self.turn(r, false, State { of: rest, at, then })
             }
         }
     }
 
-    /// Forget the last events. It is the answer of what did not match.
-    fn back(&mut self, n: usize) {
-        self.events.truncate(self.events.len() - n);
-    }
-
-    /// One more turn of a repetition, or what comes after it.
-    ///
-    /// The turns of a repetition are a loop and not a call each: a macro that is given one
-    /// thousand things is matched in one stack frame, not one thousand. What comes after the
-    /// repetition is tried at the end of each turn that was taken, from the most turns to the
-    /// fewest, so where the last one does not fit the one before it is tried.
+    /// One more turn of a repetition, and if that leads nowhere `end`, which is what comes after
+    /// it. `again` says that there was a turn.
     fn turn(
         &mut self,
         r: &'t Repeat,
         again: bool,
-        i: usize,
-        rest: &'t [Pattern],
-        then: &Then<'t, '_>,
-    ) -> Result<Answer<'t>, Unsure> {
-        let entered = again;
-        let mut again = again;
-        // Where each turn that was taken ended, last one last, the first one being where it
-        // began: the repetition is of zero turns or more of them.
-        let mut ends = vec![i];
-        let mut cur = i;
-        let mut may_turn = true;
-        loop {
-            if may_turn {
-                let start = match &r.separator {
-                    Some(s) if again => self.exact(s, cur)?,
-                    _ => Some(cur),
-                };
-                if let Some(start) = start.filter(|_| r.op != '?' || !again) {
-                    self.events.push(Event::Turn);
-                    match self.run(&r.inner, start, &Then::Again(r, start))? {
-                        Answer::Again(of, at) if std::ptr::eq(of, r) => {
-                            cur = at;
-                            ends.push(at);
-                            again = true;
-                            continue;
-                        }
-                        Answer::No => self.back(1),
-                        answer => return Ok(answer),
-                    }
-                }
-                // What was not a turn is not tried again: the rest is, below.
-                may_turn = false;
-            }
-            let Some(end) = ends.pop() else { return Ok(Answer::No) };
-            // `+` is one turn or more, and a call that came for another turn already has it.
-            if ends.is_empty() && r.op == '+' && !entered {
-                return Ok(Answer::No);
-            }
+        end: State<'t>,
+    ) -> Result<Option<State<'t>>, Unsure> {
+        let start = match &r.separator {
+            _ if again && r.op == '?' => None,
+            Some(s) if again => self.exact(s, end.at)?,
+            _ => Some(end.at),
+        };
+        let can_end = again || r.op != '+';
+        let Some(start) = start else {
             self.events.push(Event::Close);
-            match self.run(rest, end, then)? {
-                Answer::No => self.back(1),
-                answer => return Ok(answer),
-            }
+            return Ok(can_end.then_some(end));
+        };
+        if can_end {
+            let (events, after) = (self.events.len(), self.after.len());
+            self.others.push(Other { state: end, events, after });
         }
+        self.events.push(Event::Turn);
+        let then = self.then(Then::Again(r, start, end.of, end.then));
+        Ok(Some(State { of: &r.inner, at: start, then }))
+    }
+
+    fn then(&mut self, then: Then<'t>) -> usize {
+        self.after.push(then);
+        self.after.len() - 1
     }
 
     /// The index after this token, when it is the one at `i`.
