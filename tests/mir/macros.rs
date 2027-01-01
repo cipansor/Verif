@@ -484,6 +484,9 @@ enum Part {
 struct Maker {
     dice: Dice,
     vars: usize,
+    /// Nothing but these, in groups and repetitions. With two words there are many ways to match
+    /// a rule, and mostly one of them takes everything.
+    words: Option<&'static [&'static str]>,
 }
 
 impl Maker {
@@ -491,8 +494,13 @@ impl Maker {
     fn parts(&mut self, depth: usize) -> Vec<Part> {
         let mut out = Vec::new();
         for _ in 0..1 + self.dice.roll(3) {
-            match self.dice.roll(if depth < 2 { 8 } else { 5 }) {
-                0 | 1 => out.push(Part::Plain(self.dice.pick(&PLAIN))),
+            let what = match self.words {
+                Some(_) if depth < 2 => [0, 0, 0, 5, 6, 6][self.dice.roll(6)],
+                Some(_) => 0,
+                None => self.dice.roll(if depth < 2 { 8 } else { 5 }),
+            };
+            match what {
+                0 | 1 => out.push(Part::Plain(self.dice.pick(self.words.unwrap_or(&PLAIN)))),
                 2..=4 => {
                     let kind = self.dice.roll(KINDS.len());
                     self.vars += 1;
@@ -605,17 +613,34 @@ fn bare(text: &str) -> String {
 
 #[test]
 fn random_macros_expand_to_what_rustc_says() {
+    expands_like_rustc(None);
+}
+
+/// Where a repetition ends, and what one of its turns takes, can depend on what comes much later.
+#[test]
+fn random_macros_of_two_words_expand_to_what_rustc_says() {
+    expands_like_rustc(Some(&["a", "b"]));
+}
+
+fn expands_like_rustc(words: Option<&'static [&'static str]>) {
     let Some(rustc) = rustc() else { return };
     let (seed, cases, dice) = sweep(120);
     let cases = cases as usize;
-    let mut make = Maker { dice, vars: 0 };
+    let mut make = Maker { dice, vars: 0, words };
     let programs: Vec<String> = (0..cases)
         .map(|_| {
-            let rules: Vec<Vec<Part>> = (0..1 + make.dice.roll(3)).map(|_| make.parts(0)).collect();
+            let mut rules: Vec<Vec<Part>> =
+                (0..1 + make.dice.roll(3)).map(|_| make.parts(0)).collect();
             let chosen = make.dice.roll(rules.len());
+            if words.is_some() {
+                // For what none of the others takes.
+                make.vars += 1;
+                let all = Part::Var(make.vars, 1);
+                rules.push(vec![Part::Repeat(vec![all], "", "*")]);
+            }
             let mut text = format!("{SPEC}macro_rules! m {{\n");
-            for r in &rules {
-                let out = make.output(r);
+            for (n, r) in rules.iter().enumerate() {
+                let out = format!("{n} {}", make.output(r));
                 writeln!(
                     text,
                     "    ({}) => {{ spec! {{ ensures: [ {out} ] }} fn f() {{}}\n        \
@@ -674,7 +699,8 @@ fn random_macros_expand_to_what_rustc_says() {
 
 /// rustc names the type of a closure by where it is written, which for those of a macro is one
 /// place for all of them. The numbers differ, so to take one for another is to be wrong.
-/// The same for a type, for a token, and for a turn of a repetition that takes nothing.
+/// The same for a type, for a token, and for a turn of a repetition that takes nothing. What a
+/// turn took can be needed behind the repetition, and then the turn took less.
 #[test]
 fn a_rule_is_taken_when_it_is_for_the_compiler() {
     told_apart(
@@ -703,6 +729,22 @@ fn a_rule_is_taken_when_it_is_for_the_compiler() {
                  pub fn $f() -> u8 { 1 } };
          }
          macro_rules! hand { ($f:ident) => { name! { $f $crate::x } } }
+         macro_rules! less {
+             ($( a $(b)? )* b c $f:ident) => { /// ensures: ret == 2
+                 pub fn $f() -> u8 { 2 } };
+             ($( [ $( a $(b)* ),+ ] )+ [ a b b ] $f:ident) => { /// ensures: ret == 4
+                 pub fn $f() -> u8 { 3 } };
+             ($($t:tt)*) => { last! { $($t)* } };
+         }
+         macro_rules! last {
+             ($f:ident) => { /// ensures: ret == 1 || ret == 2 || ret == 3
+                 pub fn $f() -> u8 { 1 } };
+             ($a:tt $($b:tt)+) => { last! { $($b)+ } };
+         }
+         less! { a b c its_own }
+         less! { a b a b b c after_two }
+         less! { a a c neither }
+         less! { [a b, a] [a b b] [a b b] group_cannot_prove_this }
          ty! { a Foo(u8) }
          ty! { b a::b<u8>::C }
          ty! { true_cannot_prove_this true }

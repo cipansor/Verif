@@ -369,3 +369,23 @@ fn a_function_that_breaks_an_invariant_says_which_and_is_known_to_be_private() {
         assert_eq!(format!("{breaks}{exported}"), want, "{src}");
     }
 }
+
+/// A repetition is matched turn after turn in one frame, not one call each: a macro that is
+/// given ten thousand things is read on a stack that a call a turn would not fit in. The
+/// table of intrinsics of a large crate is such a macro.
+#[test]
+fn a_repetition_of_many_turns_is_matched_without_recursing() {
+    let turns = ";".repeat(10_000);
+    let src = format!(
+        "macro_rules! many {{ ($($t:tt)*) => {{ $($t)* }} }}\n\
+         many! {{ /// ensures: ret == 1\nfn f() {{}} {turns} }}"
+    );
+    let specs = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || read(&src, &[]))
+        .expect("a thread")
+        .join()
+        .expect("no overflow");
+    assert_eq!(contracts(&specs), ["f: ; ret == 1"]);
+    assert!(specs.krate.strays.is_empty(), "{:?}", specs.krate.strays);
+}
