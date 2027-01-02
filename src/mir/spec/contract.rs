@@ -25,6 +25,8 @@ pub struct FnContract {
     pub variant: Option<String>,
     /// `unwind:` how many times to go round a loop that has no invariant.
     pub unwind: Option<u32>,
+    /// `panics_if:` when the function may panic. It does for no other input.
+    pub panics_if: Vec<String>,
     /// `breaks:` the structs whose `invariant:` the function neither relies on nor keeps.
     pub breaks: Vec<String>,
     /// What looks like a clause and is not one, with its line and what is wrong with it.
@@ -39,7 +41,8 @@ pub struct FnContract {
 impl FnContract {
     /// What each clause that is a formula says.
     pub(crate) fn clauses(&self) -> impl Iterator<Item = &str> {
-        let all = [&self.requires, &self.ensures, &self.invariants, &self.decreases];
+        let all =
+            [&self.requires, &self.ensures, &self.invariants, &self.decreases, &self.panics_if];
         all.into_iter().flatten().chain(&self.variant).map(String::as_str)
     }
 
@@ -51,6 +54,7 @@ impl FnContract {
             && self.decreases.is_empty()
             && self.variant.is_none()
             && self.unwind.is_none()
+            && self.panics_if.is_empty()
             && self.breaks.is_empty()
             && self.unknown.is_empty()
     }

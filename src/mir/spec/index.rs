@@ -305,6 +305,14 @@ impl Crate {
         found(&self.index.fns, name)
     }
 
+    /// What a report calls a function.
+    pub(crate) fn label(&self, f: &SourceFn) -> String {
+        match f.owner {
+            Owner::Impl(i) => format!("{}::{}", self.impls[i].label, f.name),
+            _ => f.path.clone(),
+        }
+    }
+
     /// The functions of an `impl` or a trait, or of neither.
     pub(crate) fn fns_in(&self, owner: Owner) -> &[usize] {
         self.index.fns_in.get(&owner).map_or(&[], Vec::as_slice)

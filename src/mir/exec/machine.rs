@@ -8,6 +8,7 @@ use crate::mir::exec::infer::{Bounds, GivenUp};
 use crate::mir::exec::loops::{LoopContract, LoopContracts, Loops};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, Obligation, ObligationKind, Unexplored};
+use crate::mir::exec::panics::{May, Saying};
 use crate::mir::exec::pointer::UNSAID;
 use crate::mir::exec::root::Root;
 use crate::mir::exec::state::{Flow, Frame, Region, State};
@@ -112,6 +113,12 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) spent: Vec<(String, Pred)>,
     /// The code that is not here of which a call was counted as one step.
     pub(crate) one_each: RefCell<BTreeSet<String>>,
+    /// How often a function can panic that says when it does.
+    pub(super) times_it_may: usize,
+    /// What those say that were run, and `None` for the others.
+    pub(super) say_when: BTreeMap<*const MirFn, Option<Rc<Saying>>>,
+    /// Those that are being run, by the call.
+    pub(super) may_panic: BTreeMap<u32, May>,
     pub(crate) mode: Mode,
     pub(crate) given_up: GivenUp,
     /// Whether what is being run can do nothing undefined by itself, where that is asked for.
@@ -128,6 +135,7 @@ pub(crate) struct Mark {
     unknown: usize,
     owed: usize,
     unclear: usize,
+    times_it_may: usize,
 }
 
 impl<'m, 'a> Machine<'m, 'a> {
@@ -182,6 +190,9 @@ impl<'m, 'a> Machine<'m, 'a> {
             quiet: 0,
             spent: Vec::new(),
             one_each: RefCell::default(),
+            times_it_may: 0,
+            say_when: BTreeMap::new(),
+            may_panic: BTreeMap::new(),
             mode: Mode::default(),
             given_up: GivenUp::default(),
             careful: false,
@@ -471,17 +482,15 @@ impl<'m, 'a> Machine<'m, 'a> {
             return st.assume(smt::not(when));
         }
         st.assume(smt::not(when));
-        if let Some(owed) = &mut self.owed {
-            let both = smt::and(before, when);
-            // `x % 2` is checked too.
-            if smt::truth_of(both) != Some(false) {
-                owed.push((both, message));
-            }
-            return;
+        let both = smt::and(before, when);
+        if self.owed.is_some() {
+            // `x % 2` is checked too, and nothing is told of it.
+            return self.tells_of(both, message);
         }
         if self.mode.keeps {
-            return self.seen_after_a_panic(st, smt::and(before, when));
+            return self.seen_after_a_panic(st, both);
         }
+        let Some(before) = self.unsaid_on(before, both, &message) else { return };
         let ask = |m: &Self, path| m.find_where(path, when);
         let verdict = self.whatever_the_layout(before, when, ask);
         self.oblige(ObligationKind::Panic { message }, verdict);
@@ -520,6 +529,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.halted = false;
         let report = std::mem::replace(&mut self.report, outer);
         report.processor.iter().for_each(|name| self.report.needs(name));
+        self.report.may_panic.extend(report.may_panic.iter().cloned());
         (out, report)
     }
 
@@ -546,7 +556,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         let unknown = self.report.unknown_paths.len();
         let all = |of: &Option<Vec<(Pred, String)>>| of.as_ref().map_or(0, Vec::len);
         let (owed, unclear) = (all(&self.owed), all(&self.unclear));
-        Mark { obligations, unknown, owed, unclear }
+        Mark { obligations, unknown, owed, unclear, times_it_may: self.times_it_may }
     }
 
     /// Take out of the report what came after a mark.
@@ -570,6 +580,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.report.unknown_paths.len() > since.unknown
             || self.unclear.as_ref().is_some_and(|all| all.len() > since.unclear)
             || self.report.obligations[since.obligations..].iter().any(|o| !o.is_discharged())
+            || self.times_it_may > since.times_it_may
             || owed.any(|reached| self.find(reached) != Verdict::Unsat)
             || !st.mem.is_shaken_like(before)
             || !st.mem.changes_since(self.cx, before, None).is_empty()
@@ -1050,6 +1061,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         if self.entered.insert((std::ptr::from_ref(f), self.trace.last().copied())) {
             self.blocks += f.blocks.len();
         }
+        let may_panic = self.may_panic_with(f, &args, &mut state);
         let mut frame = self.frame(f, depth);
         let contracts = self.callee_loops(&frame)?;
         let names: BTreeMap<String, Value> = match contracts.is_empty() {
@@ -1064,7 +1076,9 @@ impl<'m, 'a> Machine<'m, 'a> {
         }
         let mut region = Region::body(entry, state);
         self.active.push(frame.call);
+        self.may_panic.extend(may_panic.map(|may| (frame.call, may)));
         self.run(&frame, &mut region);
+        self.may_panic.remove(&frame.call);
         self.active.pop();
         self.trace.truncate(depth as usize);
         let mut done = Vec::with_capacity(region.returned.len());

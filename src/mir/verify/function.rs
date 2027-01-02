@@ -182,7 +182,7 @@ fn outcome(env: &Linked<'_>, report: &exec::MirReport) -> FnOutcome {
     FnOutcome::Verified {
         obligations: report.obligations.len(),
         panics_ruled_out: report.panics_ruled_out(),
-        as_long_as: all_shown(env, &report.brought),
+        as_long_as: all_shown(env, &report.brought.union(&report.may_panic).cloned().collect()),
         one_step_each: all_shown(env, &report.one_step_each),
         given: report.relied.iter().filter(|s| env.specs.krate.is_found(s)).cloned().collect(),
         processor: report.processor.iter().cloned().collect(),

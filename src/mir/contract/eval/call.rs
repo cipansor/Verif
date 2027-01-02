@@ -3,7 +3,7 @@
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::types::declared;
 use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show};
-use crate::mir::exec::{Answer, CalleeName, Meant, Memory, Target, Value};
+use crate::mir::exec::{Answer, CalleeName, Meant, Memory, Target, Value, without_a_name};
 use crate::mir::parse::{BinOp, Int, MirFn, Ty};
 use crate::smt::{self, Pred};
 
@@ -75,7 +75,7 @@ impl<'a> Eval<'_, 'a> {
     /// What has to be so for an answer to mean something.
     fn owes(&self, name: &str, answer: &Answer, computed: bool) {
         for (panics, message) in &answer.panics {
-            let what = format!("`{name}(..)` not to panic ({message})");
+            let what = format!("`{name}(..)` not to panic ({})", without_a_name(message));
             self.need(smt::not(*panics), what, !computed);
         }
         for (when, why) in &answer.unclear {

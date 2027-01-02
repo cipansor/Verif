@@ -556,6 +556,7 @@ impl<'s> Items<'_, '_, 's> {
             (contract.ensures.len(), "ensures"),
             (contract.decreases.len(), "decreases"),
             (contract.breaks.len(), "breaks"),
+            (contract.panics_if.len(), "panics_if"),
         ] {
             if clauses > 0 {
                 let mut why = format!("`{keyword}:` is about a function, and this is over a loop");

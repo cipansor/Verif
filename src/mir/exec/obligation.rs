@@ -300,6 +300,8 @@ pub struct MirReport {
     /// The code that was called and is not here: what came with a type parameter, a `dyn` or a
     /// function that is given. That it does not panic is for whoever brings it to see to.
     pub brought: BTreeSet<String>,
+    /// The functions that say when they panic, and can do so here.
+    pub(crate) may_panic: BTreeSet<String>,
     /// That of which each call was counted as one step, where steps are counted.
     pub one_step_each: BTreeSet<String>,
     /// The features that the processor has to have, where nothing says that it does.

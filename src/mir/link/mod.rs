@@ -196,6 +196,8 @@ pub(crate) struct Pairs<'a> {
     pub(crate) lets_loose: bool,
     /// Whether code that came from elsewhere may keep a reference. See [`Linked::lets_keep`].
     lets_keep: OnceLock<bool>,
+    /// Whether some function says when it may panic.
+    pub(crate) has_panics_if: bool,
     /// Whether some function makes a number of an address, or puts one in an atomic.
     pub(crate) gives_addresses: bool,
     /// The traits whose every `impl` is known.
@@ -298,6 +300,10 @@ impl<'a> Pairs<'a> {
             lets_loose: prog.fns.iter().any(MirFn::lets_loose)
                 || krate.fns.iter().any(|f| f.is_unsafe && !f.has_body),
             lets_keep: OnceLock::new(),
+            has_panics_if: krate
+                .fns
+                .iter()
+                .any(|f| f.contract.as_ref().is_some_and(|c| !c.panics_if.is_empty())),
             gives_addresses: prog.fns.iter().any(MirFn::gives_addresses),
             minds_buffers: prog.fns.iter().any(|f| f.minds_buffers() || f.lets_loose())
                 || krate.fns.iter().any(|f| {
