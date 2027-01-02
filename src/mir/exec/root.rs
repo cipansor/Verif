@@ -396,6 +396,7 @@ impl<'a> Machine<'_, 'a> {
             self.unknown("function has no basic blocks");
             return Ok(());
         };
+        self.confirm(f)?;
         self.frames.insert(0, f);
         let mut frame = Frame { f, call: 0, depth: 0, cfg: self.cfg(f), loops: Rc::default() };
         for (l, value) in locals {

@@ -816,3 +816,18 @@ pub fn broken_cannot_prove_this(s: &mut S, f: &mut fmt::Formatter<'_>) -> fmt::R
 "#,
     );
 }
+
+/// The library has some types in two modules. The source can say either, and rustc prints one.
+#[test]
+fn a_type_of_two_modules_is_one() {
+    sorted(
+        r#"
+use std::collections::hash_map::{DefaultHasher, RandomState};
+pub struct S { h: RandomState, d: DefaultHasher, m: std::collections::btree_map::BTreeMap<u8, u8>, k: u8 }
+pub fn renewed(s: &mut S, h: RandomState) -> u8 { s.h = h; s.k }
+pub fn hashed(s: &mut S, d: DefaultHasher) -> u8 { s.d = d; s.k }
+pub fn of_a_map(s: &mut S) -> usize { s.k = 1; s.m.len() }
+pub fn another_cannot_prove_this(s: &mut S, h: RandomState) { s.h = h; assert!(s.k == 1); }
+"#,
+    );
+}

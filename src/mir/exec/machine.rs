@@ -962,11 +962,10 @@ impl<'m, 'a> Machine<'m, 'a> {
         })
     }
 
-    /// Run a body to its returns, giving each path's state and what it returned.
     /// Check what the source says of the fields a body uses against what rustc printed of
     /// them. The two only differ when the source was misread, and then every verdict that
     /// depends on the layout would be about another program.
-    fn confirm(&mut self, f: &'a MirFn) -> Result<(), Stuck> {
+    pub(super) fn confirm(&mut self, f: &'a MirFn) -> Result<(), Stuck> {
         if !self.confirmed.insert(std::ptr::from_ref(f)) {
             return Ok(());
         }
@@ -985,6 +984,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         Ok(())
     }
 
+    /// Run a body to its returns, giving each path's state and what it returned.
     pub(crate) fn run_body(
         &mut self,
         f: &'a MirFn,

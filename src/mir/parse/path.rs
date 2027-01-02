@@ -76,6 +76,51 @@ pub(crate) fn is_std_alias(path: &str) -> bool {
     path.starts_with("primitive::") || path.starts_with("simd::") || of_c || MORE.contains(&name)
 }
 
+/// Whether a path of the standard library, without the name of its crate, is another name of a
+/// type that has none there, such as a number. What the numbers of C are hangs on the target.
+pub(crate) fn can_stand_for(path: &str, ty: &str) -> bool {
+    if let Some(name) = path.strip_prefix("primitive::") {
+        return name == ty;
+    }
+    let of: &[&str] = match tail(path) {
+        "c_char" => &["i8", "u8"],
+        "c_schar" => &["i8"],
+        "c_uchar" => &["u8"],
+        "c_short" => &["i16"],
+        "c_ushort" => &["u16"],
+        "c_int" => &["i16", "i32"],
+        "c_uint" => &["u16", "u32"],
+        "c_long" => &["i32", "i64"],
+        "c_ulong" => &["u32", "u64"],
+        "c_longlong" => &["i64"],
+        "c_ulonglong" => &["u64"],
+        "c_float" => &["f32"],
+        "c_double" => &["f32", "f64"],
+        "RawFd" => &["i32"],
+        "ParseError" => &["!"],
+        _ => &[],
+    };
+    of.contains(&ty)
+}
+
+/// Whether two paths of the standard library, without the names of its crates, are of one type
+/// that is in two modules of it.
+pub(crate) fn is_one_of_std(a: &str, b: &str) -> bool {
+    const TWICE: [(&str, &str); 9] = [
+        ("collections::binary_heap::BinaryHeap", "collections::BinaryHeap"),
+        ("collections::btree_map::BTreeMap", "collections::BTreeMap"),
+        ("collections::btree_set::BTreeSet", "collections::BTreeSet"),
+        ("collections::hash_map::DefaultHasher", "hash::DefaultHasher"),
+        ("collections::hash_map::HashMap", "collections::HashMap"),
+        ("collections::hash_map::RandomState", "hash::RandomState"),
+        ("collections::hash_set::HashSet", "collections::HashSet"),
+        ("collections::linked_list::LinkedList", "collections::LinkedList"),
+        ("collections::vec_deque::VecDeque", "collections::VecDeque"),
+    ];
+    let one = |p: &str| TWICE.iter().find(|(of, _)| *of == p).map(|(_, by)| *by);
+    one(a).unwrap_or(a) == one(b).unwrap_or(b)
+}
+
 /// Whether `path` ends with the whole segments of `suffix`, and is longer.
 pub(crate) fn is_path_suffix(path: &str, suffix: &str) -> bool {
     let rest = path.strip_suffix(suffix);

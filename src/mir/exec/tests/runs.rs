@@ -410,3 +410,36 @@ fn a_call_that_does_not_return_is_named_for_what_it_does() {
         fails(&mir, "f", &["ensures: true"], label);
     }
 }
+
+/// Where the source and rustc give a field two types, nothing is said of the function that reads it
+/// and of one that calls it.
+#[test]
+fn a_field_has_the_type_that_rustc_gives_it() {
+    let mir = |ty: &str| {
+        format!(
+            "fn get(_1: &S) -> u32 {{\n    debug s => _1;\n    let mut _0: u32;\n    let mut _2: {ty};\n\n    \
+             bb0: {{\n        _2 = copy ((*_1).0: {ty});\n        \
+             _0 = move _2 as u32 (IntToInt);\n        return;\n    }}\n}}\n\n\
+             fn calls(_1: &S) -> u32 {{\n    debug s => _1;\n    let mut _0: u32;\n\n    \
+             bb0: {{\n        _0 = get(copy _1) -> [return: bb1, unwind continue];\n    }}\n\n    \
+             bb1: {{\n        return;\n    }}\n}}\n"
+        )
+    };
+    let source = |ty: &str| {
+        format!(
+            "struct S {{ n: {ty} }}\n/// ensures: ret <= 255\nfn get(s: &S) -> u32 {{ s.n as u32 }}\n\
+             /// ensures: ret <= 255\nfn calls(s: &S) -> u32 {{ get(s) }}\n"
+        )
+    };
+    for name in ["get", "calls"] {
+        let out = verify_in(&source("u8"), &mir("u8"), name);
+        assert!(out.is_verified(), "`{name}`: {out}");
+        for same in ["core::primitive::u8", "std::ffi::c_uchar"] {
+            let out = verify_in(&source(same), &mir("u8"), name);
+            assert!(!out.to_string().contains("rustc gives it"), "`{name}` of a `{same}`: {out}");
+        }
+        let out = verify_in(&source("u8"), &mir("u16"), name);
+        assert!(!out.is_verified(), "`{name}`: {out}");
+        assert!(out.to_string().contains("rustc gives it `u16`"), "`{name}`: {out}");
+    }
+}

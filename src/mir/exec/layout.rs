@@ -16,7 +16,9 @@ use crate::mir::exec::promised::Promised;
 use crate::mir::exec::symbols::is_code;
 use crate::mir::exec::value::Grant;
 use crate::mir::link::{Bindings, Linked};
-use crate::mir::parse::path::{is_std_alias, std_path, tail, type_args, type_head};
+use crate::mir::parse::path::{
+    can_stand_for, is_one_of_std, is_std_alias, std_path, tail, type_args, type_head,
+};
 use crate::mir::parse::{Int, Len, Proj, Real, Ty, split_top_level};
 use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{
@@ -1879,6 +1881,13 @@ impl<'a> Layouts<'a> {
         let all = |a: &[Ty], b: &[Ty]| {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.agree(a, b, want))
         };
+        let is_path = |t: &Ty| matches!(t, Ty::Other(name) if name.starts_with('<'));
+        if want == Want::Certain && (is_path(ty) || is_path(printed)) {
+            let (a, b) = (self.normal(ty), self.normal(printed));
+            if (&a, &b) != (ty, printed) {
+                return self.agree(&a, &b, want);
+            }
+        }
         match (ty, printed) {
             _ if self.is_one_number(ty, printed) => true,
             (Ty::Other(a), Ty::Other(b)) => {
@@ -1892,6 +1901,7 @@ impl<'a> Layouts<'a> {
                 t.starts_with(['<', '?', '{'])
                     || t.contains(' ')
                     || self.is_loose(t)
+                    || std_path(t).is_some_and(|p| can_stand_for(p, &other.label()))
                     || want == Want::Possible && self.is_alias(t)
             }
             (Ty::Tuple(a), Ty::Tuple(b)) => all(a, b),
@@ -1943,6 +1953,7 @@ impl<'a> Layouts<'a> {
         let is_bare = |p: &str| !p.contains("::");
         match (std_path(a), std_path(b)) {
             _ if a == b => (!self.krate.is_in_either(a)).then_some(true),
+            (Some(x), Some(y)) if is_one_of_std(x, y) => Some(true),
             (Some(x), Some(y)) => {
                 (tail(x) != tail(y) && !is_std_alias(x) && !is_std_alias(y)).then_some(false)
             }
