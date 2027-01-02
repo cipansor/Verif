@@ -831,3 +831,30 @@ pub fn another_cannot_prove_this(s: &mut S, h: RandomState) { s.h = h; assert!(s
 "#,
     );
 }
+
+/// Nothing is written through a `Cow` of a text or of bytes. One of cells leads to them.
+#[test]
+fn a_cow_that_is_given_out_leads_to_nothing_that_can_be_written() {
+    sorted(
+        r#"
+use std::borrow::Cow;
+use std::cell::Cell;
+/// invariant: self.n <= 9
+pub struct Small { n: u8 }
+impl Small {
+    pub fn new() -> Self { Small { n: 3 } }
+    pub fn add(&mut self) { if self.n < 9 { self.n += 1; } }
+    pub fn add_cannot_prove_this(&mut self) { self.n += 1; }
+    pub fn name(&mut self) -> Cow<'static, str> { self.n = 2; Cow::Borrowed("x") }
+    pub fn name_cannot_prove_this(&mut self) -> Cow<'static, str> { self.n = 20; Cow::Borrowed("x") }
+    pub fn part<'a>(&mut self, of: &'a str) -> Cow<'a, str> {
+        if of.len() > 3 { Cow::Borrowed(of) } else { Cow::Owned(of.to_string()) }
+    }
+    pub fn bytes<'a>(&mut self, of: &'a [u8]) -> Cow<'a, [u8]> { Cow::Borrowed(of) }
+    pub fn cells_is_not_known<'a>(&mut self, of: &'a [Cell<u8>]) -> Cow<'a, [Cell<u8>]> {
+        Cow::Borrowed(of)
+    }
+}
+"#,
+    );
+}

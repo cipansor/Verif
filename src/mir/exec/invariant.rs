@@ -896,6 +896,16 @@ impl<'a> Machine<'_, 'a> {
             // Who has one can only have its `write_str` run, which is checked on its own. To make
             // one that leads to a field is a call that is not modelled.
             true if std_path(head) == Some("fmt::Formatter") => true,
+            // It has a `str` or a slice, or the `String` or the `Vec` that is made of one. What is
+            // made of another type is said by that.
+            true if std_path(head) == Some("borrow::Cow") => {
+                let of: Vec<Ty> = type_args(name);
+                matches!(of.as_slice(), [of] if match self.cx.layouts.shape(of) {
+                    Shape::Str => true,
+                    Shape::Slice(elem) => through(&elem),
+                    _ => false,
+                })
+            }
             true => OVER.contains(&tail(head)) && type_args(name).iter().all(through),
             false => !name.contains(' '),
         }
