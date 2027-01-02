@@ -250,6 +250,7 @@ impl Crate {
         // left out, is said where the other crate is checked.
         self.macros.append(&mut other.macros);
         self.uses_macros_of_another |= other.uses_macros_of_another;
+        self.has_no_derives &= other.has_no_derives;
         self.not_seen.calls.append(&mut other.not_seen.calls);
         self.not_seen.words.append(&mut other.not_seen.words);
         self.not_seen.of_items.append(&mut other.not_seen.of_items);

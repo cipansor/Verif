@@ -1,7 +1,6 @@
 //! The crate's source, read and resolved.
 
-use crate::mir::parse::path::is_path_suffix;
-use crate::mir::parse::path::std_path;
+use crate::mir::parse::path::{is_path_suffix, std_path, tail};
 use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::cfg::{CfgSet, Presence};
 use crate::mir::spec::contract::FnContract;
@@ -202,7 +201,10 @@ impl Crate {
                 let own = |n: &str| (n == "Self").then(|| i.ty.clone());
                 let args = of.args.iter().map(|a| self.ty(a, i.scope, &i.params).substitute(&own));
                 of.args = args.collect();
-                of.id = self.trait_named(&of.path, i.scope, derived);
+                of.id = match derived {
+                    true => self.trait_derived(&of.path, i.scope),
+                    false => self.trait_named(&of.path, i.scope),
+                };
                 // `impl Add<S> for S` is `impl Add for S`, and that is what rustc prints.
                 if of.args == [i.ty.clone()] && self.is_of_itself(&of.id) {
                     of.args.clear();
@@ -272,19 +274,58 @@ impl Crate {
         }
     }
 
-    /// The trait a path names in an `impl` header or a `#[derive]`.
-    fn trait_named(&self, path: &str, scope: ScopeId, derived: bool) -> TraitId {
-        let found = self.resolve(scope, path, Space::Types);
-        let builtin = DERIVED.iter().find(|(n, _)| *n == path);
-        match (found, builtin) {
-            // The derive macro of this name is a different item than a trait of the crate.
-            (Res::External(p), Some((n, m))) if derived && !p.ends_with(&format!("{m}::{n}")) => {
-                TraitId::Unknown
-            }
-            (_, Some((n, m))) if derived => TraitId::External(format!("std::{m}::{n}")),
-            (Res::Item(Item::Trait(i)), _) if !derived => TraitId::Local(i),
-            (Res::External(p), _) => TraitId::External(p),
+    /// The trait a path names in an `impl` header.
+    fn trait_named(&self, path: &str, scope: ScopeId) -> TraitId {
+        match self.resolve(scope, path, Space::Types) {
+            Res::Item(Item::Trait(i)) => TraitId::Local(i),
+            Res::External(p) => TraitId::External(p),
             _ => TraitId::Unknown,
+        }
+    }
+
+    /// The trait a path names in a `#[derive]`.
+    ///
+    /// What the library's macros make of a type is known without a look at it. A macro of another
+    /// crate can have the same name and make anything, so a name that could be of one is of
+    /// nothing that is known.
+    fn trait_derived(&self, path: &str, scope: ScopeId) -> TraitId {
+        let found = self.resolve(scope, path, Space::Types);
+        let Some((name, module)) = DERIVED.iter().find(|(n, _)| *n == tail(path)) else {
+            return match found {
+                Res::External(p) => TraitId::External(p),
+                _ => TraitId::Unknown,
+            };
+        };
+        let is_it = |p: &str| {
+            std_path(p).and_then(|p| p.strip_suffix(name)?.strip_suffix("::")).is_some_and(
+                |within| {
+                    within == *module || within == "prelude" || within.starts_with("prelude::")
+                },
+            )
+        };
+        let is_certain = match path == *name {
+            false => matches!(&found, Res::External(p) if is_it(p)),
+            // An import goes before what `#[macro_use]` brings in, and that before the prelude. A
+            // macro is another item than a trait or a type, so the module can have one of these by
+            // the same name.
+            true => {
+                let here = self.scopes[scope].module;
+                let around = std::iter::successors(Some(scope), |&s| self.scopes[s].parent);
+                let mut imports = around
+                    .take_while(|&s| self.scopes[s].module == here)
+                    .flat_map(|s| self.scopes[s].uses.iter().map(move |u| (s, u)))
+                    .filter(|(_, u)| u.name.as_deref() == Some(*name))
+                    .map(|(s, u)| self.import(s, u, Space::Types))
+                    .peekable();
+                match imports.peek() {
+                    Some(_) => imports.all(|i| matches!(i, Res::External(p) if is_it(&p))),
+                    None => !self.uses_macros_of_another || self.has_no_derives,
+                }
+            }
+        };
+        match is_certain {
+            true => TraitId::External(format!("std::{module}::{name}")),
+            false => TraitId::Unknown,
         }
     }
 

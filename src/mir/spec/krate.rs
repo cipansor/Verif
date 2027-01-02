@@ -42,6 +42,9 @@ pub(crate) struct Crate {
     pub(crate) macros: BTreeSet<String>,
     /// Whether `#[macro_use]` brings in those of another crate.
     pub(crate) uses_macros_of_another: bool,
+    /// Whether the build has no library of procedural macros, so that each `#[derive]` of a name
+    /// that the standard library has is that one.
+    pub(crate) has_no_derives: bool,
     /// What may be made by the macros that were not expanded.
     pub(crate) not_seen: NotSeen,
     /// The crates of the standard library that it certainly has.

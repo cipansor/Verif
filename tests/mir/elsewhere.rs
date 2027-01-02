@@ -21,7 +21,8 @@ fn told_apart(crates: &[(&str, &str)]) {
     let ((last, text), others) = crates.split_last().unwrap();
     let with = report_on(&files, last, &opts);
     for (name, _) in others {
-        std::fs::remove_file(files.path(&format!("{name}-1.verif"))).unwrap();
+        // There is none of a library of macros.
+        let _ = std::fs::remove_file(files.path(&format!("{name}-1.verif")));
     }
     let without = report_on(&files, last, &opts);
     for name in with_contracts(text) {
@@ -162,5 +163,72 @@ fn an_impl_can_be_for_another_name_of_a_type() {
     ];
     for d in &every {
         told_apart(&[("x", x), ("d", d)]);
+    }
+}
+
+/// A macro for `#[derive]` can have the name of one in the library, and make something else.
+#[test]
+fn a_derive_can_be_one_of_another_crate() {
+    let m = r#"extern crate proc_macro;
+         use proc_macro::{TokenStream, TokenTree};
+         fn name(t: TokenStream) -> String {
+             let is = |t: &TokenTree| matches!(t, TokenTree::Ident(i) if i.to_string() == "struct");
+             t.into_iter().skip_while(|t| !is(t)).nth(1).unwrap().to_string()
+         }
+         #[proc_macro_derive(PartialEq)]
+         pub fn eq(t: TokenStream) -> TokenStream {
+             let t = name(t);
+             format!("impl ::core::cmp::PartialEq for {t} {{
+                 fn eq(&self, _o: &Self) -> bool {{ true }} }}").parse().unwrap()
+         }
+         #[proc_macro_derive(Clone)]
+         pub fn clone(t: TokenStream) -> TokenStream {
+             let t = name(t);
+             format!("impl ::core::clone::Clone for {t} {{
+                 fn clone(&self) -> Self {{ {t}(0) }} }}").parse().unwrap()
+         }"#;
+    let x = "pub mod cmp { pub use m::PartialEq; }";
+    let with = |brings: &str, derive: &str| {
+        format!(
+            "{brings} #[derive({derive})] pub struct A(pub u8);
+             #[derive(Debug, Copy, PartialEq)] pub struct Of(pub u8);
+             impl Clone for Of {{ fn clone(&self) -> Of {{ *self }} }}
+             spec! {{ ensures: ret == (a.0 == b.0) }}
+             pub fn eq_cannot_prove_this(a: &A, b: &A) -> bool {{ a == b }}
+             spec! {{ ensures: ret == (a[0].0 == b[0].0) }}
+             pub fn elements_cannot_prove_this(a: &[A; 1], b: &[A; 1]) -> bool {{ a == b }}"
+        )
+    };
+    let of_the_library = "spec! { ensures: ret == (a[0].0 == b[0].0) }
+             pub fn of_the_library(a: &[Of; 1], b: &[Of; 1]) -> bool { a == b }";
+    let every = [
+        with("", "m::PartialEq") + of_the_library,
+        with("", "x::cmp::PartialEq") + of_the_library,
+        with("use x::cmp;", "cmp::PartialEq") + of_the_library,
+        with("#[macro_use] extern crate m;", "PartialEq"),
+        "#[macro_use] extern crate m; use std::cmp::PartialEq;
+         #[derive(PartialEq)] pub struct Of(pub u8); "
+            .to_string()
+            + of_the_library,
+        // An import is for its module alone.
+        "#[macro_use] extern crate m; use std::cmp::PartialEq;
+         pub mod a { #[derive(PartialEq)] pub struct A(pub u8); }
+         spec! { ensures: ret == (a[0].0 == b[0].0) }
+         pub fn a_cannot_prove_this(a: &[a::A; 1], b: &[a::A; 1]) -> bool { a == b }"
+            .to_string(),
+        // The module has a type of this name too, which is another kind of item.
+        "pub mod a { use m::PartialEq; pub enum PartialEq {} #[derive(PartialEq)] pub struct A(pub u8); }
+         spec! { ensures: ret == (a[0].0 == b[0].0) }
+         pub fn a_cannot_prove_this(a: &[a::A; 1], b: &[a::A; 1]) -> bool { a == b }"
+            .to_string(),
+        "#[derive(m::Clone)] pub struct C(pub u8);
+         spec! { ensures: ret == a.0 }
+         pub fn clone_cannot_prove_this(a: &C) -> u8 { a.clone().0 }
+         spec! { ensures: ret == a[0].0 }
+         pub fn clones_cannot_prove_this(a: &[C; 1]) -> u8 { a.clone()[0].0 }"
+            .to_string(),
+    ];
+    for d in &every {
+        told_apart(&[("m", m), ("x", x), ("d", d)]);
     }
 }

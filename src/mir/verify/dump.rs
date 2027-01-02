@@ -165,6 +165,8 @@ impl Dump {
         let build = Build { cfg: self.cfg.clone(), edition_2015 };
         let mut krate = read_crate(Some(&self.source), &text, &build);
         krate.whole = true;
+        krate.has_no_derives =
+            self.libraries.iter().all(|path| matches!(extension(path), "rmeta" | "rlib"));
         let called = |(name, path): &(String, PathBuf)| {
             (name.clone(), library_name(path).unwrap_or_else(|| name.clone()))
         };

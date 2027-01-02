@@ -236,6 +236,13 @@ impl<'a> Pairs<'a> {
         let mut by_first: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         let mut in_block: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         let mut unread = BTreeSet::new();
+        // What `#[derive(Tr)]` makes can be of any trait and for any type, unless it is one of the
+        // library's.
+        let is_of_library = |b: usize| {
+            let of = krate.impls[b].of.as_ref();
+            of.is_some_and(|of| matches!(&of.id, TraitId::External(p) if p.starts_with("std::")))
+        };
+        let was_read = |b: usize| !krate.impls[b].derived || is_of_library(b);
         for (i, f) in prog.fns.iter().enumerate() {
             by_name.entry(&f.name).or_default().push(i);
             let first = f.arg_locals.first().and_then(|l| f.ty_of(*l));
@@ -243,19 +250,17 @@ impl<'a> Pairs<'a> {
                 by_first.entry(name).or_default().push(i);
             }
             let (of, name) = split_last(&f.name);
-            match printed[i].block {
-                Some(b) => in_block.entry(b).or_default().push(i),
-                None if of.ends_with('>') => drop(unread.insert(name)),
-                None => {}
+            let block = printed[i].block;
+            if let Some(b) = block {
+                in_block.entry(b).or_default().push(i);
+            }
+            if of.ends_with('>') && !block.is_some_and(was_read) {
+                unread.insert(name);
             }
         }
-        // What `#[derive(Tr)]` makes can be of any trait, unless it is one of the library's.
-        let sure = |b: usize| match &krate.impls[b].of {
-            Some(of) if krate.impls[b].derived => {
-                matches!(&of.id, TraitId::External(p) if p.starts_with("std::"))
-            }
-            Some(of) => of.id != TraitId::Unknown,
-            None => true,
+        let sure = |b: usize| {
+            let is_known = |of: &TraitRef| of.id != TraitId::Unknown;
+            was_read(b) && krate.impls[b].of.as_ref().is_none_or(is_known)
         };
         let names = prog.fns.iter().map(|f| &f.name).zip(&printed);
         let names = names.chain(prog.consts.iter().map(|c| &c.name).zip(&consts));

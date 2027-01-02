@@ -5,6 +5,7 @@
 //! checked twice: once with a text as `mod m { … }`, and once with the same text as a crate `m`.
 
 use crate::support::{Files, SPEC, probe_opts, rustc, verdict};
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::process::Command;
 use verif::mir::verify::{Dump, FileReport, FnOutcome, MirOptions};
 
@@ -21,16 +22,21 @@ pub fn compiled(crates: &[(&str, &str)], with: usize, opts: &MirOptions) -> File
     let files = Files::new(&named.iter().map(|(n, t)| (&**n, &**t)).collect::<Vec<_>>());
     let of_all = format!("-Ldependency={}", files.path("").display());
     let mut before: Vec<[String; 2]> = Vec::new();
-    for (name, _) in crates {
-        let library = files.path(&format!("lib{name}-1.rmeta"));
+    for (name, text) in crates {
+        // Procedural macros are a library that the compiler loads, and no part of the program.
+        let of_macros = text.contains("extern crate proc_macro;");
+        let library = files.path(&match of_macros {
+            true => format!("{DLL_PREFIX}{name}-1{DLL_SUFFIX}"),
+            false => format!("lib{name}-1.rmeta"),
+        });
         let own = vec![of_all.clone(), "--crate-name".into(), (*name).into()];
         let others = before.iter().rev().take(with).flatten().cloned().collect();
         let own = [opts.rustc_args.clone(), own, others].concat();
         let edition = opts.edition.expect("it is said").as_str();
         let mut cmd = Command::new(rustc().expect("there is a compiler"));
         cmd.args([
-            "--crate-type=lib",
-            "--emit=metadata",
+            if of_macros { "--crate-type=proc-macro" } else { "--crate-type=lib" },
+            if of_macros { "--emit=link" } else { "--emit=metadata" },
             "--cap-lints=allow",
             "--edition",
             edition,
@@ -38,8 +44,11 @@ pub fn compiled(crates: &[(&str, &str)], with: usize, opts: &MirOptions) -> File
         let source = files.path(&format!("{name}.rs"));
         let done = cmd.args(&own).arg("-o").arg(&library).arg(&source).status().unwrap();
         assert!(done.success(), "`{name}` compiles");
-        let dump = Dump::of_file(&source, &MirOptions { rustc_args: own, ..opts.clone() }).unwrap();
-        dump.save(&files.path(&format!("{name}-1.verif"))).unwrap();
+        if !of_macros {
+            let opts = MirOptions { rustc_args: own, ..opts.clone() };
+            let dump = Dump::of_file(&source, &opts).unwrap();
+            dump.save(&files.path(&format!("{name}-1.verif"))).unwrap();
+        }
         before.push(["--extern".into(), format!("{name}={}", library.display())]);
     }
     files
