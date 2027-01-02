@@ -308,6 +308,8 @@ call of one that has a loop or many blocks is answered by what was shown of that
 own contract, as a call of a function to itself is. Each of these is proved once for the whole run
 of `verif`, so what a function needs grows with its own text and not with all that is below it.
 Only a proof counts, for what goes wrong may do so only for something that the helper never gives.
+It also counts the ways from the start of each function to its end. Where there are more of them than
+can be followed one by one, paths that come to one block go on as one from the first attempt on.
 
 What a helper is not known to do to what it was given a `&mut` to must not be more than it can do.
 `untouched.rs` goes through its body, and through those that it passes the reference on to, for the

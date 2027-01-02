@@ -16,11 +16,11 @@ use crate::mir::exec::obligation::{MirReport, Obligation};
 use crate::mir::exec::root::{RunOptions, run_fn};
 use crate::mir::link::{Claim, Linked};
 use crate::smt::{self, Verdict};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How a function is run.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Mode {
     /// Whether paths that come to one block go on as one.
     pub(crate) joins: bool,
@@ -89,7 +89,7 @@ pub(crate) enum Depth {
 }
 
 /// Inputs of one size.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Size {
     /// How many elements each sequence has.
     pub(crate) len: u64,
@@ -108,6 +108,10 @@ const SIZES: [Size; 3] = [
 /// them time and again.
 const TOO_DEEP_TO_RUN: usize = 1024;
 const MANY: usize = 128;
+
+/// In how many ways a function can get to its end before its paths are followed as one first. There
+/// are more of them than one run looks at then, even where no input takes most.
+const TOO_MANY_WAYS: u64 = 1 << 8;
 
 /// Of how many functions it is asked what was shown of them, before one that calls them all is given
 /// up.
@@ -139,7 +143,12 @@ struct Attempts<'e, 'a> {
     by_parts: bool,
     /// Whether that was tried, where it is to be tried as soon as the paths are too many.
     parts: Option<&'e Cell<bool>>,
+    /// The attempts that came to an end without a fact that is not known yet, where all are made
+    /// again with each fact that is found. They would come to the same one.
+    ended: Option<&'e Ended>,
 }
+
+type Ended = RefCell<Vec<(Mode, MirReport)>>;
 
 /// Run a function against its contract. `Err` says why the contract cannot be
 /// checked at all.
@@ -204,6 +213,12 @@ pub(crate) fn find_kept(
     Attempts::new(env, of, claim, options).keeps()
 }
 
+/// Whether there are more ways through a function than are followed one by one. There is one for
+/// each arm of a `match`, and no more than there are blocks, where nothing comes after it.
+fn are_many(ways: u64, blocks: usize) -> bool {
+    ways > TOO_MANY_WAYS.max(blocks as u64)
+}
+
 fn stopped(r: &MirReport, why: &str) -> bool {
     r.unknown_paths.iter().any(|u| u.why.starts_with(why))
 }
@@ -215,7 +230,7 @@ impl<'e, 'a> Attempts<'e, 'a> {
         claim: Option<&'e Claim<'e>>,
         options: RunOptions,
     ) -> Self {
-        Attempts { env, of, claim, options, any_of: &[], by_parts: false, parts: None }
+        Attempts { env, of, claim, options, any_of: &[], by_parts: false, parts: None, ended: None }
     }
 }
 
@@ -249,15 +264,18 @@ impl Attempts<'_, '_> {
     /// answered by what was shown of each alone where it does not, so that what a function needs
     /// does not grow with all that is called below it.
     fn run(&self) -> Result<MirReport, String> {
-        let (blocks, has_large) = self.below();
-        let is_deep = has_large && blocks > TOO_DEEP_TO_RUN;
+        let all = self.below();
+        let has_large = all.has_large;
+        let is_deep = has_large && (all.blocks > TOO_DEEP_TO_RUN || are_many(all.ways, all.blocks));
         if is_deep {
             if let Some(done) = self.in_parts()? {
                 return Ok(done);
             }
         }
+        // The time it took to show others alone is not this function's.
+        let options = if is_deep { self.options.again() } else { self.options };
         let tried = Cell::new(is_deep || !has_large);
-        let report = Attempts { parts: Some(&tried), ..*self }.run_whole()?;
+        let report = Attempts { parts: Some(&tried), options, ..*self }.run_whole()?;
         let is_too_much = stopped(&report, TOO_MANY_PATHS) || stopped(&report, OUT_OF_TIME);
         if tried.get() || !is_too_much || self.is_settled(&report) {
             return Ok(report);
@@ -265,22 +283,27 @@ impl Attempts<'_, '_> {
         Ok(self.in_parts()?.unwrap_or(report))
     }
 
-    /// How many blocks there are in the function with all that it calls, and whether something
-    /// large is among that.
-    fn below(&self) -> (usize, bool) {
+    /// What there is in the function with all that it calls.
+    fn below(&self) -> Below {
         let body = self.env.number(self.of.f);
-        let all = body.map(|body| Below::of(self.env, body)).unwrap_or_default();
-        (all.blocks, all.has_large)
+        body.map(|body| Below::of(self.env, body)).unwrap_or_default()
+    }
+
+    /// Whether there are more ways through the function than are followed one by one.
+    fn has_many_ways(&self) -> bool {
+        let all = self.below();
+        are_many(if self.by_parts { all.ways_in_parts } else { all.ways }, all.blocks)
     }
 
     /// What is proved with each large function that is called shown alone. What goes wrong then
     /// need not for what that one gives.
     fn in_parts(&self) -> Result<Option<MirReport>, String> {
-        let mut facts = Facts::default();
+        let (mut facts, ended) = (Facts::default(), Ended::default());
+        let ended = Some(&ended);
         for _ in 0..MAX_PARTS {
             let of = Subject { facts: Some(facts.clone()), ..self.of.clone() };
             let options = self.options.again();
-            let parts = Attempts { of: &of, options, by_parts: true, parts: None, ..*self };
+            let parts = Attempts { of: &of, options, by_parts: true, parts: None, ended, ..*self };
             let report = parts.run_all()?;
             match report.asks_about.as_ref().filter(|of| facts.get(of).is_none()) {
                 Some(asked) => facts.keep(asked, fact(self.env, asked, self.options)),
@@ -333,14 +356,28 @@ impl Attempts<'_, '_> {
 
     fn run_all(&self) -> Result<MirReport, String> {
         let bare = self.has_bare_loop();
+        let many = self.has_many_ways();
         let mut guessed = None;
         if bare {
             // Before the loops are gone round one by one, which seldom says how long they take.
-            guessed = self.guessed(GUESS);
+            guessed = self.guessed(if many { 2 } else { GUESS }, many);
             if let Some(done) = guessed.take_if(|r| self.is_proved(r) || r.asks_about.is_some()) {
                 return Ok(done);
             }
             if let Some(done) = self.takes_longer() {
+                return Ok(done);
+            }
+        }
+        let settled = |r: MirReport| Some(r).filter(|r| self.is_settled(r));
+        // As one they are harder to decide, and only as many as there are blocks.
+        let as_one = |mode, options| {
+            let done = self.attempt(Mode { joins: true, ..mode }, options).ok();
+            done.filter(|r| self.is_settled(r) || r.asks_about.is_some())
+        };
+        if many {
+            let options =
+                RunOptions { clock: self.options.clock.map(|c| c.part(2)), ..self.options };
+            if let Some(done) = as_one(Mode::default(), options) {
                 return Ok(done);
             }
         }
@@ -358,7 +395,7 @@ impl Attempts<'_, '_> {
         let is_open = is_endless || stopped(&report, TOO_MANY_PATHS);
         if !bare && (report.sorted_a_few || report.went_round && is_open) {
             // A loop of a function that it calls, or a sort.
-            if let Some(done) = self.guessed(2).filter(|r| self.is_proved(r)) {
+            if let Some(done) = self.guessed(2, many).filter(|r| self.is_proved(r)) {
                 return Ok(done);
             }
             if is_endless {
@@ -368,20 +405,16 @@ impl Attempts<'_, '_> {
                 }
             }
         }
-        let settled = |r: MirReport| Some(r).filter(|r| self.is_settled(r));
-        // Each of them was followed on its own, and there can be twice as many for each `if`. As
-        // one they are harder to decide, and only as many as there are blocks.
-        let as_one =
-            |mode| self.attempt(Mode { joins: true, ..mode }, self.options).ok().and_then(settled);
+        // Each of them was followed on its own, and there can be twice as many for each `if`.
         if stopped(&report, TOO_DEEP) {
             let mode = Mode { into_itself: Depth::Many, ..Mode::default() };
             let done = self.attempt(mode, self.options).ok().and_then(settled);
-            if let Some(done) = done.or_else(|| as_one(mode)) {
+            if let Some(done) = done.or_else(|| as_one(mode, self.options)) {
                 return Ok(done);
             }
         }
-        if stopped(&report, TOO_MANY_PATHS) {
-            if let Some(done) = as_one(Mode::default()) {
+        if stopped(&report, TOO_MANY_PATHS) && !many {
+            if let Some(done) = as_one(Mode::default(), self.options) {
                 return Ok(done);
             }
         }
@@ -400,9 +433,10 @@ impl Attempts<'_, '_> {
     /// long to run all of them.
     fn keeps(&self) -> Kept {
         // It is asked for each guess, and each time of everything that has to do with the struct.
-        let mut next = match self.below() {
-            (blocks, true) if blocks > MANY => Next::Parts,
-            _ => Next::Nothing,
+        let all = self.below();
+        let mut next = match all.has_large && all.blocks > MANY {
+            true => Next::Parts,
+            false => Next::Nothing,
         };
         let mut whole = Kept::default();
         if next == Next::Nothing {
@@ -490,9 +524,20 @@ impl Attempts<'_, '_> {
             mode.seeks = Seeks::WrongButForTime;
         }
         mode.by_parts = self.by_parts;
+        let known = self.ended.and_then(|ended| {
+            let ended = ended.borrow();
+            ended.iter().find(|(of, _)| *of == mode).map(|(_, report)| report.clone())
+        });
+        if let Some(report) = known {
+            return Ok(report);
+        }
         // Nothing of an earlier run is asked about any more.
         smt::reset();
-        run_fn(self.env, self.of, self.claim, options, mode)
+        let report = run_fn(self.env, self.of, self.claim, options, mode)?;
+        if let Some(ended) = self.ended.filter(|_| report.asks_about.is_none()) {
+            ended.borrow_mut().push((mode, report.clone()));
+        }
+        Ok(report)
     }
 
     /// Whether the function has a loop that nothing is written over.
@@ -506,12 +551,13 @@ impl Attempts<'_, '_> {
 
     /// The report with the invariants guessed that are not written. What is false then can be true
     /// with a better guess, so only what it proves counts. It may take one of `parts` of the time.
-    fn guessed(&self, parts: u32) -> Option<MirReport> {
+    /// Where there are `many` ways through the function they are followed as one from the start.
+    fn guessed(&self, parts: u32, many: bool) -> Option<MirReport> {
         let clock = self.options.clock.map(|c| c.part(parts));
         let options = RunOptions { clock, ..self.options };
-        let cuts = Mode { cuts: true, ..Mode::default() };
+        let cuts = Mode { cuts: true, joins: many, ..Mode::default() };
         let mut report = self.attempt(cuts, options).ok()?;
-        if !self.is_proved(&report) && stopped(&report, TOO_MANY_PATHS) {
+        if !many && !self.is_proved(&report) && stopped(&report, TOO_MANY_PATHS) {
             report = self.attempt(Mode { joins: true, ..cuts }, options).ok()?;
         }
         Some(report)
