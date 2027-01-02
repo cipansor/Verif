@@ -176,10 +176,13 @@ pub(crate) fn substitute_text(text: &str, known: &dyn Fn(&str) -> Option<Ty>) ->
             rest = &rest[c.len_utf8()..];
             continue;
         }
-        if rest.starts_with("impl ") && !out.ends_with("::<") {
+        if rest.starts_with("impl ") {
             // It runs to the bracket or ` as ` that ends the type.
             let len = impl_type_len(rest);
-            if let Some(ty) = known(&rest[..len]) {
+            // `core::num::<impl u8>::pow` is in an `impl`, and `f::<impl Tr>` is given a type.
+            let goes_on = rest[len..].strip_prefix(">::").is_some_and(|t| t.starts_with(word));
+            let is_a_block = out.ends_with("::<") && goes_on;
+            if let Some(ty) = known(&rest[..len]).filter(|_| !is_a_block) {
                 out.push_str(&ty.label());
                 rest = &rest[len..];
                 continue;
@@ -362,6 +365,9 @@ mod tests {
             ("{closure@T.rs:1:2: 3:4}", "{closure@T.rs:1:2: 3:4}"),
             ("<impl Tr<T> as Tr<T>>::b", "<u16 as Tr<m::S<u8>>>::b"),
             ("core::num::<impl u8>::pow", "core::num::<impl u8>::pow"),
+            ("f::<impl Tr<T>>", "f::<u16>"),
+            ("m::f::<impl Tr<T>, T>", "m::f::<u16, m::S<u8>>"),
+            ("m::<impl Tr<T>>::f", "m::<impl Tr<m::S<u8>>>::f"),
             ("TT", "TT"),
         ] {
             assert_eq!(substitute_text(from, &known), to);
