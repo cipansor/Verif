@@ -258,6 +258,7 @@ programs that were wrong for one reason.
 | 216 | a raw pointer, or a reference that a `transmute` made live longer, to what a call gave that is not run or a round of a loop left, led to what was there when it was made, after that was written to, freed or lent again | false proof | `a_raw_pointer_to_one_of_several_places_is_not_followed`, `a_reference_ends_where_the_place_is_written` (`tests/mir/loose.rs`) | `056f7eb` | 2027-01-02 |
 | 217 | the places that such a reference can lead to were without those of the caller, and after the function wrote to one behind a `&mut` that it was given, the reference still led to what was there before | false proof | `a_raw_pointer_to_one_of_several_places_is_not_followed`, `a_reference_ends_where_the_place_is_written` (`tests/mir/loose.rs`) | `9a63fa0` | 2027-01-02 |
 | 218 | a reference to an element of a `Vec` that a call gave or a round left, and that a `transmute` made live longer, still led to what was there before, after the function wrote to the elements | false proof | `a_reference_to_an_element_ends_where_it_is_written` (`tests/mir/loose.rs`) | `7a942c0` | 2027-01-02 |
+| 219 | a raw pointer made of a reference that a call gave or a round left, or such a reference that a `transmute` made live longer, still led to what was there before, after the cell or the `Rc` that it leads into was written, replaced or dropped | false proof | `a_reference_that_can_lead_into_a_cell_lives_no_longer` (`tests/mir/loose.rs`) | `b470c0c` | 2027-01-02 |
 
 ## What this says about a proof
 
