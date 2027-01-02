@@ -259,6 +259,8 @@ programs that were wrong for one reason.
 | 217 | the places that such a reference can lead to were without those of the caller, and after the function wrote to one behind a `&mut` that it was given, the reference still led to what was there before | false proof | `a_raw_pointer_to_one_of_several_places_is_not_followed`, `a_reference_ends_where_the_place_is_written` (`tests/mir/loose.rs`) | `9a63fa0` | 2027-01-02 |
 | 218 | a reference to an element of a `Vec` that a call gave or a round left, and that a `transmute` made live longer, still led to what was there before, after the function wrote to the elements | false proof | `a_reference_to_an_element_ends_where_it_is_written` (`tests/mir/loose.rs`) | `7a942c0` | 2027-01-02 |
 | 219 | a raw pointer made of a reference that a call gave or a round left, or such a reference that a `transmute` made live longer, still led to what was there before, after the cell or the `Rc` that it leads into was written, replaced or dropped | false proof | `a_reference_that_can_lead_into_a_cell_lives_no_longer` (`tests/mir/loose.rs`) | `b470c0c` | 2027-01-02 |
+| 220 | a type that a contract names was the one at the root of the crate, or the only one of that name, and not that of the module or of an import, so `ret == K::A as u8` was about another enum | false proof | `a_type_is_looked_up_from_where_the_contract_is`, `a_type_parameter_is_no_type_of_its_name` (`tests/mir/meant.rs`) | `3829380` | 2027-01-02 |
+| 221 | `E::B` in a contract was the constant `B` of an enum that has a variant `B` too, which is what Rust takes | false proof | `a_variant_goes_before_a_constant_of_its_name` (`tests/mir/meant.rs`) | `2ff98b0` | 2027-01-02 |
 
 ## What this says about a proof
 
