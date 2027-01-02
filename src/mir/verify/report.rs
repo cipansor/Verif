@@ -175,6 +175,12 @@ pub struct FileReport {
     /// Functions that can break the `invariant:` of a struct, where only some functions were
     /// asked for and these are not among them. What is verified holds if they keep it.
     pub not_run: Vec<String>,
+    /// The crates whose `invariant:`s and trait promises were taken at their word. They are
+    /// checked where those crates are.
+    pub relies_on: Vec<String>,
+    /// The crates of the workspace that this one is built with and whose code was not looked at,
+    /// each with the reason.
+    pub apart: Vec<String>,
     /// What was found to be true of every value of some structs, where a proof rests on it.
     pub found: Vec<Found>,
 }
@@ -324,6 +330,11 @@ impl fmt::Display for FileReport {
             }
         }
         self.unknown.iter().try_for_each(|n| writeln!(f, "  {n:<28} no such function"))?;
+        self.apart.iter().try_for_each(|why| writeln!(f, "  not read with this crate: {why}"))?;
+        if !self.relies_on.is_empty() && !self.outcomes.is_empty() {
+            let all: Vec<String> = self.relies_on.iter().map(|n| format!("`{n}`")).collect();
+            writeln!(f, "  what {} says of its own is checked there, not here", all.join(", "))?;
+        }
         if !self.not_run.is_empty() && !self.outcomes.is_empty() {
             let some: Vec<String> = self.not_run.iter().take(3).map(|n| format!("`{n}`")).collect();
             let more = match self.not_run.len() - some.len() {

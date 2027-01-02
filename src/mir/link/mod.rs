@@ -10,6 +10,7 @@
 //! body is reported.
 
 mod instances;
+pub(crate) mod joined;
 pub(crate) mod library;
 pub(crate) mod nested;
 mod pairing;
@@ -217,7 +218,7 @@ impl<'a> Pairs<'a> {
         let paths: Vec<&str> = krate.fns.iter().map(|f| f.path.as_str()).collect();
         let usable = |i: usize| krate.fns[i].has_body && krate.fns[i].sure();
         let inside = |i: usize| krate.fns[i].owner != Owner::Free;
-        let mut source_of = pair(&printed, &paths, &inside, &usable);
+        let mut source_of = pair(&printed, &paths, krate.whole, &inside, &usable);
         for (i, s) in source_of.iter_mut().enumerate() {
             let f = &prog.fns[i];
             let args: Vec<&Ty> = f.arg_locals.iter().filter_map(|l| f.ty_of(*l)).collect();
@@ -229,7 +230,7 @@ impl<'a> Pairs<'a> {
         let statics = places.read_all(&names);
         let paths: Vec<&str> = krate.consts.iter().map(|c| c.path.as_str()).collect();
         let inside = |i: usize| krate.consts[i].owner != Owner::Free;
-        let pairs = pair(&consts, &paths, &inside, &|_| true);
+        let pairs = pair(&consts, &paths, krate.whole, &inside, &|_| true);
 
         let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         let mut by_first: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -629,7 +630,8 @@ impl<'a> Linked<'a> {
                 Some((first, _)) => matches!(first, "std" | "core" | "alloc"),
                 None => OF_CORE.contains(&&*path) && !krate.is_of_another(&path),
             };
-            krate.traits_ending(&path).is_empty() && !is_std
+            let mut own = krate.traits_ending(&path).iter().map(|&t| &krate.traits[t].path);
+            !own.any(|own| krate.prints(own, &path)) && !is_std
         };
         let asks = |name: &str| {
             let of = split_last(name).0.strip_prefix('<').and_then(|of| of.strip_suffix('>'));
@@ -644,11 +646,16 @@ impl<'a> Linked<'a> {
         *self.lets_keep.get_or_init(|| {
             krate.lets_keep
                 || krate.not_seen.files
-                || krate.not_seen.others
-                || krate.not_seen.attributes
+                || krate.not_seen.others.is_some()
+                || krate.not_seen.attributes.is_some()
                 || krate.not_seen.calls.iter().any(|name| krate.macros.contains(name))
                 || self.prog.fns.iter().any(calls)
         })
+    }
+
+    /// Whether a function of the dump is of the crate itself and not of one that it is built with.
+    pub(crate) fn is_own(&self, body: usize) -> bool {
+        self.prog.others_from.is_none_or(|others| body < others)
     }
 
     /// The functions the dump prints under exactly this name.

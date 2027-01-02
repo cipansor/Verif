@@ -47,7 +47,8 @@ impl Targets {
         };
         let mut out = Targets::default();
         let mut kept: BTreeSet<usize> = BTreeSet::new();
-        for (s, f) in krate.fns.iter().enumerate() {
+        // Those of another crate are checked with that.
+        for (s, f) in krate.fns.iter().enumerate().filter(|(_, f)| krate.is_own(f.at)) {
             let promise = env.declaration(f).filter(|d| d.contract.is_some());
             if let (Owner::Impl(i), Some(_)) = (f.owner, promise) {
                 if let Some(TraitId::Local(t)) = krate.impls[i].of.as_ref().map(|t| &t.id) {
@@ -69,14 +70,14 @@ impl Targets {
         for f in krate.fns.iter().filter(|f| f.contract.is_some() && !f.has_body) {
             // A declaration outside a trait is assumed wherever it is called.
             let Owner::Trait(t) = f.owner else { continue };
-            if !kept.contains(&t) {
+            if !kept.contains(&t) && krate.is_own(f.at) {
                 let why = "a trait's promise, and no `impl` here keeps it";
                 out.missing.push(unchecked(&f.path, why.into(), f.at));
             }
         }
         for i in krate.impls_of_unknown().iter().map(|&i| &krate.impls[i]) {
             // Its methods may owe a contract that is not known to be theirs.
-            let Some(of) = &i.of else { continue };
+            let Some(of) = i.of.as_ref().filter(|_| krate.is_own(i.at)) else { continue };
             let named = krate.traits_ending(tail(&of.path)).iter();
             let mut all = named.flat_map(|&t| krate.fns_in(Owner::Trait(t)));
             let owes = all.any(|&f| krate.fns[f].contract.is_some());
@@ -108,7 +109,8 @@ impl Targets {
     fn keep_invariants(&mut self, env: &Linked<'_>) {
         let krate = &env.specs.krate;
         for s in &krate.structs {
-            let Some((_, at)) = &s.invariant else { continue };
+            let of_own = s.invariant.as_ref().filter(|(_, at)| krate.is_own(*at));
+            let Some((_, at)) = of_own else { continue };
             let alike = krate.types_ending(&s.path);
             let alike = alike.filter(|(p, i)| *p == s.path && matches!(i, Item::Struct(_)));
             let why = match smt::with_fresh(|| unreadable(env, s)) {
@@ -126,7 +128,7 @@ impl Targets {
         let bodies = Bodies::new(env);
         let touches = Touches::new(env, &bodies);
         let known: BTreeSet<usize> = self.found.iter().map(|t| t.body).collect();
-        for body in touches.bodies() {
+        for body in touches.bodies().into_iter().filter(|b| env.is_own(*b)) {
             let one = Target { label: String::new(), body };
             if !known.contains(&body) {
                 self.found.push(one.clone());
@@ -214,6 +216,7 @@ impl Targets {
                 chosen = hits(&Targets::find(env, true), want);
                 if chosen.is_empty() {
                     let f = env.prog.get(want).and_then(|f| env.number(f));
+                    let f = f.filter(|f| env.is_own(*f));
                     chosen.extend(f.map(|body| Target { label: want.clone(), body }));
                 }
                 if chosen.is_empty() {
@@ -240,7 +243,7 @@ fn without_a_source(env: &Linked<'_>) -> Vec<Target> {
         !f.name.contains("{closure") && !f.is_constructor() && !is_of_the_library(env, f)
     };
     let all = env.prog.fns.iter().enumerate();
-    all.filter(|(i, f)| env.source(*i).is_none() && is_one(f))
+    all.filter(|(i, f)| env.is_own(*i) && env.source(*i).is_none() && is_one(f))
         .map(|(body, _)| Target { label: String::new(), body })
         .collect()
 }

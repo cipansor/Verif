@@ -412,6 +412,9 @@ fn what_is_not_equal_is_no_macro() {
     ] {
         let specs = read(text, &[]);
         assert_eq!(specs.krate.not_seen.calls.iter().collect::<Vec<_>>(), calls, "{text}");
-        assert_eq!(specs.krate.not_seen.others, calls.contains(&"a") || calls.contains(&"other"));
+        assert_eq!(
+            specs.krate.not_seen.others.is_some(),
+            calls.contains(&"a") || calls.contains(&"other")
+        );
     }
 }

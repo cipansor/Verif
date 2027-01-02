@@ -30,6 +30,7 @@
 //! * `names` finds the declaration a path means, the way Rust does.
 //! * `bounds` says who can write an `impl` of a trait.
 //! * `index` finds an item by its name.
+//! * `joined` makes one crate of several.
 //! * `clause` reads what a contract says.
 //!
 //! What cannot be read is never passed over in silence. A clause that is not one makes its
@@ -42,6 +43,7 @@ mod clause;
 mod contract;
 mod fragment;
 pub(crate) mod index;
+pub(crate) mod joined;
 pub(crate) mod krate;
 mod macros;
 pub(crate) mod names;
@@ -54,4 +56,5 @@ mod tests;
 
 pub use cfg::CfgSet;
 pub use contract::FnContract;
+pub(crate) use read::read_crate;
 pub use specs::{Build, Specs, extract, extract_crate};

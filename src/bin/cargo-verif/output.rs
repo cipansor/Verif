@@ -146,6 +146,8 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
             ("not_checked", unchecked(&report.missing)),
             ("not_in_this_build", unchecked(&report.left_out)),
             ("not_run", list(&report.not_run)),
+            ("relies_on", list(&report.relies_on)),
+            ("apart", list(&report.apart)),
             ("found", report.found.iter().map(found).collect::<Vec<_>>().into()),
         ])
     };

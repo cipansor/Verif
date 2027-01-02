@@ -11,8 +11,7 @@ use crate::mir::exec::layout::Layouts;
 use crate::mir::link::nested::is_in_an_impl;
 use crate::mir::link::{Bindings, Definition, Linked};
 use crate::mir::parse::path::{
-    impl_types, is_path_suffix, split_as, split_impl, split_last, tail, type_args, type_head,
-    without_arguments,
+    impl_types, split_as, split_impl, split_last, tail, type_args, type_head, without_arguments,
 };
 use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::index::ImplOf;
@@ -317,7 +316,7 @@ impl<'a> Linked<'a> {
         }
         let named = krate.fns_named(tail(&call.method));
         only(named, &|f| f.owner == Owner::Free && f.path == path)
-            .or_else(|| only(named, &|f| f.owner == Owner::Free && is_path_suffix(&f.path, &path)))
+            .or_else(|| only(named, &|f| f.owner == Owner::Free && krate.prints(&f.path, &path)))
     }
 
     /// The destructor the crate writes for a type: `Ok(None)` when it writes none.
@@ -374,7 +373,7 @@ impl<'a> Linked<'a> {
         };
         let hit = match only(&|p| p == path)? {
             Some(i) => Some(i),
-            None => only(&|p| is_path_suffix(p, &path))?,
+            None => only(&|p| krate.prints(p, &path))?,
         };
         if let Some(i) = hit {
             // Known to the source, so what the dump defines under a like name is another.

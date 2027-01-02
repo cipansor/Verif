@@ -194,7 +194,7 @@ pub(crate) fn impl_types(ty: &str) -> Vec<&str> {
 }
 
 /// How much of `s`, which starts with `impl `, is the type.
-fn impl_type_len(s: &str) -> usize {
+pub(crate) fn impl_type_len(s: &str) -> usize {
     let mut depth = 0i32;
     for (i, c) in s.char_indices() {
         match c {

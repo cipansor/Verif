@@ -101,7 +101,7 @@ fn prelude(name: &str) -> Option<String> {
     })
 }
 
-fn is_std(path: &str) -> bool {
+pub(super) fn is_std(path: &str) -> bool {
     matches!(path.split("::").next(), Some("std" | "core" | "alloc"))
 }
 
@@ -132,7 +132,7 @@ impl Crate {
         let Some((&first, mut rest)) = path.split_first() else { return Res::Unknown };
         let here = self.scopes[scope].module;
         let mut at = match first {
-            "crate" => Res::Item(Item::Module(0)),
+            "crate" => Res::Item(Item::Module(self.root_scope(scope))),
             "self" => Res::Item(Item::Module(here)),
             "super" => {
                 let mut module = here;
@@ -150,7 +150,7 @@ impl Crate {
             "" => match rest.split_first() {
                 Some((krate, more)) => {
                     rest = more;
-                    Res::External(krate.to_string())
+                    self.another(scope, krate)
                 }
                 None => return Res::Unknown,
             },
@@ -161,7 +161,7 @@ impl Crate {
                 let from = if import && self.edition_2015 { 0 } else { scope };
                 match self.lookup(from, name, space, import, via) {
                     Some(r) => r,
-                    None if !rest.is_empty() || import => Res::External(name.to_string()),
+                    None if !rest.is_empty() || import => self.another(scope, name),
                     None => return Res::Unknown,
                 }
             }
@@ -177,6 +177,19 @@ impl Crate {
             };
         }
         at
+    }
+
+    /// The crate that is called like this where a scope is.
+    fn another(&self, scope: ScopeId, name: &str) -> Res {
+        match self.joined_as(scope, name) {
+            Some(root) => Res::Item(Item::Module(root)),
+            None => Res::External(name.to_string()),
+        }
+    }
+
+    /// What `name` is in a module, for somebody who stands there.
+    pub(super) fn seen(&self, module: ScopeId, name: &str, space: Space) -> Option<Res> {
+        self.member(module, module, name, space, false, None)
     }
 
     /// The `impl` or trait whose `Self` a scope is in.
@@ -368,7 +381,13 @@ impl Crate {
         let s = &self.scopes[module];
         let mut named = s.names.get(name).into_iter().flatten().filter(|n| n.item.is_in(space));
         let mut used = s.uses.iter().filter(|u| u.name.as_deref().is_none_or(|n| n == name));
-        named.all(|n| n.sight == Sight::Module) && used.all(|u| u.sight == Sight::Module)
+        let is_elsewhere = self.root_scope(module) != self.root_scope(from);
+        let private = |sight: Sight| match sight {
+            Sight::Module => true,
+            Sight::Crate => is_elsewhere,
+            Sight::Everyone => false,
+        };
+        named.all(|n| private(n.sight)) && used.all(|u| private(u.sight))
     }
 
     /// The crate's own path of a type, trait or constant.

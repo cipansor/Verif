@@ -11,7 +11,7 @@
 use crate::mir::link::pairing::Places;
 use crate::mir::parse::Ty;
 use crate::mir::parse::literal_end;
-use crate::mir::parse::path::{is_path_suffix, readable, split_as, tail, type_args, type_head};
+use crate::mir::parse::path::{readable, split_as, tail, type_args, type_head};
 use crate::mir::spec::Specs;
 use crate::mir::spec::krate::{Crate, ImplDef, TraitId};
 use std::borrow::Cow;
@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 pub(crate) const IMPL: &str = "impl#";
 
 /// What a path begins with whose item was not found.
-const NOBODY: &str = "nobody#";
+pub(super) const NOBODY: &str = "nobody#";
 
 /// Whether a path of the source leads through a method of an `impl`, or to one.
 pub(crate) fn is_in_an_impl(path: &str) -> bool {
@@ -313,7 +313,7 @@ impl<'k> Nested<'k> {
         let is_trait = |printed: &str| match of.as_ref().map(|of| &of.id) {
             Some(TraitId::Local(t)) => {
                 let path = &self.krate.traits[*t].path;
-                path == printed || is_path_suffix(path, printed)
+                self.krate.prints(path, printed)
             }
             Some(TraitId::External(path)) => tail(path) == tail(printed),
             Some(TraitId::Unknown) | None => false,
@@ -330,7 +330,7 @@ impl<'k> Nested<'k> {
                 let within = joined(within);
                 let inner = &last.name["<impl ".len()..last.name.len() - 1];
                 let (printed, ty) = split_for(inner);
-                (block.within == within || is_path_suffix(&block.within, &within))
+                self.krate.prints(&block.within, &within)
                     && of.is_some() == printed.is_some()
                     && printed.is_none_or(|printed| is_trait(type_head(printed)))
                     && same(&Ty::parse(ty))
@@ -407,17 +407,17 @@ fn joined(segments: &[&Segment]) -> String {
     parts.collect::<Vec<_>>().join("::")
 }
 
-fn is_word(c: char) -> bool {
+pub(super) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
 /// How long the name is that a text begins with. `r#fn` is one, and so is `impl#3`.
-fn word_len(text: &str) -> usize {
+pub(super) fn word_len(text: &str) -> usize {
     text.find(|c| !is_word(c) && c != '#').unwrap_or(text.len())
 }
 
 /// Where the `<` that a text begins with is closed: behind its `>`.
-fn closing(text: &str) -> Option<usize> {
+pub(super) fn closing(text: &str) -> Option<usize> {
     let (mut depth, mut at) = (0usize, 0);
     while let Some(c) = text[at..].chars().next() {
         if let Some(end) = literal_end(text, at) {
@@ -439,7 +439,7 @@ fn closing(text: &str) -> Option<usize> {
 }
 
 /// Where `{closure#0}` or `{closure@a.rs:1:2: 3:4}` ends, and whatever else is a name in braces.
-fn closure_end(text: &str) -> Option<usize> {
+pub(super) fn closure_end(text: &str) -> Option<usize> {
     let end = text.find('}')?;
     let name = text[1..end].find(|c: char| !is_word(c) && c != ' ')?;
     text[1 + name..].starts_with(['#', '@']).then_some(end + 1)

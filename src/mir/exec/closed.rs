@@ -489,7 +489,7 @@ impl Linked<'_> {
             // The dump has nothing of an `impl` that is made by a macro nobody expanded.
             let left = &krate.not_seen;
             let may_name = left.words.contains(name) || krate.renames(name);
-            return !(left.others || left.attributes || left.files || may_name);
+            return !(left.others.is_some() || left.attributes.is_some() || left.files || may_name);
         };
         let ending = format!("::{needed}");
         !self.is_unclear(needed) && !self.prog.unread.iter().any(|l| l.contains(&ending))

@@ -861,6 +861,10 @@ pub struct MirProgram {
     pub files: Vec<String>,
     /// The first line of each function and constant that could not be read.
     pub unread: Vec<String>,
+    /// Whether every path is printed whole, and not only the end of it that no other item has.
+    pub whole: bool,
+    /// Where the functions of other crates begin, when theirs are behind those of the first.
+    pub others_from: Option<usize>,
 }
 
 impl MirProgram {
@@ -905,7 +909,7 @@ impl MirProgram {
             let mut same = self.statics.iter().filter(|s| s.name == path);
             return same.next().filter(|_| same.next().is_none());
         }
-        let is = |s: &&ConstDef| s.name == path || is_path_suffix(path, &s.name);
+        let is = |s: &&ConstDef| s.name == path || !self.whole && is_path_suffix(path, &s.name);
         let hits: Vec<_> = self.statics.iter().filter(is).collect();
         let longest = hits.iter().map(|s| s.name.len()).max()?;
         let mut found = hits.iter().filter(|s| s.name.len() == longest);

@@ -248,7 +248,7 @@ impl Crate {
         };
         match only(true)? {
             Some(hit) => Ok(Some(hit)),
-            None if whole || std_path(path).is_some() => Ok(None),
+            None if whole || self.whole || std_path(path).is_some() => Ok(None),
             None => match only(false)? {
                 None if self.is_of_another(path) => Err(()),
                 hit => Ok(hit),

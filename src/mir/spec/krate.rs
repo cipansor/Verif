@@ -5,6 +5,7 @@ use crate::mir::parse::{Int, LocalIdx, MirFn, Ty};
 pub(crate) use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::index::Index;
+use crate::mir::spec::joined::Root;
 pub(crate) use crate::mir::spec::token::Pos;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -59,6 +60,10 @@ pub(crate) struct Crate {
     pub(crate) minds_features: bool,
     /// Whether code that came from elsewhere may be given a reference that it can keep.
     pub(crate) lets_keep: bool,
+    /// What it is called, and then the crates that were joined to it.
+    pub(crate) roots: Vec<Root>,
+    /// Whether the dump of it has every path whole.
+    pub(crate) whole: bool,
 }
 
 /// What the items that a macro makes can be about, where the macro was not expanded.
@@ -68,10 +73,13 @@ pub(crate) struct NotSeen {
     pub(crate) calls: BTreeSet<String>,
     /// Every name in what they were given, and in those of them that are the crate's.
     pub(crate) words: BTreeSet<String>,
-    /// Whether there is a call of a macro that another crate defines.
-    pub(crate) others: bool,
-    /// Whether there is a `#[derive]` or an attribute that is another crate's macro.
-    pub(crate) attributes: bool,
+    /// Those of the macros that are called outside of any body. What another one makes is in the
+    /// function that it is called in.
+    pub(crate) of_items: BTreeSet<String>,
+    /// A macro that is called and that another crate defines.
+    pub(crate) others: Option<String>,
+    /// A `#[derive]` or an attribute that is another crate's macro.
+    pub(crate) attributes: Option<String>,
     /// Whether there is a file or a module that could not be read.
     pub(crate) files: bool,
 }

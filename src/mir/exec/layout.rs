@@ -723,7 +723,7 @@ impl<'a> Layouts<'a> {
 
     /// Whether a printed path is of one trait only.
     pub(crate) fn is_one_trait(&self, path: &str) -> bool {
-        let own = |t: &TraitDef| t.path == path || is_path_suffix(&t.path, path);
+        let own = |t: &TraitDef| self.krate.prints(&t.path, path);
         let alike = self.krate.traits_ending(path).iter().map(|&t| &self.krate.traits[t]);
         match alike.filter(|t| own(t)).count() {
             0 => std_path(path).is_some(),
@@ -1699,8 +1699,7 @@ impl<'a> Layouts<'a> {
             // `core::num::<impl u8>::m` says in which module its `impl` stands, or how the path of
             // that ends. No type has two methods of one name.
             (None, of) => {
-                let elsewhere =
-                    |m: &String| *m != block.within && !is_path_suffix(&block.within, m);
+                let elsewhere = |m: &String| !self.krate.prints(&block.within, m);
                 if of.is_some() || path.impl_in.as_ref().is_some_and(elsewhere) {
                     return None;
                 }
@@ -1725,7 +1724,7 @@ impl<'a> Layouts<'a> {
         let alike = self.krate.traits_ending(want).iter().copied();
         let path = |t: &usize| self.krate.traits[*t].path.as_str();
         let whole = alike.clone().find(|t| path(t) == want);
-        let mut ends = alike.filter(|t| is_path_suffix(path(t), want));
+        let mut ends = alike.filter(|t| self.krate.prints(path(t), want));
         match (whole, ends.next(), ends.next()) {
             (Some(t), ..) | (None, Some(t), None) => Named::Local(t),
             (None, None, _) => Named::External(want),

@@ -24,7 +24,7 @@ use std::rc::Rc;
 ///
 /// Without a path there is no directory to look for other files in, and each such
 /// module is a stray.
-pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
+pub(crate) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
     // What a name stands for is known when all of the crate is read.
     read(path, text, build, true)
         .or_else(|| read(path, text, build, false))
@@ -231,6 +231,14 @@ impl Reader<'_> {
             let named = not_seen.words.iter().filter(|w| names.contains(*w)).cloned();
             not_seen.calls.extend(named.collect::<Vec<_>>());
         }
+        // Any word can be the name of a macro that is called with the rest.
+        let mut left: Vec<String> = not_seen.of_items.iter().cloned().collect();
+        while let Some(name) = left.pop() {
+            for (m, _) in self.macros.iter().filter(|(m, _)| m.name == name) {
+                let new = m.words.iter().filter(|w| not_seen.of_items.insert((*w).clone()));
+                left.extend(new.cloned());
+            }
+        }
         let mut left: Vec<String> = not_seen.calls.iter().cloned().collect();
         while let Some(name) = left.pop() {
             for (m, _) in self.macros.iter().filter(|(m, _)| m.name == name) {
@@ -246,7 +254,8 @@ impl Reader<'_> {
         not_seen.others = not_seen
             .calls
             .iter()
-            .any(|c| !names.contains(c) && !OF_EXPRESSIONS.contains(&c.as_str()));
+            .find(|c| !names.contains(*c) && !OF_EXPRESSIONS.contains(&c.as_str()))
+            .cloned();
         for (n, (m, contract)) in self.macros.iter().enumerate() {
             let Some(at) = contract else { continue };
             if !self.expanded.contains(&n) || self.krate.not_seen.calls.contains(&m.name) {
@@ -578,6 +587,9 @@ impl<'s> Items<'_, '_, 's> {
         for i in from..t.close(open) {
             let Some(word) = t.ident(i) else { continue };
             self.r.krate.not_seen.words.insert(word.to_string());
+            if self.r.bodies == 0 {
+                self.r.krate.not_seen.of_items.insert(word.to_string());
+            }
             if is_a_call(t, i) {
                 self.r.krate.not_seen.calls.insert(word.to_string());
             }
@@ -725,7 +737,9 @@ impl<'s> Items<'_, '_, 's> {
                     let first = front.attrs.len();
                     expand(self.r.cfg, t, whole, &mut front.attrs);
                     for a in &front.attrs[first..] {
-                        self.r.krate.not_seen.attributes |= !is_builtin(t, a);
+                        if !is_builtin(t, a) {
+                            self.r.krate.not_seen.attributes = Some(t.source(a.from, a.to));
+                        }
                         if t.ident(a.from) == Some("doc") {
                             let line = t.at(a.from).line;
                             let text = attr_value(t, a).unwrap_or_default();
