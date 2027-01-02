@@ -128,7 +128,7 @@ impl Layouts<'_> {
                 true => of == ty,
                 false => self.may_be(of, ty),
             };
-            is_it && (*id == TraitId::Unknown || want.is(id))
+            is_it && self.is_trait(want, id) != Some(false)
         })
     }
 
@@ -144,7 +144,8 @@ impl Layouts<'_> {
             Named::Local(t) => {
                 let itself = Bound { id: TraitId::Local(t), args: type_args(b) };
                 let all = self.krate.with_supers(&itself, &Ty::Other("Self".into()));
-                all.iter().any(|b| want.is(&b.id) && b.args == path.trait_args)
+                all.iter()
+                    .any(|b| self.is_trait(&want, &b.id) == Some(true) && b.args == path.trait_args)
             }
             Named::External(name) => {
                 // One that is alone with its name is printed without a path in the type, and has
@@ -153,7 +154,10 @@ impl Layouts<'_> {
                     Named::External(want) if !have.contains("::") => tail(want) == have,
                     _ => false,
                 };
-                let is = |name: &str| want.is(&TraitId::External(name.into())) || is_short(name);
+                let is = |name: &str| {
+                    let id = TraitId::External(name.into());
+                    self.is_trait(&want, &id) == Some(true) || is_short(name)
+                };
                 let errors = ["std::fmt::Debug", "std::fmt::Display"];
                 is(name) || std_path(name) == Some("error::Error") && errors.into_iter().any(is)
             }
@@ -174,7 +178,11 @@ impl Layouts<'_> {
                     let me = Ty::Other("Self".into());
                     let itself = Bound { id: TraitId::Local(t), args: Vec::new() };
                     self.krate.is_vague(std::slice::from_ref(&itself))
-                        || self.krate.with_supers(&itself, &me).iter().any(|b| want.is(&b.id))
+                        || self
+                            .krate
+                            .with_supers(&itself, &me)
+                            .iter()
+                            .any(|b| self.is_trait(want, &b.id) != Some(false))
                 }
                 // No trait of another crate asks for one of this.
                 Named::External(_) => !matches!(want, Named::Local(_)),

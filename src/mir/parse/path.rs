@@ -57,6 +57,25 @@ pub(crate) fn std_path(head: &str) -> Option<&str> {
     ["std::", "core::", "alloc::"].iter().find_map(|c| head.strip_prefix(c))
 }
 
+/// Whether the standard library has the type of this path, which is without the name of its crate,
+/// by another name too. `rustc` prints that one.
+pub(crate) fn is_std_alias(path: &str) -> bool {
+    const MORE: [&str; 9] = [
+        "LayoutErr",
+        "LockResult",
+        "PanicInfo",
+        "ParseError",
+        "RawFd",
+        "RawHandle",
+        "RawOsError",
+        "RawSocket",
+        "TryLockResult",
+    ];
+    let name = tail(path);
+    let of_c = name.starts_with("c_") || name.ends_with("_t");
+    path.starts_with("primitive::") || path.starts_with("simd::") || of_c || MORE.contains(&name)
+}
+
 /// Whether `path` ends with the whole segments of `suffix`, and is longer.
 pub(crate) fn is_path_suffix(path: &str, suffix: &str) -> bool {
     let rest = path.strip_suffix(suffix);

@@ -964,7 +964,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         let frame = self.frame(f, 0);
         for (place, printed) in &f.field_types {
             let Some(ty) = self.place_ty(&frame, place) else { continue };
-            if !self.cx.layouts.may_be(&ty, printed) {
+            if !self.cx.layouts.is_read_as(&ty, printed) {
                 self.confirmed.remove(&std::ptr::from_ref(f));
                 return Err(format!(
                     "the source gives a field the type `{}` and rustc gives it `{}`",

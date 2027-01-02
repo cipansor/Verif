@@ -5,7 +5,7 @@
 //! first choice. What is found under a name may still be another item, and is compared in full.
 
 use crate::mir::parse::Ty;
-use crate::mir::parse::path::{std_path, tail, type_head};
+use crate::mir::parse::path::{is_std_alias, std_path, tail, type_head};
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::krate::{
     By, Crate, Glob, ImplDef, Item, Library, Named, Owner, Place, SourceFn, TraitId,
@@ -32,6 +32,8 @@ pub(crate) struct Index {
     of_another: BTreeMap<String, ByKind>,
     /// Those of a trait that is not known.
     unknown: Vec<usize>,
+    /// Those of a trait of another crate, which is not the library.
+    others: Vec<usize>,
     /// What has another name where it is imported.
     renamed: BTreeSet<String>,
     /// What is imported by a name of its own that need not be of the standard library.
@@ -180,6 +182,9 @@ impl Crate {
                 None => &mut index.own,
                 Some(TraitId::Local(t)) => index.of_a_trait.entry(t).or_default(),
                 Some(TraitId::External(path)) => {
+                    if std_path(&path).is_none() {
+                        index.others.push(i);
+                    }
                     index.of_another.entry(tail(&path).to_string()).or_default()
                 }
                 Some(TraitId::Unknown) => {
@@ -195,7 +200,11 @@ impl Crate {
     fn is_not_found(&self, name: &str) -> bool {
         match self.type_named(name) {
             Ok(Some(_)) => false,
-            Ok(None) => name.starts_with(['<', '?', '{']) || !name.contains("::"),
+            // One of another crate can be an alias, or have another name there.
+            Ok(None) => std_path(name).is_none_or(|path| {
+                let old = |of: &str| tail(path).len() > of.len() && tail(path).starts_with(of);
+                is_std_alias(path) || old("NonZero") || old("Atomic")
+            }),
             Err(()) => true,
         }
     }
@@ -399,6 +408,11 @@ impl Crate {
     /// The `impl`s of a trait of which it is not known which one that is.
     pub(crate) fn impls_of_unknown(&self) -> &[usize] {
         &self.index.unknown
+    }
+
+    /// The `impl`s of a trait of another crate than the library's.
+    pub(crate) fn impls_of_others(&self) -> &[usize] {
+        &self.index.others
     }
 
     /// Every `impl` of a trait of the crate.

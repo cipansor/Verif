@@ -1,0 +1,166 @@
+//! What another crate calls something.
+//!
+//! An item can have several paths, a `pub use` can give it another name, and two crates can have
+//! items of one name. `rustc` prints one path and the source has any of them, so two that differ
+//! can be of one item, and two that end alike can be of two.
+
+use crate::several::{compiled, of, report_on, with_contracts};
+use crate::support::{probe_opts, rustc, verdict};
+use verif::mir::verify::MirOptions;
+
+/// Check the last of some crates, which is built with all of the others: once with what they left
+/// beside their libraries, and once without. Nothing of a function that is called
+/// `…_cannot_prove_this` is proved in either, and the others are `verified` in both.
+#[track_caller]
+fn told_apart(crates: &[(&str, &str)]) {
+    if rustc().is_none() {
+        return;
+    }
+    let opts = MirOptions { all_functions: true, ..probe_opts() };
+    let files = compiled(crates, crates.len(), &opts);
+    let ((last, text), others) = crates.split_last().unwrap();
+    let with = report_on(&files, last, &opts);
+    for (name, _) in others {
+        std::fs::remove_file(files.path(&format!("{name}-1.verif"))).unwrap();
+    }
+    let without = report_on(&files, last, &opts);
+    for name in with_contracts(text) {
+        let is_true = !name.ends_with("_cannot_prove_this");
+        assert_eq!(verdict(of(&with, name)) == "verified", is_true, "with them: {with}");
+        assert_eq!(verdict(of(&without, name)) == "verified", is_true, "without: {without}");
+    }
+}
+
+#[test]
+fn two_types_whose_paths_end_alike_are_two() {
+    let y = "pub mod x { pub struct S(pub u32); }
+         pub trait Tr<T> { fn f(&self, t: &T) -> u32; }
+         impl<T> Tr<T> for x::S { fn f(&self, _t: &T) -> u32 { 2 } }";
+    let d = "use y::Tr;
+         pub struct D;
+         impl Tr<D> for x::S { fn f(&self, _t: &D) -> u32 { 1 } }
+         spec! { ensures: ret == 1 } pub fn of_x(s: &x::S) -> u32 { s.f(&D) }
+         spec! { ensures: ret == 1 } pub fn of_y_cannot_prove_this(s: &y::x::S) -> u32 { s.f(&D) }";
+    told_apart(&[("x", "pub struct S(pub u32);"), ("y", y), ("d", d)]);
+}
+
+#[test]
+fn two_traits_of_one_name_are_two() {
+    let x = "pub trait Tr { fn f(&self) -> u32; } pub trait Of { const N: u32; type A; }";
+    let y = "pub trait Tr { fn f(&self) -> u32; } impl<T> Tr for T { fn f(&self) -> u32 { 2 } }
+         pub trait Of { const N: u32; } impl<T> Of for T { const N: u32 = 2; }";
+    let d = "pub struct D;
+         impl x::Tr for D { fn f(&self) -> u32 { 1 } }
+         impl x::Of for D { const N: u32 = 1; type A = u8; }
+         spec! { ensures: ret == 1 } pub fn of_x(s: &D) -> u32 { x::Tr::f(s) }
+         spec! { ensures: ret == 1 } pub fn of_y_cannot_prove_this(s: &D) -> u32 { y::Tr::f(s) }
+         spec! { ensures: ret == 1 } pub fn n_of_x() -> u32 { <D as x::Of>::N }
+         spec! { ensures: ret == 1 } pub fn n_of_y_cannot_prove_this() -> u32 { <D as y::Of>::N }";
+    told_apart(&[("x", x), ("y", y), ("d", d)]);
+}
+
+/// The library has two traits that are called `Write`, and both have a `write_fmt`.
+#[test]
+fn the_two_traits_to_write_are_two() {
+    let d = "pub struct D;
+         impl std::fmt::Write for D {
+             fn write_str(&mut self, _s: &str) -> std::fmt::Result { Ok(()) }
+             fn write_fmt(&mut self, _a: std::fmt::Arguments<'_>) -> std::fmt::Result { Ok(()) }
+         }
+         impl std::io::Write for D {
+             fn write(&mut self, _b: &[u8]) -> std::io::Result<usize> { Ok(0) }
+             fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+         }
+         spec! { ensures: ret } pub fn plain() -> bool { true }
+         spec! { ensures: ret }
+         pub fn is_an_error_cannot_prove_this(d: &mut D) -> bool {
+             std::io::Write::write_fmt(d, format_args!(\"x\")).is_ok()
+         }";
+    told_apart(&[("d", d)]);
+}
+
+/// What `#[derive]` would have made of a type was taken to be what its `==` does, if the `impl`
+/// calls the trait by a name that another crate gave it.
+#[test]
+fn a_trait_of_the_library_can_have_another_name() {
+    // Deep enough for rustc to print the library's path.
+    let x = "pub mod a { pub mod b { pub mod c {
+             pub use std::{clone::Clone as Twin, cmp::PartialEq as Same, cmp::PartialOrd as Less};
+             pub use std::{default::Default as Empty, ops::Drop as Last};
+             pub mod prelude { pub use std::{cmp::PartialEq, ops::Drop}; } } } }";
+    let d = "use x::a::b::c; #[derive(Debug)] pub struct A(pub u8);
+         impl c::Same for A { fn eq(&self, _o: &A) -> bool { true } }
+         spec! { ensures: ret == (a.0 == b.0) }
+         pub fn eq_cannot_prove_this(a: &A, b: &A) -> bool { a == b }
+         spec! { ensures: ret == (a[0].0 == b[0].0) }
+         pub fn elements_cannot_prove_this(a: &[A; 1], b: &[A; 1]) -> bool { a == b }
+         #[derive(Debug, PartialEq)] pub struct Of(pub A);
+         spec! { ensures: ret == (a.0.0 == b.0.0) }
+         pub fn within_cannot_prove_this(a: &Of, b: &Of) -> bool { a == b }
+         #[derive(Debug)] pub struct B(pub u8);
+         impl c::prelude::PartialEq for B { fn eq(&self, _o: &B) -> bool { true } }
+         spec! { ensures: ret == (a.0 == b.0) }
+         pub fn eq_of_b_cannot_prove_this(a: &B, b: &B) -> bool { a == b }
+         pub struct C(pub u8);
+         impl c::Twin for C { fn clone(&self) -> C { C(0) } }
+         spec! { ensures: ret == a.0 }
+         pub fn clone_cannot_prove_this(a: &C) -> u8 { a.clone().0 }
+         spec! { ensures: ret == a[0].0 }
+         pub fn clones_cannot_prove_this(a: &[C; 1]) -> u8 { a.clone()[0].0 }
+         pub struct E<'a>(pub &'a mut u8);
+         impl c::Last for E<'_> { fn drop(&mut self) { *self.0 = 9; } }
+         spec! { ensures: ret == 1 }
+         pub fn drop_cannot_prove_this() -> u8 { let mut n = 1; { let _e = E(&mut n); } n }
+         pub struct F<'a>(pub &'a mut u8);
+         impl c::prelude::Drop for F<'_> { fn drop(&mut self) { *self.0 = 9; } }
+         spec! { ensures: ret == 1 }
+         pub fn drop_of_f_cannot_prove_this() -> u8 { let mut n = 1; { let _f = F(&mut n); } n }
+         #[derive(Debug, PartialEq)] pub struct G(pub u8);
+         impl c::Less for G { fn partial_cmp(&self, _o: &G) -> Option<std::cmp::Ordering> { None } }
+         spec! { ensures: ret == (a.0 < b.0) }
+         pub fn less_cannot_prove_this(a: &G, b: &G) -> bool { a < b }
+         pub struct I(pub u8);
+         impl c::Empty for I { fn default() -> I { I(7) } }
+         spec! { ensures: ret == 0 } pub fn default_cannot_prove_this() -> u8 { I::default().0 }
+         #[derive(PartialEq, Clone)] pub struct Plain(pub u8);
+         spec! { ensures: ret == (a.0 == b.0) }
+         pub fn plain(a: &Plain, b: &Plain) -> bool { a.clone() == *b }";
+    told_apart(&[("x", x), ("d", d)]);
+}
+
+/// An `impl` for every type that has some trait is not the one that is run where there is one for
+/// the type itself, by any name that it has.
+#[test]
+fn an_impl_can_be_for_another_name_of_a_type() {
+    let x = "pub type Byte = u8; pub type Few = [u8; 2];
+         pub mod prelude { mod b { pub struct S(pub u32); } pub use self::b::S; }
+         pub use self::prelude::S as Q;";
+    let of = |ty: &str, body: &str| {
+        format!(
+            "pub trait Mine {{}} impl Mine for u16 {{}}
+             pub trait Tr {{ fn f(&self) -> u32; }}
+             impl<T: Mine> Tr for T {{ fn f(&self) -> u32 {{ 2 }} }}
+             impl Tr for {ty} {{ fn f(&self) -> u32 {{ 1 }} }}
+             spec! {{ ensures: ret == 2 }} {body}"
+        )
+    };
+    let every = [
+        of("x::Byte", "pub fn byte_cannot_prove_this(b: u8) -> u32 { b.f() }"),
+        of("x::Few", "pub fn few_cannot_prove_this(b: [u8; 2]) -> u32 { b.f() }"),
+        of("x::prelude::S", "pub fn s_cannot_prove_this(b: &x::Q) -> u32 { b.f() }"),
+        of("Vec<x::prelude::S>", "pub fn of_s_cannot_prove_this(b: Vec<x::Q>) -> u32 { b.f() }"),
+        of("std::os::raw::c_long", "pub fn long_cannot_prove_this(b: i64) -> u32 { b.f() }"),
+        of(
+            "std::io::Result<u8>",
+            "pub fn result_cannot_prove_this(b: &Result<u8, std::io::Error>) -> u32 { b.f() }",
+        ),
+        of(
+            "std::sync::atomic::AtomicU8",
+            "pub fn atomic_cannot_prove_this(b: &std::sync::atomic::AtomicU8) -> u32 { b.f() }",
+        ),
+        of("String", "pub fn word(b: u16) -> u32 { b.f() }"),
+    ];
+    for d in &every {
+        told_apart(&[("x", x), ("d", d)]);
+    }
+}

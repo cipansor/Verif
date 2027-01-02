@@ -8,9 +8,9 @@ use crate::support::{Files, SPEC, probe_opts, rustc, verdict};
 use std::process::Command;
 use verif::mir::verify::{Dump, FileReport, FnOutcome, MirOptions};
 
-/// Compile some crates, each with the one before it, and leave a dump beside each library as
-/// `cargo verif` does.
-fn compiled(crates: &[(&str, &str)], opts: &MirOptions) -> Files {
+/// Compile some crates, each with this many of those before it, and leave a dump beside each
+/// library as `cargo verif` does.
+pub fn compiled(crates: &[(&str, &str)], with: usize, opts: &MirOptions) -> Files {
     // An attribute of the crate is in front of everything.
     let text = |t: &str| {
         let asks = if t.starts_with("#![") { t.find('\n').unwrap() + 1 } else { 0 };
@@ -20,11 +20,12 @@ fn compiled(crates: &[(&str, &str)], opts: &MirOptions) -> Files {
         crates.iter().map(|(n, t)| (format!("{n}.rs"), text(t))).collect();
     let files = Files::new(&named.iter().map(|(n, t)| (&**n, &**t)).collect::<Vec<_>>());
     let of_all = format!("-Ldependency={}", files.path("").display());
-    let mut before = Vec::new();
+    let mut before: Vec<[String; 2]> = Vec::new();
     for (name, _) in crates {
         let library = files.path(&format!("lib{name}-1.rmeta"));
         let own = vec![of_all.clone(), "--crate-name".into(), (*name).into()];
-        let own = [opts.rustc_args.clone(), own, before].concat();
+        let others = before.iter().rev().take(with).flatten().cloned().collect();
+        let own = [opts.rustc_args.clone(), own, others].concat();
         let edition = opts.edition.expect("it is said").as_str();
         let mut cmd = Command::new(rustc().expect("there is a compiler"));
         cmd.args([
@@ -39,13 +40,13 @@ fn compiled(crates: &[(&str, &str)], opts: &MirOptions) -> Files {
         assert!(done.success(), "`{name}` compiles");
         let dump = Dump::of_file(&source, &MirOptions { rustc_args: own, ..opts.clone() }).unwrap();
         dump.save(&files.path(&format!("{name}-1.verif"))).unwrap();
-        before = vec!["--extern".into(), format!("{name}={}", library.display())];
+        before.push(["--extern".into(), format!("{name}={}", library.display())]);
     }
     files
 }
 
 /// Check one of them, as far as the dumps of the others are there.
-fn report_on(files: &Files, name: &str, opts: &MirOptions) -> FileReport {
+pub fn report_on(files: &Files, name: &str, opts: &MirOptions) -> FileReport {
     let dump = Dump::beside(&files.path(&format!("lib{name}-1.rmeta"))).expect("it was left there");
     dump.verify(&dump.specs().unwrap(), &[], opts).unwrap()
 }
@@ -53,11 +54,11 @@ fn report_on(files: &Files, name: &str, opts: &MirOptions) -> FileReport {
 /// Check the last one.
 fn last_of(crates: &[(&str, &str)]) -> FileReport {
     let opts = MirOptions { all_functions: true, ..probe_opts() };
-    report_on(&compiled(crates, &opts), crates.last().unwrap().0, &opts)
+    report_on(&compiled(crates, 1, &opts), crates.last().unwrap().0, &opts)
 }
 
 /// The functions of a text that have a contract.
-fn with_contracts(text: &str) -> Vec<&str> {
+pub fn with_contracts(text: &str) -> Vec<&str> {
     let after = text.split("spec!").skip(1).filter_map(|s| s.split("fn ").nth(1));
     after.map(|s| s.split(['(', '<']).next().unwrap()).collect()
 }
@@ -83,7 +84,7 @@ fn alike(m: &str, main: &str) {
 
 /// What is said of a function.
 #[track_caller]
-fn of<'r>(report: &'r FileReport, name: &str) -> &'r FnOutcome {
+pub fn of<'r>(report: &'r FileReport, name: &str) -> &'r FnOutcome {
     let found = report.outcomes.iter().find(|(n, _)| n.rsplit("::").next() == Some(name));
     &found.unwrap_or_else(|| panic!("no `{name}`: {report}")).1
 }
@@ -462,7 +463,7 @@ fn only_one_build_is_checked() {
     let crates =
         [("m", "pub fn f(x: u8) -> u8 { x + 1 }"), ("main", "pub fn f(x: u8) -> u8 { m::f(x) }")];
     let opts = MirOptions { all_functions: true, ..probe_opts() };
-    let files = compiled(&crates, &opts);
+    let files = compiled(&crates, 1, &opts);
     let source = files.path("m.rs");
     let rustc_args = ["--crate-name", "m", "-Coverflow-checks=off"].map(String::from).to_vec();
     assert_eq!(report_on(&files, "main", &opts).failed(), 1);
@@ -480,7 +481,7 @@ fn a_library_can_be_without_a_dump() {
     }
     let crates = [("m", "pub fn f() -> u8 { 1 }"), ("main", "pub fn g() -> u8 { m::f() }")];
     let opts = MirOptions { all_functions: true, ..probe_opts() };
-    let files = compiled(&crates, &opts);
+    let files = compiled(&crates, 1, &opts);
     assert_eq!(report_on(&files, "main", &opts).verified(), 1);
     std::fs::remove_file(files.path("m-1.verif")).unwrap();
     assert_eq!(report_on(&files, "main", &opts).incomplete(), 1);

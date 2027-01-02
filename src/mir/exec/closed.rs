@@ -573,7 +573,7 @@ impl Linked<'_> {
         if layouts.is_promised(&path) {
             return Has::Unsure;
         }
-        let blocks = layouts.blocks(&path);
+        let Some(blocks) = layouts.certain_blocks(&path) else { return Has::Unsure };
         let certain = |i: usize| {
             let b = &krate.impls[i];
             b.sure() && b.params.iter().all(|g| g.bounds.is_empty())

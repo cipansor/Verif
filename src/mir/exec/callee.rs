@@ -526,8 +526,13 @@ impl<'a> Linked<'a> {
             of.is_some_and(|of| tail(&of.path) == name || krate.renames(name))
         };
         let unknown = krate.impls_of_unknown().iter().map(|&i| &krate.impls[i]).filter(may_be_one);
-        known.filter(|b| !b.derived).chain(unknown).any(|b| layouts.may_be(&b.ty, ty))
-            || self.is_unread(method)
+        // Another crate can have a `pub use` of the library's trait, and give it any name.
+        let others = krate.impls_of_others().iter();
+        let others = others.filter(|&&i| krate.fn_in(Owner::Impl(i), method).is_some());
+        let others = others.map(|&i| &krate.impls[i]).filter(|b| !b.derived);
+        let mut all = known.filter(|b| !b.derived).chain(unknown).chain(others);
+        // The type is given without its arguments.
+        all.any(|b| layouts.may_be(&b.ty, ty)) || self.is_unread(method)
     }
 
     /// Whether the crate says that a type of it is `Copy`.
@@ -539,7 +544,7 @@ impl<'a> Linked<'a> {
 
     /// Whether an `impl` can be for a type, by what it asks of its parameters.
     fn may_be_for(&self, layouts: &Layouts<'_>, b: &ImplDef, ty: &Ty, more: usize) -> bool {
-        let Some(bound) = layouts.bound_by(b, ty) else { return false };
+        let Some(bound) = layouts.bound_by(b, ty) else { return layouts.may_be_of(b, ty) };
         let krate = &self.specs.krate;
         // One of a trait that is not known can be of any.
         let has = |t: usize, ty: &Ty| {
