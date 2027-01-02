@@ -274,6 +274,13 @@ impl Reader<'_> {
     }
 }
 
+/// Whether the word at `i` is the name of a macro that is called there. There is a `!` in
+/// `a != b` and in `if !a` too.
+pub(super) fn is_a_call(t: &Tokens<'_>, i: usize) -> bool {
+    let named = t.ident(i).is_some_and(|n| !NOT_MACROS.contains(&n));
+    named && t.text(i + 1) == "!" && t.text(i + 2) != "="
+}
+
 /// The names of some parameters.
 pub(super) fn names(params: &[Generic]) -> Vec<&str> {
     params.iter().map(|p| p.name.as_str()).collect()
@@ -571,7 +578,7 @@ impl<'s> Items<'_, '_, 's> {
         for i in from..t.close(open) {
             let Some(word) = t.ident(i) else { continue };
             self.r.krate.not_seen.words.insert(word.to_string());
-            if t.text(i + 1) == "!" {
+            if is_a_call(t, i) {
                 self.r.krate.not_seen.calls.insert(word.to_string());
             }
         }

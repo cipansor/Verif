@@ -10,6 +10,7 @@
 //! pattern or half of a statement say, the macro is not expanded, and the reader says so.
 
 use crate::mir::spec::fragment::{self, Unsure, joint};
+use crate::mir::spec::read::is_a_call;
 use crate::mir::spec::token::{Fragment, Kind, Part, Token, Tokens};
 use std::collections::BTreeSet;
 
@@ -108,7 +109,7 @@ impl Macro {
     ) -> Macro {
         let (from, to) = (open + 1, t.close(open));
         let words = (from..to).filter_map(|i| t.ident(i)).map(str::to_string).collect();
-        let calls = (from..to).filter(|&i| t.ident(i).is_some() && t.text(i + 1) == "!");
+        let calls = (from..to).filter(|&i| is_a_call(t, i));
         let given = |i: &usize| t.text(i - 1) == "$";
         let calls_what_it_is_given = calls.clone().any(|i| given(&i));
         let calls = calls.filter(|i| !given(i)).filter_map(|i| t.ident(i));

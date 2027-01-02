@@ -389,3 +389,29 @@ fn a_repetition_of_many_turns_is_matched_without_recursing() {
     assert_eq!(contracts(&specs), ["f: ; ret == 1"]);
     assert!(specs.krate.strays.is_empty(), "{:?}", specs.krate.strays);
 }
+
+/// `a != b` in a macro calls nothing, and `a!` does, with whatever it is given.
+#[test]
+fn what_is_not_equal_is_no_macro() {
+    for (text, calls) in [
+        ("fn f(a: u8, b: u8) { assert!(a != b); }", &["assert"][..]),
+        ("fn f(a: u8, b: bool) { assert!(matches!(a, 1 if !b)); }", &["assert", "matches"]),
+        ("fn f(a: u8, b: u8) { assert!(a != b && a!(b)); }", &["a", "assert"]),
+        (
+            "macro_rules! m { ($a:ident) => { $a != 1 } } fn f(a: u8) { assert!(m!(a)); }",
+            &["assert", "m"],
+        ),
+        (
+            "macro_rules! m { ($a:ident) => { $a!(1) } } fn f() { assert!(m!(other)); }",
+            &["assert", "m"],
+        ),
+        (
+            "macro_rules! m { ($($t:tt)*) => { other! $($t)* } } fn f() { assert!(m!((1))); }",
+            &["assert", "m", "other"],
+        ),
+    ] {
+        let specs = read(text, &[]);
+        assert_eq!(specs.krate.not_seen.calls.iter().collect::<Vec<_>>(), calls, "{text}");
+        assert_eq!(specs.krate.not_seen.others, calls.contains(&"a") || calls.contains(&"other"));
+    }
+}
