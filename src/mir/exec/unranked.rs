@@ -111,7 +111,8 @@ impl<'a> Machine<'_, 'a> {
             // All of it is counted with the last one.
             let lasts = if i + 1 == run.len() { takes } else { Some(number(0)) };
             let (args, tys, ret) = (&c.args, &tys, &Ty::Unit);
-            let visit = Visit { name, label, args, tys, ret, lasts: Lasts::Steps(lasts) };
+            let lasts = Lasts::Steps(lasts);
+            let visit = Visit { name, label, args, tys, ret, lasts, is_of_library: false };
             st = match self.visit(st, &visit) {
                 Ok(mut done) => done.pop()?.0,
                 Err(why) => return Some(Err(why)),
@@ -121,7 +122,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// How a report calls the comparison of what came with a type.
-    fn name_of_own(&self, ty: &Ty, (tr, method): (&str, &str)) -> String {
+    pub(super) fn name_of_own(&self, ty: &Ty, (tr, method): (&str, &str)) -> String {
         match self.is_brought(ty.referent()) {
             true => format!("`<{} as {tr}>::{method}`", ty_label(ty.referent())),
             false => format!("the `{tr}` of `{}`", ty_label(ty)),

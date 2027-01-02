@@ -1687,11 +1687,52 @@ Rust says nothing of it either.
 
 A function in the crate with one of these names is run, and is not taken for the one here.
 
+### `HashMap`, `BTreeMap` and the sets of both
+
+What is in one is not followed. What it gives is any value of the type, whether a key is there can
+be either, and a counterexample that hangs on that is `incomplete`. So a function that uses a table
+can be shown not to panic, whatever is in it, and not that it finds again what it put in.
+
+The library hashes and compares the keys. Where the crate has the code for that, a `Hasher` in a
+`BuildHasherDefault`, a `Hash` or a `PartialEq`, it is run for any key, and the methods of the
+`Hasher` in any order. That code must not panic, and each of its loops needs what
+[every loop](#loops) does. Two keys have to be equal exactly where they have the same numbers in
+them: the library says that it can do anything, and panic, where equal keys have another hash. An
+`Ord` of the crate is not known to be an order, so a `BTreeMap` with such keys is `incomplete`.
+
+What is put in has to have the invariant of its type, and what is taken out has it. A value with an
+invariant that is changed through a `&mut` out of a table is `incomplete`, and so is what hangs on a
+raw pointer into one. An `Entry` does not say which table it is of, so in a program that looks
+through raw pointers or has a `transmute` none is followed. What a table drops may run code that
+came with a type parameter, or make an `Rc` or an `Arc` one less, and no `Drop` of the crate.
+
+There are `new`, `default`, `from` an array, `with_hasher`, `with_capacity`,
+`with_capacity_and_hasher`, `len`, `is_empty`, `capacity`, `reserve`, `shrink_to_fit`, `clear`,
+`get`, `insert` and `remove` of all, `get_mut`, `get_key_value`, `contains_key`, `remove_entry` and
+`entry` of a map, with `or_insert`, `or_insert_with` and `or_default` of what that gives, and
+`contains`, `take` and `replace` of a set. Of those in order there are the first and the last as
+well. To go over one is not modelled, and neither are `collect`, `extend`, `range` and `map[key]`.
+
+### Functions that are not followed
+
+Of these it is known that they come back, and nothing of what they give but its type. So a function
+that calls one can be shown not to panic whatever it gives, and what hangs on that is `incomplete`:
+
+- `thread::available_parallelism`, `fs::read` and `fs::read_to_string`.
+- `Rc::as_ptr` and `Arc::as_ptr`: an address, which another one can have later.
+- `as_chunks` and `as_chunks_mut` of a slice of numbers. How many arrays there are is known, and how
+  many elements are left.
+- `new` and `default` of a `Mutex`, a `RwLock` and a `OnceLock`, `get_mut` and `into_inner`, which
+  only who has it alone can call, and `get` and `take` of a `OnceLock`. The `PoisonError` that
+  `get_mut` gives has the same `&mut` in it, for `into_inner`. To take a lock is not
+  modelled, and neither is `get_or_init`: who has the lock already waits for ever or panics, and
+  that can be whoever calls the function.
+
 ## What is not modelled
 
 What a raw pointer leads to that a function is given, as long as no [`valid(p,
 n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, an
-atomic in a row of them that nobody else has, threads that a function starts, `async`, `HashMap` and
+atomic in a row of them that nobody else has, threads that a function starts, `async`, `VecDeque` and
 the other collections, `UnsafeCell::get` and `OnceCell`, files and time, the text that a width or
 `{:?}` of a text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
 

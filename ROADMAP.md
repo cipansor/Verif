@@ -130,6 +130,12 @@ everything is decided. The gap is in what can be read and not in what can be pro
     its source is there too.
 18. **A method by the path of its trait.** A contract can say `s.t()`, but not `Tr::t(s)` or
     `<S as Tr>::t(s)`, which is what Rust has for where `t` can be of two.
+19. **More of [tables](docs/mir.md#hashmap-btreemap-and-the-sets-of-both).** That what was put in a
+    `HashMap` is there afterwards, and how many are in it. To go over one, `collect` and `extend`
+    into one, a clone, `map[key]`, `range`, `and_modify`, a `match` on an `Entry`, and a key or a
+    value with an `Ord` or a `Drop` of the crate. Then to take a lock, `set` and `get_or_init` of a
+    `OnceLock` and a `LazyLock`: who has the lock already waits for ever, so what is missing is that
+    nobody here has it. *Done when* a table that interns names is decided.
 
 ## Trust
 

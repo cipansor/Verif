@@ -231,7 +231,15 @@ impl<'a> Machine<'_, 'a> {
         if *tr == "Hash" {
             // What a `Hasher` of the library makes of it is never known.
             let by = path.generics.first()?;
-            run.push((by, self.parts_run(by, ("Hasher", "write"), 0)));
+            let runs = match self.is_hasher_of_library(by) {
+                true => Runs::Nothing,
+                false => self.parts_run(by, ("Hasher", "write"), 0),
+            };
+            let is_plain = run.iter().all(|(_, runs)| *runs == Runs::Nothing);
+            if runs == Runs::Something && is_plain && path.method == "hash" {
+                return self.hashed_by_ours(st, c, (ty, by));
+            }
+            run.push((by, runs));
         }
         let mut most = run.iter().map(|(_, runs)| *runs).max()?;
         if let (Runs::Nothing, "fmt") = (most, of.1) {
@@ -288,7 +296,8 @@ impl<'a> Machine<'_, 'a> {
                 let tr = if Some(*ty) == path.generics.first() { "Hasher" } else { tr };
                 let name = format!("the `{tr}` of `{}`", ty_label(ty));
                 let (args, tys, ret, lasts) = (&c.args, &c.tys, &c.ret, Lasts::Steps(takes));
-                let visit = Visit { name: &name, label, args, tys, ret, lasts };
+                let visit =
+                    Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false };
                 let done = self.visit(st.clone(), &visit);
                 self.notes_what_is_not_printed(&path, &done);
                 Some(done)

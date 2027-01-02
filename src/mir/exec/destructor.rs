@@ -21,7 +21,7 @@ const MAX_DROPPED: u64 = 16;
 
 /// The standard library's types that own nothing but their arguments. Dropping one
 /// drops those and does nothing else.
-const TRANSPARENT: [&str; 59] = [
+const TRANSPARENT: [&str; 61] = [
     "slice::Iter",
     "slice::IterMut",
     "slice::Chunks",
@@ -56,6 +56,8 @@ const TRANSPARENT: [&str; 59] = [
     "ops::RangeTo",
     "num::Wrapping",
     "marker::PhantomData",
+    "hash::BuildHasherDefault",
+    "hash::RandomState",
     "fmt::Arguments",
     "fmt::Error",
     "str::Utf8Error",
@@ -85,7 +87,7 @@ const TRANSPARENT: [&str; 59] = [
 ];
 
 /// More of them, that hold any number of what they are of or share it.
-const HOLDERS: [&str; 18] = [
+const HOLDERS: [&str; 19] = [
     "collections::BTreeMap",
     "collections::BTreeSet",
     "collections::BinaryHeap",
@@ -102,6 +104,7 @@ const HOLDERS: [&str; 18] = [
     "rc::Weak",
     "sync::Arc",
     "sync::Mutex",
+    "sync::OnceLock",
     "sync::RwLock",
     "sync::Weak",
 ];
@@ -467,6 +470,13 @@ impl<'a> Machine<'_, 'a> {
                             out.extend(self.drop_value(st, &at, &of, depth)?);
                         }
                         v if self.inert(&v) => out.push(st),
+                        Value::Unknown if self.is_table(ty) => {
+                            let mut st = st;
+                            if !self.drops_unseen(&mut st, &Value::Ref(at.clone()), ty) {
+                                return Err(format!("drop of `{name}` is not modelled"));
+                            }
+                            out.push(st);
+                        }
                         Value::Closure(..) => out.extend(self.drop_closure(st, at, depth)?),
                         Value::Iter(it) => out.extend(self.drop_items(st, &it, &name, depth)?),
                         _ => return Err(format!("drop of `{name}` is not modelled")),

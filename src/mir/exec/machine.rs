@@ -49,6 +49,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) constants: BTreeMap<String, Option<Value>>,
     /// What calls methods of a value any number of times, with anything.
     pub(crate) often: BTreeSet<String>,
+    /// The functions of the library that were called of which what they give is not followed.
+    pub(crate) unfollowed: BTreeSet<String>,
     /// When a constant has a value, for those that need not have one. `None` where that is not
     /// known.
     pub(crate) compiles: BTreeMap<String, Option<Pred>>,
@@ -145,6 +147,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             overflow_checks,
             constants: BTreeMap::new(),
             often: BTreeSet::new(),
+            unfollowed: BTreeSet::new(),
             compiles: BTreeMap::new(),
             compiled: Vec::new(),
             confirmed: Default::default(),
@@ -279,6 +282,12 @@ impl<'m, 'a> Machine<'m, 'a> {
                 self.often.iter().take(3).map(|name| {
                     format!("it hangs on what {name} writes, and that is not known here")
                 }),
+            );
+            open.extend(
+                self.unfollowed
+                    .iter()
+                    .take(3)
+                    .map(|name| format!("it hangs on what {name} gives, and that is not followed")),
             );
             let constants = self.constants.keys().filter(|name| self.is_a_brought_constant(name));
             open.extend(

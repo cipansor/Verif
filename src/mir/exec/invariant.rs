@@ -21,6 +21,7 @@ use crate::mir::exec::obligation::ObligationKind;
 use crate::mir::exec::root::{Promises, Root, Whose, each_of};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::{Kind, Symbols};
+use crate::mir::exec::unfollowed::is_keeper;
 use crate::mir::exec::value::{
     Elements, Index, Iter, Loc, Maker, Owner, Seq, Slot, Target, Value, constant,
 };
@@ -827,6 +828,8 @@ impl<'a> Machine<'_, 'a> {
             (Shape::Chars, _) => {}
             // What it does with a value is what everybody outside of the crate can do.
             (Shape::Opaque(_), Value::Brought(_) | Value::Owned(_, Owner::Own)) => {}
+            // All that was put in there had its invariant, and who changes it there keeps it.
+            (Shape::Opaque(_), Value::Unknown) if self.is_table(ty) || is_keeper(layouts, ty) => {}
             // Whoever calls a function of the crate finds the invariants kept.
             (Shape::Opaque(_), Value::Fn(name)) if self.is_checked(&name) => {}
             (Shape::Opaque(name), v) => {

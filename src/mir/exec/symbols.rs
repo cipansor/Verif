@@ -659,9 +659,9 @@ impl<'a> Symbols<'a> {
         let slot = self.outside(value);
         if !by.alone {
             self.anywhere.borrow_mut().insert(slot);
-            if let Some(source) = by.source {
-                self.led_from.borrow_mut().insert(slot, source);
-            }
+        }
+        if let Some(source) = by.source {
+            self.led_from.borrow_mut().insert(slot, source);
         }
         slot
     }

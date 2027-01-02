@@ -52,6 +52,8 @@ pub(super) struct Visit<'c> {
     pub(super) tys: &'c [Ty],
     pub(super) ret: &'c Ty,
     pub(super) lasts: Lasts,
+    /// Whether it is a function of the library, which does not panic. It is only not followed.
+    pub(super) is_of_library: bool,
 }
 
 /// How many steps a call of it is.
@@ -189,7 +191,7 @@ impl<'a> Machine<'_, 'a> {
             () => Lasts::Steps(None),
         };
         let (args, tys, ret) = (&c.args, &c.tys, &c.ret);
-        let visit = Visit { name: &name, label, args, tys, ret, lasts };
+        let visit = Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false };
         let done = self.visit(st.clone(), &visit);
         self.notes_what_is_not_printed(&path, &done);
         Some(done)
@@ -223,7 +225,8 @@ impl<'a> Machine<'_, 'a> {
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
         let name = format!("`{}`", said(&c.name));
         let (args, tys, ret) = (&c.args, &c.tys, &c.ret);
-        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts: Lasts::Steps(None) })
+        let lasts = Lasts::Steps(None);
+        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false })
     }
 
     /// A call with what is known of a value whose type came with the caller: that nothing got
@@ -255,7 +258,8 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Returns, Stuck> {
         let label = format!("{name}(..)");
         let name = format!("`{}`", name.replace(GUESSED, ""));
-        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts: Lasts::Once })
+        let lasts = Lasts::Once;
+        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false })
     }
 
     /// What a report calls a function that is a value of a type parameter: the name of the only
@@ -320,8 +324,10 @@ impl<'a> Machine<'_, 'a> {
         }
         let tys = v.tys.iter().map(|ty| (String::new(), ty.clone()));
         self.passes_invariants(&st, v.args, &tys.collect::<Vec<_>>())?;
-        self.report.brought.insert(name.to_string());
-        self.seen_after_a_panic(&st, st.path);
+        if !v.is_of_library {
+            self.report.brought.insert(name.to_string());
+            self.seen_after_a_panic(&st, st.path);
+        }
         self.at_start = false;
         self.passes_all(&st, v.args, v.tys);
         for (arg, ty) in v.args.iter().zip(v.tys) {

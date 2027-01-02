@@ -222,6 +222,12 @@ impl<'a> Machine<'_, 'a> {
         if self.owed.is_some() {
             return Err(format!("it calls `{}`, whose body is not here", c.name));
         }
+        if let Some(done) = self.table_function(&st, c) {
+            return done;
+        }
+        if let Some(done) = self.unfollowed_function(&st, c) {
+            return done;
+        }
         if let Some(done) = self.over_parts(&st, c) {
             return done;
         }

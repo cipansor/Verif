@@ -72,6 +72,7 @@ mod state;
 mod steps;
 mod sums;
 mod symbols;
+mod tables;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -80,6 +81,7 @@ mod tied;
 mod times;
 mod transmute;
 mod trees;
+mod unfollowed;
 mod unranked;
 mod untouched;
 mod unwritten;
