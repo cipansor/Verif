@@ -264,6 +264,8 @@ programs that were wrong for one reason.
 | 222 | A field that is written `<W as Tr>::Out` had the type that the `W` and the `Tr` at the root of the crate give it, and not those of its own module or of an import | false proof | `the_names_in_an_associated_type_are_those_of_its_module` (`tests/mir/meant.rs`) | `d6ade32` | 2027-01-02 |
 | 223 | The fields, the variants, or what an alias or an import is for were taken from the source where a macro of another crate is over the item, as `#[name]`, and can have put another one there | false proof | `a_macro_can_make_another_type_of_one` (`tests/mir/elsewhere.rs`) | `e399ea1` | 2027-01-02 |
 | 224 | A macro of another crate can write an `unsafe impl` by which any bytes are a value with an invariant, and that was asked only of a `#[derive]` and of an attribute over a struct; nor was it asked of a type with parameters or with fields that are not known, where it stands in another | false proof | `a_type_that_any_bytes_are_has_no_invariant` (`tests/mir/invariants.rs`) | `e399ea1` | 2027-01-02 |
+| 225 | A `Box<T>` or a `&T` in an `Option`, a `Vec`, a tuple or an array was cloned, compared, hashed and printed as the library does it, also where the crate has an `impl` of its own for the pointer | false proof | `an_impl_for_a_pointer_is_that_of_a_part_too` (`tests/mir/orders.rs`) | `55c9ecc` | 2027-01-02 |
+| 226 | Sequences of a `Box<A>` and an `A`, or of a `W<u8>` and a `W<u16>`, were compared as two of one type, also where the crate has a `PartialEq` for the two | false proof | `two_types_are_not_compared_as_two_of_one` (`tests/mir/orders.rs`) | `81e913f` | 2027-01-02 |
 
 ## What this says about a proof
 
