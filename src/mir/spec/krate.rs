@@ -204,6 +204,8 @@ pub(crate) struct Use {
     pub(crate) sight: Sight,
     /// What a glob is over, once [`Crate::follow_globs`] has found it.
     pub(crate) glob: Glob,
+    /// Whether it is an `extern crate`, whose name `rustc` prints in front of what is in it.
+    pub(crate) is_crate: bool,
 }
 
 /// The place whose names a glob import brings in.

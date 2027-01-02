@@ -355,6 +355,35 @@ fn a_module_can_be_called_like_the_standard_library() {
     )]);
 }
 
+/// After `extern crate b as c;` what is printed of the crate `b` is `c::one`.
+#[test]
+fn a_crate_can_get_the_name_of_another() {
+    let c = "pub fn one() -> u32 { 1 } pub fn max(a: u32, _b: u32) -> u32 { a }
+         pub mod mem { pub fn swap<T>(_a: &mut T, _b: &mut T) { } }";
+    let b = "pub fn one() -> u32 { c::one() + 1 }";
+    let a = "extern crate b as c;
+         spec! { ensures: ret == 1 } pub fn theirs_is_not_known() -> u32 { c::one() }
+         mod k { extern crate b as q; spec! { ensures: ret == 1 } pub fn inner_is_not_known() -> u32 { q::one() } }
+         spec! { ensures: ret == 3 } pub fn plain() -> u32 { 3 }";
+    told_apart(&[("c", c), ("b", b), ("a", a)]);
+    let d = "#![no_std]
+         extern crate c as core;
+         spec! { ensures: ret == 7 } pub fn theirs_is_not_known() -> u32 { let (mut a, mut b) = (1, 7); core::mem::swap(&mut a, &mut b); a }
+         spec! { ensures: ret == 3 } pub fn plain() -> u32 { 3 }";
+    told_apart(&[("c", c), ("d", d)]);
+    // It is printed below the function that says so.
+    let e = "pub fn f() -> u32 { extern crate c as q; fn g() -> u32 { q::one() } g() }
+         pub mod m { extern crate c as q; pub fn q() -> u32 { fn one() -> u32 { 2 } one() }
+             spec! { ensures: ret == 2 } pub fn theirs_is_not_known() -> u32 { q::one() } }
+         spec! { ensures: ret == 3 } pub fn plain() -> u32 { 3 }";
+    told_apart(&[("c", c), ("e", e)]);
+    // With one name there is one crate, and the library has two that are one.
+    let f = "extern crate c; extern crate alloc as std;
+         spec! { ensures: ret == 2 } pub fn both() -> u32 { c::one() + 1 }
+         spec! { ensures: ret == 2 } pub fn length() -> usize { let v: std::vec::Vec<u8> = std::vec![1, 2]; v.len() }";
+    told_apart(&[("c", c), ("f", f)]);
+}
+
 /// Another crate can have an `impl` of a trait that everybody can name, and call what is `pub`.
 #[test]
 fn a_library_is_open_to_others() {

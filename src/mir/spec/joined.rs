@@ -97,37 +97,59 @@ impl Crate {
         self.roots = vec![Root { name: name.to_string(), externs, libraries, ..Root::default() }];
     }
 
-    /// Whether a path in the dump of one of the crates that starts with a name can be that of an
-    /// item of its own or that of an item of a library: `m::f` is the `f` of the module `m` or of
-    /// the crate.
-    fn is_of_two(&self, root: &Root, name: &str) -> bool {
-        let is_std = matches!(name, "std" | "core" | "alloc");
-        let is_library = is_std || root.libraries.contains(name);
-        let here = || self.scopes[root.scope].names.get(name).into_iter().flatten();
+    /// With what a path in the dump of one of the crates starts that can be for an item of its own
+    /// and for one of another crate: `m::f` is the `f` of the module `m` or of the crate.
+    pub(crate) fn of_two(&self, root: &Root) -> BTreeSet<String> {
+        const STD: [&str; 3] = ["std", "core", "alloc"];
+        let libraries: BTreeSet<&str> =
+            root.libraries.iter().map(|n| n.as_str()).chain(STD).collect();
         // A function has a path in front of what is declared in its body.
-        let holds = |n: &Named| match n.item {
-            Item::Fn(_) | Item::Const(_) | Item::Static => {
-                let path = path_within(&self.scopes[root.scope].path, name, 0);
-                self.scopes.iter().any(|s| s.path == path && !s.names.is_empty())
-            }
-            _ => true,
+        let own = self.scopes.iter().enumerate().filter(|(i, _)| self.root_scope(*i) == root.scope);
+        let own: Vec<(ScopeId, &Scope)> = own.collect();
+        let has_a_body =
+            |path: &str| own.iter().any(|(_, s)| s.path == path && !s.names.is_empty());
+        let has_items = |name: &str| {
+            let here = self.scopes[root.scope].names.get(name).into_iter().flatten();
+            here.into_iter().any(|n| match n.item {
+                Item::Fn(_) | Item::Const(_) | Item::Static => {
+                    has_a_body(&path_within(&self.scopes[root.scope].path, name, 0))
+                }
+                _ => true,
+            })
         };
         // A macro that was not expanded makes such an item with one of these words, and all that
         // the standard library has is in a module of it.
         let words = &self.not_seen.of_items;
-        let kinds: &[&str] = match is_std {
-            true => &["mod"],
-            false => &["mod", "struct", "enum", "union", "trait", "type", "fn", "const", "static"],
+        let can_make = |name: &str| {
+            let kinds: &[&str] = match STD.contains(&name) {
+                true => &["mod", "extern"],
+                false => &[
+                    "mod", "extern", "struct", "enum", "union", "trait", "type", "fn", "const",
+                    "static",
+                ],
+            };
+            words.contains(name) && kinds.iter().any(|k| words.contains(*k))
         };
-        let can_make = || words.contains(name) && kinds.iter().any(|k| words.contains(*k));
-        is_library && (here().any(holds) || can_make())
-    }
-
-    /// The names of which that is so, in one of the crates.
-    pub(crate) fn of_two<'k>(&'k self, root: &'k Root) -> BTreeSet<&'k str> {
-        let libraries = root.libraries.iter().map(String::as_str);
-        let all = libraries.chain(["std", "core", "alloc"]);
-        all.filter(|name| self.is_of_two(root, name)).collect()
+        let of_both = libraries.iter().filter(|name| has_items(name) || can_make(name));
+        let mut out: BTreeSet<String> = of_both.map(|name| name.to_string()).collect();
+        // `extern crate b as c;`, and then `c::f` is the `f` of `b`.
+        for &(i, s) in &own {
+            for u in s.uses.iter().filter(|u| u.is_crate && u.presence != Presence::No) {
+                let (Some(name), Some(of)) = (&u.name, u.path.get(1)) else { continue };
+                let of = root.externs.get(of).unwrap_or(of);
+                let is_std = |name: &String| STD.contains(&name.as_str());
+                let is_anothers = i == root.scope
+                    && libraries.contains(name.as_str())
+                    && !(of == name || is_std(of) && is_std(name));
+                let path = path_within(&s.path, name, 0);
+                if of != "self" && (is_anothers || has_a_body(&path)) {
+                    let within = self.scopes[root.scope].path.as_str();
+                    let path = path.strip_prefix(within).unwrap_or(&path);
+                    out.insert(path.trim_start_matches(':').to_string());
+                }
+            }
+        }
+        out
     }
 
     /// Whether this is more than one crate.

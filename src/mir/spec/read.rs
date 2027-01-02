@@ -1014,7 +1014,9 @@ impl<'s> Items<'_, '_, 's> {
                 library.has_alloc |= krate == "alloc" && presence == Presence::Yes;
                 let alias = if t.text(k + 3) == "as" { t.text(k + 4) } else { &krate };
                 let path = vec![String::new(), krate.clone()];
-                self.import(scope, path, Some(alias.to_string()), presence, sight);
+                self.import(scope, path, Some(plain(alias).to_string()), presence, sight);
+                let own = &mut self.r.krate.scopes[scope].uses;
+                own.iter_mut().last().into_iter().for_each(|u| u.is_crate = true);
             }
             "extern" if t.text(body) == "}" && t.text(self.open_of(body)) == brace => {
                 self.items(scope, self.open_of(body) + 1, body, owner);
@@ -1702,7 +1704,7 @@ impl<'s> Items<'_, '_, 's> {
         presence: Presence,
         sight: Sight,
     ) {
-        let u = Use { path, name, presence, sight, glob: Glob::Pending };
+        let u = Use { path, name, presence, sight, glob: Glob::Pending, is_crate: false };
         self.r.krate.scopes[scope].uses.push(u);
     }
 

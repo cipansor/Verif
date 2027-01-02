@@ -105,7 +105,7 @@ pub(crate) struct Names<'k> {
     is_first: bool,
     params: BTreeSet<&'k str>,
     /// What a path starts with that can be for an item of a library and for one of this crate.
-    of_two: BTreeSet<&'k str>,
+    of_two: BTreeSet<String>,
     /// The texts met so far, for most are there many times: those of types, and the others.
     types: BTreeMap<String, String>,
     values: BTreeMap<String, String>,
@@ -372,7 +372,10 @@ impl<'k> Names<'k> {
         let is_promoted = names.last() == Some(&"promoted") && after.starts_with('[');
         let is_own = role == Role::Definition;
         let is_either = !(is_own || is_alone || is_given || is_promoted);
-        if is_either && self.of_two.contains(first) {
+        let goes_on = usize::from(after.starts_with("::"));
+        let is_of_two =
+            || (1..names.len() + goes_on).any(|n| self.of_two.contains(&names[..n].join("::")));
+        if is_either && !self.of_two.is_empty() && is_of_two() {
             return match self.is_first {
                 true => nobody(path),
                 false => nobody(&format!("{}::{path}", self.root.name)),

@@ -58,7 +58,6 @@ impl Specs {
     pub(crate) fn of_all(first: Crate, others: Vec<Crate>) -> Specs {
         let mut apart = Vec::new();
         let of_two = first.roots.first().map(|root| first.of_two(root)).unwrap_or_default();
-        let of_two: Vec<String> = of_two.into_iter().map(str::to_string).collect();
         let others_named: Vec<String> = others.iter().map(|k| k.roots[0].name.clone()).collect();
         let mut kept = vec![first];
         for k in others {
