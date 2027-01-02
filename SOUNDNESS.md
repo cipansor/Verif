@@ -246,6 +246,7 @@ programs that were wrong for one reason.
 | 204 | two traits with one last name were one, as `x::Tr` and `y::Tr`, or `fmt::Write` and `io::Write`: a method or a constant of one was that of the other | false proof | `two_traits_of_one_name_are_two` (`tests/mir/elsewhere.rs`) | `42c9e42` | 2027-01-02 |
 | 205 | an `impl` of `PartialEq`, `PartialOrd` or `Clone` that calls the trait by a name which another crate gave it was not seen, and `a == b` was what `#[derive]` would have made of it | false proof | `a_trait_of_the_library_can_have_another_name` (`tests/mir/elsewhere.rs`) | `42c9e42` | 2027-01-02 |
 | 206 | an `impl Tr for x::Byte` was not seen for a `u8`, nor one for `c_long`, `AtomicU8` or `io::Result`, and the `impl<T: Mine> Tr for T` beside it was run | false proof | `an_impl_can_be_for_another_name_of_a_type` (`tests/mir/elsewhere.rs`) | `42c9e42` | 2027-01-02 |
+| 207 | a macro of another crate that is called `PartialEq` or `Clone`, named by a path, a `use` or `#[macro_use]`, was taken for the library's in a `#[derive]`, and `a == b` of two arrays was what that one would have made | false proof | `a_derive_can_be_one_of_another_crate` (`tests/mir/elsewhere.rs`) | `0c1957e` | 2027-01-02 |
 
 ## What this says about a proof
 
