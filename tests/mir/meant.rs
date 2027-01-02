@@ -200,3 +200,24 @@ pub mod m {
 "#;
     sorted(source);
 }
+
+/// An enum can have a constant with the name of a variant. Rust takes the variant.
+#[test]
+fn a_variant_goes_before_a_constant_of_its_name() {
+    sorted(
+        r#"
+#[derive(Clone, Copy, PartialEq)] pub enum E { A, B, V(u8) }
+impl E {
+    pub const B: E = E::A;
+    pub const LAST: E = E::V(9);
+    #[allow(non_snake_case)] pub fn V(_x: u8) -> E { E::A }
+    spec! { ensures: ret == Self::B } pub fn by_self_cannot_prove_this() -> E { E::A }
+}
+spec! { ensures: ret == E::B } pub fn a_constant_cannot_prove_this() -> E { E::A }
+spec! { ensures: ret == E::B } pub fn a_variant() -> E { E::B }
+spec! { ensures: ret == E::V(3) } pub fn a_function_cannot_prove_this() -> E { E::A }
+spec! { ensures: ret == E::V(3) } pub fn a_variant_with_a_part() -> E { E::V(3) }
+spec! { ensures: ret == E::LAST } pub fn another_constant() -> E { E::V(9) }
+"#,
+    );
+}

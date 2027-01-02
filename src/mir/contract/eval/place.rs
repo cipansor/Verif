@@ -37,6 +37,12 @@ impl Eval<'_, '_> {
             self.computed.set(true);
             return Ok(Known::plain(ret.clone()));
         }
+        // A variant goes before a constant of the same name that the enum has.
+        let variant = self.variant(n);
+        if let Ok(Some((def, k))) = variant {
+            let tag = smt::word(k.into(), def.tag_width());
+            return Ok(Known::plain(Value::Tag(def, tag)));
+        }
         // One of the crate goes before that of a type: there can be a module `u8`.
         if let Some(v) = self.s.words.consts.get(n) {
             if let Some(compiles) = self.s.words.compiles.get(n) {
@@ -54,10 +60,7 @@ impl Eval<'_, '_> {
                 return Ok(Known::plain(v));
             }
         }
-        if let Some((def, k)) = self.variant(n)? {
-            let tag = smt::word(k.into(), def.tag_width());
-            return Ok(Known::plain(Value::Tag(def, tag)));
-        }
+        variant?;
         Err(format!("unknown name `{n}`"))
     }
 

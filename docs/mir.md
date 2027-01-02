@@ -524,7 +524,7 @@ where the contract is. A method that takes the value goes before one that takes 
 type's own before that of a trait, and both before those of what the type derefs to.
 
 A type is the one that Rust finds from there, by an import, by `Self` or in the module, and a type
-parameter hides one of its name.
+parameter hides one of its name. A variant goes before a constant of that name.
 
 Where it is not certain which one Rust would take, the contract is not read and says so: ``cannot
 read contract `ret == s.t()`: `t` is not for everybody, and something else can be meant here``. A
