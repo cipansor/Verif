@@ -866,7 +866,12 @@ impl<'a> Machine<'_, 'a> {
             .map_err(|e| format!("unreadable `ensures` on the callee `{name}`: {e}"))?;
         st.absorb(self.cx);
         self.meaningful(st.path, &needs)?;
-        if measure.is_none() {
+        if smt::truth_of(post.yes) == Some(true) {
+            // It says nothing but that the callee returns.
+            if self.never(st.path) {
+                return Ok(Vec::new());
+            }
+        } else if measure.is_none() {
             // A postcondition nothing satisfies says the callee does not return, and
             // everything after the call would hold because it is never reached.
             let after = self.find_any(smt::and(st.path, post.yes));
