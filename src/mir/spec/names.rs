@@ -4,7 +4,7 @@
 //! answer is a bug. What it cannot follow (a glob over another crate, a macro's items, a
 //! `cfg` nothing decides) is [`Res::Unknown`], which every caller refuses.
 
-use crate::mir::parse::path::{std_path, type_args, type_head};
+use crate::mir::parse::path::{split_as, split_last, std_path, type_args, type_head};
 use crate::mir::parse::{Int, Ty, split_top_level};
 use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::krate::*;
@@ -523,6 +523,9 @@ impl Crate {
                 None => Ty::Other(format!("[{}; {len}]", elem.label())),
             };
         }
+        if name.starts_with('<') {
+            return self.projection(name, scope, params, depth).unwrap_or_else(unknown);
+        }
         let word = name.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
         if !name.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == ':')
             || matches!(word, "dyn" | "impl" | "fn" | "unsafe" | "extern" | "for" | "_")
@@ -593,6 +596,34 @@ impl Crate {
             Res::Owner(Owner::Trait(_)) => Ty::Other(name.to_string()),
             _ => unknown(),
         }
+    }
+
+    /// `<W as Tr>::Out` with what its names mean here: another module can have a `W` and a `Tr` of
+    /// its own.
+    fn projection(
+        &self,
+        name: &str,
+        scope: ScopeId,
+        params: &[Generic],
+        depth: usize,
+    ) -> Option<Ty> {
+        let (of, out) = split_last(name);
+        let (of, by) = split_as(of.strip_prefix('<')?.strip_suffix('>')?);
+        let by = by?;
+        let path = match self.resolve(scope, type_head(by), Space::Types) {
+            Res::Item(Item::Trait(t)) => self.traits[t].path.clone(),
+            Res::External(path) => path,
+            _ => return None,
+        };
+        let of = self.ty_at(&Ty::parse(of), scope, params, depth).label();
+        let args = |text: &str| {
+            let args = type_args(text);
+            let args: Vec<String> =
+                args.iter().map(|a| self.ty_at(a, scope, params, depth).label()).collect();
+            if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) }
+        };
+        let (by, own) = (args(by), args(out));
+        Some(Ty::Other(format!("<{of} as {path}{by}>::{}{own}", type_head(out))))
     }
 
     /// The trait that says what `P::Name` is of a type parameter `P`, as far as one of the crate

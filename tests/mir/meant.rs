@@ -221,3 +221,45 @@ spec! { ensures: ret == E::LAST } pub fn another_constant() -> E { E::V(9) }
 "#,
     );
 }
+
+/// `<W as Tr>::Out` is of the `W` and the `Tr` where it is written, and not of those of the root.
+#[test]
+fn the_names_in_an_associated_type_are_those_of_its_module() {
+    let m = "#[repr(u8)] #[derive(Clone, Copy, PartialEq)] pub enum E1 { A = 1, B = 2 }
+         #[repr(u8)] #[derive(Clone, Copy, PartialEq)] pub enum E2 { A = 2, B = 1 }
+         pub trait Tr { type Out; } pub struct W; impl Tr for W { type Out = E1; }
+         pub mod n {
+             use super::{E1, E2};
+             pub trait Tr { type Out; } pub struct W; impl Tr for W { type Out = E2; }
+             pub struct H { pub h: <W as Tr>::Out }
+             spec! { ensures: (ret == 1) == (h.h == E1::A) }
+             pub fn other_cannot_prove_this(h: &H) -> u8 { h.h as u8 }
+             spec! { ensures: (ret == 2) == (h.h == E2::A) } pub fn own(h: &H) -> u8 { h.h as u8 }
+         }
+         pub mod one { pub trait Ts { type Out; } pub struct Ws; impl Ts for Ws { type Out = u32; } }
+         pub mod more {
+             use super::one::{Ts as Im, Ws}; use super::{E1, E2};
+             pub trait Ga<T> { type Out<U>; }
+             impl Ga<E1> for Ws { type Out<U> = (U, u8); }
+             impl Ga<E2> for Ws { type Out<U> = (u8, U); }
+             pub trait No { type Out; } impl No for u32 { type Out = u16; }
+             pub type Short = <Ws as Im>::Out;
+             pub struct A<I: Iterator> {
+                 pub im: <Ws as Im>::Out, pub ga: <Ws as Ga<E2>>::Out<u32>,
+                 pub no: <<Ws as Im>::Out as No>::Out, pub short: [Short; 2],
+                 pub item: Option<<I as Iterator>::Item>,
+             }
+             spec! { ensures: ret == a.im / 2 }
+             pub fn imported<I: Iterator>(a: &A<I>) -> u32 { a.im / 2 }
+             spec! { ensures: ret == a.ga.1 / 2 }
+             pub fn with_arguments<I: Iterator>(a: &A<I>) -> u32 { a.ga.1 / 2 }
+             spec! { ensures: ret == a.no / 2 }
+             pub fn nested<I: Iterator>(a: &A<I>) -> u16 { a.no / 2 }
+             spec! { ensures: ret == a.short[1] / 2 }
+             pub fn by_an_alias<I: Iterator>(a: &A<I>) -> u32 { a.short[1] / 2 }
+         }";
+    told_apart(&[("d", m)]);
+    let uses = "spec! { ensures: (ret == 1) == (h.h == m::E1::A) }
+         pub fn other_cannot_prove_this(h: &m::n::H) -> u8 { h.h as u8 }";
+    told_apart(&[("m", m), ("d", uses)]);
+}
