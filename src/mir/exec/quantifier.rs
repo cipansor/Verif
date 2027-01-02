@@ -353,9 +353,14 @@ impl<'a> Symbols<'a> {
     /// The inputs these are elements of, and at which index. Those that were only looked at
     /// because they are near one of a text are left out.
     fn read(&self, elements: &[u32]) -> Vec<(u32, Var)> {
-        let (placed, bytes) = (self.placed.borrow(), self.bytes.borrow());
+        let bytes = self.bytes.borrow();
+        self.places_of(elements.iter().filter(|v| bytes.get(v).is_none_or(|b| b.asked)))
+    }
+
+    fn places_of<'v>(&self, elements: impl Iterator<Item = &'v u32>) -> Vec<(u32, Var)> {
+        let placed = self.placed.borrow();
         let mut read = Vec::new();
-        for v in elements.iter().filter(|v| bytes.get(v).is_none_or(|b| b.asked)) {
+        for v in elements {
             let place = &placed[v].place;
             let (Some(origin), Some(at)) = (origin_of(place), place.at.first()) else { continue };
             if !read.contains(&(origin, at.word())) {
@@ -376,16 +381,23 @@ impl<'a> Symbols<'a> {
         Some((holds.ok()?, smt::all(&relied)))
     }
 
-    /// The facts about the quantifiers that the query mentions, at the numbers it is about.
-    /// The terms of a sum are looked at only where the question itself is about them, `asked`.
-    fn instances(&self, m: &Mentions, asked: &[(u32, Var)], budget: &mut usize) -> Pred {
+    /// The facts about the quantifiers that the query mentions, at the numbers it is about and
+    /// where there is one of `also`. The terms of a sum are looked at only where the question
+    /// itself is about them, `asked`.
+    fn instances(
+        &self,
+        m: &Mentions,
+        asked: &[(u32, Var)],
+        also: &[(u32, Var)],
+        budget: &mut usize,
+    ) -> Pred {
         let all: Vec<(Rc<Quantifier>, bool, bool)> = {
             let known = self.quantifiers.borrow();
             let with = |(q, yes, no): &(u32, bool, bool)| (known.all[q].clone(), *yes, *no);
             m.quantifiers.iter().map(with).collect()
         };
         let mut read = self.read(&m.elements);
-        for (origin, at) in all.iter().flat_map(|(q, ..)| &q.fixed) {
+        for (origin, at) in all.iter().flat_map(|(q, ..)| &q.fixed).chain(also) {
             if !read.contains(&(*origin, *at)) {
                 read.push((*origin, *at));
             }
@@ -539,7 +551,7 @@ impl<'a> Symbols<'a> {
                 return Some(!can);
             }
             let (more, m) = self.agree(question, known);
-            let facts = self.instances(&m, &self.read(&m.elements), &mut budget);
+            let facts = self.instances(&m, &self.read(&m.elements), &[], &mut budget);
             let (more, _) = self.agree(question, smt::and(more, facts));
             if more == known {
                 return Some(false);
@@ -595,7 +607,7 @@ impl<'a> Symbols<'a> {
         let mut asked = self.read(&m.elements);
         let witnesses = self.witnesses(&m);
         for round in 0..ROUNDS {
-            let facts = self.instances(&m, &asked, &mut budget);
+            let facts = self.instances(&m, &asked, &[], &mut budget);
             (more, m) = self.agree(question, smt::and(more, facts));
             if round == 0 && !m.sums.is_empty() {
                 // Where what the question says of each is wrong is something it is about too.
@@ -618,7 +630,42 @@ impl<'a> Symbols<'a> {
         if m.quantifiers.is_empty() && m.sums.is_empty() {
             return self.short(question, known, ask, settled, answer);
         }
-        self.confirm(question, known, ask, settled)
+        let more = self.with_those_before(question, known, m, ask, settled, &mut budget);
+        more.unwrap_or_else(|| self.confirm(question, known, ask, settled))
+    }
+
+    /// The answer where the properties are asked about the byte before each of a text too, if that
+    /// settles it. Whether a character begins at a place is told by the byte before: there is one
+    /// after each that is a character by itself.
+    fn with_those_before(
+        &self,
+        question: Pred,
+        mut known: Pred,
+        mut m: Mentions,
+        ask: &dyn Fn(Pred) -> Verdict,
+        settled: &dyn Fn(&Verdict) -> bool,
+        budget: &mut usize,
+    ) -> Option<Verdict> {
+        for _ in 0..ROUNDS {
+            let bytes = self.bytes.borrow();
+            let is_before = |v: &&u32| bytes.get(v).is_some_and(|b| !b.asked && b.is_before);
+            let before = self.places_of(m.elements.iter().filter(is_before));
+            drop(bytes);
+            if before.is_empty() {
+                return None;
+            }
+            let facts = self.instances(&m, &self.read(&m.elements), &before, budget);
+            let (more, next) = self.agree(question, smt::and(known, facts));
+            if more == known {
+                return None;
+            }
+            match ask(more) {
+                v if settled(&v) => return Some(v),
+                Verdict::Unknown => return None,
+                _ => (known, m) = (more, next),
+            }
+        }
+        None
     }
 
     /// Look for an input with short sequences where there is one with others, which is

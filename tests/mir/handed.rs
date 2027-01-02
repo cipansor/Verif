@@ -170,3 +170,56 @@ impl Lines<'_> { pub fn both(&self) -> usize { self.text.len() / 2 + self.bytes.
 "#,
     );
 }
+
+/// The lexer of an assembler: it keeps the text and its bytes, and cuts the one where the other
+/// says that a word ends.
+#[test]
+fn a_text_is_cut_where_its_bytes_say_that_a_word_ends() {
+    sorted(
+        r#"
+/// invariant: self.source.len() == self.bytes.len()
+/// invariant: (0..self.bytes.len()).all(|i| self.bytes[i] >= 128 || self.source.as_bytes()[i] == self.bytes[i])
+pub struct Lexer<'a> { source: &'a str, bytes: &'a [u8], pos: usize }
+impl<'a> Lexer<'a> {
+    pub fn new(source: &'a str) -> Self { Lexer { source, bytes: source.as_bytes(), pos: 0 } }
+    /// requires: self.pos < self.bytes.len() && self.bytes[self.pos] < 128
+    /// ensures: self.source.is_char_boundary(self.pos + 1)
+    pub fn after(&self) {}
+    /// requires: self.pos <= end && end <= self.bytes.len() && self.source.is_char_boundary(self.pos)
+    /// requires: (self.pos..end).all(|k| self.bytes[k] < 128)
+    /// ensures: self.source.is_char_boundary(end)
+    pub fn all(&self, end: usize) {}
+    /// requires: self.pos <= end && end <= self.bytes.len() && self.source.is_char_boundary(self.pos)
+    /// requires: (self.pos..end).all(|k| self.bytes[k] < 129)
+    /// ensures: self.source.is_char_boundary(end)
+    pub fn all_cannot_prove_this(&self, end: usize) {}
+    /// requires: self.source.is_char_boundary(self.pos)
+    pub fn digits(&mut self) -> &'a str {
+        let from = self.pos;
+        self.go_on_is_not_known(|b| b.is_ascii_digit());
+        &self.source[from..self.pos]
+    }
+    /// requires: self.source.is_char_boundary(self.pos)
+    pub fn until(&mut self) -> &'a str {
+        let from = self.pos;
+        self.go_on_is_not_known(|b| b != b')');
+        &self.source[from..self.pos]
+    }
+    /// requires: self.source.is_char_boundary(self.pos)
+    pub fn until_cannot_prove_this(&mut self) -> &'a str {
+        let from = self.pos;
+        self.go_on_is_not_known(|b| b != 200);
+        &self.source[from..self.pos]
+    }
+    /// invariant: self.pos <= pos && (pos <= bytes.len() || pos == self.pos)
+    /// invariant: (self.pos..pos).all(|k| more(bytes[k]))
+    fn go_on_is_not_known(&mut self, more: impl Fn(u8) -> bool) {
+        let bytes = self.bytes;
+        let mut pos = self.pos;
+        while pos < bytes.len() && more(bytes[pos]) { pos += 1; }
+        self.pos = pos;
+    }
+}
+"#,
+    );
+}
