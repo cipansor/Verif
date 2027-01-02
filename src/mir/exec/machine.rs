@@ -392,6 +392,21 @@ impl<'m, 'a> Machine<'m, 'a> {
         }
     }
 
+    /// An input that takes `path` and that `wrong` is true of.
+    pub(crate) fn find_where(&self, path: Pred, wrong: Pred) -> Verdict {
+        match self.cannot_be(path, wrong) {
+            true => Verdict::Unsat,
+            false => self.find(smt::and(path, wrong)),
+        }
+    }
+
+    /// Whether a few conditions of `path` tell that `wrong` is never true on it.
+    fn cannot_be(&self, path: Pred, wrong: Pred) -> bool {
+        let deadline = self.clock.map(|c| c.deadline());
+        let ask = |all| smt::until::is_soon_possible(all, Effort::Little, deadline);
+        self.cx.few_rule_out(path, wrong, &ask)
+    }
+
     /// An input that takes `path`.
     pub(crate) fn find(&self, path: Pred) -> Verdict {
         if self.never(path) {
@@ -435,7 +450,8 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     /// Whether [`Self::prove`] proves `goal`, for one who needs no input for which it is wrong.
     pub(crate) fn always(&self, path: Pred, goal: Pred) -> bool {
-        self.never(smt::and(path, smt::not(goal)))
+        let wrong = smt::not(goal);
+        self.cannot_be(path, wrong) || self.never(smt::and(path, wrong))
     }
 
     /// Report a panic reachable under `when`, and go on assuming it did not happen.
@@ -460,7 +476,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         if self.mode.keeps {
             return self.seen_after_a_panic(st, smt::and(before, when));
         }
-        let ask = |m: &Self, path| m.find(smt::and(path, when));
+        let ask = |m: &Self, path| m.find_where(path, when);
         let verdict = self.whatever_the_layout(before, when, ask);
         self.oblige(ObligationKind::Panic { message }, verdict);
     }
@@ -934,11 +950,23 @@ impl<'m, 'a> Machine<'m, 'a> {
             Some(smt::ule(self.positions_left(st, &it)?, most))
         };
         let mut all = frame.f.locals.keys().filter_map(|l| few(frame.local(*l)));
-        all.any(|p| self.always(st.path, p))
+        all.any(|p| {
+            let many = smt::not(p);
+            self.cannot_be(st.path, many) || self.never_goes_on(smt::and(st.path, many))
+        })
+    }
+
+    /// Whether there is no input with which a loop goes on. What is hard to tell takes the time of
+    /// the invariant that is looked for next, and is asked again where none is found.
+    fn never_goes_on(&self, path: Pred) -> bool {
+        match self.mode.yields {
+            true => self.soon_never(path, Effort::Little),
+            false => self.never(path),
+        }
     }
 
     fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State, bound: Option<u32>) {
-        if self.never(st.path) {
+        if self.never_goes_on(st.path) {
             return;
         }
         if let Some(bound) = bound {

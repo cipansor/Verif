@@ -561,6 +561,12 @@ of the same sequence, are in one part. Each part is asked about once, and where 
 of it cannot. Whether a path can be taken at all is given up after so many steps, and then it is
 followed: what is asked about on the way is mostly easier.
 
+Of what may go wrong a few conditions are asked about before the whole path is
+(`src/mir/exec/few.rs`): those about the elements that this is about, with what is known of each
+element of theirs. They are some of the conditions, so what they rule out cannot be, and where they do
+not, the whole is asked. Whether a loop goes on is not searched for long where an invariant is looked
+for next. It is asked again where none is found.
+
 What two paths have in common is kept on the outside when they go on as one: `p && (a || b)`, and
 not `(p && a) || (p && b)`. Else nothing would be known for certain after the first `if`.
 

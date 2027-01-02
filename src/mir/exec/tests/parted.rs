@@ -9,14 +9,14 @@ use crate::smt::{self, Pred, Var};
 use std::cell::Cell;
 
 /// Run with an engine and no inputs yet.
-fn with_symbols(run: impl FnOnce(&Symbols<'_>)) {
+pub(super) fn with_symbols(run: impl FnOnce(&Symbols<'_>)) {
     smt::with_fresh(|| {
         let specs = Specs::default();
         run(&Symbols::new(Layouts::new(&specs.krate), 0));
     });
 }
 
-fn can_be(p: Pred) -> Option<bool> {
+pub(super) fn can_be(p: Pred) -> Option<bool> {
     smt::until::is_possible(p, None)
 }
 

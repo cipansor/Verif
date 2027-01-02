@@ -31,7 +31,7 @@ const ROUNDS: usize = 4;
 /// And of a path that may be dead.
 const FEW_ROUNDS: usize = 1;
 /// How many facts about quantifiers one query gets.
-const MAX_INSTANCES: usize = 256;
+pub(super) const MAX_INSTANCES: usize = 256;
 /// The longest ranges of an input that is searched for.
 const SMALL: u64 = 8;
 /// The longest ones where every size is searched at once.
@@ -352,7 +352,7 @@ impl<'a> Symbols<'a> {
 
     /// The inputs these are elements of, and at which index. Those that were only looked at
     /// because they are near one of a text are left out.
-    fn read(&self, elements: &[u32]) -> Vec<(u32, Var)> {
+    pub(super) fn read(&self, elements: &[u32]) -> Vec<(u32, Var)> {
         let bytes = self.bytes.borrow();
         self.places_of(elements.iter().filter(|v| bytes.get(v).is_none_or(|b| b.asked)))
     }
@@ -384,7 +384,7 @@ impl<'a> Symbols<'a> {
     /// The facts about the quantifiers that the query mentions, at the numbers it is about and
     /// where there is one of `also`. The terms of a sum are looked at only where the question
     /// itself is about them, `asked`.
-    fn instances(
+    pub(super) fn instances(
         &self,
         m: &Mentions,
         asked: &[(u32, Var)],

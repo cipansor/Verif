@@ -901,8 +901,7 @@ impl<'a> Machine<'_, 'a> {
         if self.mode.trusted {
             return;
         }
-        let verdict =
-            self.whatever_the_layout(st.path, when, |m, path| m.find(smt::and(path, when)));
+        let verdict = self.whatever_the_layout(st.path, when, |m, path| m.find_where(path, when));
         self.oblige(ObligationKind::Memory { message: message.into() }, verdict);
     }
 
