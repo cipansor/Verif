@@ -487,6 +487,44 @@ fn a_library_can_be_without_a_dump() {
     assert_eq!(report_on(&files, "main", &opts).incomplete(), 1);
 }
 
+/// The report says why a crate is left out.
+#[test]
+fn a_crate_that_is_left_out_has_a_reason() {
+    if rustc().is_none() {
+        return;
+    }
+    let crates = [("m", "pub fn f() -> u8 { 1 }"), ("main", "pub fn g() -> u8 { m::f() }")];
+    let opts = MirOptions { all_functions: true, ..probe_opts() };
+    let files = compiled(&crates, 1, &opts);
+    let beside = files.path("m-1.verif");
+    // Somebody compiled it with `-C overflow-checks=off`.
+    let dump = Dump::load(&beside).unwrap();
+    Dump { overflow_checks: !dump.overflow_checks, ..dump.clone() }.save(&beside).unwrap();
+    let report = report_on(&files, "main", &opts);
+    assert!(report.incomplete() == 1 && report.apart.len() == 1, "{report}");
+    assert!(
+        report.to_string().contains("not read with this crate: `m`: it is compiled"),
+        "{report}"
+    );
+    // All that was known is in the file again, and nothing else.
+    dump.save(&beside).unwrap();
+    assert_eq!(Dump::load(&beside), Some(dump.clone()));
+    assert!(dump.libraries.is_empty() && report_on(&files, "main", &opts).apart.is_empty());
+    let of_main = Dump::load(&files.path("main-1.verif")).unwrap();
+    let library = files.path("libm-1.rmeta");
+    assert_eq!(of_main.externs, [("m".to_string(), library.clone())]);
+    assert_eq!(of_main.libraries, [library.clone()]);
+    // Two that are called `m`, as with two versions of one crate.
+    std::fs::create_dir(files.path("two")).unwrap();
+    let other = files.path("two/libm-2.rmeta");
+    std::fs::copy(&library, &other).unwrap();
+    let both = Dump { libraries: vec![library, other], ..of_main };
+    both.save(&files.path("main-1.verif")).unwrap();
+    let report = report_on(&files, "main", &opts);
+    assert!(report.incomplete() == 1 && report.apart.len() == 1, "{report}");
+    assert!(report.apart[0].contains("two libraries"), "{report}");
+}
+
 /// What another crate says of its own is checked there, and the report says that it was taken for
 /// true here.
 #[test]

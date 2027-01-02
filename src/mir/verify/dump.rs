@@ -34,6 +34,8 @@ pub struct Dump {
     /// The crates it is built with of which there is a dump too: see [`Dump::beside`]. Their
     /// functions are run where this one calls them.
     pub with: Vec<Dump>,
+    /// Why one of which there is a dump is not among these.
+    pub apart: Vec<String>,
 }
 
 /// The first line of a saved dump. A file that starts otherwise is another version's.
@@ -95,6 +97,7 @@ impl Dump {
                 |text| Ok(libraries(&text)),
             )?,
             with: Vec::new(),
+            apart: Vec::new(),
         };
         dump.read_arguments(&opts.rustc_args);
         dump.name = dump.name.replace('-', "_");
@@ -137,9 +140,21 @@ impl Dump {
                 && same("target_pointer_width")
                 && same("target_endian")
         };
-        let others = self.with.iter().filter(alike).filter_map(|d| d.read().ok());
-        let others = others.collect();
-        Ok(Specs::of_all(self.read()?, others))
+        let (mut others, mut apart) = (Vec::new(), self.apart.clone());
+        for d in &self.with {
+            match Some(d).filter(alike).map(Dump::read) {
+                Some(Ok(krate)) => others.push(krate),
+                Some(Err(why)) => apart.push(format!("`{}`: {why}", d.name)),
+                None => apart.push(format!(
+                    "`{}`: it is compiled for another processor, or for only one of the two an \
+                     overflow panics",
+                    d.name
+                )),
+            }
+        }
+        let mut specs = Specs::of_all(self.read()?, others);
+        specs.apart.extend(apart);
+        Ok(specs)
     }
 
     /// The source alone. What it calls each of the others is said by the names that they have.
@@ -208,6 +223,7 @@ impl Dump {
             externs,
             libraries,
             with: Vec::new(),
+            apart: Vec::new(),
         })
     }
 
@@ -220,15 +236,19 @@ impl Dump {
         for name in self.libraries.iter().filter_map(|path| library_name(path)) {
             *names.entry(name).or_default() += 1;
         }
-        let of_one = |path: &&PathBuf| library_name(path).is_some_and(|name| names[&name] == 1);
         // A macro of its own is no part of the program.
         let is_library = |path: &&PathBuf| matches!(extension(path), "rmeta" | "rlib");
-        let found = self.libraries.iter().filter(of_one).filter(is_library);
-        let dumps = found.filter_map(|path| {
+        let dumps = self.libraries.iter().filter(is_library).filter_map(|path| {
             let dump = Dump::load(&dump_beside(path)?)?;
             (Some(&dump.name) == library_name(path).as_ref()).then_some(dump)
         });
-        self.with = dumps.collect();
+        let (one, several): (Vec<Dump>, _) = dumps.partition(|d| names[&d.name] == 1);
+        let mut several: Vec<String> = several.into_iter().map(|d| d.name).collect();
+        several.sort_unstable();
+        several.dedup();
+        let why = "there are two libraries of this name";
+        self.apart = several.iter().map(|name| format!("`{name}`: {why}")).collect();
+        self.with = one;
     }
 }
 
