@@ -25,6 +25,13 @@ pub(super) fn rustc() -> Option<String> {
     Some("rustc".to_string())
 }
 
+/// The `97` of `rustc 1.97.0`.
+pub(super) fn minor_of(rustc: &str) -> u32 {
+    let out = std::process::Command::new(rustc).arg("--version").output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    said.split('.').nth(1).unwrap().parse().unwrap()
+}
+
 pub(super) fn verify_all() -> Option<verify::FileReport> {
     rustc()?;
     let only: Vec<String> = [

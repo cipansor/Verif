@@ -1,6 +1,7 @@
 //! Functions of the library that are known to come back, and of which what they give is not followed.
 //! It can be any value of the type, and so a proof holds for each, and nothing is refuted by one.
 
+use crate::support::{minor_of, rustc};
 use crate::tables::sorted;
 
 /// A number that the system gives, and the address of something, which others can have later.
@@ -50,6 +51,10 @@ pub fn read_is_not_known(c: &Rc<Cell<u32>>) {
 /// The arrays that a slice is made of: how many there are is known, and not what is in them.
 #[test]
 fn the_arrays_in_a_slice() {
+    // They came with 1.88.
+    if rustc().is_none_or(|rustc| minor_of(&rustc) < 88) {
+        return;
+    }
     sorted(
         r#"
 /// ensures: ret == (s.len() / 8, s.len() % 8)
