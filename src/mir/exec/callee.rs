@@ -22,6 +22,25 @@ use crate::mir::spec::names::{Res, Space};
 /// How far what an `impl` asks of its parameters is followed.
 const MAX_ASKED: usize = 4;
 
+/// What a pointer leads to, where a crate may have its own `impl`s for one to its types.
+fn pointed_at(ty: &Ty) -> Option<Ty> {
+    match ty {
+        Ty::Ref { to, .. } => Some((**to).clone()),
+        Ty::Other(name) if matches!(tail(type_head(name)), "Box" | "Pin") => {
+            type_args(name).into_iter().next()
+        }
+        _ => None,
+    }
+}
+
+fn behind_pointers(ty: &Ty) -> Ty {
+    let mut ty = ty.clone();
+    while let Some(to) = pointed_at(&ty) {
+        ty = to;
+    }
+    ty
+}
+
 /// A printed callee, taken apart.
 #[derive(Clone, Debug)]
 pub(crate) struct CalleeName {
@@ -511,6 +530,9 @@ impl<'a> Linked<'a> {
             (Ty::Other(a), Ty::Other(b)) => layouts.same_head(type_head(a), type_head(b)),
             _ => false,
         };
+        if self.does_it_for_a_pointer(layouts, ty, name) {
+            return true;
+        }
         if known.clone().any(|b| b.derived && is_it(b)) {
             return false;
         }
@@ -525,7 +547,21 @@ impl<'a> Linked<'a> {
         let others = others.map(|&i| &krate.impls[i]).filter(|b| !b.derived);
         let mut all = known.filter(|b| !b.derived).chain(unknown).chain(others);
         // The type is given without its arguments.
-        all.any(|b| layouts.may_be(&b.ty, ty)) || self.is_unread(method)
+        all.any(|b| layouts.may_be(&behind_pointers(&b.ty), ty)) || self.is_unread(method)
+    }
+
+    /// Whether a trait of the library does something for a pointer to a type of the crate that
+    /// somebody wrote. There can be an `impl` for a `Box<T>` where `T` has none. Who goes over the
+    /// parts of a value sees the same type in both.
+    fn does_it_for_a_pointer(&self, layouts: &Layouts<'_>, ty: &Ty, name: &str) -> bool {
+        let krate = &self.specs.krate;
+        let to_a_number = ["Box<usize>", "Pin<usize>"].map(|p| Ty::Other(p.into()));
+        let lent = Ty::Ref { to: Box::new(Ty::Usize), mutable: false };
+        let mut all = [&lent].into_iter().chain(&to_a_number).flat_map(|of| {
+            let all = krate.impls_for(ImplOf::Another(name), of).into_iter();
+            all.map(|i| &krate.impls[i].ty)
+        });
+        all.any(|of| pointed_at(of).is_some() && layouts.may_be(&behind_pointers(of), ty))
     }
 
     /// Whether the crate says that a type of it is `Copy`.
