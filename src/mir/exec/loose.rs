@@ -57,7 +57,12 @@ pub(crate) struct Source {
     places: Vec<OneOf>,
     /// Whether it can lead to no other one that can be gone by then.
     is_all: bool,
+    /// Whether one of them can be in a cell or an `Rc`, and not only those that are known here.
+    in_a_cell: bool,
 }
+
+/// Among some places that something can lead to, what is in a cell of which only the type is known.
+const A_CELL: Slot = Slot::Cell(u32::MAX);
 
 /// One of these places.
 struct OneOf {
@@ -76,8 +81,11 @@ struct OneOf {
 
 impl OneOf {
     /// Whether nobody wrote there since, but through `by`.
-    fn is_as_it_was(&self, mem: &Memory, by: Option<Slot>) -> bool {
-        mem.still_has(self.slot, &self.was) || by.is_some_and(|by| mem.has_from(by, self.slot))
+    fn is_as_it_was(&self, cx: &Symbols<'_>, mem: &Memory, by: Option<Slot>) -> bool {
+        // Others can have written to a cell, which is only seen when somebody looks there.
+        let by_others = matches!(self.slot, Slot::Cell(_)) && mem.is_stale(cx, self.slot);
+        let by = by.is_some_and(|by| mem.has_from(by, self.slot));
+        !by_others && (by || mem.still_has(self.slot, &self.was))
     }
 }
 
@@ -440,15 +448,20 @@ impl<'a> Symbols<'a> {
         all: &[(&Value, Option<&Ty>)],
     ) -> (BTreeSet<Slot>, bool) {
         let ends = |slot: &Slot| match slot {
+            // What is in a cell or an `Rc` is written by whoever has one, and gone with the last.
             Slot::Local { .. } | Slot::Heap(_) => true,
+            slot if self.is_kept_in(slot) => true,
             // It is there for as long as anybody looks, but the function can write to it.
             Slot::Outside(_) if !self.frozen.borrow().contains(slot) => true,
-            Slot::Outside(_) | Slot::Cell(_) => {
-                self.has_an_owner(&mem.held(self, &Loc::slot(*slot)))
-            }
-            Slot::Nowhere(_) | Slot::Steps | Slot::Lent(_) => false,
+            Slot::Outside(_) => self.has_an_owner(&mem.held(self, &Loc::slot(*slot))),
+            Slot::Nowhere(_) | Slot::Steps | Slot::Lent(_) | Slot::Cell(_) => false,
         };
         self.reach_those(mem, all, &ends)
+    }
+
+    /// Whether a place is what a cell or an `Rc` has in it.
+    fn is_kept_in(&self, slot: &Slot) -> bool {
+        matches!(slot, Slot::Cell(_)) || self.is_in_shared(&Target::At(Loc::slot(*slot)))
     }
 
     /// The same of the places that are asked for.
@@ -502,6 +515,7 @@ impl<'a> Symbols<'a> {
     fn are_of(&self, n: u32, found: &mut Vec<Loc>) -> bool {
         let source = &self.sources.borrow()[n as usize];
         found.extend(source.places.iter().map(|p| Loc::slot(p.slot)));
+        found.extend(source.in_a_cell.then_some(Loc::slot(A_CELL)));
         source.is_all
     }
 
@@ -528,6 +542,7 @@ impl<'a> Symbols<'a> {
             is_all &= self.are_of(*n, &mut found);
         }
         found.extend(self.frozen.borrow().iter().map(|slot| Loc::slot(*slot)));
+        found.retain(|loc| loc.slot != A_CELL);
         (found, is_all)
     }
 
@@ -634,9 +649,10 @@ impl<'a> Symbols<'a> {
             left: mem.left_but(None, self.first_home(*slot)),
             was: mem.what_is_at(*slot),
         };
-        let places = slots.iter().map(place).collect();
+        let places = slots.iter().filter(|slot| **slot != A_CELL).map(place).collect();
+        let in_a_cell = slots.iter().any(|slot| self.is_kept_in(slot));
         let mut all = self.sources.borrow_mut();
-        all.push(Source { places, is_all });
+        all.push(Source { places, is_all, in_a_cell });
         Some(all.len() as u32 - 1)
     }
 
@@ -660,7 +676,7 @@ impl<'a> Symbols<'a> {
         for (one, n) in led.iter() {
             let places = sources[*n as usize].places.iter();
             let good = places.filter(|p| *one == by || !may_lead(p.slot));
-            let good = good.filter(|p| p.is_as_it_was(mem, Some(*one)));
+            let good = good.filter(|p| p.is_as_it_was(self, mem, Some(*one)));
             all.extend(good.map(|p| (*one, p.slot)));
         }
         all
@@ -676,7 +692,18 @@ impl<'a> Symbols<'a> {
     pub(super) fn can_be_gone(&self, n: u32) -> bool {
         let source = &self.sources.borrow()[n as usize];
         let stays = |p: &OneOf| matches!(p.slot, Slot::Outside(_)) && !p.owns;
-        !source.is_all || !source.places.iter().all(stays)
+        !source.is_all || source.in_a_cell || !source.places.iter().all(stays)
+    }
+
+    /// Whether a place stands for others of which one can be in a cell or an `Rc`.
+    pub(super) fn can_be_in_a_cell(&self, slot: Slot) -> bool {
+        let n = self.led_from.borrow().get(&slot).copied();
+        n.is_some_and(|n| self.sources.borrow()[n as usize].in_a_cell)
+    }
+
+    /// Whether there is a reference by now that can lead into one.
+    pub(super) fn may_lead_into_cells(&self) -> bool {
+        self.how_many_cells() > 0 || self.sources.borrow().iter().any(|s| s.in_a_cell)
     }
 
     /// A call is over that is not run here, and has written what it does.
@@ -856,7 +883,11 @@ impl<'a> Machine<'_, 'a> {
             |ty: &Ty| self.cx.layouts.can_write_through(ty) && self.cx.may_refer(ty.referent());
         if self.cx.may_refer(ret) || tys.iter().any(writes) {
             let given: Vec<_> = args.iter().enumerate().map(|(i, v)| (v, tys.get(i))).collect();
-            let (places, is_all) = self.cx.reach(&st.mem, &given);
+            let (mut places, is_all) = self.cx.reach(&st.mem, &given);
+            // Not each cell has a place here, and what is called can put others there.
+            if tys.iter().any(|ty| self.cx.layouts.reaches_a_cell(ty)) {
+                places.insert(A_CELL);
+            }
             let writes = given.iter().flat_map(|one| self.cx.writable(&st.mem, *one, &places));
             let all = (&places, &writes.collect());
             self.cx.source.set(self.cx.new_source(&st.mem, all, is_all));
@@ -911,7 +942,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     fn was_there(&self, before: &State, slot: Slot) -> bool {
-        before.mem.there(slot).is_some() || self.cx.at_entry(slot).is_some()
+        slot == A_CELL || before.mem.there(slot).is_some() || self.cx.at_entry(slot).is_some()
     }
 
     /// When one of the places is gone that `by` can stand for, or where it was there.
@@ -932,7 +963,7 @@ impl<'a> Machine<'_, 'a> {
             let other = st.mem.life(p.slot) != p.life
                 || p.owns && st.mem.left_but(by, self.cx.first_home(p.slot)) != p.left
                 // To write there is the end of the reference, too.
-                || !p.is_as_it_was(&st.mem, by);
+                || !p.is_as_it_was(self.cx, &st.mem, by);
             any.push(smt::or(smt::truth(other), self.lost_itself(st, p.slot).maybe));
         }
         smt::any(&any)

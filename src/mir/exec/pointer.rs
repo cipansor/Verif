@@ -1319,8 +1319,8 @@ impl<'a> Machine<'_, 'a> {
     /// Something leads to a place that the compiler does not see to it that it is still there.
     /// `false` where it need not be.
     pub(crate) fn outlives(&mut self, at: &Target) -> bool {
-        let stays = !self.cx.is_in_shared(at)
-            && at.cases().iter().all(|(_, loc)| self.cx.stays_in_a_cell(loc));
+        let stays = |loc: &Loc| self.cx.stays_in_a_cell(loc) && !self.cx.can_be_in_a_cell(loc.slot);
+        let stays = !self.cx.is_in_shared(at) && at.cases().iter().all(|(_, loc)| stays(loc));
         if !stays {
             self.unknown(MOVES);
         }
@@ -1351,7 +1351,7 @@ impl<'a> Machine<'_, 'a> {
             !matches!(s, Shape::Pointer { raw: false, .. } | Shape::Opaque(_) | Shape::Iter { .. })
         };
         let leads = |ty| !self.cx.layouts.holds_only(ty, &mut BTreeSet::new(), &is_plain);
-        let stays = self.cx.how_many_cells() == 0 || !ty.is_none_or(leads);
+        let stays = !self.cx.may_lead_into_cells() || !ty.is_none_or(leads);
         if !stays {
             self.unknown(MOVES);
         }

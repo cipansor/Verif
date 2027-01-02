@@ -1095,7 +1095,8 @@ What is checked is that a pointer
   reference may not be used, copied, returned or given to anybody. Where one is left behind a
   pointer or in a cell, or a call that is not followed could have looked at one, the function is
   `incomplete`. So it is with a raw pointer that is made of what such a call gave or what a round of
-  a loop left, where nobody can tell which place that leads to;
+  a loop left, where nobody can tell which place that leads to, and with such a reference that is
+  made to live longer, where one of the places can be in a cell or an `Rc`;
 - goes to `copy_nonoverlapping` only with places that do not overlap;
 - leaves no place without a value that has to have one, as a `*mut T` that is cast to a
   `*mut MaybeUninit<T>` can.

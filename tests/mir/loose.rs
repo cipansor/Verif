@@ -1768,3 +1768,122 @@ pub fn of_another(n: u8) {
 "#,
     );
 }
+
+/// What is in a cell or an `Rc` can be written, replaced or freed by whoever has one. So a reference
+/// that can lead there is not followed when it lives longer than the compiler knows of.
+#[test]
+fn a_reference_that_can_lead_into_a_cell_lives_no_longer() {
+    sorted(
+        r#"
+use std::cell::{Cell, RefCell};
+use std::mem::transmute;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+pub struct Own { pub n: u8, pub c: Cell<u8> }
+pub trait Tr {
+    fn on<'a>(&self, r: &'a u8) -> &'a u8;
+    fn in_one<'a>(&self, c: &'a mut Cell<u8>) -> &'a u8;
+    fn in_atomic<'a>(&self, c: &'a mut AtomicU8) -> &'a u8;
+    fn in_field<'a>(&self, c: &'a mut Own) -> &'a u8;
+    fn in_some<'a>(&self, c: &'a mut Vec<Cell<u8>>) -> &'a u8;
+    fn if_any<'a>(&self, c: &'a mut Vec<Cell<u8>>) -> Option<&'a u8>;
+    fn fill<'a>(&self, c: &'a mut Option<Cell<u8>>) -> &'a u8;
+}
+pub fn a_cell_is_not_known<T: Tr>(t: &T, mut c: Cell<u8>) {
+    let r: &'static u8 = unsafe { transmute(t.in_one(&mut c)) };
+    let a = *r;
+    c.set(a ^ 1);
+    assert!(*r == a);
+}
+pub fn an_atomic_is_not_known<T: Tr>(t: &T, c: &mut AtomicU8) {
+    let r: &'static u8 = unsafe { transmute(t.in_atomic(c)) };
+    let a = *r;
+    c.store(a ^ 1, Relaxed);
+    assert!(*r == a);
+}
+pub fn a_field_is_not_known<T: Tr>(t: &T, mut c: Own) {
+    let r: &'static u8 = unsafe { transmute(t.in_field(&mut c)) };
+    let a = *r;
+    c.c.set(a ^ 1);
+    assert!(*r == a);
+}
+pub fn some_cells_is_not_known<T: Tr>(t: &T, c: &mut Vec<Cell<u8>>) {
+    let r: &'static u8 = unsafe { transmute(t.on(t.in_some(c))) };
+    let a = *r;
+    if let Some(c) = c.first() { c.set(a ^ 1); }
+    assert!(*r == a);
+}
+pub fn if_any_is_not_known<T: Tr>(t: &T, c: &mut Vec<Cell<u8>>) {
+    let r: Option<&'static u8> = unsafe { transmute(t.if_any(c)) };
+    let Some(r) = r else { return };
+    let a = *r;
+    for c in c.iter() { c.set(a ^ 1); }
+    assert!(*r == a);
+}
+pub fn a_new_one_is_not_known<T: Tr>(t: &T) {
+    let mut c = None;
+    let r: &'static u8 = unsafe { transmute(t.fill(&mut c)) };
+    let a = *r;
+    if let Some(c) = &c { c.set(a ^ 1); }
+    assert!(*r == a);
+}
+pub fn returned_is_not_known<T: Tr>(t: &T, mut c: Cell<u8>) -> &'static u8 {
+    unsafe { transmute(t.on(c.get_mut())) }
+}
+pub fn freed_is_not_known<T: Tr>(t: &T, x: u8) -> u8 {
+    let c = Rc::new(x);
+    let r: &'static u8 = unsafe { transmute(t.on(&c)) };
+    drop(c);
+    *r
+}
+pub fn replaced_is_not_known<T: Tr>(t: &T, mut c: Rc<u8>) {
+    let r: &'static u8 = unsafe { transmute(t.on(&c)) };
+    let a = *r;
+    *Rc::make_mut(&mut c) = a ^ 1;
+    assert!(*r == a);
+}
+pub fn in_a_round_is_not_known(n: u8) {
+    let (mut c, mut r) = (Cell::new(0), &0u8);
+    for i in 0..n {
+        let p: *const u8 = r;
+        let a = unsafe { *p };
+        c.set(i);
+        assert!(unsafe { *p } == a);
+        r = c.get_mut();
+    }
+}
+pub fn after_the_rounds_is_not_known(n: u8) {
+    let (mut c, mut r) = (RefCell::new(0), &0u8);
+    for _ in 0..n { r = c.get_mut(); }
+    let p: *const u8 = r;
+    let a = unsafe { *p };
+    c.replace(a ^ 1);
+    assert!(unsafe { *p } == a);
+}
+/// ensures: true
+/// decreases: n
+fn either<'a>(a: &'a u8, b: &'a u8, c: bool, n: u32) -> &'a u8 {
+    if n > 0 { return either(a, b, c, n - 1); }
+    if c { a } else { b }
+}
+pub fn by_a_contract_is_not_known(mut c: Cell<u8>, which: bool, n: u32) {
+    let g = c.get_mut();
+    let r: *const u8 = either(g, g, which, n);
+    let a = unsafe { *r };
+    c.set(a ^ 1);
+    assert!(unsafe { *r } == a);
+}
+pub fn no_longer<T: Tr>(t: &T, c: &mut Vec<Cell<u8>>) -> u8 {
+    let r = t.in_some(c);
+    let a = *r;
+    assert!(*r == a);
+    a
+}
+pub fn in_no_cell<T: Tr>(t: &T, x: u8) {
+    let r: &'static u8 = unsafe { transmute(t.on(&x)) };
+    let a = *r;
+    assert!(*r == a);
+}
+"#,
+    );
+}
