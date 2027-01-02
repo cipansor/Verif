@@ -22,7 +22,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::steps::number;
 use crate::mir::exec::symbols::{GUESSED, Kind, Show, Symbols};
 use crate::mir::exec::value::{self, Elements, Iter, Maker, Sink, Target, Value};
-use crate::mir::parse::path::{split_as, split_last, tail, type_args, type_head};
+use crate::mir::parse::path::{said, split_as, split_last, tail, type_args, type_head};
 use crate::mir::parse::{Int, Real, Ty};
 use crate::mir::spec::krate::Owner;
 use crate::smt::{self, Var};
@@ -179,7 +179,7 @@ impl<'a> Machine<'_, 'a> {
             return None;
         }
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
-        let name = format!("`{}`", c.name);
+        let name = format!("`{}`", said(&c.name));
         let is_one = self.is_one_call(&path) && !self.names_code_of_the_crate(&path);
         let lasts = match () {
             () if is_one => Lasts::Once,
@@ -221,7 +221,7 @@ impl<'a> Machine<'_, 'a> {
     /// what it is given it can only change as anybody can.
     pub(super) fn call_outside(&mut self, st: State, c: &Call) -> Result<Returns, Stuck> {
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
-        let name = format!("`{}`", c.name);
+        let name = format!("`{}`", said(&c.name));
         let (args, tys, ret) = (&c.args, &c.tys, &c.ret);
         self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts: Lasts::Steps(None) })
     }

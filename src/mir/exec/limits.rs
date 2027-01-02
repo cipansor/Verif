@@ -62,6 +62,11 @@ impl RecordDef {
         self.name == LAYOUT
     }
 
+    /// Whether there are patterns of bits that are no value of it.
+    pub(crate) fn is_limited(&self) -> bool {
+        self.is_non_zero() || self.is_duration() || self.is_layout()
+    }
+
     /// The number in a `NonZero`.
     pub(crate) fn number_in(&self) -> Option<Int> {
         self.fields.first().filter(|_| self.is_non_zero()).and_then(|f| Int::of(&f.ty))

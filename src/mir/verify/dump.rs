@@ -45,6 +45,9 @@ impl Dump {
         // As it was written. An optimized function has lost what nothing comes of, like where a
         // variable ends or a read whose value is not used, and that can be what is wrong with it.
         cmd.arg("-Zmir-opt-level=0");
+        // Each name with its whole path. Otherwise one that no other item has is printed without,
+        // and which those are depends on the crates that this one is built with.
+        cmd.arg("-Ztrim-diagnostic-paths=no");
         // Each statement with its place in the source.
         cmd.args(["-Zmir-include-spans=on", "-o"]).arg(&out_file);
         // A stable compiler takes the option with this.

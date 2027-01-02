@@ -231,9 +231,99 @@ pub(crate) fn readable(text: &str) -> String {
     out
 }
 
+/// What everybody calls by its name alone.
+const BY_NAME: [&str; 51] = [
+    "Add",
+    "AddAssign",
+    "AsMut",
+    "AsRef",
+    "BitAnd",
+    "BitAndAssign",
+    "BitOr",
+    "BitOrAssign",
+    "BitXor",
+    "BitXorAssign",
+    "Box",
+    "BuildHasher",
+    "Clone",
+    "Debug",
+    "Default",
+    "Deref",
+    "DerefMut",
+    "Display",
+    "Div",
+    "DivAssign",
+    "DoubleEndedIterator",
+    "Drop",
+    "Eq",
+    "Extend",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "From",
+    "FromStr",
+    "Hash",
+    "Hasher",
+    "Index",
+    "IndexMut",
+    "Into",
+    "IntoIterator",
+    "Iterator",
+    "Mul",
+    "Neg",
+    "Not",
+    "Option",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "Rem",
+    "Result",
+    "Shl",
+    "Shr",
+    "String",
+    "Sub",
+    "Vec",
+    "Write",
+];
+
+/// A text of a report without the paths of what everybody calls by its name alone:
+/// `<T as Clone>::clone`.
+pub(crate) fn said(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("std::") {
+        let is_start = !rest[..i].ends_with(|c: char| c.is_alphanumeric() || "_:".contains(c));
+        let end = rest[i..].find(|c: char| !(c.is_alphanumeric() || "_:".contains(c)));
+        let path = &rest[i..end.map_or(rest.len(), |end| i + end)];
+        // `std::vec::Vec::<u8>`
+        let of = path.trim_end_matches(':');
+        out.push_str(&rest[..i]);
+        out.push_str(if is_start && BY_NAME.contains(&tail(of)) { tail(of) } else { of });
+        out.push_str(&path[of.len()..]);
+        rest = &rest[i + path.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_everybody_knows_is_said_without_its_path() {
+        for (from, to) in [
+            ("<T as std::clone::Clone>::clone", "<T as Clone>::clone"),
+            (
+                "<my_std::ops::Add as std::ops::Add<std::io::Error>>::add",
+                "<my_std::ops::Add as Add<std::io::Error>>::add",
+            ),
+            ("std::vec::Vec::<std::string::String>::push", "Vec::<String>::push"),
+            ("std::mem::take::<a::std::ops::Mul>", "std::mem::take::<a::std::ops::Mul>"),
+        ] {
+            assert_eq!(said(from), to);
+        }
+    }
 
     #[test]
     fn a_parameter_is_replaced_where_it_stands_alone() {
