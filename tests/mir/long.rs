@@ -405,7 +405,8 @@ fn a_macro_over_a_long_table() {
         };
         (0..5).map(|_| one()).min().unwrap()
     };
-    // Eight times as much is 64 times as long where each row is gone through for every other.
-    let (few, many) = (time(1000), time(8000));
-    assert!(many < few * 24, "{few:?} for 1000 rows, and {many:?} for 8000");
+    // It is 32 times as much, and 1024 times as long where each row is gone through for every other.
+    // What else the machine does is far from either.
+    let (few, many) = (time(2000), time(64_000));
+    assert!(many < few * 180, "{few:?} for 2000 rows, and {many:?} for 64000");
 }
