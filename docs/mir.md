@@ -460,8 +460,9 @@ pub fn sum_of_all() -> u16 {
 }
 ```
 
-That is the way to say something of a function in another crate as well: a wrapper of yours
-whose body is not in the build, or a trait.
+That is the way to say something of a function in a crate of somebody else as well: a wrapper of
+yours whose body is not in the build, or a trait. One in another crate of [the
+workspace](#several-crates) is run like one of the crate.
 
 The contract of a method in a trait is a promise of every type that implements it. Each `impl`
 is checked against it, and a call through `&dyn Trait` or a type parameter relies on it:
@@ -485,6 +486,30 @@ pub fn both(a: &dyn Sensor, b: &dyn Sensor) -> u16 {
     a.read() + b.read()
 }
 ```
+
+### Several crates
+
+`cargo verif` compiles the crates of a workspace one after another, and leaves what it read of each
+beside its library. A crate is checked together with all of those that it is built with: what they
+have is run where this one calls it.
+
+What another crate says of its own, in an `invariant:` or in the contract of a trait, is taken to be
+true here and is checked with that crate. So all of them have to be checked, and the report has a
+line for it: ``what `m` says of its own is checked there, not here``. With `--format json` they are
+in the list `relies_on`.
+
+A crate is left out where it cannot be told for certain which item a name in the MIR is for. Then
+what it does is not known, as for any crate from elsewhere, and a line ``not read with this crate``
+says why. The list `apart` has the same. It is so for a crate
+
+- of the 2015 edition, or for which overflow is checked and for the other one it is not;
+- that has a file or a module that was not read, or a macro or an attribute of a third crate which
+  could make an item;
+- that has an item at its root with the name of a crate, or of a type or a constant that a function
+  has as a parameter.
+
+And where a crate has a module `m` and is built with a crate `m`, `m::f` is not known: rustc prints
+the same for both.
 
 ### A type parameter with few types
 

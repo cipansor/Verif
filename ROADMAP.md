@@ -122,6 +122,12 @@ everything is decided. The gap is in what can be read and not in what can be pro
     Clone`. Of a reference that is made of a raw pointer in one round of a loop and used in a later
     one, only that it leads to something which nobody freed or moved in between. *Done when* an
     `into_iter` that somebody wrote for their own `Vec<T>` is proved.
+17. **More of a [workspace](docs/mir.md#several-crates).** Where a crate gives a trait of the library
+    another name, near its root, rustc prints every use of the trait by that name in the crates that
+    are built with it, and nothing is known of it there, though the `pub use` is read. A crate with
+    an item that is called like another crate is left out as a whole, and only the paths that could
+    be of both would have to be. What a crate that is not of the workspace does is never read, but
+    its source is there too.
 
 ## Trust
 

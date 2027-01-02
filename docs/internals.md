@@ -36,6 +36,20 @@ The dump prints what is in the `impl`s that a macro makes under one name, for th
 place. It goes through the crate in the order that the reader does, so where both have as many of
 them, the first is the first.
 
+**Several crates are one program.** `cargo verif` leaves a dump beside each library, and `rustc` says
+which libraries it read (`-Zbinary-dep-depinfo`), so there is no guess about what belongs together.
+The sources become one tree, in which each crate is a module with the name of the crate
+(`src/mir/spec/joined.rs`), and `src/mir/link/joined.rs` gives every path in every dump the name
+that the item has in that tree. A dump names what is its own from its root, and the rest by a path
+that everybody can use. A type has the name there that a `pub use` gives it, and a function the one
+that it was declared with. So some paths can be of two items. Such a path gets a name that nothing
+has, and a crate that has a name in common with another one at its root is not joined at all.
+
+What is in a crate that was not joined is only a name, and an item can have several. Whether two
+names are of one item has three answers: yes, no and that it is not certain. An `impl` is run where
+the answer is yes, and only a no rules another one out. An alias can have any name too, so an
+`impl Tr for x::Byte` can be the one for a `u8`.
+
 **A generic function is run as it is written, or once for each type that it can have.** What is true
 of it with a type of which nothing is known is true for all of them, and most of the time that is
 enough. That the crate has an `impl<U: Copy> Tr for U` does not say what a `T: Tr` does:
