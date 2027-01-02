@@ -417,7 +417,29 @@ impl Crate {
 
     /// Every `impl` of a trait of the crate.
     pub(crate) fn impls_of(&self, t: usize) -> impl Iterator<Item = &ImplDef> {
-        self.all(self.index.of_a_trait.get(&t)).into_iter().map(|i| &self.impls[i])
+        self.impls_numbered(t).into_iter().map(|i| &self.impls[i])
+    }
+
+    /// Their numbers.
+    pub(crate) fn impls_numbered(&self, t: usize) -> Vec<usize> {
+        self.all(self.index.of_a_trait.get(&t))
+    }
+
+    /// Those of a trait of another crate, by its last name.
+    pub(crate) fn impls_of_another(&self, name: &str) -> Vec<usize> {
+        self.all(self.index.of_another.get(name))
+    }
+
+    /// Those of no trait that have a function or a constant of this name.
+    pub(crate) fn own_impls_with(&self, name: &str) -> Vec<usize> {
+        let fns = self.fns_named(name).iter().map(|&i| self.fns[i].owner);
+        let consts = self.consts_ending(name).iter().map(|&i| self.consts[i].owner);
+        let block = |owner| match owner {
+            Owner::Impl(i) if self.impls[i].of.is_none() => Some(i),
+            _ => None,
+        };
+        let all: BTreeSet<usize> = fns.chain(consts).filter_map(block).collect();
+        all.into_iter().collect()
     }
 
     fn all(&self, of: Option<&ByKind>) -> Vec<usize> {

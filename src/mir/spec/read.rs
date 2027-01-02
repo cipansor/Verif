@@ -1603,8 +1603,11 @@ impl<'s> Items<'_, '_, 's> {
         });
         let ty_at = divide.map_or(i, |d| d + 1);
         let of = divide.filter(|_| !negative).map(|d| self.trait_ref(i, d));
-        let (_, wheres) = self.conditions(stop + 1, open, &mut params);
+        let (of_self, mut wheres) = self.conditions(stop + 1, open, &mut params);
         let ty = type_text(t, ty_at, stop);
+        if !of_self.is_empty() {
+            wheres.push(Where { ty: Ty::parse(&ty), bounds: of_self });
+        }
         let id = self.r.krate.impls.len();
         let within = self.r.krate.scopes[scope].path.clone();
         let inner = join(&within, &format!("impl#{id}"));

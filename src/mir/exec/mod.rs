@@ -17,6 +17,7 @@ mod arith;
 mod arranged;
 mod attempts;
 mod below;
+mod blocks;
 mod brought;
 mod budget;
 mod bytes;

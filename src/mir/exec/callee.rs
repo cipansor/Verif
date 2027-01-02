@@ -6,6 +6,7 @@
 //! that fits two bodies is refused. Picking one would check the caller against code
 //! it may not run.
 
+use crate::mir::exec::blocks::Open;
 use crate::mir::exec::closed::through;
 use crate::mir::exec::layout::Layouts;
 use crate::mir::link::nested::is_in_an_impl;
@@ -119,6 +120,10 @@ const NOT_TOLD_APART: &str = "has parameters whose arguments could not be told a
 const AMBIGUOUS: &str = "has a type parameter with the name of a type, and the MIR does not say \
                          which of the two is meant";
 
+const ONE_OF_SEVERAL: &str = "may be of another `impl`: one that asks for something that is not \
+                              known to hold, one for another name of the type, or one that a macro \
+                              made";
+
 impl Resolved {
     fn only(hits: Vec<Hit>) -> Option<Resolved> {
         let mut hits = hits.into_iter();
@@ -168,7 +173,7 @@ impl<'a> Linked<'a> {
             // `f::<u8>` calls the generic body printed as `f`.
             return free(type_head(name), &call.generics).unwrap_or_else(elsewhere);
         }
-        if let Some(found) = Resolved::only(self.methods(layouts, &call)) {
+        if let Some(found) = self.own_method(layouts, &call) {
             return found;
         }
         // `m::f::<u8>`: a free function in a module parses like a method of `m`.
@@ -228,16 +233,21 @@ impl<'a> Linked<'a> {
         Ok(bound)
     }
 
-    /// The methods an `impl` of this crate defines that the call may name.
-    fn methods(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Vec<Hit> {
+    /// The method an `impl` of this crate defines that the call names.
+    fn own_method(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Option<Resolved> {
+        let blocks = match layouts.certain_blocks(call) {
+            Ok(blocks) => blocks,
+            Err(Open::NotKnown) => return None,
+            Err(Open::OneOfSeveral) => return Some(Resolved::Unsure(ONE_OF_SEVERAL)),
+        };
         let mut out = Vec::new();
-        for (block, bound) in layouts.blocks(call) {
+        for (block, bound) in blocks {
             for i in self.in_block(block, &call.method) {
                 let own = self.generics(layouts, i, &call.generics);
                 out.push((i, own.map(|own| bound.clone().into_iter().chain(own).collect())));
             }
         }
-        out
+        Resolved::only(out)
     }
 
     /// The body a trait provides, when the type implements the trait and leaves the
@@ -413,7 +423,12 @@ impl<'a> Linked<'a> {
         let krate = &self.specs.krate;
         let named = |owner: Owner| krate.const_in(owner, &call.method);
         let mut hits = Vec::new();
-        for (block, bound) in layouts.blocks(call) {
+        let blocks = match layouts.certain_blocks(call) {
+            Ok(blocks) => blocks,
+            Err(Open::NotKnown) => Vec::new(),
+            Err(Open::OneOfSeveral) => return Err(()),
+        };
+        for (block, bound) in blocks {
             if let Some(i) = named(Owner::Impl(block)) {
                 hits.push((i, bound));
             }
@@ -456,22 +471,49 @@ impl<'a> Linked<'a> {
     pub(crate) fn method(&self, layouts: &Layouts<'_>, ty: &Ty, method: &str) -> Resolved {
         let mut call = CalleeName::parse(method);
         call.self_ty = Some(ty.clone());
-        if let Some(found) = Resolved::only(self.methods(layouts, &call)) {
+        if let Some(found) = self.own_method(layouts, &call) {
             return found;
         }
         let krate = &self.specs.krate;
-        let blocks = krate.impls_for(ImplOf::Whatever, &layouts.normal(ty)).into_iter();
-        let traits = blocks.filter_map(|i| match krate.impls[i].of.as_ref()?.id {
-            TraitId::Local(t) => krate.fn_in(Owner::Trait(t), method).map(|_| t),
+        let traits = krate.fns_named(method).iter().filter_map(|&i| match krate.fns[i].owner {
+            Owner::Trait(t) => Some(t),
             _ => None,
         });
-        let all = traits.collect::<BTreeSet<_>>().into_iter();
-        let all = all.map(|t| self.trait_method(layouts, ty, t, None, method));
-        let mut found = all.filter(|r| !matches!(r, Resolved::Elsewhere));
-        match (found.next(), found.next()) {
+        let traits: BTreeSet<usize> = traits.collect();
+        let mut found = traits.into_iter().filter_map(|t| {
+            match self.trait_method(layouts, ty, t, None, method) {
+                Resolved::Elsewhere => {
+                    layouts.may_have_trait(ty, t).then_some(Resolved::Unsure(ONE_OF_SEVERAL))
+                }
+                found => Some(found),
+            }
+        });
+        let of_a_trait = match (found.next(), found.next()) {
             (None, _) => Resolved::Elsewhere,
             (Some(one), None) => one,
-            _ => Resolved::Unsure("names more than one function of this crate"),
+            _ => return Resolved::Unsure("names more than one function of this crate"),
+        };
+        if layouts.certain_blocks(&call).is_err() {
+            return Resolved::Unsure(ONE_OF_SEVERAL);
+        }
+        // It can be one of the type's own, which goes before that of a trait, unless only this one
+        // takes the value itself. The library's types have none that are not known.
+        let is_own = matches!(ty, Ty::Other(n) if layouts.declares(type_head(n)));
+        let of_value = match of_a_trait {
+            Resolved::Body(i, _) => {
+                let f = &self.prog.fns[i];
+                f.arg_locals.first().and_then(|l| f.ty_of(*l)).is_some_and(|first| first == ty)
+            }
+            Resolved::Elsewhere if !is_own => return Resolved::Elsewhere,
+            _ => false,
+        };
+        let goes_first = |first: &Ty| match first {
+            Ty::Ref { to, .. } => !of_value && layouts.may_be(to, ty),
+            first => layouts.may_be(first, ty) || type_args(&first.label()).len() == 1,
+        };
+        match self.first_of_unread(method).any(goes_first) {
+            true => Resolved::Unsure(ONE_OF_SEVERAL),
+            false => of_a_trait,
         }
     }
 
@@ -580,7 +622,7 @@ impl<'a> Linked<'a> {
         });
         let (false, Some(args)) = (def.path.is_empty(), args) else { return Resolved::Elsewhere };
         let call = CalleeName { method: method.into(), ..through(ty, def.path.clone(), args) };
-        let own = Resolved::only(self.methods(layouts, &call));
+        let own = self.own_method(layouts, &call);
         own.or_else(|| self.default_body(layouts, &call)).unwrap_or(Resolved::Elsewhere)
     }
 

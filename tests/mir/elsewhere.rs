@@ -232,3 +232,111 @@ fn a_derive_can_be_one_of_another_crate() {
         told_apart(&[("m", m), ("x", x), ("d", d)]);
     }
 }
+
+/// Two `impl`s can be for one type by their headers where what one of them asks for does not hold.
+/// The other can be one that has another name for the type.
+#[test]
+fn an_impl_applies_only_where_its_bounds_hold() {
+    let x = "pub type Long = i64; pub const THREE: usize = 3;";
+    let of_headers = "pub trait Mine {} impl Mine for u16 {} impl Mine for Q {} pub trait Show {}
+         pub struct P; pub struct Q; pub struct G<T>(pub T); impl Show for G<P> {}
+         pub struct W(pub u32);
+         pub trait Tr { fn f(&self) -> u32; }
+         impl<U: Show> Tr for U { fn f(&self) -> u32 { 1 } }
+         impl<T: Mine> Tr for G<T> { fn f(&self) -> u32 { 2 } }
+         spec! { ensures: ret == 2 } pub fn blanket_cannot_prove_this(v: &G<P>) -> u32 { v.f() }
+         spec! { ensures: ret == 1 } pub fn blanket(v: &G<P>) -> u32 { v.f() }
+         spec! { ensures: ret == 2 } pub fn own(v: &G<Q>) -> u32 { v.f() }
+         pub struct Nest<T>(pub T); impl<T> Mine for Nest<T> {}
+         impl<T: Tr> Tr for Nest<T> where Nest<T>: Mine { fn f(&self) -> u32 { self.0.f() + 10 } }
+         spec! { ensures: ret == 11 } pub fn nested(v: &Nest<G<P>>) -> u32 { v.f() }
+         pub trait Of { fn of(&self) -> u32; }
+         impl<T: Mine> Of for Vec<T> { fn of(&self) -> u32 { 2 } }
+         impl Of for Vec<x::Long> { fn of(&self) -> u32 { 1 } }
+         spec! { ensures: ret == 2 } pub fn of_long_cannot_prove_this(v: Vec<i64>) -> u32 { v.of() }
+         spec! { ensures: ret == 2 } pub fn of_short(v: Vec<u16>) -> u32 { v.of() }
+         impl<T: Mine> From<T> for W { fn from(_t: T) -> W { W(2) } }
+         impl From<x::Long> for W { fn from(_t: i64) -> W { W(1) } }
+         spec! { ensures: ret == 2 } pub fn from_cannot_prove_this(n: i64) -> u32 { W::from(n).0 }
+         spec! { ensures: ret == 2 }
+         pub fn into_cannot_prove_this(n: i64) -> u32 { let w: W = n.into(); w.0 }
+         spec! { ensures: ret == 2 } pub fn from_short(n: u16) -> u32 { W::from(n).0 }
+         pub trait Has { type Ty; } impl Has for u8 { type Ty = P; }
+         pub trait Pr { fn p(&self) -> u32; const K: u32; }
+         impl<T: Mine> Pr for G<T> { fn p(&self) -> u32 { 2 } const K: u32 = 2; }
+         impl Pr for G<<u8 as Has>::Ty> { fn p(&self) -> u32 { 1 } const K: u32 = 1; }
+         spec! { ensures: ret == 2 } pub fn projected_cannot_prove_this(v: &G<P>) -> u32 { v.p() }
+         spec! { ensures: ret == 2 } pub fn constant_cannot_prove_this() -> u32 { <G<P> as Pr>::K }
+         pub trait Ar { fn a(&self) -> u32; }
+         impl<T: Mine, const N: usize> Ar for [T; N] { fn a(&self) -> u32 { 2 } }
+         impl Ar for [P; x::THREE] { fn a(&self) -> u32 { 1 } }
+         spec! { ensures: ret == 2 } pub fn length_cannot_prove_this(v: &[P; 3]) -> u32 { v.a() }
+         pub trait Fp { fn q(&self) -> u32; }
+         impl<T: Mine> Fp for G<T> { fn q(&self) -> u32 { 2 } }
+         impl Fp for G<fn(x::Long)> { fn q(&self) -> u32 { 1 } }
+         spec! { ensures: ret == 2 }
+         pub fn pointer_cannot_prove_this(v: &G<fn(i64)>) -> u32 { v.q() }";
+    let of_bounds = "pub struct P; pub struct G<T>(pub T);
+         pub trait Mine {} impl Mine for u16 {} pub trait Other {} impl Other for G<u8> {}
+         pub trait Wh { fn w(&self) -> u32; }
+         impl<T> Wh for G<T> where Self: Other { fn w(&self) -> u32 { 2 } }
+         impl Wh for G<P> { fn w(&self) -> u32 { 1 } }
+         spec! { ensures: ret == 2 } pub fn of_self_cannot_prove_this(v: &G<P>) -> u32 { v.w() }
+         spec! { ensures: ret == 2 } pub fn of_self(v: &G<u8>) -> u32 { v.w() }
+         #[derive(PartialEq)] pub struct D<T>(pub T);
+         impl PartialEq for D<P> { fn eq(&self, _: &D<P>) -> bool { false } }
+         spec! { ensures: ret == true }
+         pub fn derived_cannot_prove_this(a: &D<P>, b: &D<P>) -> bool { a == b }
+         spec! { ensures: ret == (a.0 == b.0) }
+         pub fn derived(a: &D<u32>, b: &D<u32>) -> bool { a == b }
+         pub struct E<T>(pub T);
+         impl<T: Mine> PartialEq for E<T> { fn eq(&self, _: &E<T>) -> bool { true } }
+         impl PartialEq<E<P>> for E<P> { fn eq(&self, _: &E<P>) -> bool { false } }
+         spec! { ensures: ret == true }
+         pub fn left_out_cannot_prove_this(a: &E<P>, b: &E<P>) -> bool { a == b }
+         impl<T: Mine> G<T> { pub fn two(&self) -> u32 { 2 } }
+         impl G<P> { pub fn two(&self) -> u32 { 1 } }
+         spec! { ensures: ret == 2 } pub fn two_cannot_prove_this(v: &G<P>) -> u32 { v.two() }
+         spec! { ensures: ret == 1 } pub fn two(v: &G<P>) -> u32 { v.two() }
+         impl G<x::Long> { pub fn inh(&self) -> u32 { 1 } }
+         pub trait Inh { fn inh(&self) -> u32; } impl Inh for G<i64> { fn inh(&self) -> u32 { 5 } }
+         spec! { ensures: ret == q.inh() }
+         pub fn inherent_cannot_prove_this(q: &G<i64>) -> u32 { Inh::inh(q) }";
+    for d in [of_headers, of_bounds] {
+        told_apart(&[("x", x), ("d", d)]);
+    }
+}
+
+/// An `impl` that the macro of another crate makes is not in the source that is read.
+#[test]
+fn an_impl_can_be_made_by_a_macro_of_another_crate() {
+    let x = "#[macro_export] macro_rules! id { ($($t:tt)*) => { $($t)* } }";
+    let d = "pub trait Mine {} impl Mine for u16 {}
+         pub struct P; pub struct W(pub u32); pub struct G<T>(pub T);
+         pub trait Tr { fn f(&self) -> u32; }
+         impl<T: Mine> Tr for G<T> { fn f(&self) -> u32 { 2 } }
+         x::id! { impl Tr for G<P> { fn f(&self) -> u32 { 1 } } }
+         spec! { ensures: ret == 2 } pub fn own_trait_cannot_prove_this(v: &G<P>) -> u32 { v.f() }
+         spec! { ensures: ret == 2 } pub fn own_trait(v: &G<u16>) -> u32 { v.f() }
+         impl<T: Mine> From<T> for W { fn from(_t: T) -> W { W(2) } }
+         x::id! { impl From<P> for W { fn from(_t: P) -> W { W(1) } } }
+         spec! { ensures: ret == 2 } pub fn from_cannot_prove_this(n: P) -> u32 { W::from(n).0 }
+         spec! { ensures: ret == 2 } pub fn from(n: u16) -> u32 { W::from(n).0 }
+         impl<T: Mine> Iterator for G<T> {
+             type Item = u8;
+             fn next(&mut self) -> Option<u8> { None } fn count(self) -> usize { 7 }
+         }
+         x::id! { impl Iterator for G<P> {
+             type Item = u8; fn next(&mut self) -> Option<u8> { None } } }
+         spec! { ensures: ret == 7 }
+         pub fn provided_cannot_prove_this(g: G<P>) -> usize { g.count() }
+         spec! { ensures: ret == 7 } pub fn own_count(g: G<u16>) -> usize { g.count() }
+         pub trait K { const K: u32 = 2; }
+         impl<T: Mine> K for G<T> {} x::id! { impl K for G<P> { const K: u32 = 1; } }
+         spec! { ensures: ret == 2 } pub fn constant_cannot_prove_this() -> u32 { <G<P> as K>::K }
+         pub trait Inh { fn inh(&self) -> u32; } impl Inh for P { fn inh(&self) -> u32 { 5 } }
+         x::id! { impl P { pub fn inh(&self) -> u32 { 1 } } }
+         spec! { ensures: ret == q.inh() }
+         pub fn inherent_cannot_prove_this(q: &P) -> u32 { Inh::inh(q) }";
+    told_apart(&[("x", x), ("d", d)]);
+}

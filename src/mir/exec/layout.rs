@@ -379,6 +379,11 @@ impl<'a> Layouts<'a> {
         !matches!(self.declared(path), Ok(None))
     }
 
+    /// Whether a path certainly names a type that the crate declares.
+    pub(super) fn is_declared(&self, path: &str) -> bool {
+        matches!(self.declared(path), Ok(Some(_)))
+    }
+
     /// Whether the crate declares a `union` at all.
     pub(crate) fn has_unions(&self) -> bool {
         !self.krate.unions.is_empty()
@@ -1625,67 +1630,6 @@ impl<'a> Layouts<'a> {
         })
     }
 
-    /// The `impl`s a call or an associated type can go to, with what their parameters
-    /// are bound to.
-    ///
-    /// None where whoever calls the function decides that. An `impl<T> Tr for T` applies only
-    /// where its bounds hold, which is not checked here. Where another `impl` is written for the type itself, the two cannot both
-    /// apply, so that one is it.
-    pub(crate) fn blocks(&self, path: &CalleeName) -> Vec<(usize, Bindings)> {
-        self.certain_blocks(path).unwrap_or_default()
-    }
-
-    /// The same, and `None` where it is not certain that there is no other.
-    pub(crate) fn certain_blocks(&self, path: &CalleeName) -> Option<Vec<(usize, Bindings)>> {
-        let ty = self.normal(path.self_ty.as_ref()?);
-        let of = path.trait_path.as_ref().map(|want| self.trait_named(want));
-        let some = match &of {
-            None => ImplOf::Nothing,
-            Some(Named::Local(t)) => ImplOf::Trait(*t),
-            Some(Named::External(path)) => ImplOf::Another(tail(path)),
-            Some(Named::Unclear) => return None,
-        };
-        if of.as_ref().is_some_and(|of| self.may_be_promised(&ty, &path.trait_args, of)) {
-            return None;
-        }
-        let all = self.krate.impls_for(some, &ty);
-        let applies =
-            |i: &usize| Some((*i, self.applies(&self.krate.impls[*i], path, of.as_ref(), &ty)?));
-        let mut hits: Vec<(usize, Bindings)> = all.iter().filter_map(applies).collect();
-        let blanket = |i: usize| {
-            let b = &self.krate.impls[i];
-            matches!(&b.ty, Ty::Other(n) if b.params.iter().any(|p| p.name == *n))
-        };
-        if hits.iter().any(|(i, _)| !blanket(*i)) {
-            hits.retain(|(i, _)| !blanket(*i));
-            return Some(hits);
-        }
-        // One for the type itself can name it, or the trait, by another path. And `ty` can be from
-        // the source, which has other names than rustc prints.
-        let Some(Named::Local(t)) = of else { return Some(hits) };
-        let name = tail(&self.krate.traits[t].path);
-        let is_alike = |i: &usize| {
-            let of = self.krate.impls[*i].of.as_ref().filter(|_| !self.krate.impls[*i].derived);
-            of.is_some_and(|of| tail(&of.path) == name || self.krate.renames(name))
-        };
-        let others = self.krate.impls_of_others().iter().filter(|_| self.krate.is_joined());
-        let unknown = self.krate.impls_of_unknown().iter().filter(|i| is_alike(i));
-        let may = |b: &ImplDef| self.may_apply(b, path, t, &ty);
-        let more = others.chain(unknown).any(|i| may(&self.krate.impls[*i]));
-        let is_hit = |b: &ImplDef| hits.iter().any(|(i, _)| std::ptr::eq(&self.krate.impls[*i], b));
-        (!more && !self.krate.impls_of(t).any(|b| !is_hit(b) && may(b))).then_some(hits)
-    }
-
-    /// Whether an `impl` can be one of a trait of the crate for a type, where it is not certain
-    /// that it is.
-    fn may_apply(&self, block: &ImplDef, path: &CalleeName, t: usize, ty: &Ty) -> bool {
-        let Some(of) = &block.of else { return false };
-        let mut bound = Bindings::new();
-        let args = of.id != TraitId::Local(t)
-            || self.may_unify_all(&of.args, &block.params, &path.trait_args, &mut bound);
-        args && self.unify(&block.ty, &block.params, ty, &mut bound, Want::Possible)
-    }
-
     /// The arguments of a trait of the crate in the only `impl` of it that a type can have.
     pub(crate) fn only_impl(&self, t: usize, ty: &Ty) -> Option<Vec<Ty>> {
         let ty = self.normal(ty);
@@ -1707,7 +1651,7 @@ impl<'a> Layouts<'a> {
     /// What an `impl`'s parameters are when it is the one a path goes through, or `None`
     /// when it is another type's or another trait's. `of` and `ty` are the trait and the type
     /// in the path.
-    fn applies(
+    pub(super) fn applies(
         &self,
         block: &ImplDef,
         path: &CalleeName,
@@ -1786,6 +1730,8 @@ impl<'a> Layouts<'a> {
                     }
                 }
             }
+            (Ty::Other(n), _) | (_, Ty::Other(n)) if is_possible && is_unsaid(n) => true,
+            (Ty::Other(h), Ty::Other(t)) if is_possible && is_literal(h) != is_literal(t) => true,
             // `[T; N]` of a const parameter, for an array of a known length or not.
             (Ty::Other(h), Ty::Array(elem, n)) => match array_of(h) {
                 Some(have) => {
@@ -1830,15 +1776,26 @@ impl<'a> Layouts<'a> {
         have.len() == tys.len() && all.all(|(h, t)| self.unify(h, params, t, bound, Want::Certain))
     }
 
-    fn may_unify_all(
+    pub(super) fn may_unify_all(
         &self,
         have: &[Ty],
         params: &[Generic],
         tys: &[Ty],
         bound: &mut Bindings,
     ) -> bool {
-        let mut all = have.iter().zip(tys);
-        have.len() == tys.len() && all.all(|(h, t)| self.unify(h, params, t, bound, Want::Possible))
+        // One that is left out has its default.
+        have.iter().zip(tys).all(|(h, t)| self.may_unify(h, params, t, bound))
+    }
+
+    /// Whether a type of an `impl` header can be the printed `ty`.
+    pub(super) fn may_unify(
+        &self,
+        have: &Ty,
+        params: &[Generic],
+        ty: &Ty,
+        bound: &mut Bindings,
+    ) -> bool {
+        self.unify(have, params, ty, bound, Want::Possible)
     }
 
     /// What the parameters of an `impl` are for a type, if it is for that.
@@ -2001,6 +1958,19 @@ impl<'a> Layouts<'a> {
     }
 }
 
+/// Whether the text of a type does not say which one it is, or can say it in several ways: that of
+/// an associated type, of a `dyn Tr` or of a pointer to a function.
+fn is_unsaid(ty: &str) -> bool {
+    let head = type_head(ty);
+    ty.starts_with(['<', '?', '{']) || head.contains(' ') || head.contains("fn(")
+}
+
+/// Whether an argument is the value of a const parameter, and not the name of one.
+fn is_literal(arg: &str) -> bool {
+    arg.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '\'' | '"'))
+        || matches!(arg, "true" | "false")
+}
+
 /// What is asked of two types.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Want {
@@ -2011,7 +1981,7 @@ enum Want {
 }
 
 /// What a printed path of a trait is of.
-pub(super) enum Named<'p> {
+pub(crate) enum Named<'p> {
     Local(usize),
     /// Another crate's, by the path.
     External(&'p str),

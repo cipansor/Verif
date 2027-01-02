@@ -211,6 +211,13 @@ pub(crate) struct Use {
     pub(crate) is_crate: bool,
 }
 
+impl NotSeen {
+    /// Whether there is something of which nothing is known but that it can make items.
+    pub(crate) fn can_be_anything(&self) -> bool {
+        self.others.is_some() || self.attributes.is_some() || self.files
+    }
+}
+
 /// The place whose names a glob import brings in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Glob {

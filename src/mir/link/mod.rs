@@ -173,10 +173,9 @@ pub(crate) struct Pairs<'a> {
     /// The bodies of the constants and the statics, by where they are and by their names.
     fixed: BTreeMap<usize, usize>,
     fixed_named: BTreeMap<&'a str, Vec<usize>>,
-    /// The names of what is in an `impl` that the source was not read to have.
-    unread: BTreeSet<&'a str>,
-    /// Those of functions and constants of an `impl` whose trait is not known.
-    unclear: BTreeSet<&'a str>,
+    /// The names of the functions and the constants in an `impl` that the source was not read to
+    /// have, with the bodies of the functions.
+    unread: BTreeMap<&'a str, Vec<usize>>,
     /// Whether `{:1$}` panics for more than a `u16` has room for. See [`Linked::widths_are_u16`].
     widths_are_u16: OnceLock<bool>,
     /// The functions that are used as a value somewhere, by their last names.
@@ -235,7 +234,6 @@ impl<'a> Pairs<'a> {
         let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         let mut by_first: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         let mut in_block: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        let mut unread = BTreeSet::new();
         // What `#[derive(Tr)]` makes can be of any trait and for any type, unless it is one of the
         // library's.
         let is_of_library = |b: usize| {
@@ -249,26 +247,20 @@ impl<'a> Pairs<'a> {
             if let Some(Ty::Other(name)) = first.map(Ty::referent) {
                 by_first.entry(name).or_default().push(i);
             }
-            let (of, name) = split_last(&f.name);
-            let block = printed[i].block;
-            if let Some(b) = block {
+            if let Some(b) = printed[i].block {
                 in_block.entry(b).or_default().push(i);
             }
-            if of.ends_with('>') && !block.is_some_and(was_read) {
-                unread.insert(name);
+        }
+        let names = prog.fns.iter().map(|f| &f.name).zip(&printed).enumerate();
+        let fns = names.map(|(i, (name, p))| (name, p, Some(i)));
+        let names = prog.consts.iter().map(|c| &c.name).zip(&consts);
+        let mut unread: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (name, p, body) in fns.chain(names.map(|(name, p)| (name, p, None))) {
+            let (of, name) = split_last(name);
+            if of.ends_with('>') && !p.block.is_some_and(was_read) {
+                unread.entry(name).or_default().extend(body);
             }
         }
-        let sure = |b: usize| {
-            let is_known = |of: &TraitRef| of.id != TraitId::Unknown;
-            was_read(b) && krate.impls[b].of.as_ref().is_none_or(is_known)
-        };
-        let names = prog.fns.iter().map(|f| &f.name).zip(&printed);
-        let names = names.chain(prog.consts.iter().map(|c| &c.name).zip(&consts));
-        let names = names.filter(|(_, p)| !p.block.is_some_and(sure)).filter_map(|(n, _)| {
-            let (of, name) = split_last(n);
-            of.ends_with('>').then_some(name)
-        });
-        let unclear = names.collect();
         let mut loose_consts: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for i in (0..pairs.len()).filter(|i| pairs[*i].is_none()) {
             loose_consts.entry(&prog.consts[i].name).or_default().push(i);
@@ -294,7 +286,6 @@ impl<'a> Pairs<'a> {
             fixed,
             fixed_named,
             unread,
-            unclear,
             widths_are_u16: OnceLock::new(),
             values: OnceLock::new(),
             instances: Instances::new(prog.fns.len()),
@@ -723,15 +714,16 @@ impl<'a> Linked<'a> {
         all.into_iter().flat_map(|(_, all)| all).map(|&i| &self.prog.fns[i])
     }
 
-    /// Whether there is a function of this name in an `impl` that the source was not read to
-    /// have.
+    /// Whether there is a function or a constant of this name in an `impl` that the source was not
+    /// read to have.
     pub(crate) fn is_unread(&self, name: &str) -> bool {
-        self.unread.contains(name)
+        self.unread.contains_key(name)
     }
 
-    /// Whether there is something of this name in an `impl` that can be of any trait.
-    pub(crate) fn is_unclear(&self, name: &str) -> bool {
-        self.unclear.contains(name)
+    /// The type of the first argument of each such function, if it has one.
+    pub(crate) fn first_of_unread(&self, name: &str) -> impl Iterator<Item = &'a Ty> {
+        let all = self.unread.get(name).into_iter().flatten().map(|&i| &self.prog.fns[i]);
+        all.filter_map(|f| f.ty_of(*f.arg_locals.first()?))
     }
 
     /// The dump's definition of a constant of the source.
