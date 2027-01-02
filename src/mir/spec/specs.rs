@@ -188,10 +188,14 @@ impl Crate {
         };
         let mut structs = self.structs.clone();
         for s in &mut structs {
-            s.fields = s.fields.as_ref().map(|f| fields(f, s.scope, &s.path, &s.params));
+            let known = s.fields.as_ref().filter(|_| !self.is_remade(&s.over));
+            s.fields = known.map(|f| fields(f, s.scope, &s.path, &s.params));
         }
         let mut enums = self.enums.clone();
         for e in &mut enums {
+            if self.is_remade(&e.over) {
+                e.variants = None;
+            }
             let Some(variants) = &mut e.variants else { continue };
             let mut next = Some(0i128);
             for v in variants.iter_mut() {

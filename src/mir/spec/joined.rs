@@ -248,6 +248,7 @@ impl Crate {
         for s in &mut other.structs {
             s.path = path(&s.path);
             s.scope += by.scopes;
+            s.over.iter_mut().for_each(|o| o.scope += by.scopes);
             if let Some((_, at)) = &mut s.invariant {
                 *at = by.place(*at);
             }
@@ -255,6 +256,7 @@ impl Crate {
         for e in &mut other.enums {
             e.path = path(&e.path);
             e.scope += by.scopes;
+            e.over.iter_mut().for_each(|o| o.scope += by.scopes);
         }
         other.unions.iter_mut().for_each(|u| *u = path(u));
         for t in &mut other.traits {
@@ -295,6 +297,7 @@ impl Crate {
         self.not_seen.calls.append(&mut other.not_seen.calls);
         self.not_seen.words.append(&mut other.not_seen.words);
         self.not_seen.of_items.append(&mut other.not_seen.of_items);
+        self.not_seen.given.append(&mut other.not_seen.given);
         self.not_seen.others = self.not_seen.others.take().or(other.not_seen.others);
         self.not_seen.attributes = self.not_seen.attributes.take().or(other.not_seen.attributes);
         self.not_seen.files |= other.not_seen.files;

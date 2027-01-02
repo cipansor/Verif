@@ -228,6 +228,24 @@ impl Crate {
         (space == Space::Types).then(|| prelude(name).map(Res::External))?
     }
 
+    /// Whether one of these attributes can be a macro. It is given the item and can put another one
+    /// there, with other fields or in another order.
+    ///
+    /// What is none has its name from a `#[derive]`, and there is nothing else by that name.
+    pub(crate) fn is_remade(&self, over: &[Over]) -> bool {
+        over.iter().any(|Over { scope, path }| {
+            if path.contains("::") || self.macros.contains(path) {
+                return true;
+            }
+            match self.lookup(*scope, path, Space::Types, false, None) {
+                None => self.uses_macros_of_another && !self.has_no_derives,
+                Some(Res::External(of)) => of.contains("::"),
+                Some(Res::Unknown) => !self.has_no_derives,
+                Some(_) => false,
+            }
+        })
+    }
+
     /// Find what each glob import of the crate is over.
     ///
     /// The path of a glob can itself lead through another one, so this goes on for as long

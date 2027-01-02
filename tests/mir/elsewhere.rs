@@ -166,6 +166,82 @@ fn an_impl_can_be_for_another_name_of_a_type() {
     }
 }
 
+/// A macro over a type is given all of it and can put another one there, and one over an alias, an
+/// import or a module what is in it.
+#[test]
+fn a_macro_can_make_another_type_of_one() {
+    let m = r#"extern crate proc_macro;
+         use proc_macro::TokenStream;
+         #[proc_macro_attribute]
+         pub fn turned(_: TokenStream, item: TokenStream) -> TokenStream {
+             let turned = item.to_string().replace("fst", "tmp").replace("snd", "fst");
+             turned.replace("tmp", "snd").replace("E1", "E2").replace("u8", "u16").parse().unwrap()
+         }
+         #[proc_macro_derive(Help, attributes(help))]
+         pub fn help(_: TokenStream) -> TokenStream { TokenStream::new() }"#;
+    let of = |brings: &str, over: &str| {
+        let inside = if brings.starts_with("use") { brings } else { "" };
+        format!(
+            "{brings} #[repr(u8)] #[derive(Clone, Copy, PartialEq)] pub enum E1 {{ A = 1, B = 2 }}
+             #[repr(u8)] #[derive(Clone, Copy, PartialEq)] pub enum E2 {{ A = 2, B = 1 }}
+             {over} pub struct S {{ pub fst: u32, pub snd: u32 }}
+             spec! {{ ensures: ret == s.snd }} pub fn field_cannot_prove_this(s: &S) -> u32 {{ s.fst }}
+             {over} pub struct N(pub u8);
+             spec! {{ ensures: true }}
+             pub fn width_cannot_prove_this(n: &N) {{ assert!((n.0 as u32) < 256) }}
+             {over} #[derive(Clone, Copy)] pub enum E {{ Afst, Asnd }}
+             spec! {{ ensures: ret == E::Asnd as u32 }}
+             pub fn variant_cannot_prove_this() -> u32 {{ E::Afst as u32 }}
+             {over} pub type Al = E1;
+             spec! {{ ensures: ret == Al::A as u8 }} pub fn alias_cannot_prove_this() -> u8 {{ 1 }}
+             pub mod u {{ {inside} {over} pub use super::E1 as Im; }}
+             spec! {{ ensures: ret == u::Im::A as u8 }}
+             pub fn import_cannot_prove_this() -> u8 {{ 1 }}
+             pub trait Tr {{ type Out; }} pub struct W; {over} impl Tr for W {{ type Out = E1; }}
+             pub struct H {{ pub h: <W as Tr>::Out }}
+             spec! {{ ensures: (ret == 1) == (h.h == E1::A) }}
+             pub fn projection_cannot_prove_this(h: &H) -> u8 {{ h.h as u8 }}
+             spec! {{ ensures: ret == n / 2 }} pub fn not_about_it(_s: &S, n: u32) -> u32 {{ n / 2 }}"
+        )
+    };
+    let inside = "#[m::turned] pub mod a {
+             pub struct S { pub fst: u32 , pub snd: u32 }
+             pub mod b { pub struct T(pub u8); pub enum E { Afst, Asnd } }
+         }
+         spec! { ensures: ret == s.snd }
+         pub fn field_cannot_prove_this(s: &a::S) -> u32 { s.fst }
+         spec! { ensures: true }
+         pub fn width_cannot_prove_this(n: &a::b::T) { assert!((n.0 as u32) < 256) }
+         spec! { ensures: ret == a::b::E::Asnd as u32 }
+         pub fn variant_cannot_prove_this() -> u32 { a::b::E::Afst as u32 }";
+    // What a `#[derive]` has its own words for is none.
+    let words = "use m::Help;
+         #[derive(Help, Clone)] #[help(x = 1)] #[must_use] #[rustfmt::skip] #[non_exhaustive]
+         pub struct S { #[help] pub fst: u32, pub snd: u32 }
+         spec! { ensures: ret == s.fst } pub fn field(s: &S) -> u32 { s.fst }
+         #[derive(Help)] #[help] pub enum E { #[help] Afst, Asnd }
+         spec! { ensures: ret == E::Asnd as u32 } pub fn variant() -> u32 { E::Asnd as u32 }";
+    let every = [
+        of("", "#[m::turned]"),
+        of("use m::turned;", "#[turned]"),
+        of("use m::*;", "#[turned]"),
+        of("use m::turned as other;", "#[other]"),
+        of("#[macro_use] extern crate m;", "#[turned]"),
+        of("use m::turned;", "#[cfg_attr(not(nothing), turned)]"),
+        inside.to_string(),
+        words.to_string(),
+    ];
+    for d in &every {
+        told_apart(&[("m", m), ("d", d)]);
+    }
+    // One in a crate that this one is built with.
+    let x = "pub mod p { use m::turned;
+             #[turned] pub struct S { pub fst: u32, pub snd: u32 } }";
+    let d = "spec! { ensures: ret == s.snd }
+         pub fn field_cannot_prove_this(s: &x::p::S) -> u32 { s.fst }";
+    told_apart(&[("m", m), ("x", x), ("d", d)]);
+}
+
 /// A macro for `#[derive]` can have the name of one in the library, and make something else.
 #[test]
 fn a_derive_can_be_one_of_another_crate() {

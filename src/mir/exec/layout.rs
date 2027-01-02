@@ -20,8 +20,10 @@ use crate::mir::parse::path::{is_std_alias, std_path, tail, type_args, type_head
 use crate::mir::parse::{Int, Len, Proj, Real, Ty, split_top_level};
 use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{
-    self, By, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId, TraitRef,
+    self, By, Crate, Fields, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId,
+    TraitRef,
 };
+use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::specs::DERIVED;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1354,12 +1356,34 @@ impl<'a> Layouts<'a> {
             says.filter(|_| self.leads_to_one(&i.ty, &is_it))
         });
         by_trait.or_else(|| {
-            let mut structs = self.krate.structs.iter();
-            let by = structs.find_map(|s| {
-                let ty = Ty::Other(s.path.clone());
-                s.remade.as_ref().filter(|_| self.leads_to_one(&ty, &is_it))
-            })?;
-            Some(format!("what `#[{by}]` makes of it is not known, {could}"))
+            let mut given = self.krate.not_seen.given.iter();
+            let name = given.find(|name| self.can_name_one(name, &is_it))?;
+            Some(format!("what a macro of another crate makes of `{name}` is not known, {could}"))
+        })
+    }
+
+    /// Whether a word is, anywhere in the crate, the name of a type that leads to one of a struct
+    /// of some kind.
+    fn can_name_one(&self, name: &str, is: &dyn Fn(&StructDef) -> bool) -> bool {
+        let of_it = |item: Item| match item {
+            Item::Alias(i) => {
+                let of = &self.krate.aliases[i];
+                self.leads_to_one(&self.krate.ty(&of.ty, of.scope, &of.params), is)
+            }
+            Item::Struct(_) | Item::Enum(_) | Item::Union(_) => {
+                self.item_leads_to_one(item, &mut BTreeSet::new(), is)
+            }
+            _ => false,
+        };
+        self.krate.scopes.iter().enumerate().any(|(scope, s)| {
+            let mut declared = s.names.get(name).into_iter().flatten();
+            let imported = || s.uses.iter().any(|u| u.name.as_deref() == Some(name));
+            declared.any(|n| of_it(n.item))
+                || imported()
+                    && match self.krate.resolve(scope, name, Space::Types) {
+                        Res::Item(item) => of_it(item),
+                        _ => false,
+                    }
         })
     }
 
@@ -1399,16 +1423,37 @@ impl<'a> Layouts<'a> {
             Shape::Opaque(name) => {
                 let words = name.split(|c: char| !(c.is_alphanumeric() || c == '_'));
                 let mut all = words.flat_map(|w| self.krate.types_ending(w));
-                all.any(|(path, item)| match item {
-                    Item::Struct(i) if is(&self.krate.structs[i]) => true,
-                    Item::Struct(_) | Item::Enum(_) => {
-                        self.find_struct(&Ty::Other(path.to_string()), seen, is)
-                    }
-                    // Its fields are not known.
-                    _ => true,
-                })
+                all.any(|(_, item)| self.item_leads_to_one(item, seen, is))
             }
         }
+    }
+
+    /// The same for a type of the crate, whatever its parameters stand for.
+    fn item_leads_to_one(
+        &self,
+        item: Item,
+        seen: &mut BTreeSet<String>,
+        is: &dyn Fn(&StructDef) -> bool,
+    ) -> bool {
+        if !seen.insert(format!("{item:?}")) {
+            return false;
+        }
+        let defaults = self.krate.params_of(item).iter().filter_map(|p| p.default.as_ref());
+        let by_default = defaults.into_iter().any(|ty| self.find_struct(ty, seen, is));
+        let mut any = |f: &Fields| f.list.iter().any(|(_, ty)| self.find_struct(ty, seen, is));
+        // Where the fields are not known, there can be one.
+        by_default
+            || match item {
+                Item::Struct(i) => {
+                    let def = &self.krate.structs[i];
+                    is(def) || def.fields.as_ref().is_none_or(any)
+                }
+                Item::Enum(i) => {
+                    let variants = self.krate.enums[i].variants.as_ref();
+                    variants.is_none_or(|all| all.iter().any(|v| any(&v.fields)))
+                }
+                _ => true,
+            }
     }
 
     /// Whether code outside the crate cannot name this field of a record.
@@ -1843,7 +1888,7 @@ impl<'a> Layouts<'a> {
                 let is_one = self.is_one_type(type_head(a), type_head(b));
                 open(a) || open(b) || is_one.unwrap_or(want == Want::Possible)
             }
-            (Ty::Other(t), _) | (_, Ty::Other(t)) => {
+            (Ty::Other(t), other) | (other, Ty::Other(t)) => {
                 t.starts_with(['<', '?', '{'])
                     || t.contains(' ')
                     || self.is_loose(t)
@@ -1898,7 +1943,6 @@ impl<'a> Layouts<'a> {
         let is_bare = |p: &str| !p.contains("::");
         match (std_path(a), std_path(b)) {
             _ if a == b => (!self.krate.is_in_either(a)).then_some(true),
-            (Some(x), Some(y)) if x == y => Some(true),
             (Some(x), Some(y)) => {
                 (tail(x) != tail(y) && !is_std_alias(x) && !is_std_alias(y)).then_some(false)
             }

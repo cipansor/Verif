@@ -83,6 +83,8 @@ pub(crate) struct NotSeen {
     pub(crate) others: Option<String>,
     /// A `#[derive]` or an attribute that is another crate's macro.
     pub(crate) attributes: Option<String>,
+    /// Every name that a macro of another crate was given, as its input or in the item it is over.
+    pub(crate) given: BTreeSet<String>,
     /// Whether there is a file or a module that could not be read.
     pub(crate) files: bool,
 }
@@ -397,8 +399,15 @@ pub(crate) struct StructDef {
     /// The `invariant:` clauses over it, and where the first one is.
     pub(crate) invariant: Option<(FnContract, Place)>,
     pub(crate) by: By,
-    /// The first attribute over it that is another crate's macro. It can make anything of it.
-    pub(crate) remade: Option<String>,
+    pub(crate) over: Vec<Over>,
+}
+
+/// An attribute over a type, or over what it is declared in, that the language gives no meaning to,
+/// and where it is. It is a macro, or a word for the macro of a `#[derive]`.
+#[derive(Clone, Debug)]
+pub(crate) struct Over {
+    pub(crate) scope: ScopeId,
+    pub(crate) path: String,
 }
 
 /// What `#[repr(…)]` says of where the parts of a type are.
@@ -439,6 +448,7 @@ pub(crate) struct EnumDef {
     /// `None` when which variants it has is not known.
     pub(crate) variants: Option<Vec<VariantDef>>,
     pub(crate) repr: Repr,
+    pub(crate) over: Vec<Over>,
 }
 
 #[derive(Clone, Debug)]

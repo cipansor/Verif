@@ -499,21 +499,80 @@ fn a_type_that_any_bytes_are_has_no_invariant() {
                    #[proc_macro_derive(Pod)]
                    pub fn pod(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
                        Default::default()
+                   }
+                   #[proc_macro]
+                   pub fn nothing(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+                       Default::default()
+                   }
+                   #[proc_macro_attribute]
+                   pub fn same(
+                       _: proc_macro::TokenStream,
+                       item: proc_macro::TokenStream,
+                   ) -> proc_macro::TokenStream {
+                       item
                    }";
+    const TWO: &str = "pub struct Two { pub odd: Odd }";
+    const GEN: &str = "pub struct Gen<T> { pub odd: Odd, pub t: T }";
+    let two = |more: &str| format!("{TWO} {more}");
+    let gen_of = |more: &str| format!("{GEN} {more}");
+    let other = |more: &str| format!("pub struct Other(u8); {more}");
     let cases = [
-        ("plain", "unsafe impl plain::Pod for Odd {}", false),
-        ("plain", "use plain::Pod as Sync; unsafe impl Sync for Odd {}", false),
-        ("plain", "pub struct Two { pub odd: Odd } unsafe impl plain::Pod for Two {}", false),
-        ("plain", "pub struct Other(u8); unsafe impl plain::Pod for Other {}", true),
-        ("plain", "unsafe impl Send for Odd {} unsafe impl core::marker::Sync for Odd {}", true),
-        ("plain", "unsafe trait Pod {} unsafe impl Pod for Odd {}", true),
-        ("derives", "#[derive(derives::Pod)] pub struct Two { pub odd: Odd }", false),
-        ("derives", "#[derive(derives::Pod)] pub enum May { Be(Odd), No }", false),
-        ("derives", "#[derive(derives::Pod)] pub struct Other(u8);", true),
-        ("derives", "#[derive(Clone, Default)] pub struct Two { pub odd: Option<Odd> }", true),
+        ("plain", "unsafe impl plain::Pod for Odd {}".to_string(), false),
+        ("plain", "use plain::Pod as Sync; unsafe impl Sync for Odd {}".to_string(), false),
+        (
+            "plain",
+            "pub struct Two { pub odd: Odd } unsafe impl plain::Pod for Two {}".to_string(),
+            false,
+        ),
+        ("plain", "pub struct Other(u8); unsafe impl plain::Pod for Other {}".to_string(), true),
+        (
+            "plain",
+            "unsafe impl Send for Odd {} unsafe impl core::marker::Sync for Odd {}".to_string(),
+            true,
+        ),
+        ("plain", "unsafe trait Pod {} unsafe impl Pod for Odd {}".to_string(), true),
+        ("derives", "#[derive(derives::Pod)] pub struct Two { pub odd: Odd }".to_string(), false),
+        ("derives", "#[derive(derives::Pod)] pub enum May { Be(Odd), No }".to_string(), false),
+        ("derives", "#[derive(derives::Pod)] pub struct Other(u8);".to_string(), true),
+        (
+            "derives",
+            "#[derive(Clone, Default)] pub struct Two { pub odd: Option<Odd> }".to_string(),
+            true,
+        ),
+        // A field of which it is not known whether it is there, and one for every `T`.
+        (
+            "plain",
+            "pub struct Two { pub odd: Odd, #[cfg(nothing_known)] pub x: u8 }
+             unsafe impl plain::Pod for Two {}"
+                .to_string(),
+            false,
+        ),
+        ("plain", gen_of("unsafe impl plain::Pod for Gen<u8> {}"), false),
+        // What another macro makes of the names that it is given.
+        ("derives", "#[derives::same] pub struct Two { pub odd: Odd }".to_string(), false),
+        ("derives", "#[derives::same] pub enum May { Be(Odd), No }".to_string(), false),
+        ("derives", format!("#[derives::same] pub mod a {{ use super::Odd; {TWO} }}"), false),
+        ("derives", two("#[derives::same(Two)] pub fn f() {}"), false),
+        ("derives", two("#[derives::same] pub const N: Option<Two> = None;"), false),
+        ("derives", two("derives::nothing!(Two);"), false),
+        ("derives", two("pub fn f() { derives::nothing!(Two); }"), false),
+        ("derives", two("pub type Al = Two; derives::nothing!(Al);"), false),
+        ("derives", gen_of("pub type Al<T> = Gen<T>; derives::nothing!(Al<u8>);"), false),
+        ("derives", "mod a { pub use super::Odd as Im; } derives::nothing!(a::Im);".into(), false),
+        (
+            "derives",
+            two("macro_rules! own { ($t:ty) => { derives::nothing!{$t} } } own!(Two);"),
+            false,
+        ),
+        ("derives", two("macro_rules! own { () => { derives::nothing!{Two} } } own!();"), false),
+        ("derives", two("derives::nothing!(a b c);"), true),
+        ("derives", two("#[derives::same] pub fn f(n: u8) -> u8 { n }"), true),
+        ("derives", other("derives::nothing!(Other);"), true),
+        ("derives", other("#[derives::same] pub fn f(o: &Other) -> u8 { o.0 }"), true),
+        ("derives", two("macro_rules! own { ($t:ty) => { impl $t {} } } own!(Two);"), true),
     ];
     let named: Vec<String> = (0..cases.len()).map(|n| format!("case{n}.rs")).collect();
-    let sources = cases.map(|(_, says, _)| source(says));
+    let sources: Vec<String> = cases.iter().map(|(_, says, _)| source(says)).collect();
     let mut all = vec![("plain.rs", plain), ("derives.rs", derives)];
     all.extend(named.iter().zip(&sources).map(|(n, s)| (n.as_str(), s.as_str())));
     let files = Files::new(&all);

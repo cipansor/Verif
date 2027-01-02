@@ -81,7 +81,9 @@ capped!(Reading, u16, 4095);
 This checks `Percent::new` and `Reading::new`. It has to be a `spec!` block, as Rust replaces no
 `$max` in documentation. The same goes for a macro that is called in the body of a function, with
 the functions and the loops that it makes there. A macro of another crate is not expanded, and a
-contract that is in there is reported as not checked.
+contract that is in there is reported as not checked. Nor is it known what one makes of an item that
+it is over, as `#[name]` or over the module: which fields and variants a type has, or what an alias
+or an import is for.
 `cfg_if::cfg_if!` and `cfg_select!` are known: what is in the arm that this build has is read like
 the rest of the crate.
 
@@ -860,8 +862,9 @@ What else there is to know:
 - No field that it is about may be `pub`, since code outside the crate could set it to anything.
   `pub(crate)` is fine.
 - No trait of another crate may say that any bytes are such a value, as `unsafe impl bytemuck::Pod`
-  does. Code outside the crate could make one that no function here has made. A `#[derive]` or an
-  attribute that is not known could write that too.
+  does. Code outside the crate could make one that no function here has made. A macro of another
+  crate could write that too, so none may be given the name of the struct or of a type that has one
+  in it.
 - It is about the value alone, with its methods and constants: `self.ok()`, `Self::MAX`. What a
   `Cell`, an atomic or a raw pointer leads to can change behind its back and is refused.
 - A loop that changes the struct needs nothing written over it, if each round leaves the invariant
