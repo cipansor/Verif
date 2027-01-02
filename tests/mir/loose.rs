@@ -1887,3 +1887,50 @@ pub fn in_no_cell<T: Tr>(t: &T, x: u8) {
 "#,
     );
 }
+
+/// An `Entry` is followed where no reference in the program can live longer than the compiler
+/// knows of. What safe code does with a raw pointer, and what rustc does with that of a box, makes
+/// none.
+#[test]
+fn what_lets_no_reference_live_longer() {
+    let is_followed = |beside: &str| {
+        let src = format!(
+            "{beside}
+             /// ensures: true
+             pub fn asked(m: &mut std::collections::HashMap<u8, u8>) {{ *m.entry(1).or_insert(2) = 3; }}"
+        );
+        verify_all_src(&src).map(|all| pick(&all, "asked").is_verified())
+    };
+    let none = [
+        "pub fn f(a: u8, b: u8) -> Vec<u8> { vec![a, b] }",
+        "pub struct S { of: Box<(Vec<u8>, u8)> }
+         pub fn f(s: &mut S, v: Vec<u8>) { s.of.0 = v; s.of.1 = 2; }",
+        "pub fn f(a: &[u8], b: &[u8]) -> bool { std::ptr::eq(a, b) }",
+        "pub fn f(s: &mut std::collections::HashSet<*const u8>, a: &[u8]) -> bool { s.insert(a.as_ptr()) }",
+        "pub fn f(m: &mut std::collections::HashMap<*const u8, u8>, a: &[u8]) { m.entry(a.as_ptr()).or_default(); }",
+        "pub fn f(a: &[u8]) -> usize { a.as_ptr() as usize }",
+    ];
+    let some = [
+        "pub fn f(a: *const u8) -> u8 { unsafe { *a } }",
+        "pub fn f(a: &mut Box<u8>) { let p = &raw mut **a; unsafe { *p = 1; } }",
+        "pub fn f(a: *const Vec<u8>) -> Vec<u8> { unsafe { std::ptr::read(a) } }",
+        "pub fn f(a: *mut Vec<u8>) { unsafe { std::ptr::drop_in_place(a) } }",
+        "pub fn f(a: *mut u8) -> Box<u8> { unsafe { Box::from_raw(a) } }",
+        "pub fn f<'a>(a: *const u8) -> Option<&'a u8> { unsafe { a.as_ref() } }",
+        "pub fn f<'a>(a: std::ptr::NonNull<u8>) -> &'a u8 { unsafe { a.as_ref() } }",
+        "pub fn f(a: &u8) -> &'static u8 { unsafe { std::mem::transmute(a) } }",
+        "pub fn f(s: &std::collections::HashSet<*const u8>) -> u8 {
+             s.first_one().map_or(0, |p| unsafe { *p })
+         }
+         trait First { fn first_one(&self) -> Option<*const u8>; }
+         impl First for std::collections::HashSet<*const u8> {
+             fn first_one(&self) -> Option<*const u8> { self.iter().next().copied() }
+         }",
+    ];
+    for (all, expected) in [(&none[..], true), (&some[..], false)] {
+        for beside in all {
+            let Some(found) = is_followed(beside) else { return };
+            assert_eq!(found, expected, "{beside}");
+        }
+    }
+}
