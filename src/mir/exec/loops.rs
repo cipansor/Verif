@@ -377,6 +377,7 @@ impl<'a> Machine<'_, 'a> {
             overwritten.iter().for_each(|slot| head.mem.overwrite_spare(*slot));
             self.copied_before(&mut head, &copied);
             let around = self.cx.source.take();
+            let made = self.cx.sources.borrow().len();
             for loc in &changed {
                 let now = head.mem.held(self.cx, loc);
                 let of_iter = |(_, iter): &&(String, _)| loc.slot == frame.local(*iter).slot;
@@ -439,6 +440,7 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
             self.cx.source.set(around);
+            self.cx.are_as_in(&head.mem, made);
             for loc in &changed {
                 let any = head.mem.held(self.cx, loc);
                 head.assume(self.cx.bounded(&head.mem, &any));

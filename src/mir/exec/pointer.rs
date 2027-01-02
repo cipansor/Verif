@@ -6,7 +6,7 @@
 //! something: see [`Machine::reach`].
 
 use crate::mir::exec::arith::compare;
-use crate::mir::exec::cells::MOVES;
+use crate::mir::exec::cells::{MOVES, STANDS};
 use crate::mir::exec::layout::{Aligned, Shape};
 use crate::mir::exec::loose::MAYBE_GONE;
 use crate::mir::exec::machine::{Machine, Stuck, UNDEFINED};
@@ -1015,7 +1015,8 @@ impl<'a> Machine<'_, 'a> {
             self.memory_if(st, smt::and(when, null), "a null pointer is looked through");
             return self.unless(st, smt::and(when, smt::not(null)), NOWHERE);
         }
-        let freed = self.gone(st, loc.slot);
+        let mut freed = self.gone(st, loc.slot);
+        freed.maybe = smt::or(freed.maybe, self.one_lost(st, loc.slot));
         let (surely, maybe) = (
             "a raw pointer is used after what it pointed at was freed",
             "a raw pointer is used after what it points at was freed",
@@ -1296,6 +1297,10 @@ impl<'a> Machine<'_, 'a> {
             self.unknown(MOVES);
             return None;
         }
+        if self.cx.stands_for_others(at) {
+            self.unknown(STANDS);
+            return None;
+        }
         let at = st.mem.pointed(self.cx, at, true);
         self.expose(&at).then(|| at.map(&mut |loc| Target::At(first_element(loc))))
     }
@@ -1324,6 +1329,16 @@ impl<'a> Machine<'_, 'a> {
 
     /// The same for all that a value of this type leads to.
     pub(crate) fn all_outlive(&mut self, v: &Value, ty: Option<&Ty>) -> bool {
+        // What is written through it is not seen in the place that it was made of.
+        let writes = ty.is_none_or(|ty| self.cx.layouts.can_write_through(ty));
+        let stands = match v {
+            Value::Ref(at) => self.cx.stands_for_others(at),
+            _ => self.cx.has_stand_ins(),
+        };
+        if writes && stands {
+            self.unknown(STANDS);
+            return false;
+        }
         if let Value::Ref(at) = v {
             return match ty.map(|ty| self.cx.layouts.bare(ty)) {
                 Some(Ty::Ref { mutable: false, to }) => {

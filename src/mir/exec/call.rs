@@ -143,6 +143,9 @@ impl<'a> Machine<'_, 'a> {
         }
         let around = self.cx.source.take();
         let mut done = self.dispatched(st, c);
+        if let Ok([(st, _)]) = done.as_deref() {
+            self.cx.has_written(&st.mem);
+        }
         self.cx.source.set(around);
         for (st, v) in done.iter_mut().flatten() {
             *v = self.by_elements(st, v, Some(&c.ret));
@@ -850,6 +853,7 @@ impl<'a> Machine<'_, 'a> {
         }
         let ret = format!("{}(..)", Self::short_name(name));
         let ret = self.cx.any_at(&c.ret, &ret, None, by);
+        self.cx.has_written(&st.mem);
         let (post, needs) = self
             .holds(&promises.ensures, names(Some((&values, &entry))), &st.mem, Some(&ret))
             .map_err(|e| format!("unreadable `ensures` on the callee `{name}`: {e}"))?;

@@ -1457,3 +1457,208 @@ pub fn in_one_of_a_row_is_not_known<'a>(i: usize, j: usize, r: &'a u32) -> [&'a 
 "#,
     );
 }
+
+/// What a call gave, or a round left, is looked at as if it had a place of its own. It has for as
+/// long as the reference is used, and a raw pointer does not say how long that is.
+#[test]
+fn a_raw_pointer_to_one_of_several_places_is_not_followed() {
+    sorted(
+        r#"
+pub struct Own { pub n: u8 }
+pub trait Tr {
+    fn of<'a>(&self, o: &'a Own) -> &'a u8;
+    fn of_mut<'a>(&self, o: &'a mut Own) -> &'a mut u8;
+}
+pub fn by_a_call_is_not_known<T: Tr>(t: &T, mut o: Own) {
+    let p: *const u8 = t.of(&o);
+    let a = unsafe { *p };
+    o.n ^= 1;
+    assert!(unsafe { *p } == a);
+}
+pub fn by_an_address_is_not_known<T: Tr>(t: &T, mut o: Own) {
+    let p = t.of(&o) as *const u8 as usize;
+    let a = unsafe { *(p as *const u8) };
+    o.n ^= 1;
+    assert!(unsafe { *(p as *const u8) } == a);
+}
+pub fn written_is_not_known<T: Tr>(t: &T, mut o: Own) {
+    let p = &raw mut *t.of_mut(&mut o);
+    unsafe { *p = 1 };
+    o.n = 2;
+    assert!(unsafe { *p } == 1);
+}
+pub fn by_a_round_cannot_prove_this(n: u8) {
+    let mut x = 0;
+    let mut r: &u8 = &0;
+    for i in 0..n {
+        let p: *const u8 = r;
+        let a = unsafe { *p };
+        x = i;
+        assert!(unsafe { *p } == a);
+        r = &x;
+    }
+}
+pub fn freed_by_a_round_cannot_prove_this(n: u8) {
+    let mut v = vec![0];
+    let mut r: &u8 = &0;
+    for i in 0..n {
+        let p: *const u8 = r;
+        let a = unsafe { *p };
+        v = vec![i];
+        assert!(unsafe { *p } == a);
+        r = &v[0];
+    }
+}
+pub fn after_all_rounds_cannot_prove_this(n: u8) {
+    let mut x = 7;
+    let y = 8;
+    let mut r: &u8 = &y;
+    for _ in 0..n { r = &x; }
+    let p: *const u8 = r;
+    let a = unsafe { *p };
+    x = 1;
+    assert!(unsafe { *p } == a && x == 1);
+}
+pub fn lent_by_a_round_cannot_prove_this(n: u8) {
+    let (mut x, mut y) = (0, 0);
+    let mut r = &mut y;
+    for i in 0..n {
+        let p: *mut u8 = r;
+        unsafe { *p = 1 };
+        x = 2;
+        assert!(unsafe { *p } == 1);
+        r = if i % 2 == 0 { &mut x } else { &mut y };
+    }
+}
+pub fn seen_by_the_lender_cannot_prove_this(n: u8) {
+    let (mut x, mut y) = (0, 0);
+    let mut r = &mut y;
+    for i in 0..n {
+        let p: *mut u8 = r;
+        let a = x;
+        unsafe { *p = a ^ 1 };
+        assert!(x == a);
+        r = if i % 2 == 0 { &mut x } else { &mut y };
+    }
+}
+pub fn lent_by_a_round(n: u8) -> u8 {
+    let (mut x, mut y) = (0, 0);
+    let mut r = &mut y;
+    for i in 0..n {
+        let p: *mut u8 = r;
+        unsafe { *p = 1 };
+        assert!(unsafe { *p } == 1);
+        r = if i % 2 == 0 { &mut x } else { &mut y };
+    }
+    *r
+}
+pub fn told_apart(mut x: u8, c: bool) {
+    let mut y = x;
+    let p: *mut u8 = if c { &mut x } else { &mut y };
+    unsafe { *p = 3 };
+    assert!(if c { x == 3 } else { y == 3 });
+}
+"#,
+    );
+}
+
+/// The same for a reference that lives longer than the compiler knows of: it is at its end where
+/// something is written to one of the places.
+#[test]
+fn a_reference_ends_where_the_place_is_written() {
+    sorted(
+        r#"
+use std::mem::transmute;
+pub struct Own { pub n: u8 }
+pub struct Has<'a>(&'a u8);
+pub trait Tr {
+    fn of<'a>(&self, o: &'a Own) -> &'a u8;
+    fn of_mut<'a>(&self, o: &'a mut Own) -> &'a mut u8;
+}
+pub fn by_a_call_is_not_known<T: Tr>(t: &T, mut o: Own) {
+    let r: &'static u8 = unsafe { transmute(t.of(&o)) };
+    let a = *r;
+    o.n ^= 1;
+    assert!(*r == a);
+}
+pub fn by_a_copy_is_not_known<T: Tr>(t: &T, mut o: Own) {
+    let r = t.of(&o);
+    let c: &'static u8 = unsafe { std::ptr::read(&r as *const &u8 as *const &'static u8) };
+    let a = *c;
+    o.n ^= 1;
+    assert!(*c == a);
+}
+pub fn inside_is_not_known<T: Tr>(t: &T, mut o: Own) {
+    let s: Has<'static> = unsafe { transmute(Has(t.of(&o))) };
+    let a = *s.0;
+    o.n ^= 1;
+    assert!(*s.0 == a);
+}
+pub fn written_through_is_not_known<T: Tr>(t: &T, mut o: Own) {
+    let r: &'static mut u8 = unsafe { transmute(t.of_mut(&mut o)) };
+    let a = o.n;
+    *r = a ^ 1;
+    assert!(o.n == a);
+}
+pub fn by_a_round_cannot_prove_this(n: u8) {
+    let mut x = 0;
+    let mut r: &'static u8 = &0;
+    for i in 0..n {
+        let a = *r;
+        x = i;
+        assert!(*r == a);
+        r = unsafe { transmute(&x) };
+    }
+}
+pub fn after_all_rounds_cannot_prove_this(n: u8) {
+    let mut x = 7;
+    let mut r: &'static u8 = &0;
+    for _ in 0..n { r = unsafe { transmute(&x) }; }
+    let a = *r;
+    x = 1;
+    assert!(*r == a && x == 1);
+}
+/// ensures: true
+/// decreases: n
+fn one_of<'a>(a: &'a mut u8, b: &'a mut u8, c: bool, n: u32) -> &'a mut u8 {
+    if n > 0 { return one_of(a, b, c, n - 1); }
+    (*a, *b) = (1, 1);
+    if c { a } else { b }
+}
+pub fn by_a_contract_cannot_prove_this(mut x: u8, mut y: u8, c: bool, n: u32) {
+    let r: &'static u8 = unsafe { transmute(&*one_of(&mut x, &mut y, c, n)) };
+    let a = *r;
+    (x, y) = (a ^ 1, a ^ 1);
+    assert!(*r == a && x == y);
+}
+pub fn behind_a_raw_pointer_cannot_prove_this(mut x: u8, mut y: u8, c: bool, n: u32) {
+    let p: *mut u8 = one_of(&mut x, &mut y, c, n);
+    unsafe { *p = 1 };
+    (x, y) = (2, 2);
+    assert!(unsafe { *p } == 1 && x == y);
+}
+pub fn nobody_writes<T: Tr>(t: &T, o: &Own) -> u8 {
+    let r: &'static u8 = unsafe { transmute(t.of(o)) };
+    let a = *r;
+    assert!(*r == a);
+    a
+}
+pub fn written_before(n: u8) -> u8 {
+    let mut x = 0;
+    let mut r: &'static u8 = &0;
+    for i in 0..n {
+        x = i;
+        r = unsafe { transmute(&x) };
+    }
+    *r
+}
+pub fn the_most(v: &Vec<u8>) -> u8 {
+    let mut r: &'static u8 = &0;
+    for x in v {
+        if *x > *r { r = unsafe { transmute(x) }; }
+    }
+    *r
+}
+"#,
+    );
+}

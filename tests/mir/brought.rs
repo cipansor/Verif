@@ -761,3 +761,70 @@ pub fn given_back<T: Has>(c: &Cell<F>, d: F, t: &T, x: u8) -> u8 {
 "#,
     );
 }
+
+/// What code that is not here lends is its own again once the reference is not used any more. A raw
+/// pointer does not say how long that is.
+#[test]
+fn a_raw_pointer_to_what_was_lent_can_be_stale() {
+    const TR: &str = "
+        pub trait Tr {
+            fn get(&self) -> &u8;
+            fn row(&self) -> &[u8];
+            fn maybe(&self) -> Option<&u8>;
+            fn pair(&self) -> (&u8, u8);
+            fn at(&mut self) -> &mut Box<u8>;
+            fn all(&mut self) -> &mut Vec<u8>;
+            fn text(&self) -> &str;
+            fn swap(&self, r: &mut &u8);
+            fn change(&mut self);
+        }\n";
+    let ways = [
+        ("get", "let p: *const u8 = t.get();"),
+        ("from_ref", "let p = std::ptr::from_ref(t.get());"),
+        ("raw_const", "let p = &raw const *t.pair().0;"),
+        ("nonnull", "let p = std::ptr::NonNull::from(t.get()).as_ptr();"),
+        ("transmuted", "let p: *const u8 = unsafe { std::mem::transmute(t.get()) };"),
+        ("maybe", "let Some(r) = t.maybe() else { return }; let p = r as *const u8;"),
+        ("row", "let r = t.row(); if r.is_empty() { return } let p = r.as_ptr();"),
+        ("one", "let r = t.row(); if r.is_empty() { return } let p = &raw const r[0];"),
+        ("turn", "let Some(r) = t.row().iter().next() else { return }; let p = r as *const u8;"),
+        ("boxed", "let p: *mut u8 = &mut **t.at();"),
+        ("grown", "let v = t.all(); v.push(1); let p = v.as_ptr();"),
+        ("text", "let s = t.text(); if s.is_empty() { return } let p = s.as_ptr();"),
+        (
+            "longer",
+            "let Some(p) = (unsafe {
+                 std::mem::transmute::<Option<&u8>, Option<&'static u8>>(t.maybe())
+             }) else { return };",
+        ),
+        ("for_ever", "let p: &'static u8 = unsafe { std::mem::transmute(t.get()) };"),
+    ];
+    let mut src = String::from(TR);
+    for (name, p) in ways {
+        for (by, head) in [("t", "<T: Tr>(t: &mut T)"), ("d", "(t: &mut dyn Tr)")] {
+            src += &format!(
+                "pub fn {name}_{by}_is_not_known{head} {{
+                     {p} let a = unsafe {{ *p }}; t.change(); assert!(unsafe {{ *p }} == a);
+                 }}\n"
+            );
+        }
+    }
+    src += "pub fn by_fn_is_not_known(f: fn(&Vec<u8>) -> &u8, v: &mut Vec<u8>) {
+                let p: *const u8 = f(v); let a = unsafe { *p };
+                v.clear(); v.push(a ^ 1); assert!(unsafe { *p } == a);
+            }
+            pub fn twice_is_not_known<T: Tr>(t: &mut T) { drop(unsafe { std::ptr::read(t.at()) }); }\n";
+    sorted(&src);
+    sorted(&format!(
+        "{TR}
+         pub fn as_long_as_it_is_lent<T: Tr>(t: &mut T) {{
+             let r = t.get(); let a = *r; assert!(*r == a); t.change();
+         }}
+         pub fn of_its_own<T: Tr>(t: &mut T, x: u8) {{
+             let p = &raw const x; t.change(); assert!(unsafe {{ *p }} == x);
+         }}
+         pub fn of_an_argument(x: &mut u8) {{
+             let p: *mut u8 = x; unsafe {{ *p = 1 }}; assert!(unsafe {{ *p }} == 1);
+         }}"
+    ));
+}

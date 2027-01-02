@@ -359,6 +359,7 @@ impl<'a> Machine<'_, 'a> {
             return Ok(Vec::new());
         }
         let ret = self.cx.any_at(v.ret, &v.label, None, left_by_others(self.cx, &st));
+        self.cx.has_written(&st.mem);
         st.absorb(self.cx);
         Ok(vec![(st, ret)])
     }

@@ -1,7 +1,7 @@
 //! Places, operands and the right-hand sides of assignments.
 
 use crate::mir::exec::arith::{binary, overflow_pred};
-use crate::mir::exec::cells::MOVES;
+use crate::mir::exec::cells::{MOVES, STANDS};
 use crate::mir::exec::float::{self, Float};
 use crate::mir::exec::layout::{EnumDef, RecordDef, Shape, ty_label};
 use crate::mir::exec::loose::{GONE, MAYBE_GONE};
@@ -389,6 +389,10 @@ impl<'a> Machine<'_, 'a> {
     pub(crate) fn raw(&mut self, st: &mut State, at: &Target, to: Option<&Ty>) -> Value {
         if self.cx.is_in_shared(at) {
             self.unknown(MOVES);
+            return Value::Unknown;
+        }
+        if self.cx.stands_for_others(at) {
+            self.unknown(STANDS);
             return Value::Unknown;
         }
         let shape = to.map(|to| self.cx.layouts.shape(to));

@@ -70,6 +70,15 @@ struct OneOf {
     writes: bool,
     /// How often something had left it by then.
     left: u32,
+    /// What was in it then.
+    was: Option<Rc<Value>>,
+}
+
+impl OneOf {
+    /// Whether nobody wrote there since, but through `by`.
+    fn is_as_it_was(&self, mem: &Memory, by: Option<Slot>) -> bool {
+        mem.still_has(self.slot, &self.was) || by.is_some_and(|by| mem.has_from(by, self.slot))
+    }
 }
 
 /// What somebody can take something out of.
@@ -553,7 +562,7 @@ impl<'a> Symbols<'a> {
         let any = |vs: &[Value]| vs.iter().any(|v| self.has_an_owner(v));
         match v {
             Value::Lazy(l) => self.layouts.may_own_heap(&l.ty),
-            Value::Boxed(_) | Value::Unknown => true,
+            Value::Boxed(_) | Value::Unknown | Value::Brought(_) => true,
             // It is asked for by itself.
             Value::Owned(..) => false,
             Value::Seq(s) => s.growable || self.layouts.may_own_heap(&s.elem),
@@ -618,11 +627,47 @@ impl<'a> Symbols<'a> {
             owns: self.has_an_owner(&mem.held(self, &Loc::slot(*slot))),
             writes: writes.contains(slot),
             left: mem.left_but(None, self.first_home(*slot)),
+            was: mem.what_is_at(*slot),
         };
         let places = slots.iter().map(place).collect();
         let mut all = self.sources.borrow_mut();
         all.push(Source { places, is_all });
         Some(all.len() as u32 - 1)
+    }
+
+    /// Whether a place stands for other ones that are there as well, and what is written to it is
+    /// not seen in those. While there is only the reference to it nobody looks there. Of what was
+    /// [`written_as_lent`](Memory::written_as_lent) it is seen.
+    pub(crate) fn stands_for_others(&self, at: &Target) -> bool {
+        let (led, lent) = (self.led_from.borrow(), self.lent_at.borrow());
+        let stands = |slot: &Slot| led.contains_key(slot) && !lent.contains_key(slot);
+        !led.is_empty() && at.cases().iter().any(|(_, loc)| stands(&loc.slot))
+    }
+
+    /// The places that one can stand for and that nobody wrote to since it does, but through it.
+    pub(super) fn as_it_was(&self, mem: &Memory, by: Slot) -> Vec<Slot> {
+        let Some(n) = self.led_from.borrow().get(&by).copied() else { return Vec::new() };
+        let places = &self.sources.borrow()[n as usize].places;
+        places.iter().filter(|p| p.is_as_it_was(mem, Some(by))).map(|p| p.slot).collect()
+    }
+
+    /// Whether there is such a place by now.
+    pub(crate) fn has_stand_ins(&self) -> bool {
+        !self.led_from.borrow().is_empty()
+    }
+
+    /// A call is over that is not run here, and has written what it does.
+    pub(super) fn has_written(&self, mem: &Memory) {
+        if let Some(n) = self.source.get() {
+            self.are_as_in(mem, n as usize);
+        }
+    }
+
+    /// The sources from this one on are of places that have in them by now what is there.
+    pub(super) fn are_as_in(&self, mem: &Memory, from: usize) {
+        for source in &mut self.sources.borrow_mut()[from..] {
+            source.places.iter_mut().for_each(|p| p.was = mem.what_is_at(p.slot));
+        }
     }
 
     /// The number for a reference that can lead anywhere at all.
@@ -847,7 +892,7 @@ impl<'a> Machine<'_, 'a> {
     }
 
     /// When one of the places is gone that `by` can stand for, or where it was there.
-    fn one_lost(&self, st: &State, by: Slot) -> Pred {
+    pub(super) fn one_lost(&self, st: &State, by: Slot) -> Pred {
         let n = self.cx.led_from.borrow().get(&by).copied();
         n.map_or(smt::truth(false), |n| self.one_lost_of(st, n, Some(by), None))
     }
@@ -862,7 +907,9 @@ impl<'a> Machine<'_, 'a> {
                 return smt::truth(true);
             }
             let other = st.mem.life(p.slot) != p.life
-                || p.owns && st.mem.left_but(by, self.cx.first_home(p.slot)) != p.left;
+                || p.owns && st.mem.left_but(by, self.cx.first_home(p.slot)) != p.left
+                // To write there is the end of the reference, too.
+                || !p.is_as_it_was(&st.mem, by);
             any.push(smt::or(smt::truth(other), self.lost_itself(st, p.slot).maybe));
         }
         smt::any(&any)

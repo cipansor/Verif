@@ -1094,7 +1094,8 @@ What is checked is that a pointer
 - makes no reference that lives longer than what it leads to. Neither does `mem::transmute`. Such a
   reference may not be used, copied, returned or given to anybody. Where one is left behind a
   pointer or in a cell, or a call that is not followed could have looked at one, the function is
-  `incomplete`;
+  `incomplete`. So it is with a raw pointer that is made of what such a call gave or what a round of
+  a loop left, where nobody can tell which place that leads to;
 - goes to `copy_nonoverlapping` only with places that do not overlap;
 - leaves no place without a value that has to have one, as a `*mut T` that is cast to a
   `*mut MaybeUninit<T>` can.
