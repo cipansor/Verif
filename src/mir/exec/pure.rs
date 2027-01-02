@@ -216,7 +216,7 @@ impl<'a> Symbols<'a> {
     }
 
     /// The same, where that is not an `impl` of the type for itself.
-    fn does_otherwise(&self, name: &str, tr: &str) -> bool {
+    pub(crate) fn does_otherwise(&self, name: &str, tr: &str) -> bool {
         let ty = Ty::Other(type_head(name).to_string());
         self.code.is_none_or(|(env, _)| env.does_it_otherwise(&self.layouts, &ty, tr))
     }

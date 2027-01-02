@@ -1655,7 +1655,9 @@ included. A call to one that is not on this list is `incomplete`.
   `n` characters can have, and a mistake that depends on it is `incomplete`.
 - **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,
   `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked
-  to print. The `Display`, `Debug` and so on of each value of the crate is run. For a `fmt` that is
+  to print. The `Display`, `Debug` and so on of each value of the crate is run, and for one that is
+  in an `Option`, a `Vec`, a table or the like it is run for any value of its type. It is the same
+  with `Hash`. For a `fmt` that is
   checked by itself it is not known what was written before, nor whether a write works, and after an
   error the rest is not printed.
 - **A `fmt::Write` of the crate**: `write!` calls its `write_str` and `write_char` any number of

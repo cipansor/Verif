@@ -407,3 +407,114 @@ fn a_clone_that_copies_is_as_good_as_a_derived_one() {
     ",
     );
 }
+
+/// What the library prints or hashes part by part runs the code that the crate has for the parts.
+/// It is run for any value, as often as you like.
+#[test]
+fn what_is_in_an_option_or_a_vec_is_printed_and_hashed_by_its_own_code() {
+    sorted(
+        r##"
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::fmt::{self, Debug, Formatter};
+use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
+pub struct Idx<T> { n: u32, of: PhantomData<fn() -> T> }
+impl<T> Debug for Idx<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "#{}", self.n) }
+}
+impl<T> Hash for Idx<T> {
+    fn hash<S: Hasher>(&self, state: &mut S) { self.n.hash(state) }
+}
+#[derive(Debug, Hash)]
+pub enum Kind { A(Option<Idx<u8>>), B { all: Vec<Idx<Kind>>, t: (u8, Idx<u8>) }, C(Box<Idx<u8>>) }
+pub fn shown(a: &Option<Idx<u8>>, f: &mut Formatter<'_>) -> fmt::Result { a.fmt(f) }
+pub fn text(a: &[Idx<u8>]) -> String { format!("{:?} {:#?}", a, Some(a)) }
+pub fn text_of_a_table(a: &HashMap<u8, Idx<u8>>) -> String { format!("{a:?}") }
+pub fn hashed<S: Hasher>(a: &Option<Idx<u8>>, s: &mut S) { a.hash(s) }
+pub fn hashed_by_the_library(a: &Vec<Idx<u8>>) -> u64 {
+    let mut s = DefaultHasher::new();
+    a.hash(&mut s);
+    s.finish()
+}
+pub struct Fast(u64);
+impl Hasher for Fast {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, b: &[u8]) { self.0 ^= b.len() as u64; }
+    fn write_u32(&mut self, n: u32) { self.0 = self.0.rotate_left(5) ^ n as u64; }
+}
+pub fn hashed_by_ours(a: &Vec<Idx<u8>>) -> u64 {
+    let mut s = Fast(0);
+    a.hash(&mut s);
+    s.finish()
+}
+spec! { ensures: ret == 0 }
+pub fn what_ours_makes_is_not_known(a: &[Idx<u8>; 1]) -> u64 {
+    let mut s = Fast(0);
+    a.hash(&mut s);
+    s.finish()
+}
+
+spec! { invariant: self.lo <= self.hi }
+pub struct Span { lo: u8, hi: u8 }
+impl Debug for Span {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "{}", self.hi - self.lo) }
+}
+impl Hash for Span {
+    fn hash<S: Hasher>(&self, state: &mut S) { state.write_u8(self.hi - self.lo) }
+}
+impl Span {
+    pub fn text(s: &[Span]) -> String { format!("{s:?}") }
+    pub fn text_cannot_prove_this(&mut self) -> String {
+        let hi = std::mem::replace(&mut self.hi, 0);
+        let s = format!("{:?}", Some(&*self));
+        self.hi = hi;
+        s
+    }
+    pub fn hash_cannot_prove_this<S: Hasher>(s: &mut S) {
+        let v = vec![Span { lo: 3, hi: 1 }];
+        v.hash(s);
+        std::mem::forget(v)
+    }
+}
+
+pub struct Odd_cannot_prove_this(pub u8);
+impl Debug for Odd_cannot_prove_this {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0 == 3 { panic!() }
+        f.write_str("x")
+    }
+}
+pub fn one_that_panics_is_not_known(a: &Option<Odd_cannot_prove_this>, f: &mut Formatter<'_>) -> fmt::Result { a.fmt(f) }
+pub fn one_in_a_table_is_not_known(a: &HashMap<u8, Vec<Odd_cannot_prove_this>>) -> String { format!("{a:?}") }
+pub struct Fails;
+impl Debug for Fails {
+    fn fmt(&self, _: &mut Formatter<'_>) -> fmt::Result { Err(fmt::Error) }
+}
+pub fn one_that_fails_is_not_known(a: &[Fails]) -> String { format!("{a:?}") }
+pub struct Once_cannot_prove_this(Cell<bool>);
+impl Debug for Once_cannot_prove_this {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.replace(true) { panic!() }
+        f.write_str("o")
+    }
+}
+pub fn the_second_time_is_not_known() -> String {
+    let o = [Once_cannot_prove_this(Cell::new(false))];
+    format!("{o:?}{o:?}")
+}
+pub struct Writes<'a>(&'a Cell<u8>);
+impl Debug for Writes<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { self.0.set(7); f.write_str("w") }
+}
+spec! { ensures: ret == 0 }
+pub fn what_it_writes_is_not_known(c: &Cell<u8>) -> u8 {
+    c.set(0);
+    let w = [Writes(c)];
+    let _ = format!("{w:?}");
+    c.get()
+}
+"##,
+    );
+}

@@ -423,6 +423,15 @@ impl<'a> Machine<'_, 'a> {
         c: &Call,
         (ty, by): (&Ty, &Ty),
     ) -> Option<Result<Returns, Stuck>> {
+        let calls = self.writes_to_ours(c, (ty, by))?;
+        let mut st = st.clone();
+        let who = format!("the `Hash` of `{}`", ty_label(ty));
+        let done = self.call_often(&mut st, (&c.args[1..], &c.tys[1..]), &calls, &who);
+        Some(done.map(|_| vec![(st, Value::unit())]))
+    }
+
+    /// The calls of it that there can be.
+    pub(super) fn writes_to_ours(&self, c: &Call, (ty, by): (&Ty, &Ty)) -> Option<Vec<Call>> {
         let is_here = |name: &str| {
             let found = self.env.resolve(&self.cx.layouts, name);
             matches!(found, Resolved::Body(..))
@@ -441,19 +450,14 @@ impl<'a> Machine<'_, 'a> {
             }
         }
         let methods = methods.into_iter().filter(|(method, _)| is_here(&name(method)));
-        let calls: Vec<Call> = methods
-            .map(|(method, ty)| Call {
-                name: name(method),
-                args: vec![c.args[1].clone(), Value::Unknown],
-                tys: vec![c.tys[1].clone(), ty],
-                ret: Ty::Unit,
-                depth: c.depth,
-            })
-            .collect();
-        let mut st = st.clone();
-        let who = format!("the `Hash` of `{}`", ty_label(ty));
-        let done = self.call_often(&mut st, (&c.args[1], &c.tys[1]), &calls, &who);
-        Some(done.map(|()| vec![(st, Value::unit())]))
+        let calls = methods.map(|(method, ty)| Call {
+            name: name(method),
+            args: vec![c.args[1].clone(), Value::Unknown],
+            tys: vec![c.tys[1].clone(), ty],
+            ret: Ty::Unit,
+            depth: c.depth,
+        });
+        Some(calls.collect())
     }
 
     /// Whether to hash a value takes nothing but numbers, one after another.

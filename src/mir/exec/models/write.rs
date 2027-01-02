@@ -167,7 +167,7 @@ impl Machine<'_, '_> {
         let by = format!("`{}`", c.name());
         let mut out = Vec::new();
         for mut st in self.print_all(st, &runs, &c.call.ret, c.call.depth)? {
-            self.call_often(&mut st, (&c.call.args[0], &c.call.tys[0]), methods, &by)?;
+            self.call_often(&mut st, (&c.call.args[..1], &c.call.tys[..1]), methods, &by)?;
             let v = self.cx.given(&c.call.ret, &format!("{GUESSED}{}", c.method()));
             st.absorb(self.cx);
             out.push((st, v));
