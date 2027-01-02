@@ -143,7 +143,7 @@ impl Layouts<'_> {
     /// An `impl` of a trait for a type is in the crate of one of the two. So there is none that
     /// nobody read where the type is one of the crate's, and where it is the library's and the
     /// trait is the crate's.
-    fn certainly_lacks(&self, ty: &Ty, of: &Bound) -> bool {
+    pub(super) fn certainly_lacks(&self, ty: &Ty, of: &Bound) -> bool {
         let ty = self.normal(ty);
         let is_own = |ty: &Ty| matches!(ty, Ty::Other(n) if self.is_declared(type_head(n)));
         // `impl Tr<S> for u8` can be where the `S` is.

@@ -58,6 +58,7 @@ mod over;
 mod owned;
 pub(crate) mod pointer;
 mod printing;
+mod probe;
 mod promised;
 mod pure;
 mod quantifier;

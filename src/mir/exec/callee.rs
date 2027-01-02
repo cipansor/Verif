@@ -18,7 +18,6 @@ use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{ImplDef, Item, Owner, SourceFn, TraitId, TraitRef};
 use crate::mir::spec::names::{Res, Space};
-use std::collections::BTreeSet;
 
 /// How far what an `impl` asks of its parameters is followed.
 const MAX_ASKED: usize = 4;
@@ -120,7 +119,7 @@ const NOT_TOLD_APART: &str = "has parameters whose arguments could not be told a
 const AMBIGUOUS: &str = "has a type parameter with the name of a type, and the MIR does not say \
                          which of the two is meant";
 
-const ONE_OF_SEVERAL: &str = "may be of another `impl`: one that asks for something that is not \
+pub(super) const ONE_OF_SEVERAL: &str = "may be of another `impl`: one that asks for something that is not \
                               known to hold, one for another name of the type, or one that a macro \
                               made";
 
@@ -234,7 +233,7 @@ impl<'a> Linked<'a> {
     }
 
     /// The method an `impl` of this crate defines that the call names.
-    fn own_method(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Option<Resolved> {
+    pub(super) fn own_method(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Option<Resolved> {
         let blocks = match layouts.certain_blocks(call) {
             Ok(blocks) => blocks,
             Err(Open::NotKnown) => return None,
@@ -449,6 +448,7 @@ impl<'a> Linked<'a> {
     /// as for a constant.
     pub(crate) fn contract_fn(
         &self,
+        layouts: &Layouts<'_>,
         scope: usize,
         path: &str,
         of: Option<(&SourceFn, &Bindings)>,
@@ -464,57 +464,8 @@ impl<'a> Linked<'a> {
             return call?.through_a_trait();
         }
         let known = !matches!(&ty, Ty::Other(n) if n.starts_with('?'));
+        let known = known && !self.is_passed_over(layouts, &ty, method, scope);
         known.then(|| format!("{}::{method}", ty.label()))
-    }
-
-    /// The body that a method call in a contract runs.
-    pub(crate) fn method(&self, layouts: &Layouts<'_>, ty: &Ty, method: &str) -> Resolved {
-        let mut call = CalleeName::parse(method);
-        call.self_ty = Some(ty.clone());
-        if let Some(found) = self.own_method(layouts, &call) {
-            return found;
-        }
-        let krate = &self.specs.krate;
-        let traits = krate.fns_named(method).iter().filter_map(|&i| match krate.fns[i].owner {
-            Owner::Trait(t) => Some(t),
-            _ => None,
-        });
-        let traits: BTreeSet<usize> = traits.collect();
-        let mut found = traits.into_iter().filter_map(|t| {
-            match self.trait_method(layouts, ty, t, None, method) {
-                Resolved::Elsewhere => {
-                    layouts.may_have_trait(ty, t).then_some(Resolved::Unsure(ONE_OF_SEVERAL))
-                }
-                found => Some(found),
-            }
-        });
-        let of_a_trait = match (found.next(), found.next()) {
-            (None, _) => Resolved::Elsewhere,
-            (Some(one), None) => one,
-            _ => return Resolved::Unsure("names more than one function of this crate"),
-        };
-        if layouts.certain_blocks(&call).is_err() {
-            return Resolved::Unsure(ONE_OF_SEVERAL);
-        }
-        // It can be one of the type's own, which goes before that of a trait, unless only this one
-        // takes the value itself. The library's types have none that are not known.
-        let is_own = matches!(ty, Ty::Other(n) if layouts.declares(type_head(n)));
-        let of_value = match of_a_trait {
-            Resolved::Body(i, _) => {
-                let f = &self.prog.fns[i];
-                f.arg_locals.first().and_then(|l| f.ty_of(*l)).is_some_and(|first| first == ty)
-            }
-            Resolved::Elsewhere if !is_own => return Resolved::Elsewhere,
-            _ => false,
-        };
-        let goes_first = |first: &Ty| match first {
-            Ty::Ref { to, .. } => !of_value && layouts.may_be(to, ty),
-            first => layouts.may_be(first, ty) || type_args(&first.label()).len() == 1,
-        };
-        match self.first_of_unread(method).any(goes_first) {
-            true => Resolved::Unsure(ONE_OF_SEVERAL),
-            false => of_a_trait,
-        }
     }
 
     /// Whether an `impl` gives its type a method of this name by a trait.
@@ -663,6 +614,7 @@ impl<'a> Linked<'a> {
         match self.of_a_parameter(&ty, item, of) {
             Some(Some(of_the_trait)) => call = of_the_trait,
             Some(None) => return Ok(None),
+            None if self.is_passed_over(layouts, &ty, item, scope) => return Err(()),
             None => call.self_ty = Some(ty),
         }
         self.associated(layouts, &call)

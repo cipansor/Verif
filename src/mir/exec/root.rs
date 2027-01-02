@@ -597,9 +597,10 @@ impl<'a> Machine<'_, 'a> {
             false => self.env.typed(&by, &called, of.map(|of| of.1)),
         };
         bound.for_each(|n| drop(words.types.remove(n)));
+        words.scope = Some(scope);
         let out = &mut words.consts;
         for name in clauses.iter().flat_map(|c| c.expr.calls()) {
-            if let Some(f) = self.env.contract_fn(scope, name, of) {
+            if let Some(f) = self.env.contract_fn(&self.cx.layouts, scope, name, of) {
                 out.insert(format!("{name}()"), Value::Fn(f.into()));
             }
         }

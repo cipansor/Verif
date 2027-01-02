@@ -255,6 +255,7 @@ pub(crate) struct SourceFn {
     /// True for a `pub fn` and for one that a linker finds by its name. Those with a
     /// `pub(…)` are for this crate alone.
     pub(crate) exported: bool,
+    pub(crate) sight: Sight,
     pub(crate) is_unsafe: bool,
     /// The structs of which it does not keep what was found to be true of them, by their paths.
     /// Whoever calls it sees to that.
@@ -298,6 +299,7 @@ impl SourceFn {
             at: Place::default(),
             presence: Presence::Yes,
             exported: false,
+            sight: Sight::Module,
             is_unsafe: false,
             loosens: Vec::new(),
             says_unsafe: false,
@@ -543,6 +545,7 @@ pub(crate) struct ConstDef {
     pub(crate) owner: Owner,
     pub(crate) scope: ScopeId,
     pub(crate) ty: Ty,
+    pub(crate) sight: Sight,
     /// The expression it is set to.
     pub(crate) init: Option<String>,
 }

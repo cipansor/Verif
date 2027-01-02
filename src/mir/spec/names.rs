@@ -369,6 +369,71 @@ impl Crate {
         found
     }
 
+    /// Whether a scope is in the module that another one is in.
+    pub(crate) fn is_within_module_of(&self, from: ScopeId, home: ScopeId) -> bool {
+        let module = self.scopes[home].module;
+        let mut up = std::iter::successors(Some(from), |s| self.scopes[*s].parent);
+        up.any(|s| s == module)
+    }
+
+    /// Whether a trait has a name in a scope, or is brought in without one. `is_it` says whether
+    /// what a name stands for is the one with this `path`. `None` where either is not certain.
+    pub(crate) fn trait_in_scope(
+        &self,
+        scope: ScopeId,
+        path: &str,
+        is_it: &dyn Fn(&Res) -> Option<bool>,
+    ) -> Option<bool> {
+        let name = path.rsplit("::").next().unwrap_or(path);
+        let mut certain = !self.not_seen.can_be_anything();
+        let mut answer = |is_it: Option<bool>, presence: Presence| {
+            certain &= is_it == Some(false) || is_it.is_some() && presence == Presence::No;
+            is_it == Some(true) && presence == Presence::Yes
+        };
+        let module = self.scopes[scope].module;
+        let up =
+            std::iter::successors(Some(scope), |s| self.scopes[*s].parent.filter(|_| *s != module));
+        let mut seen: Vec<ScopeId> = up.collect();
+        let mut left = seen.clone();
+        while let Some(at) = left.pop() {
+            let s = &self.scopes[at];
+            let is_open =
+                |sight: Sight| sight != Sight::Module || self.is_within_module_of(scope, at);
+            for n in s.names.values().flatten().filter(|n| is_open(n.sight)) {
+                if answer(is_it(&Res::Item(n.item)), n.presence) {
+                    return Some(true);
+                }
+            }
+            for u in s.uses.iter().filter(|u| is_open(u.sight)) {
+                let is_it = match (&u.name, &u.glob) {
+                    (None, Glob::Module(m)) => {
+                        if !seen.contains(m) {
+                            seen.push(*m);
+                            left.push(*m);
+                        }
+                        // What is in it is looked at as if it were here.
+                        (u.presence == Presence::Yes).then_some(false)
+                    }
+                    (None, Glob::Variants) => Some(false),
+                    // The library brings in nothing but what is its own.
+                    (None, Glob::External(p)) if is_std(p) && !is_std(path) => Some(false),
+                    (None, Glob::External(p)) => is_it(&Res::External(format!("{p}::{name}"))),
+                    (None, _) => None,
+                    _ => match self.import(at, u, Space::Types) {
+                        Res::Unknown if self.import(at, u, Space::Values) != Res::Unknown => {
+                            Some(false)
+                        }
+                        r => is_it(&r),
+                    },
+                };
+                if answer(is_it, u.presence) {
+                    return Some(true);
+                }
+            }
+        }
+        certain.then_some(false)
+    }
+
     /// Whether everything called `name` in a module is private to it, and `from` is
     /// outside.
     fn hides(&self, module: ScopeId, from: ScopeId, name: &str, space: Space) -> bool {

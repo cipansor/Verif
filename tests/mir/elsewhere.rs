@@ -12,7 +12,7 @@ use verif::mir::verify::MirOptions;
 /// beside their libraries, and once without. Nothing of a function that is called
 /// `…_cannot_prove_this` is proved in either, and the others are `verified` in both.
 #[track_caller]
-fn told_apart(crates: &[(&str, &str)]) {
+pub fn told_apart(crates: &[(&str, &str)]) {
     if rustc().is_none() {
         return;
     }

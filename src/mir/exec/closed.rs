@@ -673,12 +673,13 @@ pub(crate) fn through(ty: &Ty, trait_path: String, trait_args: Vec<Ty>) -> Calle
 /// What an `impl` of a trait of the library has to have, where that says whether there is one for a
 /// type of the crate: a method, or nothing. One that has nothing is not in the dump.
 pub(super) fn needed_by(path: &str) -> Option<&'static str> {
-    const NEEDED: [(&str, &str); 20] = [
+    const NEEDED: [(&str, &str); 21] = [
         ("BufRead", "fill_buf"),
         ("Clone", "clone"),
         ("Copy", ""),
         ("Debug", "fmt"),
         ("Default", "default"),
+        ("Deref", "deref"),
         ("Display", "fmt"),
         ("DoubleEndedIterator", "next_back"),
         ("Eq", ""),

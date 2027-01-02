@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 /// What the words of a contract stand for, besides its variables.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Words {
+    /// Where the contract is written, by the number of the scope.
+    pub(crate) scope: Option<usize>,
     /// The constants that it names, and `f()` for each function that it calls.
     pub(crate) consts: BTreeMap<String, Value>,
     /// When a constant has a value, for one that has none for some sizes.
@@ -52,7 +54,7 @@ impl<'a> Eval<'_, 'a> {
             return Ok(None);
         }
         let declared = declared(v);
-        let own = |ty: &Ty| cx.function(m, Meant::MethodOf(ty)).map(Some);
+        let own = |ty: &Ty| cx.function(m, Meant::MethodOf(ty, words.scope)).map(Some);
         let of_the_type = || declared.as_ref().map_or(Ok(None), own);
         let written = self.written(x).map(through);
         let param = match &written {

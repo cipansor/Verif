@@ -940,6 +940,7 @@ impl<'s> Items<'_, '_, 's> {
             let id = self.r.krate.fns.len();
             let after = self.function(scope, start, k, end, owner, presence, contract);
             self.r.krate.fns[id].exported = exported;
+            self.r.krate.fns[id].sight = sight;
             self.r.krate.fns[id].is_unsafe = (start..k).any(|j| t.text(j) == "unsafe");
             self.r.krate.fns[id].needs = needs;
             return after;
@@ -1229,6 +1230,7 @@ impl<'s> Items<'_, '_, 's> {
             at: self.place(start),
             presence,
             exported: false,
+            sight: Sight::Module,
             is_unsafe: false,
             loosens: Vec::new(),
             says_unsafe: (start..t.close(stop)).any(|j| t.text(j) == "unsafe"),
@@ -1691,7 +1693,14 @@ impl<'s> Items<'_, '_, 's> {
             self.declare(scope, name, Item::Const(self.r.krate.consts.len()), presence, sight);
             let init = eq.map(|e| t.source(e + 1, after - 1));
             let ty = self.ty(at + 2, eq.unwrap_or(after - 1));
-            self.r.krate.consts.push(ConstDef { path: path.clone(), owner, scope, ty, init });
+            self.r.krate.consts.push(ConstDef {
+                path: path.clone(),
+                owner,
+                scope,
+                ty,
+                sight,
+                init,
+            });
         }
         if let Some(e) = eq {
             let inner = self.r.scope(scope, path, Vec::new(), self.r.krate.scopes[scope].owner);

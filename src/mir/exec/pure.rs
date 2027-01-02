@@ -77,7 +77,7 @@ const REMEMBERED: usize = 64;
 pub(crate) enum Meant<'t> {
     Path,
     /// The method of a value of this type.
-    MethodOf(&'t Ty),
+    MethodOf(&'t Ty, Option<usize>),
     /// The method that this type has by a trait.
     OfATrait(&'t Ty, &'t ByBound),
 }
@@ -89,7 +89,7 @@ impl<'a> Symbols<'a> {
         let (env, _) = self.code.ok_or_else(other)?;
         let found = match of {
             Meant::Path => env.resolve(&self.layouts, name),
-            Meant::MethodOf(ty) => env.method(&self.layouts, ty, name),
+            Meant::MethodOf(ty, from) => env.method(&self.layouts, ty, name, from),
             Meant::OfATrait(ty, a) => {
                 env.trait_method(&self.layouts, ty, a.of, a.args.as_deref(), name)
             }

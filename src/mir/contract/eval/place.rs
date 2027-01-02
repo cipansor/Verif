@@ -72,6 +72,13 @@ impl Eval<'_, '_> {
                 let i = def
                     .position(name)
                     .ok_or_else(|| format!("unknown field `{name}` of `{}`", show(e)))?;
+                if self.s.cx.layouts.is_field_passed_over(def, name, self.s.words.scope) {
+                    return Err(format!(
+                        "the field `{name}` of `{}` is not for everybody, and something else can \
+                         be meant here",
+                        show(e)
+                    ));
+                }
                 let value = self.s.cx.part(&base, Step::Field(i as u32));
                 Ok(Known { value, exact: false, given: k.given, fields: false })
             }
