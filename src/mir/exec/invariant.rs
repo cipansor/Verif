@@ -26,7 +26,7 @@ use crate::mir::exec::value::{
     Elements, Index, Iter, Loc, Maker, Owner, Seq, Slot, Target, Value, constant,
 };
 use crate::mir::link::Linked;
-use crate::mir::parse::path::{tail, type_args, type_head};
+use crate::mir::parse::path::{std_path, tail, type_args, type_head};
 use crate::mir::parse::{Int, Len, MirFn, Ty, USIZE_WIDTH};
 use crate::mir::spec::krate::{By, StructDef};
 use crate::smt::{self, Pred, Var};
@@ -893,6 +893,9 @@ impl<'a> Machine<'_, 'a> {
         };
         match name.contains('<') {
             true if SHARED.contains(&tail(head)) => true,
+            // Who has one can only have its `write_str` run, which is checked on its own. To make
+            // one that leads to a field is a call that is not modelled.
+            true if std_path(head) == Some("fmt::Formatter") => true,
             true => OVER.contains(&tail(head)) && type_args(name).iter().all(through),
             false => !name.contains(' '),
         }

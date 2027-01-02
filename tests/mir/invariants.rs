@@ -5,7 +5,7 @@
 //! to `map`, a `CAP` of zero.
 
 use crate::support::{
-    Files, SPEC, names, pick, probe_opts, rustc, told_apart, verdict, verify_all_outcomes,
+    Files, SPEC, names, pick, probe_opts, rustc, sorted, told_apart, verdict, verify_all_outcomes,
 };
 use verif::mir::verify::{self, FnOutcome, MirOptions};
 
@@ -723,4 +723,37 @@ fn only_a_destructor_may_leave_it_broken() {
     for another in [source("m::Drop"), imported] {
         assert!(matches!(of(&another, "drop"), FnOutcome::Failed { .. }), "{another}");
     }
+}
+
+/// Whoever prints a value gives its `Formatter` back, and that leads to nothing with an invariant.
+/// What it writes to is changed by a `write_str`, and one of the crate is checked on its own.
+#[test]
+fn a_formatter_leads_to_no_invariant() {
+    sorted(
+        r#"
+use std::fmt;
+/// invariant: self.n < 10
+#[derive(Debug, Clone)] pub struct S { n: u8, v: Vec<u8> }
+#[derive(Debug)] pub struct Two { a: S, b: Option<S> }
+#[derive(Debug)] pub enum Of { One(S), Other }
+impl fmt::Display for S {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.n) }
+}
+impl fmt::Write for S {
+    fn write_str(&mut self, x: &str) -> fmt::Result { self.n = (x.len() % 10) as u8; Ok(()) }
+}
+pub struct Log_cannot_prove_this(S);
+impl fmt::Write for Log_cannot_prove_this {
+    fn write_str(&mut self, x: &str) -> fmt::Result { self.0.n = x.len() as u8; Ok(()) }
+}
+pub fn handed_on<'a, 'b>(s: &mut S, f: &'a mut fmt::Formatter<'b>) -> &'a mut fmt::Formatter<'b> {
+    s.n = 1;
+    f
+}
+pub fn broken_cannot_prove_this(s: &mut S, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    s.n = 10;
+    f.write_str("x")
+}
+"#,
+    );
 }
