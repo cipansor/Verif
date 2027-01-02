@@ -1707,3 +1707,64 @@ pub fn the_most(v: &Vec<u8>) -> u8 {
 "#,
     );
 }
+
+/// The elements of a `Vec` can have a place of their own, and a reference to one leads there and not
+/// only to the variable that the `Vec` is in.
+#[test]
+fn a_reference_to_an_element_ends_where_it_is_written() {
+    sorted(
+        r#"
+use std::mem::transmute;
+pub trait Tr { fn one<'a>(&self, of: &'a [u8]) -> &'a u8; }
+fn longer(r: &u8) -> &'static u8 { unsafe { transmute(r) } }
+pub fn in_a_round_cannot_prove_this(n: u8) {
+    let (mut v, mut r) = (vec![0u8; 4], &0);
+    for i in 0..n {
+        let a = *r;
+        v.as_mut_slice()[1] = i;
+        assert!(*r == a);
+        r = unsafe { transmute::<&u8, &'static u8>(&v[1]) };
+    }
+}
+pub fn after_the_rounds_cannot_prove_this(n: u8) {
+    let (mut v, mut r) = (vec![0u8; 4], &0);
+    v.as_mut_slice()[0] = 1;
+    for _ in 0..n { r = unsafe { transmute::<&u8, &'static u8>(&v[1]) }; }
+    let a = *r;
+    v[1] = a ^ 1;
+    assert!(*r == a);
+}
+pub fn by_a_call_is_not_known<T: Tr>(t: &T, mut v: Vec<u8>) {
+    if v.len() < 2 { return; }
+    v.as_mut_slice()[0] = 1;
+    let r: &'static u8 = unsafe { transmute(t.one(&v)) };
+    let a = *r;
+    v[1] = a ^ 1;
+    assert!(*r == a);
+}
+/// ensures: true
+/// decreases: n
+fn either<'a>(a: &'a u8, b: &'a u8, c: bool, n: u32) -> &'a u8 {
+    if n > 0 { return either(a, b, c, n - 1); }
+    if c { a } else { b }
+}
+pub fn by_a_contract_cannot_prove_this(mut v: Vec<u8>, c: bool, n: u32) {
+    if v.len() < 2 { return; }
+    v.as_mut_slice()[0] = 1;
+    let r: &'static u8 = unsafe { transmute(either(&v[0], &v[1], c, n)) };
+    let a = *r;
+    (v[0], v[1]) = (a ^ 1, a ^ 1);
+    assert!(*r == a);
+}
+pub fn of_another(n: u8) {
+    let (mut v, w, mut r) = (vec![0u8; 4], vec![0u8; 4], &0);
+    for i in 0..n {
+        let a = *r;
+        v.as_mut_slice()[1] = i;
+        assert!(*r == a);
+        r = unsafe { transmute::<&u8, &'static u8>(&w[1]) };
+    }
+}
+"#,
+    );
+}

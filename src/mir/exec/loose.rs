@@ -459,7 +459,9 @@ impl<'a> Symbols<'a> {
         is_one: &dyn Fn(&Slot) -> bool,
     ) -> (BTreeSet<Slot>, bool) {
         let (found, is_all) = self.parts_reached(mem, all);
-        (found.into_iter().map(|loc| loc.slot).filter(is_one).collect(), is_all)
+        // What a `Vec` has can have a place of its own on the heap, and that is written then.
+        let on_the_way = found.iter().flat_map(|loc| mem.owners_on(self, loc));
+        (on_the_way.map(|(slot, _)| slot).filter(is_one).collect(), is_all)
     }
 
     /// The same, with which part of each place it is.
