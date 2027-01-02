@@ -255,6 +255,7 @@ programs that were wrong for one reason.
 | 213 | a method, a constant or a field in a contract was the type's own though it is private there, and that of a trait though the trait is not in scope, where Rust takes another one | false proof | `what_is_private_elsewhere_is_passed_over`, `a_method_is_of_a_trait_in_scope` (`tests/mir/meant.rs`) | `9593c52` | 2027-01-02 |
 | 214 | an `impl` that breaks what a trait of another crate says was not checked, and nobody said so, where the two crates could not be read as one program: that one was `verified`, and panics | false proof | `what_is_owed_to_a_crate_that_was_not_read_is_not_checked` (`tests/mir/elsewhere.rs`) | `a7c0428` | 2027-01-02 |
 | 215 | the nightly compiler of 2026-12 prints what is in a crate with the name that the one which uses it has for it, and what was run was that of another crate or of a module with this name | false proof | `a_crate_can_be_known_by_the_name_of_something_else` (`tests/mir/elsewhere.rs`), with that compiler | `fe8f846` | 2027-01-02 |
+| 216 | a raw pointer, or a reference that a `transmute` made live longer, to what a call gave that is not run or a round of a loop left, led to what was there when it was made, after that was written to, freed or lent again | false proof | `a_raw_pointer_to_one_of_several_places_is_not_followed`, `a_reference_ends_where_the_place_is_written` (`tests/mir/loose.rs`) | `056f7eb` | 2027-01-02 |
 
 ## What this says about a proof
 
