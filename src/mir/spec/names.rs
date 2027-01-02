@@ -179,11 +179,12 @@ impl Crate {
         at
     }
 
-    /// The crate that is called like this where a scope is.
+    /// The crate that is called like this where a scope is. What `rustc` prints has its own name.
     fn another(&self, scope: ScopeId, name: &str) -> Res {
+        let own = self.root_of(scope).and_then(|r| r.externs.get(name)).map_or(name, |own| own);
         match self.joined_as(scope, name) {
             Some(root) => Res::Item(Item::Module(root)),
-            None => Res::External(name.to_string()),
+            None => Res::External(own.to_string()),
         }
     }
 

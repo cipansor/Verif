@@ -1723,7 +1723,10 @@ impl<'a> Layouts<'a> {
         match (have, ty) {
             (Ty::Other(name), _) if params.iter().any(|p| p.name == *name) => {
                 match bound.get(name) {
-                    Some(known) => known == ty || is_possible && self.may_be(known, ty),
+                    Some(known) => {
+                        known == ty && (is_possible || !self.has_a_double(ty))
+                            || is_possible && self.may_be(known, ty)
+                    }
                     None => {
                         bound.insert(name.clone(), ty.clone());
                         true
@@ -1879,6 +1882,13 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// Whether another type can be printed like this one.
+    fn has_a_double(&self, ty: &Ty) -> bool {
+        let is_in_a_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':');
+        self.krate.has_doubles()
+            && ty.label().split(|c| !is_in_a_path(c)).any(|path| self.krate.is_in_either(path))
+    }
+
     /// Whether two paths that are of nothing in the crate are of one item.
     ///
     /// An item can have several paths, and a `pub use` can give it another name. `rustc` prints
@@ -1887,7 +1897,7 @@ impl<'a> Layouts<'a> {
     fn is_one_elsewhere(&self, a: &str, b: &str) -> Option<bool> {
         let is_bare = |p: &str| !p.contains("::");
         match (std_path(a), std_path(b)) {
-            _ if a == b => Some(true),
+            _ if a == b => (!self.krate.is_in_either(a)).then_some(true),
             (Some(x), Some(y)) if x == y => Some(true),
             (Some(x), Some(y)) => {
                 (tail(x) != tail(y) && !is_std_alias(x) && !is_std_alias(y)).then_some(false)

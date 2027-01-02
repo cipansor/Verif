@@ -10,26 +10,30 @@ use std::process::Command;
 use verif::mir::verify::{Dump, FileReport, FnOutcome, MirOptions};
 
 /// Compile some crates, each with this many of those before it, and leave a dump beside each
-/// library as `cargo verif` does.
+/// library as `cargo verif` does. One that is called `a:b` is a `b` that the others know as `a`.
 pub fn compiled(crates: &[(&str, &str)], with: usize, opts: &MirOptions) -> Files {
     // An attribute of the crate is in front of everything.
     let text = |t: &str| {
         let asks = if t.starts_with("#![") { t.find('\n').unwrap() + 1 } else { 0 };
         format!("{}{SPEC}{}", &t[..asks], &t[asks..])
     };
+    let known_as = |name: &str| name.split(':').next().unwrap_or(name).to_string();
     let named: Vec<(String, String)> =
-        crates.iter().map(|(n, t)| (format!("{n}.rs"), text(t))).collect();
+        crates.iter().map(|(n, t)| (format!("{}.rs", known_as(n)), text(t))).collect();
     let files = Files::new(&named.iter().map(|(n, t)| (&**n, &**t)).collect::<Vec<_>>());
     let of_all = format!("-Ldependency={}", files.path("").display());
     let mut before: Vec<[String; 2]> = Vec::new();
-    for (name, text) in crates {
+    for &(whole, text) in crates {
         // Procedural macros are a library that the compiler loads, and no part of the program.
         let of_macros = text.contains("extern crate proc_macro;");
         let library = files.path(&match of_macros {
-            true => format!("{DLL_PREFIX}{name}-1{DLL_SUFFIX}"),
-            false => format!("lib{name}-1.rmeta"),
+            true => format!("{DLL_PREFIX}{}{DLL_SUFFIX}", stem(whole)),
+            false => format!("lib{}.rmeta", stem(whole)),
         });
-        let own = vec![of_all.clone(), "--crate-name".into(), (*name).into()];
+        let own = whole.split(':').next_back().unwrap_or(whole);
+        let name = known_as(whole);
+        let own =
+            vec![of_all.clone(), "--crate-name".into(), own.into(), format!("-Cmetadata={name}")];
         let others = before.iter().rev().take(with).flatten().cloned().collect();
         let own = [opts.rustc_args.clone(), own, others].concat();
         let edition = opts.edition.expect("it is said").as_str();
@@ -47,16 +51,22 @@ pub fn compiled(crates: &[(&str, &str)], with: usize, opts: &MirOptions) -> File
         if !of_macros {
             let opts = MirOptions { rustc_args: own, ..opts.clone() };
             let dump = Dump::of_file(&source, &opts).unwrap();
-            dump.save(&files.path(&format!("{name}-1.verif"))).unwrap();
+            dump.save(&library.with_file_name(format!("{}.verif", stem(whole)))).unwrap();
         }
         before.push(["--extern".into(), format!("{name}={}", library.display())]);
     }
     files
 }
 
+/// What the files of a crate are called.
+pub fn stem(name: &str) -> String {
+    name.split_once(':').map_or(format!("{name}-1"), |(known_as, own)| format!("{own}-{known_as}"))
+}
+
 /// Check one of them, as far as the dumps of the others are there.
 pub fn report_on(files: &Files, name: &str, opts: &MirOptions) -> FileReport {
-    let dump = Dump::beside(&files.path(&format!("lib{name}-1.rmeta"))).expect("it was left there");
+    let dump =
+        Dump::beside(&files.path(&format!("lib{}.rmeta", stem(name)))).expect("it was left there");
     dump.verify(&dump.specs().unwrap(), &[], opts).unwrap()
 }
 

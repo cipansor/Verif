@@ -22,6 +22,8 @@ pub(crate) struct Root {
     pub(crate) externs: BTreeMap<String, String>,
     /// Every crate that the compiler read for it, by its own name.
     pub(crate) libraries: BTreeSet<String>,
+    /// The names that more than one of these have. `rustc` prints what is in them alike.
+    pub(crate) shared: BTreeSet<String>,
     /// How many files and how many `impl`s come before its own.
     pub(crate) files: usize,
     pub(crate) impls: usize,
@@ -92,9 +94,27 @@ impl Crate {
         &mut self,
         name: &str,
         externs: BTreeMap<String, String>,
-        libraries: BTreeSet<String>,
+        all: Vec<String>,
     ) {
-        self.roots = vec![Root { name: name.to_string(), externs, libraries, ..Root::default() }];
+        let (mut libraries, mut shared) = (BTreeSet::new(), BTreeSet::new());
+        for name in all {
+            if !libraries.insert(name.clone()) {
+                shared.insert(name);
+            }
+        }
+        let name = name.to_string();
+        self.roots = vec![Root { name, externs, libraries, shared, ..Root::default() }];
+    }
+
+    /// Whether what a path is of can be in either of two crates with one name.
+    pub(crate) fn is_in_either(&self, path: &str) -> bool {
+        let of = path.split("::").next().unwrap_or_default();
+        self.roots.iter().any(|r| r.shared.contains(of))
+    }
+
+    /// Whether there are two crates with one name.
+    pub(crate) fn has_doubles(&self) -> bool {
+        self.roots.iter().any(|r| !r.shared.is_empty())
     }
 
     /// With what a path in the dump of one of the crates starts that can be for an item of its own
@@ -263,7 +283,7 @@ impl Crate {
     }
 
     /// The crate that a scope is in.
-    fn root_of(&self, scope: ScopeId) -> Option<&Root> {
+    pub(super) fn root_of(&self, scope: ScopeId) -> Option<&Root> {
         self.roots.iter().rev().find(|r| r.scope <= scope)
     }
 

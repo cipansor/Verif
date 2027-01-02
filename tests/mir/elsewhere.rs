@@ -4,7 +4,7 @@
 //! items of one name. `rustc` prints one path and the source has any of them, so two that differ
 //! can be of one item, and two that end alike can be of two.
 
-use crate::several::{compiled, of, report_on, with_contracts};
+use crate::several::{compiled, of, report_on, stem, with_contracts};
 use crate::support::{probe_opts, rustc, verdict};
 use verif::mir::verify::MirOptions;
 
@@ -22,7 +22,7 @@ fn told_apart(crates: &[(&str, &str)]) {
     let with = report_on(&files, last, &opts);
     for (name, _) in others {
         // There is none of a library of macros.
-        let _ = std::fs::remove_file(files.path(&format!("{name}-1.verif")));
+        let _ = std::fs::remove_file(files.path(&format!("{}.verif", stem(name))));
     }
     let without = report_on(&files, last, &opts);
     for name in with_contracts(text) {
@@ -339,4 +339,62 @@ fn an_impl_can_be_made_by_a_macro_of_another_crate() {
          spec! { ensures: ret == q.inh() }
          pub fn inherent_cannot_prove_this(q: &P) -> u32 { Inh::inh(q) }";
     told_apart(&[("x", x), ("d", d)]);
+}
+
+/// What is in two crates of one name is printed alike, and one of them has another name in the
+/// source.
+#[test]
+fn two_crates_can_have_one_name() {
+    let c = |n: u32| {
+        format!(
+            "pub struct S(pub u32); pub const N: u32 = {n}; pub static ST: u32 = {n};
+             pub const fn f(_x: u32) -> u32 {{ {n} }}
+             pub trait Tr {{ const K: u32; fn t(&self) -> u32; }}
+             impl Tr for u8 {{ const K: u32 = {n}; fn t(&self) -> u32 {{ {n} }} }}"
+        )
+    };
+    let b = "pub type Es = old::S; pub use old::N;";
+    let d = "pub trait Mine { fn m(&self) -> u32; } pub struct D; pub struct G<A, B>(pub A, pub B);
+         impl Mine for c::S { fn m(&self) -> u32 { 2 } }
+         impl Mine for old::S { fn m(&self) -> u32 { 1 } }
+         spec! { ensures: ret == 2 } pub fn old_cannot_prove_this(x: &old::S) -> u32 { x.m() }
+         impl c::Tr for D { const K: u32 = 2; fn t(&self) -> u32 { 2 } }
+         impl old::Tr for D { const K: u32 = 1; fn t(&self) -> u32 { 1 } }
+         spec! { ensures: ret == 2 }
+         pub fn by_trait_cannot_prove_this(d: &D) -> u32 { old::Tr::t(d) }
+         spec! { ensures: ret == 2 }
+         pub fn constant_cannot_prove_this() -> u32 { <D as old::Tr>::K }
+         pub trait Only { fn o(&self) -> u32; } pub trait Mark {} impl Mark for b::Es {}
+         impl<T: Mark> Only for T { fn o(&self) -> u32 { 2 } }
+         impl Only for c::S { fn o(&self) -> u32 { 3 } }
+         spec! { ensures: ret == 3 } pub fn alias_cannot_prove_this(s: &b::Es) -> u32 { s.o() }
+         pub trait Pair { fn p(&self) -> u32; }
+         impl<T> Pair for G<T, T> { fn p(&self) -> u32 { 2 } }
+         impl Pair for G<c::S, old::S> { fn p(&self) -> u32 { 1 } }
+         spec! { ensures: ret == 2 }
+         pub fn pair_cannot_prove_this(g: &G<c::S, old::S>) -> u32 { g.p() }
+         spec! { ensures: ret == 2 } pub fn pair(g: &G<u8, u8>) -> u32 { g.p() }
+         spec! { ensures: ret == c::N } pub fn n_cannot_prove_this() -> u32 { old::N }
+         spec! { ensures: ret == true }
+         pub fn numbers_cannot_prove_this() -> bool { c::N == old::N && c::N == b::N }
+         spec! { ensures: ret == true }
+         pub fn statics_cannot_prove_this() -> bool { c::ST == old::ST }
+         spec! { ensures: ret == true }
+         pub fn calls_cannot_prove_this(x: u32) -> bool { c::f(x) == old::f(x) }
+         spec! { ensures: ret == true }
+         pub fn methods_cannot_prove_this(x: u8) -> bool { c::Tr::t(&x) == old::Tr::t(&x) }";
+    told_apart(&[("old:c", &c(1)), ("b", b), ("c", &c(2)), ("d", d)]);
+}
+
+/// The source can know a crate by another name than the one that is printed.
+#[test]
+fn a_crate_can_be_known_by_another_name() {
+    let c = "pub struct S(pub u32); pub trait Tr { fn t(&self) -> u32; }";
+    let d = "pub struct D; pub trait Mine { fn m(&self) -> u32; }
+         impl Mine for old::S { fn m(&self) -> u32 { 1 } }
+         impl old::Tr for D { fn t(&self) -> u32 { 2 } }
+         spec! { ensures: ret == 1 } pub fn of_s(s: &old::S) -> u32 { s.m() }
+         spec! { ensures: ret == 2 } pub fn of_d(d: &D) -> u32 { old::Tr::t(d) }
+         spec! { ensures: ret == 2 } pub fn of_s_cannot_prove_this(s: &old::S) -> u32 { s.m() }";
+    told_apart(&[("old:c", c), ("d", d)]);
 }
