@@ -5,6 +5,7 @@
 //! derefs to. Each `…_cannot_prove_this` is false by what Rust takes for the word.
 
 use crate::elsewhere::told_apart;
+use crate::support::sorted;
 
 /// The type's own is private, and a trait or what it derefs to has one too.
 #[test]
@@ -123,4 +124,79 @@ fn a_type_of_another_crate_can_have_a_method_itself() {
          spec! { ensures: ret == v.capacity() }
          pub fn of_vec_cannot_prove_this(v: &Vec<u8>) -> usize { Ext::capacity(v) }";
     told_apart(&[("m", m), ("d", d)]);
+}
+
+/// A type is the one that Rust finds from where the contract is, and not any of that name.
+#[test]
+fn a_type_is_looked_up_from_where_the_contract_is() {
+    sorted(
+        r#"
+#[derive(Clone, Copy, PartialEq)] pub enum K { Q, A = 2 }
+pub mod a {
+    #[derive(Clone, Copy, PartialEq)] pub enum Color { Q, A = 1 }
+    #[derive(Clone, Copy, PartialEq)] pub struct W(pub u8);
+}
+pub mod b { #[derive(Clone, Copy, PartialEq)] pub enum Other { Q, A = 2 } }
+pub mod m {
+    use super::a::Color as Other;
+    #[derive(Clone, Copy, PartialEq)] pub enum K { Q, A, V(u8) }
+    #[derive(Clone, Copy, PartialEq)] pub struct G<X> { pub g: X }
+    pub type Short = K;
+    spec! { ensures: ret == Other::A as u8 } pub fn import_cannot_prove_this() -> u8 { 2 }
+    spec! { ensures: ret == Other::A as u8 } pub fn import() -> u8 { 1 }
+    spec! { ensures: ret == crate::K::A as u8 } pub fn from_the_root() -> u8 { 2 }
+    spec! { ensures: ret == super::K::A as u8 } pub fn from_above() -> u8 { 2 }
+    spec! { ensures: ret == K::V(2) } pub fn of_this_module() -> K { K::V(2) }
+    spec! { ensures: ret == self::K::V(2) } pub fn made_cannot_prove_this() -> K { K::V(1) }
+    spec! { ensures: ret == Short::V(2) } pub fn by_an_alias() -> K { K::V(2) }
+    spec! { ensures: ret == super::a::W(3) } pub fn a_struct() -> super::a::W { super::a::W(3) }
+    spec! { ensures: ret == G { g: 3 } } pub fn with_arguments() -> G<u8> { G { g: 3 } }
+    spec! { requires: matches!(k, K::V(3)) } pub fn a_pattern(k: K) { assert!(k == K::V(3)) }
+    spec! { requires: matches!(k, K::V(_)) }
+    pub fn a_pattern_cannot_prove_this(k: K) { assert!(k == K::V(3)) }
+    impl K {
+        spec! { ensures: ret == Self::V(2) } pub fn of_self() -> Self { K::V(2) }
+        spec! { requires: matches!(self, Self::A) } pub fn is_a(self) { assert!(self == K::A) }
+    }
+    pub mod unit {
+        #[derive(Clone, Copy, PartialEq)] pub enum K { Q, A = 1 }
+        spec! { ensures: ret == K::A as u8 } pub fn module_cannot_prove_this() -> u8 { 2 }
+        spec! { ensures: ret == K::A as u8 } pub fn module() -> u8 { 1 }
+        pub fn block() -> u8 {
+            #[derive(Clone, Copy, PartialEq)] enum K { Q, A = 3 }
+            spec! { ensures: ret == K::A as u8 } fn in_a_block() -> u8 { 3 }
+            in_a_block() + K::Q as u8
+        }
+        pub trait Tr { spec! { ensures: ret == K::A as u8 } fn code(&self) -> u8; }
+    }
+}
+pub struct One;
+impl m::unit::Tr for One { fn code(&self) -> u8 { 1 } }
+pub struct Two_cannot_prove_this;
+impl m::unit::Tr for Two_cannot_prove_this { fn code(&self) -> u8 { 2 } }
+"#,
+    );
+}
+
+/// A type parameter hides the type of its name, and what it stands for has no variants.
+#[test]
+fn a_type_parameter_is_no_type_of_its_name() {
+    let source = r#"
+#[derive(Clone, Copy, PartialEq)] pub enum E { A = 1, B = 2 }
+pub mod m {
+    use super::E as Of;
+    pub trait Has { const B: u8; }
+    impl Has for u8 { const B: u8 = 7; }
+    pub struct G<Of>(pub Of);
+    spec! { ensures: ret == Of::B as u8 } pub fn of_a_function_is_not_known<Of: Has>(_e: &Of) -> u8 { 2 }
+    spec! { ensures: ret == Of::B } pub fn of_a_function<Of: Has>(_e: &Of) -> u8 { Of::B }
+    impl<Of: Has> G<Of> {
+        spec! { ensures: ret == Of::B as u8 } pub fn of_an_impl_is_not_known(&self) -> u8 { 2 }
+        spec! { ensures: ret == Of::B } pub fn of_an_impl(&self) -> u8 { Of::B }
+    }
+    spec! { ensures: ret == Of::B as u8 } pub fn of_none() -> u8 { 2 }
+    pub fn all(g: &G<u8>) { assert!(of_a_function(&1u8) == 7 && g.of_an_impl() == 7) }
+}
+"#;
+    sorted(source);
 }

@@ -598,6 +598,9 @@ impl<'a> Machine<'_, 'a> {
         };
         bound.for_each(|n| drop(words.types.remove(n)));
         words.scope = Some(scope);
+        let all = self.env.specs.krate.generics(scope).into_iter().chain(generics);
+        let all = all.chain(by.function.iter().flat_map(|f| &f.generics));
+        words.hidden = all.filter(|g| g.constant.is_none()).map(|g| g.name.clone()).collect();
         let out = &mut words.consts;
         for name in clauses.iter().flat_map(|c| c.expr.calls()) {
             if let Some(f) = self.env.contract_fn(&self.cx.layouts, scope, name, of) {

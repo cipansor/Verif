@@ -34,11 +34,11 @@ impl Eval<'_, '_> {
 
     /// Whether what a path calls makes a value of its arguments, and is no function.
     fn constructs(&self, path: &str) -> bool {
-        let shape = |path: &str| self.s.cx.layouts.shape(&Ty::Other(path.to_string()));
+        let shape = |path: &str| self.shape_of(path);
         matches!(path, "Some" | "Ok" | "Err")
-            || matches!(shape(path), Shape::Record(_))
+            || matches!(shape(path), Some(Shape::Record(_)))
             || path.rsplit_once("::").is_some_and(|(owner, variant)| match shape(owner) {
-                Shape::Enum(def) => def.position(variant).is_some(),
+                Some(Shape::Enum(def)) => def.position(variant).is_some(),
                 _ => false,
             })
     }
@@ -89,8 +89,8 @@ impl Eval<'_, '_> {
                 self.repeat(x, n, ty)?
             }
             Expr::Struct(name, _) => {
-                let shape = self.s.cx.layouts.shape(&Ty::Other(name.clone()));
-                let Shape::Record(def) = shape else {
+                let shape = self.shape_of(name);
+                let Some(Shape::Record(def)) = shape else {
                     return self.lone_variant(name, e);
                 };
                 return self.like(e, &self.sample(&def));
@@ -109,8 +109,8 @@ impl Eval<'_, '_> {
                         let i = def.position(name).expect("one of the library's variants");
                         Value::Enum(EnumValue::new(def, i, vec![x]))
                     }
-                    _ => match self.s.cx.layouts.shape(&Ty::Other(name.clone())) {
-                        Shape::Record(def) => return self.like(e, &self.sample(&def)),
+                    _ => match self.shape_of(name) {
+                        Some(Shape::Record(def)) => return self.like(e, &self.sample(&def)),
                         _ => return self.lone_variant(name, e),
                     },
                 }
@@ -129,7 +129,7 @@ impl Eval<'_, '_> {
     /// `E::V(x)` with nothing beside it that says what `E` holds.
     fn lone_variant(&self, name: &str, e: &Expr) -> Result<Known, String> {
         let owner = name.rsplit_once("::").map(|(owner, _)| owner);
-        let shape = owner.map(|o| self.s.cx.layouts.shape(&Ty::Other(o.to_string())));
+        let shape = owner.and_then(|o| self.shape_of(o));
         match shape {
             Some(Shape::Enum(def)) => {
                 let x = EnumValue { def, tag: None, payload: Default::default() };
@@ -166,7 +166,7 @@ impl Eval<'_, '_> {
                 self.record(def, es.iter(), &v)
             }
             (Expr::Struct(name, _) | Expr::Call(name, _), Value::Record(def, _))
-                if cx.layouts.names(name, &def.name) =>
+                if self.names(name, &def.name) =>
             {
                 self.record(def, arguments(e, def)?.into_iter(), &v)
             }
@@ -247,6 +247,24 @@ impl Eval<'_, '_> {
         Ok(Value::filled(elem, n, x))
     }
 
+    /// The type that a path in the contract names.
+    fn type_meant(&self, path: &str) -> Option<Ty> {
+        let words = self.s.words;
+        let first = path.split("::").next().unwrap_or(path);
+        let is_type = !words.hidden.iter().any(|p| p == first);
+        is_type.then(|| self.s.cx.layouts.type_meant(path, words.scope)).flatten()
+    }
+
+    fn shape_of(&self, path: &str) -> Option<Shape> {
+        self.type_meant(path).map(|ty| self.s.cx.layouts.shape(&ty))
+    }
+
+    /// Whether a path in the contract names the type that is called `def` here.
+    fn names(&self, path: &str, def: &str) -> bool {
+        let is_it = |full: &str| self.s.cx.layouts.names(full, def);
+        matches!(self.type_meant(path), Some(Ty::Other(full)) if is_it(&full))
+    }
+
     /// The variant of an enum that a path names.
     pub(super) fn variant_of(&self, path: &str, def: &EnumDef) -> Option<u32> {
         let (owner, variant) = match path.rsplit_once("::") {
@@ -254,7 +272,7 @@ impl Eval<'_, '_> {
             None => (None, path),
         };
         let own = match owner {
-            Some(owner) => self.s.cx.layouts.names(owner, &def.name),
+            Some(owner) => self.names(owner, &def.name),
             // The prelude has these four.
             None => def.is_std() && matches!(variant, "Some" | "None" | "Ok" | "Err"),
         };
@@ -266,7 +284,7 @@ impl Eval<'_, '_> {
     /// is, whatever it holds.
     pub(super) fn variant(&self, path: &str) -> Result<Option<(Rc<EnumDef>, u32)>, String> {
         let Some((owner, variant)) = path.rsplit_once("::") else { return Ok(None) };
-        let Shape::Enum(def) = self.s.cx.layouts.shape(&Ty::Other(owner.to_string())) else {
+        let Some(Shape::Enum(def)) = self.shape_of(owner) else {
             return Ok(None);
         };
         let k = def.position(variant);
@@ -404,9 +422,7 @@ impl Eval<'_, '_> {
             Pattern::Variant(name, _) | Pattern::Struct(name, _) => {
                 let other = || format!("`{name}` does not fit the value it is matched with");
                 let (is, def, parts) = match self.settled(k) {
-                    Value::Record(def, parts) if self.s.cx.layouts.names(name, &def.name) => {
-                        (yes, def, parts)
-                    }
+                    Value::Record(def, parts) if self.names(name, &def.name) => (yes, def, parts),
                     Value::Enum(x) => {
                         let i = self.variant_of(name, &x.def).ok_or_else(other)?;
                         let is = x.is(i).ok_or("which variant a value is is not known here")?;

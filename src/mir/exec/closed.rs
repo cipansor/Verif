@@ -105,7 +105,7 @@ pub(crate) struct Written<'s> {
     pub(crate) scope: ScopeId,
     /// The parameters that are declared with it.
     pub(crate) generics: &'s [Generic],
-    function: Option<&'s SourceFn>,
+    pub(crate) function: Option<&'s SourceFn>,
     /// What its names are, where that is the arguments of the function or the struct.
     of: Of<'s>,
 }

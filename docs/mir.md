@@ -523,6 +523,9 @@ field that is private elsewhere is passed over, and so is a method of a trait th
 where the contract is. A method that takes the value goes before one that takes a reference, the
 type's own before that of a trait, and both before those of what the type derefs to.
 
+A type is the one that Rust finds from there, by an import, by `Self` or in the module, and a type
+parameter hides one of its name.
+
 Where it is not certain which one Rust would take, the contract is not read and says so: ``cannot
 read contract `ret == s.t()`: `t` is not for everybody, and something else can be meant here``. A
 contract cannot call a method by the path of its trait, as in `Tr::t(s)`.

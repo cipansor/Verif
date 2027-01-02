@@ -305,6 +305,19 @@ impl Linked<'_> {
 }
 
 impl Layouts<'_> {
+    /// The type that a contract means by a path, which it is written with as Rust would let it
+    /// be: by an import, by `Self`, or from the module that it is in. `None` where that is not
+    /// known.
+    pub(crate) fn type_meant(&self, path: &str, from: Option<ScopeId>) -> Option<Ty> {
+        let written = Ty::Other(path.to_string());
+        let Some(scope) = from else { return Some(written) };
+        match self.krate.ty(&written, scope, &[]) {
+            Ty::Other(full) if full.starts_with(['?', '<']) => None,
+            Ty::Other(full) => Some(Ty::Other(type_head(&full).to_string())),
+            other => Some(other),
+        }
+    }
+
     /// Whether the name of a field can mean that of another struct where a contract is written,
     /// for this one's is not for everybody.
     pub(crate) fn is_field_passed_over(

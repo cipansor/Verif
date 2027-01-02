@@ -25,6 +25,8 @@ pub(crate) struct Words {
     pub(crate) types: BTreeMap<String, Ty>,
     /// Its type parameters, with what each stands for if that is known.
     pub(crate) params: BTreeMap<String, Option<Ty>>,
+    /// The names of all type parameters in effect. Each hides a type of the same name.
+    pub(crate) hidden: Vec<String>,
     /// The methods that its type parameters have by what is asked of them.
     pub(crate) asked: Vec<ByBound>,
 }
