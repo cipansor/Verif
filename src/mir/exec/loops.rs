@@ -406,6 +406,12 @@ impl<'a> Machine<'_, 'a> {
                     },
                     _ => None,
                 };
+                // It leads at least to where it led before the first round.
+                if self.cx.lets_loose && !led.iter().any(|(l, _)| l == loc) {
+                    let first = before.mem.held(self.cx, loc);
+                    let first = self.led_to_in_a_round((&before, &before), &first, ty.as_ref());
+                    led.extend(first.filter(|f| !f.is_empty()).map(|first| (loc.clone(), first)));
+                }
                 let places = led.iter().find(|(l, _)| l == loc).map(|(_, places)| places);
                 let source = places
                     .and_then(|places| self.cx.new_source(&head.mem, (places, &writes), true));

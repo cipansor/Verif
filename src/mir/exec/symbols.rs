@@ -931,7 +931,7 @@ impl<'a> Symbols<'a> {
             Shape::Pointer { raw: true, .. } => Value::Unknown,
             Shape::Iter { mutable, .. } if mutable && !by.alone => Value::Unknown,
             Shape::Pointer { mutable, .. } if mutable && !by.alone && by.lent.is_none() => {
-                if by.source.is_some() {
+                if by.source.is_some_and(|n| self.can_be_gone(n)) {
                     self.loosened.set(true);
                 }
                 Value::Unknown

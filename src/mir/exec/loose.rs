@@ -432,7 +432,8 @@ impl<'a> Symbols<'a> {
     }
 
     /// The places that somebody who has these values can make a reference to, but for those that
-    /// are there as long as the function runs. The second is whether that is all.
+    /// are there, and nobody writes to them, as long as the function runs. The second is whether
+    /// that is all.
     pub(super) fn reach(
         &self,
         mem: &Memory,
@@ -440,6 +441,8 @@ impl<'a> Symbols<'a> {
     ) -> (BTreeSet<Slot>, bool) {
         let ends = |slot: &Slot| match slot {
             Slot::Local { .. } | Slot::Heap(_) => true,
+            // It is there for as long as anybody looks, but the function can write to it.
+            Slot::Outside(_) if !self.frozen.borrow().contains(slot) => true,
             Slot::Outside(_) | Slot::Cell(_) => {
                 self.has_an_owner(&mem.held(self, &Loc::slot(*slot)))
             }
@@ -644,16 +647,34 @@ impl<'a> Symbols<'a> {
         !led.is_empty() && at.cases().iter().any(|(_, loc)| stands(&loc.slot))
     }
 
-    /// The places that one can stand for and that nobody wrote to since it does, but through it.
-    pub(super) fn as_it_was(&self, mem: &Memory, by: Slot) -> Vec<Slot> {
-        let Some(n) = self.led_from.borrow().get(&by).copied() else { return Vec::new() };
-        let places = &self.sources.borrow()[n as usize].places;
-        places.iter().filter(|p| p.is_as_it_was(mem, Some(by))).map(|p| p.slot).collect()
+    /// Something is written through `by`. Of each place that can stand for others, those that are
+    /// as good for it afterwards as they are now: for `by` all that nobody else wrote to, and for
+    /// another one those that `by` does not lead to.
+    pub(super) fn not_ended_by(&self, mem: &Memory, by: Slot) -> Vec<(Slot, Slot)> {
+        let (led, sources) = (self.led_from.borrow(), self.sources.borrow());
+        let Some(own) = led.get(&by).map(|n| &sources[*n as usize]) else { return Vec::new() };
+        let may_lead = |slot: Slot| !own.is_all || own.places.iter().any(|p| p.slot == slot);
+        let mut all = Vec::new();
+        for (one, n) in led.iter() {
+            let places = sources[*n as usize].places.iter();
+            let good = places.filter(|p| *one == by || !may_lead(p.slot));
+            let good = good.filter(|p| p.is_as_it_was(mem, Some(*one)));
+            all.extend(good.map(|p| (*one, p.slot)));
+        }
+        all
     }
 
     /// Whether there is such a place by now.
     pub(crate) fn has_stand_ins(&self) -> bool {
         !self.led_from.borrow().is_empty()
+    }
+
+    /// Whether one of the places of a source may not be there as long as the function runs. Of a
+    /// reference that is not followed only that matters, since nothing is known of what is there.
+    pub(super) fn can_be_gone(&self, n: u32) -> bool {
+        let source = &self.sources.borrow()[n as usize];
+        let stays = |p: &OneOf| matches!(p.slot, Slot::Outside(_)) && !p.owns;
+        !source.is_all || !source.places.iter().all(stays)
     }
 
     /// A call is over that is not run here, and has written what it does.

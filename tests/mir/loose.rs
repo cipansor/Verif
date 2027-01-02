@@ -1475,6 +1475,22 @@ pub fn by_a_call_is_not_known<T: Tr>(t: &T, mut o: Own) {
     o.n ^= 1;
     assert!(unsafe { *p } == a);
 }
+pub fn of_the_caller_is_not_known<T: Tr>(t: &T, o: &mut Own) {
+    let p: *const u8 = t.of(o);
+    let a = unsafe { *p };
+    o.n ^= 1;
+    assert!(unsafe { *p } == a);
+}
+pub fn of_the_caller_by_a_round_cannot_prove_this(x: &mut u8, n: u8) {
+    let mut r: &u8 = &0;
+    for i in 0..n {
+        let p: *const u8 = r;
+        let a = unsafe { *p };
+        *x = i;
+        assert!(unsafe { *p } == a);
+        r = &*x;
+    }
+}
 pub fn by_an_address_is_not_known<T: Tr>(t: &T, mut o: Own) {
     let p = t.of(&o) as *const u8 as usize;
     let a = unsafe { *(p as *const u8) };
@@ -1581,6 +1597,12 @@ pub fn by_a_call_is_not_known<T: Tr>(t: &T, mut o: Own) {
     o.n ^= 1;
     assert!(*r == a);
 }
+pub fn of_the_caller_is_not_known<T: Tr>(t: &T, o: &mut Own) {
+    let r: &'static u8 = unsafe { transmute(t.of(o)) };
+    let a = *r;
+    o.n ^= 1;
+    assert!(*r == a);
+}
 pub fn by_a_copy_is_not_known<T: Tr>(t: &T, mut o: Own) {
     let r = t.of(&o);
     let c: &'static u8 = unsafe { std::ptr::read(&r as *const &u8 as *const &'static u8) };
@@ -1636,6 +1658,29 @@ pub fn behind_a_raw_pointer_cannot_prove_this(mut x: u8, mut y: u8, c: bool, n: 
     unsafe { *p = 1 };
     (x, y) = (2, 2);
     assert!(unsafe { *p } == 1 && x == y);
+}
+pub fn two_to_one_place_cannot_prove_this(n: u8) {
+    let (mut x, mut y) = (0, 0);
+    let mut r: &'static mut u8 = unsafe { transmute(&mut y) };
+    let mut q = &mut y;
+    for i in 0..n {
+        let a = *r;
+        *q = a ^ 1;
+        assert!(*r == a);
+        r = unsafe { transmute(&mut x) };
+        q = if i > 3 { &mut x } else { &mut y };
+    }
+}
+pub fn two_that_are_apart(x: &mut u8, y: &mut u8, n: u8) {
+    let (mut a, mut b) = (x, y);
+    let (mut c, mut d) = (0, 0);
+    for i in 0..n {
+        (*a, *b) = (1, 2);
+        let p: *mut u8 = b;
+        *a = 3;
+        assert!(unsafe { *p } == 2);
+        if i == 7 { (a, b) = (&mut c, &mut d); }
+    }
 }
 pub fn nobody_writes<T: Tr>(t: &T, o: &Own) -> u8 {
     let r: &'static u8 = unsafe { transmute(t.of(o)) };

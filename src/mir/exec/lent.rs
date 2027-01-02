@@ -165,7 +165,7 @@ impl Memory {
     /// Something was written where a `&mut` of a loop leads.
     pub(super) fn written_as_lent(&mut self, cx: &Symbols<'_>, slot: Slot) -> Result<(), Lost> {
         let Some(n) = cx.lent_at.borrow().get(&slot).copied() else { return Ok(()) };
-        let as_it_was = cx.as_it_was(self, slot);
+        let good = cx.not_ended_by(self, slot);
         for (loc, ty) in cx.lenders(n) {
             // The variable of a call that is over is gone, and so is what was freed.
             if !matches!(loc.slot, Slot::Outside(_)) && !self.holds(&loc.slot) {
@@ -180,7 +180,7 @@ impl Memory {
             };
             self.write(cx, &loc, any, || Value::Unknown)?;
         }
-        as_it_was.into_iter().for_each(|of| self.is_from(slot, of));
+        good.into_iter().for_each(|(one, of)| self.is_from(one, of));
         Ok(())
     }
 }
