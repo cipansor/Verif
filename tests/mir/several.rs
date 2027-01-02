@@ -522,7 +522,7 @@ fn a_crate_that_is_left_out_has_a_reason() {
     let of_main = Dump::load(&files.path("main-1.verif")).unwrap();
     let library = files.path("libm-1.rmeta");
     assert_eq!(of_main.externs, [("m".to_string(), library.clone())]);
-    assert_eq!(of_main.libraries, [library.clone()]);
+    assert_eq!(of_main.libraries, std::slice::from_ref(&library));
     // Two that are called `m`, as with two versions of one crate.
     std::fs::create_dir(files.path("two")).unwrap();
     let other = files.path("two/libm-2.rmeta");
