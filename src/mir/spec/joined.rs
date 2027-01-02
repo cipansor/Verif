@@ -436,6 +436,14 @@ impl Crate {
         crates.into_iter().map(|n| self.roots[n].name.clone()).collect()
     }
 
+    /// The methods of which a trait says something that each `impl` has to keep, with the name of
+    /// the crate.
+    pub(crate) fn promises(&self) -> Vec<(String, String)> {
+        let name = self.roots.first().map_or("", |r| r.name.as_str());
+        let of_a_trait = |f: &&SourceFn| matches!(f.owner, Owner::Trait(_)) && f.contract.is_some();
+        self.fns.iter().filter(of_a_trait).map(|f| (f.name.clone(), name.to_string())).collect()
+    }
+
     /// The names of every type and const parameter.
     pub(crate) fn all_params(&self) -> BTreeSet<&str> {
         let declared = self.scopes.iter().map(|s| &s.params);

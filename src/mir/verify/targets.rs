@@ -4,9 +4,9 @@ use crate::mir::exec::invariant::unreadable;
 use crate::mir::link::Linked;
 use crate::mir::link::nested::shown;
 use crate::mir::parse;
-use crate::mir::parse::path::{is_path_suffix, readable, split_last, tail};
+use crate::mir::parse::path::{is_path_suffix, readable, split_last, std_path, tail};
 use crate::mir::parse::{MirFn, Ty};
-use crate::mir::spec::krate::{Item, Owner, TraitId};
+use crate::mir::spec::krate::{ImplDef, Item, Owner, TraitId, TraitRef};
 use crate::mir::verify::report::{Site, Unchecked};
 use crate::mir::verify::touches::{Bodies, Touches};
 use crate::smt;
@@ -88,6 +88,7 @@ impl Targets {
                 out.missing.push(unchecked(&name, why.into(), i.at));
             }
         }
+        out.owe_to_others(env);
         out.keep_invariants(env);
         for s in &krate.strays {
             out.missing.push(unchecked(&s.what, String::new(), s.at));
@@ -103,6 +104,50 @@ impl Targets {
             k.label = labels.get(&k.body).copied().unwrap_or("").into();
         }
         out
+    }
+
+    /// Say which methods may owe something to a trait of a crate that is not read with this one.
+    ///
+    /// Where that one is checked, every `impl` of the trait is taken to keep it. The bodies are
+    /// gone through and not the source, for a macro can make an `impl` that is not seen there.
+    fn owe_to_others(&mut self, env: &Linked<'_>) {
+        let krate = &env.specs.krate;
+        let owed = &env.specs.owed_apart;
+        let all =
+            env.prog.fns.iter().enumerate().filter(|(i, _)| !owed.is_empty() && env.is_own(*i));
+        for (body, f) in all {
+            let (of, method) = split_last(&f.name);
+            let is_of_a_block = of.ends_with('>') && of.contains("<impl at ");
+            let Some(other) = owed.get(method).filter(|_| is_of_a_block) else { continue };
+            let block = env.block(body).map(|i| &krate.impls[i]);
+            let name = match block {
+                // Of no trait, or of one that is known.
+                Some(ImplDef {
+                    of: None | Some(TraitRef { id: TraitId::Local(_), .. }), ..
+                }) => {
+                    continue;
+                }
+                Some(ImplDef {
+                    of: Some(TraitRef { id: TraitId::External(path), .. }), ..
+                }) if std_path(path).is_some() => {
+                    continue;
+                }
+                Some(i) => {
+                    let of = i.of.as_ref().map_or("", |of| &of.path);
+                    format!("<{} as {of}>::{method}", i.label)
+                }
+                None => names(env, body).pop().unwrap_or_default(),
+            };
+            let why = format!(
+                "it may owe what a trait of `{other}` says of a `{method}`, and that crate was not \
+                 read with this one"
+            );
+            let at = site(env, body).unwrap_or_default();
+            let one = Unchecked { name: shown(&name, krate), why, at };
+            if !self.missing.contains(&one) {
+                self.missing.push(one);
+            }
+        }
     }
 
     /// Add what can break the `invariant:` of a struct, and say which of those cannot be used.

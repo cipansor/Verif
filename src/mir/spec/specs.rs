@@ -8,6 +8,7 @@ use crate::mir::spec::krate::*;
 use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::read::{names, read_crate};
 use crate::mir::verify::Site;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,6 +29,8 @@ pub struct Specs {
     pub(crate) parts: Arc<Vec<Specs>>,
     /// The crates of which there is a dump and that are not part of this, each with the reason.
     pub(crate) apart: Vec<String>,
+    /// The methods that owe something by a trait of one of those, each with the crate.
+    pub(crate) owed_apart: BTreeMap<String, String>,
 }
 
 /// Read the contracts in one file's text. A `mod name;` in it is not followed.
@@ -55,14 +58,17 @@ impl Specs {
     /// taken together with the ones before it. A path in one of them still means what it does
     /// there, and what is in one that is left out is not known.
     pub(crate) fn of_all(first: Crate, others: Vec<Crate>) -> Specs {
-        let mut apart = Vec::new();
+        let (mut apart, mut owed_apart) = (Vec::new(), BTreeMap::new());
         let of_two = first.roots.first().map(|root| first.of_two(root)).unwrap_or_default();
         let others_named: Vec<String> = others.iter().map(|k| k.roots[0].name.clone()).collect();
         let mut kept = vec![first];
         for k in others {
             let mut before = kept.iter().enumerate();
             match before.find_map(|(i, a)| a.is_at_odds_with(&k, i == 0)) {
-                Some(why) => apart.push(format!("`{}`: {why}", k.roots[0].name)),
+                Some(why) => {
+                    apart.push(format!("`{}`: {why}", k.roots[0].name));
+                    owed_apart.extend(k.promises());
+                }
                 None => kept.push(k),
             }
         }
@@ -70,7 +76,7 @@ impl Specs {
             apart.push(format!("`{name}`: a path of it reads like one of this crate"));
         }
         if kept.len() == 1 {
-            return Specs { apart, ..Specs::of(kept.remove(0)) };
+            return Specs { apart, owed_apart, ..Specs::of(kept.remove(0)) };
         }
         let alone: Vec<Specs> = kept.iter().cloned().map(Specs::of).collect();
         let mut parts = Vec::new();
@@ -81,6 +87,7 @@ impl Specs {
                 Some(all) => match alone.unreadable() {
                     Some(why) => {
                         apart.push(format!("`{}`: {why}", k.roots[0].name));
+                        owed_apart.extend(k.promises());
                         continue;
                     }
                     None => all.take_in(k),
@@ -88,7 +95,7 @@ impl Specs {
             }
             parts.push(alone);
         }
-        Specs { parts: Arc::new(parts), apart, ..Specs::of(all.unwrap_or_default()) }
+        Specs { parts: Arc::new(parts), apart, owed_apart, ..Specs::of(all.unwrap_or_default()) }
     }
 
     /// The contract of the function at a path, or of the only one whose path ends so.

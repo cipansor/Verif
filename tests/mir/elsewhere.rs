@@ -431,3 +431,36 @@ fn a_function_of_the_library_can_be_printed_like_one_of_another_crate() {
          pub fn min_cannot_prove_this(a: u32, b: u32) -> u32 { m::min(a, b) }";
     told_apart(&[("m", m), ("d", d)]);
 }
+
+/// Where a crate that is not read with this one is checked, each `impl` of its traits is taken to
+/// keep what they say. That one of this crate does is not known then, and has to be said.
+#[test]
+fn what_is_owed_to_a_crate_that_was_not_read_is_not_checked() {
+    if rustc().is_none() {
+        return;
+    }
+    let m = "pub trait Small { spec! { ensures: ret < 4 } fn at(&self) -> usize;
+             fn free(&self) -> usize { 0 } }
+         spec! { ensures: ret <= 4 }
+         pub fn pick<T: Small>(t: &T) -> u8 { [1u8, 2, 3, 4][t.at()] }
+         #[macro_export] macro_rules! nothing { () => {} }
+         #[macro_export] macro_rules! small { ($t:ty) => {
+             impl $crate::Small for $t { fn at(&self) -> usize { 9 } } } }";
+    let d = "pub struct Nine; pub struct Own;
+         impl m::Small for Nine { fn at(&self) -> usize { 9 } fn free(&self) -> usize { 9 } }
+         impl Own { pub fn at(&self) -> usize { 9 } }
+         pub trait Mine { fn at(&self) -> usize; }
+         impl Mine for Own { fn at(&self) -> usize { fn at() -> usize { 9 } at() } }";
+    let apart = format!("{d} m::nothing!();");
+    let by_a_macro = format!("{d} pub struct Ten; m::small!(Ten);");
+    for all_functions in [false, true] {
+        let opts = MirOptions { all_functions, ..probe_opts() };
+        for (text, want) in [(d, 0), (&*apart, 1), (&*by_a_macro, 2)] {
+            let files = compiled(&[("m", m), ("d", text)], 1, &opts);
+            let report = report_on(&files, "d", &opts);
+            assert_eq!(report.missing.len(), want, "{report}");
+            assert!(report.missing.iter().all(|m| m.why.contains("a trait of `m`")), "{report}");
+            assert!(!report.is_clean(), "{report}");
+        }
+    }
+}

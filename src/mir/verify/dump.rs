@@ -5,7 +5,7 @@ use crate::mir::spec::{Build, CfgSet, Specs, read_crate};
 use crate::mir::verify::edition::{Edition, resolve_edition};
 use crate::mir::verify::externs::{ScratchDir, library_args};
 use crate::mir::verify::options::MirOptions;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -36,6 +36,8 @@ pub struct Dump {
     pub with: Vec<Dump>,
     /// Why one of which there is a dump is not among these.
     pub apart: Vec<String>,
+    /// The dumps of the crates of which there are two with one name.
+    pub several: Vec<Dump>,
 }
 
 /// The first line of a saved dump. A file that starts otherwise is another version's.
@@ -98,6 +100,7 @@ impl Dump {
             )?,
             with: Vec::new(),
             apart: Vec::new(),
+            several: Vec::new(),
         };
         dump.read_arguments(&opts.rustc_args);
         dump.name = dump.name.replace('-', "_");
@@ -140,26 +143,33 @@ impl Dump {
     /// with it. One that cannot be told apart from the others is left out, and what is in it is
     /// not known.
     pub fn specs(&self) -> Result<Specs, String> {
-        let alike = |d: &&Dump| {
+        let alike = |d: &Dump| {
             let same = |key: &str| d.cfg.value(key) == self.cfg.value(key);
             d.overflow_checks == self.overflow_checks
                 && same("target_pointer_width")
                 && same("target_endian")
         };
         let (mut others, mut apart) = (Vec::new(), self.apart.clone());
+        // One that cannot be read is not checked either, so nobody takes what it says to be true.
+        let mut owed: Vec<(String, String)> =
+            self.several.iter().filter_map(|d| d.read().ok()).flat_map(|k| k.promises()).collect();
         for d in &self.with {
-            match Some(d).filter(alike).map(Dump::read) {
-                Some(Ok(krate)) => others.push(krate),
-                Some(Err(why)) => apart.push(format!("`{}`: {why}", d.name)),
-                None => apart.push(format!(
-                    "`{}`: it is compiled for another processor, or for only one of the two an \
-                     overflow panics",
-                    d.name
-                )),
+            match d.read() {
+                Ok(krate) if alike(d) => others.push(krate),
+                Ok(krate) => {
+                    owed.extend(krate.promises());
+                    apart.push(format!(
+                        "`{}`: it is compiled for another processor, or for only one of the two \
+                         an overflow panics",
+                        d.name
+                    ));
+                }
+                Err(why) => apart.push(format!("`{}`: {why}", d.name)),
             }
         }
         let mut specs = Specs::of_all(self.read()?, others);
         specs.apart.extend(apart);
+        specs.owed_apart.extend(owed);
         Ok(specs)
     }
 
@@ -232,6 +242,7 @@ impl Dump {
             libraries,
             with: Vec::new(),
             apart: Vec::new(),
+            several: Vec::new(),
         })
     }
 
@@ -251,12 +262,10 @@ impl Dump {
             (Some(&dump.name) == library_name(path).as_ref()).then_some(dump)
         });
         let (one, several): (Vec<Dump>, _) = dumps.partition(|d| names[&d.name] == 1);
-        let mut several: Vec<String> = several.into_iter().map(|d| d.name).collect();
-        several.sort_unstable();
-        several.dedup();
+        let of_several: BTreeSet<&str> = several.iter().map(|d| d.name.as_str()).collect();
         let why = "there are two libraries of this name";
-        self.apart = several.iter().map(|name| format!("`{name}`: {why}")).collect();
-        self.with = one;
+        self.apart = of_several.iter().map(|name| format!("`{name}`: {why}")).collect();
+        (self.with, self.several) = (one, several);
     }
 }
 
