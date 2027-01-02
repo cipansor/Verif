@@ -53,6 +53,20 @@ impl<'a> Machine<'_, 'a> {
             _ => {}
         }
         let of = path.self_ty.as_ref()?;
+        if self.is_file(of) {
+            let is_of = |name: &str| path.is_std_trait(self.env, name);
+            let is_known = match method {
+                "write" | "write_all" | "flush" => is_of("Write"),
+                "seek" | "rewind" | "stream_position" => is_of("Seek"),
+                "read" | "read_exact" => is_of("Read"),
+                "create" | "create_new" | "open" => {
+                    path.trait_path.is_none() && self.is_plain_path(c.tys.first()?)
+                }
+                "sync_all" | "sync_data" | "set_len" => path.trait_path.is_none(),
+                _ => false,
+            };
+            return is_known.then(|| ask(self));
+        }
         let is_hasher = self.is_hasher_of_library(of);
         if path.trait_path.is_some() {
             let is_of = |name: &str| path.is_std_trait(self.env, name);
@@ -97,6 +111,12 @@ impl<'a> Machine<'_, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// Whether a type is a file, of which nothing is known but that the system has it.
+    fn is_file(&self, ty: &Ty) -> bool {
+        let Ty::Other(name) = ty else { return false };
+        std_path(type_head(name)) == Some("fs::File") && !self.cx.layouts.declares(type_head(name))
     }
 
     /// Whether a type is one that the library makes a path of by looking at it.

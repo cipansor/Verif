@@ -168,3 +168,63 @@ pub fn two_is_not_known(mut m: Mutex<u8>) {
 "#,
     );
 }
+
+/// A file, of which nothing is known but that the system has it. What is read from one is written
+/// over what was there.
+#[test]
+fn what_is_in_a_file() {
+    sorted(
+        r#"
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
+use std::path::Path;
+pub fn puts(f: &mut File, b: &[u8]) -> io::Result<()> { f.write_all(b)?; f.flush() }
+pub fn puts_is_not_known(f: &mut File, b: &[u8]) { f.write_all(b).unwrap() }
+pub fn keeps(f: &mut File, b: &mut Vec<u8>) -> io::Result<()> {
+    let n = b.len();
+    let done = f.write_all(b);
+    assert!(b.len() == n);
+    b.clear();
+    done
+}
+pub fn reads(f: &mut File) -> io::Result<u8> {
+    let mut b = [7; 4];
+    f.read(&mut b)?;
+    Ok(b[3])
+}
+pub fn reads_is_not_known(f: &mut File) -> io::Result<()> {
+    let mut b = [7; 4];
+    f.read(&mut b)?;
+    assert!(b[0] == 7);
+    Ok(())
+}
+pub fn reads_all_is_not_known(f: &mut File) -> io::Result<()> {
+    let mut b = [7; 4];
+    f.read_exact(&mut b)?;
+    assert!(b[3] == 7);
+    Ok(())
+}
+pub fn how_many_is_not_known(f: &mut File) -> io::Result<u8> {
+    let mut b = [7; 4];
+    let n = f.read(&mut b)?;
+    Ok(b[n - 1])
+}
+pub fn opens(p: &Path) -> io::Result<u64> {
+    let mut f = File::create(p)?;
+    f.rewind()?;
+    f.set_len(8)?;
+    f.stream_position()
+}
+pub fn opens_is_not_known(p: &str) -> File { File::open(p).unwrap() }
+pub struct Own;
+impl Write for Own {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> { Ok(9) }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+pub fn of_our_own_cannot_prove_this(o: &mut Own) { assert!(o.write(&[]).is_ok_and(|n| n < 9)); }
+pub struct Name<'a>(&'a Path);
+impl AsRef<Path> for Name<'_> { fn as_ref(&self) -> &Path { self.0 } }
+pub fn a_name_of_our_own_is_not_known(n: Name<'_>) -> io::Result<File> { File::open(n) }
+"#,
+    );
+}

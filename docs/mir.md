@@ -1722,6 +1722,9 @@ Of these it is known that they come back, and nothing of what they give but its 
 that calls one can be shown not to panic whatever it gives, and what hangs on that is `incomplete`:
 
 - `thread::available_parallelism`, `fs::read` and `fs::read_to_string`.
+- Of a `File` `open`, `create`, `create_new`, `set_len`, `sync_all` and `sync_data`, `write`,
+  `write_all` and `flush`, `read` and `read_exact`, and `seek`, `rewind` and `stream_position`. What
+  is read can be anything, and is written over what was there.
 - `Rc::as_ptr` and `Arc::as_ptr`: an address, which another one can have later.
 - `as_chunks` and `as_chunks_mut` of a slice of numbers. How many arrays there are is known, and how
   many elements are left.
