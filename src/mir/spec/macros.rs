@@ -97,6 +97,10 @@ enum Bound {
 
 type Names = Vec<(String, Bound)>;
 
+/// The names as one turn of a repetition has them. Each turn has all of them, and one can stand
+/// for as many things as there are turns, so that they are not copied.
+type InTurn<'n> = Vec<(&'n str, &'n Bound)>;
+
 impl Macro {
     /// Read the rules in the brackets at `open`. `sure` is false for a macro that may not be
     /// there.
@@ -130,6 +134,7 @@ impl Macro {
         for rule in rules {
             let Some(events) = Matching::run(&input, &rule.matcher)? else { continue };
             let names = bind(&mut events.iter());
+            let names: InTurn<'_> = names.iter().map(|(name, b)| (name.as_str(), b)).collect();
             let body: Vec<Token<'e>> = rule.body.iter().map(Owned::token).collect();
             let body = Tokens::of(body).map_err(|_| Unsure)?;
             let mut out = Writer { input: &input, out: Vec::new(), last: None, parts };
@@ -433,8 +438,8 @@ fn bind<'p>(events: &mut std::slice::Iter<'_, Event<'p>>) -> Names {
                     turns.push(bind(events));
                 }
                 let of = |name: &String| {
-                    let each = turns.iter().filter_map(|t| find(t, name).cloned());
-                    (name.clone(), Bound::Many(each.collect()))
+                    let each = turns.iter().filter_map(|t| t.iter().find(|(n, _)| n == name));
+                    (name.clone(), Bound::Many(each.map(|(_, b)| b.clone()).collect()))
                 };
                 out.extend(r.names.iter().map(of));
             }
@@ -443,8 +448,8 @@ fn bind<'p>(events: &mut std::slice::Iter<'_, Event<'p>>) -> Names {
     out
 }
 
-fn find<'n>(names: &'n Names, name: &str) -> Option<&'n Bound> {
-    names.iter().find(|(n, _)| n == name).map(|(_, b)| b)
+fn find<'n>(names: &[(&str, &'n Bound)], name: &str) -> Option<&'n Bound> {
+    names.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
 }
 
 /// Writes what a rule's body becomes.
@@ -470,7 +475,7 @@ impl<'e> Writer<'_, 'e> {
         body: &Tokens<'e>,
         from: usize,
         to: usize,
-        names: &Names,
+        names: &InTurn<'_>,
     ) -> Result<(), Unsure> {
         let mut i = from;
         while i < to {
@@ -534,7 +539,12 @@ impl<'e> Writer<'_, 'e> {
     }
 
     /// Write the repetition whose group opens at `open`, and return the index after it.
-    fn repeat(&mut self, body: &Tokens<'e>, open: usize, names: &Names) -> Result<usize, Unsure> {
+    fn repeat(
+        &mut self,
+        body: &Tokens<'e>,
+        open: usize,
+        names: &InTurn<'_>,
+    ) -> Result<usize, Unsure> {
         let (separator, op, next) = repetition(body, body.after(open)).ok_or(Unsure)?;
         let close = body.close(open);
         let used = |i: usize| (body.text(i) == "$").then(|| body.ident(i + 1)).flatten();
@@ -560,14 +570,11 @@ impl<'e> Writer<'_, 'e> {
                 debug_assert_eq!(s.len(), (first..first + len).map(|i| body.text(i).len()).sum());
                 (first..first + len).for_each(|i| self.push(body.list[i]));
             }
-            let own = names.iter().map(|(name, b)| {
-                let b = match b {
-                    Bound::Many(each) if over.contains(&name.as_str()) => each[n].clone(),
-                    b => b.clone(),
-                };
-                (name.clone(), b)
+            let own = names.iter().map(|&(name, b)| match b {
+                Bound::Many(each) if over.contains(&name) => (name, &each[n]),
+                b => (name, b),
             });
-            let own: Names = own.collect();
+            let own: InTurn<'_> = own.collect();
             self.write(body, open + 1, close, &own)?;
         }
         Ok(next)

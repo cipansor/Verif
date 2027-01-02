@@ -383,3 +383,29 @@ fn the_end_of_a_list_is_as_many_ways_away_as_it_has_steps() {
         "pub fn NAME(mut n: N, k: u32) -> u32 { let at = end(k, &mut n.next); *at = None; k }",
     );
 }
+
+/// A macro that is given a table, and makes two of it. Each row was copied for every other one.
+#[test]
+fn a_macro_over_a_long_table() {
+    let text = |rows: u32| {
+        let rows = each(rows, "\"name#\" # 7 0x5ee,\n");
+        format!(
+            "macro_rules! table {{ ($($name:literal $a:literal $b:literal $c:literal,)*) => {{
+                 pub static NAMES: &[&str] = &[$($name),*];
+                 pub static INFO: &[(u16, u16, u16)] = &[$(($a, $b, $c)),*];
+             }}; }}\ntable! {{ {rows} }}"
+        )
+    };
+    let time = |rows: u32| {
+        let text = text(rows);
+        let one = || {
+            let start = Instant::now();
+            std::hint::black_box(verif::mir::spec::extract(&text));
+            start.elapsed()
+        };
+        (0..5).map(|_| one()).min().unwrap()
+    };
+    // Eight times as much is 64 times as long where each row is gone through for every other.
+    let (few, many) = (time(1000), time(8000));
+    assert!(many < few * 24, "{few:?} for 1000 rows, and {many:?} for 8000");
+}
