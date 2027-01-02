@@ -58,6 +58,22 @@ fn what_is_said_of_other_elements_is_not_asked_about() {
     });
 }
 
+#[test]
+fn what_is_said_of_all_is_about_the_one_of_which_it_is_wrong() {
+    with_symbols(|cx| {
+        let (s, t) = (bytes(cx, "s"), bytes(cx, "t"));
+        let path = smt::and(digits(cx, &s, &t), smt::eq(s.len, t.len));
+        let below = |most: u128| {
+            let of = t.clone();
+            let p = move |cx: &Symbols<'_>, i: Var| Ok(smt::ult_const(at(cx, &of, i), most));
+            cx.all_in(smt::word(0, 64), t.len, Rc::new(p)).expect("is read")
+        };
+        assert!(cx.few_rule_out(path, smt::not(below(10)), &can_be));
+        assert!(!cx.few_rule_out(path, smt::not(below(9)), &can_be));
+        assert!(!cx.few_rule_out(path, below(9), &can_be));
+    });
+}
+
 /// Of a few small numbers every input is tried, for elements that can be the same one as well.
 #[test]
 fn nothing_is_ruled_out_that_the_whole_allows() {

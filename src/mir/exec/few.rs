@@ -39,9 +39,12 @@ impl Symbols<'_> {
         let about = |p: Pred| self.mentions(p, &[]).elements;
         let conditions: Vec<(Pred, Vec<u32>)> =
             conditions.into_iter().map(|c| (c, about(c))).collect();
-        let mut near: BTreeSet<u32> = about(wrong).into_iter().collect();
-        let (mut known, mut last) = (smt::truth(true), None);
         let mut budget = MAX_INSTANCES;
+        // Where it is that something does not hold of all, it is about the one of which it does not.
+        let m = self.mentions(wrong, &[]);
+        let mut known = self.instances(&m, &self.read(&m.elements), &[], &mut budget);
+        let mut near: BTreeSet<u32> = about(smt::and(wrong, known)).into_iter().collect();
+        let mut last = None;
         for _ in 0..=STEPS {
             let some = conditions.iter().filter(|(_, of)| of.iter().all(|e| near.contains(e)));
             let some: Vec<Pred> = some.map(|(c, _)| *c).chain([wrong, known]).collect();

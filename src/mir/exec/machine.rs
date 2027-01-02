@@ -454,6 +454,12 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.cannot_be(path, wrong) || self.never(smt::and(path, wrong))
     }
 
+    /// The same without much of a search.
+    pub(crate) fn soon_always(&self, path: Pred, goal: Pred) -> bool {
+        let wrong = smt::not(goal);
+        self.cannot_be(path, wrong) || self.soon_never(smt::and(path, wrong), Effort::Little)
+    }
+
     /// Report a panic reachable under `when`, and go on assuming it did not happen.
     pub(crate) fn panic_if(&mut self, st: &mut State, when: Pred, message: impl Into<String>) {
         st.absorb(self.cx);

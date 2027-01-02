@@ -868,7 +868,7 @@ impl<'a> Machine<'_, 'a> {
         self.meaningful(st.path, &needs)?;
         if smt::truth_of(post.yes) == Some(true) {
             // It says nothing but that the callee returns.
-            if self.never(st.path) {
+            if self.is_dead(st.path) {
                 return Ok(Vec::new());
             }
         } else if measure.is_none() {
