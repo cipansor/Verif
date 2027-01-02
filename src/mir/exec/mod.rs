@@ -56,6 +56,7 @@ mod obligation;
 mod order;
 mod over;
 mod owned;
+mod parted;
 pub(crate) mod pointer;
 mod printing;
 mod probe;

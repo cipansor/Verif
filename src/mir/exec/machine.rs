@@ -321,6 +321,11 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     /// Whether `goal` is true wherever `path` is.
     pub(crate) fn prove(&self, path: Pred, goal: Pred) -> Verdict {
+        // Each part of it was often asked about before, and an input is of use only for one that
+        // does not hold.
+        if self.always(path, goal) {
+            return Verdict::Valid;
+        }
         let deadline = self.clock.map(|c| c.deadline());
         let ask = |path| {
             let ask = |known| smt::until::prove_implies(smt::and(path, known), goal, deadline);
@@ -386,6 +391,9 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     /// An input that takes `path`.
     pub(crate) fn find(&self, path: Pred) -> Verdict {
+        if self.never(path) {
+            return Verdict::Unsat;
+        }
         self.vouched(path, path, &|path| self.find_any(path), &|v| *v == Verdict::Unsat)
     }
 
@@ -396,10 +404,11 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
     }
 
-    /// Whether a path need not be followed, because no input takes it.
+    /// Whether a path need not be followed, because no input takes it. Where that is hard to tell
+    /// it is followed: what is asked about on the way is mostly easier, and there is time for it.
     pub(crate) fn is_dead(&self, path: Pred) -> bool {
         let deadline = self.clock.map(|c| c.deadline());
-        let ask = |known| smt::until::is_possible(smt::and(path, known), deadline);
+        let ask = |all| smt::until::is_soon_possible(all, Effort::Fair, deadline);
         self.cx.is_ruled_out(path, &ask)
     }
 
@@ -407,8 +416,7 @@ impl<'m, 'a> Machine<'m, 'a> {
     /// is one, since one that was found for something else can do.
     pub(crate) fn never(&self, path: Pred) -> bool {
         let deadline = self.clock.map(|c| c.deadline());
-        let ask = |known| smt::until::is_possible(smt::and(path, known), deadline);
-        self.cx.is_never(path, &ask)
+        self.cx.is_never(path, &|all| smt::until::is_possible(all, deadline)) == Some(true)
     }
 
     /// Whether [`Self::never`] says yes without more of a search than this.
@@ -419,14 +427,7 @@ impl<'m, 'a> Machine<'m, 'a> {
     /// The same, and `None` where that was given up.
     pub(crate) fn soon(&self, path: Pred, effort: Effort) -> Option<bool> {
         let deadline = self.clock.map(|c| c.deadline());
-        let gave_up = std::cell::Cell::new(false);
-        let ask = |known| {
-            let can = smt::until::is_soon_possible(smt::and(path, known), effort, deadline);
-            gave_up.set(can.is_none());
-            can
-        };
-        let never = self.cx.is_never(path, &ask);
-        (never || !gave_up.get()).then_some(never)
+        self.cx.is_never(path, &|all| smt::until::is_soon_possible(all, effort, deadline))
     }
 
     /// Whether [`Self::prove`] proves `goal`, for one who needs no input for which it is wrong.

@@ -4,4 +4,5 @@ mod arith;
 mod memory;
 mod names;
 mod obligation;
+mod parted;
 mod runs;

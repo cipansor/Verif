@@ -9,6 +9,7 @@ use crate::mir::exec::invariant::Promise;
 use crate::mir::exec::layout::{EnumDef, Layouts, Shape, VariantDef, ty_label};
 use crate::mir::exec::lent::Lender;
 use crate::mir::exec::loose::Source;
+use crate::mir::exec::parted::{Parts, origin_of};
 use crate::mir::exec::pointer::Near;
 use crate::mir::exec::pure::{Asked, Code};
 use crate::mir::exec::quantifier::Quantifiers;
@@ -104,6 +105,8 @@ pub(crate) struct Symbols<'a> {
     pub(super) can_meet: Cell<bool>,
     pub(super) quantifiers: RefCell<Quantifiers>,
     pub(super) sums: RefCell<Sums>,
+    /// What was found out about the parts of a question that have nothing to do with each other.
+    pub(super) parted: RefCell<Parts>,
     /// How many calls were numbered. The function being verified is 0.
     calls: Cell<u32>,
     /// How deep the values are that are being compared, and how many pairs there were.
@@ -350,6 +353,7 @@ impl<'a> Symbols<'a> {
             can_meet: Cell::new(false),
             quantifiers: RefCell::default(),
             sums: RefCell::default(),
+            parted: RefCell::default(),
             calls: Cell::new(1),
             compared: Cell::default(),
             code: None,
@@ -1397,6 +1401,11 @@ impl<'a> Symbols<'a> {
 
     pub(super) fn is_of_text(&self, origin: u32) -> bool {
         self.elements.borrow()[origin as usize].text
+    }
+
+    /// The origin that has the elements which this one is a part of, where it is one.
+    pub(super) fn origin_around(&self, origin: u32) -> Option<u32> {
+        origin_of(self.elements.borrow()[origin as usize].place.as_ref()?)
     }
 
     /// The byte of a text that is there to say of others that they are in a character.

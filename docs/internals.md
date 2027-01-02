@@ -555,6 +555,12 @@ same, so only what is new in the question is computed. Where it is none, the con
 fails is followed down to a variable, that is changed, and the formula is computed again, a few
 times over (`nearby.rs`). Of the paths of a long function hardly any needs more than that.
 
+Most of what is known on a path has nothing to do with its last condition. So the question is taken
+apart first (`src/mir/exec/parted.rs`): conditions that are about the same input, or about elements
+of the same sequence, are in one part. Each part is asked about once, and where one cannot be, all
+of it cannot. Whether a path can be taken at all is given up after so many steps, and then it is
+followed: what is asked about on the way is mostly easier.
+
 What two paths have in common is kept on the outside when they go on as one: `p && (a || b)`, and
 not `(p && a) || (p && b)`. Else nothing would be known for certain after the first `if`.
 
