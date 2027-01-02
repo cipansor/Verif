@@ -432,8 +432,9 @@ pub fn total(bytes: &[u8]) -> Option<usize> {
 ```
 
 A `variant` is a number that gets smaller each time around and so shows that the loop ends.
-`for` loops do. For another loop with an `invariant` and without a `variant`, `verified` means
-that what it promises is true *if* it returns.
+`for` loops do, and so do those where something simple is seen to get less. For another loop with
+an `invariant` and without a `variant`, what the function promises is true *if* it returns, and the
+report says so: `verified (…), if the loop at src/lib.rs:12:5 ends`.
 
 ## Calls
 
@@ -1525,6 +1526,8 @@ invariant says too little. `--emit-test` writes the ones that panic as a `#[test
 A `verified` that ends in `as long as …` hangs on [code that the caller
 brings](#code-that-the-caller-brings), and names it. With `--format json` it is the list
 `as_long_as`. That of which each call is [one step](#running-time) is the list `one_step_each`.
+One that ends in `if the loop at … ends` has a loop that [may go on for ever](#loops), and with JSON
+that is the list `may_not_end`.
 
 A line ``every `Stack` has …`` below the functions says what was [found to be true of a
 struct](#where-none-is-written) and that a proof above rests on it. With JSON it is the list

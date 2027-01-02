@@ -132,6 +132,17 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Option<Taken>, String> {
         let counted = self.counting(before);
         if counted.is_none() && !contract.inferred {
+            // A `variant:` is shown to get less where the round ends.
+            let ends = measure.is_some()
+                || self.goes_in_order(before, head, changed, back).is_some()
+                || self.goes_into_a_tree(frame, &head.mem, changed, back)
+                || self
+                    .rounds(frame, contract, (before, head), changed, measure, back)
+                    .is_ok_and(|all| !all.is_empty());
+            if !ends && !self.mode.keeps {
+                let at = self.trace.last().and_then(|at| self.env.place(*at));
+                self.report.may_not_end.insert(at.unwrap_or_default());
+            }
             return Ok(None);
         }
         let line = self.trace.last().map_or(0, |at| at.line);

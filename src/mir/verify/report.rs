@@ -49,6 +49,9 @@ pub enum FnOutcome {
         /// undefined on one that has not, and neither the build, nor the function's own
         /// `#[target_feature]`, nor a test when it runs says that it has.
         processor: Vec<String>,
+        /// Where the loops are of which it is not shown that they end. The contract is true of
+        /// what the function returns, and it need not return.
+        may_not_end: Vec<Site>,
     },
     /// A definite failure, with the obligation that failed.
     Failed {
@@ -113,6 +116,7 @@ impl fmt::Display for FnOutcome {
                 as_long_as,
                 one_step_each,
                 processor,
+                may_not_end,
                 ..
             } => {
                 write!(
@@ -122,6 +126,12 @@ impl fmt::Display for FnOutcome {
                 for (i, name) in processor.iter().enumerate() {
                     let before = if i == 0 { ", on a processor with" } else { " and" };
                     write!(f, "{before} `{name}`")?;
+                }
+                let loops: Vec<String> = may_not_end.iter().map(Site::to_string).collect();
+                match loops.as_slice() {
+                    [] => {}
+                    [one] => write!(f, ", if the loop at {one} ends")?,
+                    all => write!(f, ", if the loops at {} end", listed(all))?,
                 }
                 let does = if as_long_as.len() == 1 { "does" } else { "do" };
                 if !as_long_as.is_empty() {

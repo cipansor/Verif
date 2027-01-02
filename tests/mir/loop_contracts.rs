@@ -1,6 +1,8 @@
 //! Contracts over the loops inside a body, and the place that a report gives a failure.
 
-use crate::support::{Files, SPEC, probe_opts, rustc, told_apart, verify_src};
+use crate::support::{
+    Files, SPEC, pick, probe_opts, rustc, told_apart, verify_all_src, verify_src,
+};
 use verif::mir::verify::{FnOutcome, Site};
 
 /// Each loop is proved by what is written over it: two in a row, one in another, with the
@@ -431,4 +433,69 @@ pub fn unknown(x: u8) -> u8 {
     for want in ["f.rs:2:5\n      called from", "`ret <= 100` — x = ", "f.rs:20:5"] {
         assert!(text.contains(want), "no `{want}` in\n{text}");
     }
+}
+
+/// The loops of a proof that need not end, as the report calls them.
+fn may_not_end(outcomes: &[(String, FnOutcome)], name: &str) -> Vec<usize> {
+    match pick(outcomes, name) {
+        FnOutcome::Verified { may_not_end, .. } => may_not_end.iter().map(|at| at.line).collect(),
+        o => panic!("`{name}` has to be verified, got: {o}"),
+    }
+}
+
+/// What has an invariant is proved of what a loop leaves, and a report says so where nothing shows
+/// that it leaves anything.
+#[test]
+fn a_loop_that_need_not_end_is_named() {
+    let Some(out) = verify_all_src(
+        r#"
+/// ensures: ret == 7
+/// invariant: true
+pub fn for_ever(x: u8) -> u8 {
+    let mut y = x;
+    while y != 7 { y ^= 0; }
+    y
+}
+/// ensures: ret == 1
+pub fn calls(x: u8) -> u8 { for_ever(x) - 6 }
+/// ensures: ret == n
+/// invariant: i <= n
+pub fn up(n: u32) -> u32 {
+    let mut i = 0;
+    while i < n { i += 1; }
+    i
+}
+/// ensures: ret <= 1
+/// invariant: m >= 1
+/// variant: m
+pub fn down(n: u32) -> u32 {
+    let mut m = n.max(1);
+    while m > 1 { m = m / 2; }
+    m
+}
+/// ensures: ret <= 200
+/// invariant: all <= 200
+pub fn each(v: &[u8]) -> u8 {
+    let mut all = 0;
+    for x in v { all = (all ^ x) % 200; }
+    all
+}
+/// ensures: ret == n
+pub fn nothing_said(n: u32) -> u32 {
+    let mut i = 0;
+    while i < n { i += 1; }
+    i
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(may_not_end(&out, "for_ever"), [6]);
+    assert_eq!(may_not_end(&out, "calls"), [6]);
+    for name in ["up", "down", "each", "nothing_said"] {
+        assert!(may_not_end(&out, name).is_empty(), "{name}: {}", pick(&out, name));
+    }
+    let said = pick(&out, "for_ever").to_string();
+    let (_, at) = said.split_once(", if the loop at ").unwrap_or_else(|| panic!("{said}"));
+    assert!(at.ends_with(":6:5 ends"), "{said}");
 }

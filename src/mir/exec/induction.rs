@@ -25,7 +25,7 @@ use crate::mir::exec::value::{EnumValue, Loc, Step, Target, Value};
 use crate::mir::link::{Bindings, Claim, Linked};
 use crate::mir::parse::{BinOp, Int, MirFn, Ty};
 use crate::mir::spec::FnContract;
-use crate::mir::spec::krate::SourceFn;
+use crate::mir::spec::krate::{Place, SourceFn};
 use crate::smt::{self, Pred};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,6 +52,8 @@ pub(crate) struct Fact {
     pub(crate) contract: FnContract,
     /// The structs whose invariant was taken to be true of something, by their paths.
     pub(crate) relied: BTreeSet<String>,
+    /// The loops that need not end, so that it is only true of a call that returns.
+    pub(crate) may_not_end: BTreeSet<Place>,
 }
 
 /// A function that calls itself.
@@ -327,7 +329,7 @@ fn prove(env: &Linked<'_>, of: &About, options: RunOptions) -> Option<Fact> {
         }
         contract.ensures.push(takes_at_most(&bound));
     }
-    Some(Fact { contract, relied: report.relied })
+    Some(Fact { contract, relied: report.relied, may_not_end: report.may_not_end })
 }
 
 /// How many of the calls in a body can be of a function: all of its name but those that certainly

@@ -85,6 +85,7 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
                     one_step_each,
                     given,
                     processor,
+                    may_not_end,
                 } => {
                     let fields = vec![
                         ("obligations", Json::from(*obligations)),
@@ -93,6 +94,7 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
                         ("one_step_each", list(one_step_each)),
                         ("given", list(given)),
                         ("processor", list(processor)),
+                        ("may_not_end", sites(report, may_not_end)),
                     ];
                     ("verified", fields)
                 }

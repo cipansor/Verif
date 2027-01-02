@@ -90,6 +90,7 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
     let options = of.options();
     let (mut proved, mut names, mut left) = ((0, 0), BTreeSet::new(), None);
     let (mut has, mut rests, mut ones) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let mut loops = Vec::new();
     for c in &choices {
         match run(&Subject::with(env, of.body, c), options) {
             FnOutcome::Verified {
@@ -99,7 +100,11 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
                 one_step_each,
                 given,
                 processor,
+                may_not_end,
             } => {
+                let is_new = |at: &Site| !loops.contains(at);
+                let new: Vec<Site> = may_not_end.into_iter().filter(is_new).collect();
+                loops.extend(new);
                 ones.extend(one_step_each);
                 rests.extend(given);
                 names.extend(as_long_as);
@@ -142,6 +147,7 @@ pub(super) fn check(env: &Linked<'_>, of: Check) -> FnOutcome {
             one_step_each: ones.into_iter().collect(),
             given: rests.into_iter().collect(),
             processor: has.into_iter().collect(),
+            may_not_end: loops,
         },
     }
 }
@@ -180,6 +186,7 @@ fn outcome(env: &Linked<'_>, report: &exec::MirReport) -> FnOutcome {
         one_step_each: all_shown(env, &report.one_step_each),
         given: report.relied.iter().filter(|s| env.specs.krate.is_found(s)).cloned().collect(),
         processor: report.processor.iter().cloned().collect(),
+        may_not_end: report.may_not_end.iter().map(|at| env.specs.locate(*at)).collect(),
     }
 }
 

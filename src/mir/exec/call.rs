@@ -444,6 +444,7 @@ impl<'a> Machine<'_, 'a> {
                         false => answer(self),
                     };
                     self.report.relied.extend(fact.relied.iter().cloned());
+                    self.report.may_not_end.extend(&fact.may_not_end);
                     return Some(done);
                 }
                 Some(None) => {}
