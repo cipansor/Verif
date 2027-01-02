@@ -1591,6 +1591,8 @@ included. A call to one that is not on this list is `incomplete`.
   constant, `len_utf8`, `encode_utf8`, `then`, `then_some`, and the `is_ascii_…` and
   `to_ascii_…` methods.
 - **`Ordering`**: `is_lt` and its like, `reverse`, `then`, `then_with`.
+- **`Default`** of whatever the library makes of numbers, texts and empty collections, and of a `Box`,
+  an array and a tuple, whose parts are made by what the crate wrote for them, one after the other.
 - **`Option` and `Result`**: `?`, `unwrap` and `expect` with their variants, `is_some` and the
   like, `map`, `map_err`, `map_or`, `and_then`, `or`, `or_else`, `xor`, `filter`, `ok`, `err`,
   `ok_or`, `take`, `take_if`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `zip`,
@@ -1606,11 +1608,11 @@ included. A call to one that is not on this list is `incomplete`.
   `push`, `push_str`, `insert`, `insert_str`, `pop`, `remove`, `truncate`, `+` and `+=`;
   `from_utf8`, `parse` of an integer, a `bool` or a `char`. For `from_utf8_unchecked` it has to be
   shown that the bytes are UTF-8.
-- **`format!`, `to_string` and `write!` to a `String`**, with `{}`, `{name}` and `{0}`: the text of
-  texts, characters, `bool`s and integers, and what the `Display` of a type of the crate writes. So
-  too for `{:?}` of integers, `bool`s, and types with a `Debug` that somebody wrote or that is
-  derived. What a width, a `#`, or `{:?}` of a text or a list makes of it can be any text, and what
-  goes wrong only for some of those leaves a function `incomplete`. A
+- **`format!`, `to_string`, and `write!`, `write_str` and `write_char` to a `String`**, with `{}`,
+  `{name}` and `{0}`: the text of texts, characters, `bool`s and integers, and what the `Display` of
+  a type of the crate writes. So too for `{:?}` of integers, `bool`s, and types with a `Debug` that
+  somebody wrote or that is derived. What a width, a `#`, or `{:?}` of a text or a list makes of it
+  can be any text, and what goes wrong only for some of those leaves a function `incomplete`. A
   `String` takes all that is written to it. So a `fmt` that gives an error makes one up, and then
   `format!`, `to_string` and `println!` panic, and `write!` gives that error. A width or a precision
   that is given as a number, as in `{:1$}`, panics for more than 65535. Versions of Rust that may do

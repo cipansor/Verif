@@ -380,6 +380,23 @@ impl Machine<'_, '_> {
         Some(Ok(out))
     }
 
+    /// `write_str` and `write_char` of a `String`, which always has room.
+    pub(super) fn written_at_once(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+        let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
+        let more = match self.follow(&st, &c.arg(1)) {
+            Value::Word(v, Int::Char) => encoded(v),
+            Value::Seq(more) if more.is_text() => more,
+            _ => return Some(Err(c.refuse("of what is not known"))),
+        };
+        let done = self.pushed_text(st, c, at, s, more)?;
+        Some(
+            done.and_then(|all| {
+                self.ended(c, all.into_iter().map(|(st, _)| (st, false)).collect())
+            }),
+        )
+    }
+
     fn any_text(&mut self, c: &StdCall<'_>) -> Result<Seq, Stuck> {
         let v = self.any_of(c, &Ty::Other("std::string::String".into()), NOT_SAID)?;
         match self.cx.force(&v) {

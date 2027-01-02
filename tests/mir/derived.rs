@@ -518,3 +518,38 @@ pub fn what_it_writes_is_not_known(c: &Cell<u8>) -> u8 {
 "##,
     );
 }
+
+/// `default` of a `Box`, an array or a tuple is that of each of its parts, one after the other.
+#[test]
+fn the_default_of_a_part_is_the_one_that_the_crate_wrote() {
+    sorted(
+        r#"
+pub struct Own { a: u8, v: Vec<u16> }
+impl Default for Own { fn default() -> Self { Own { a: 7, v: Vec::new() } } }
+#[derive(Default)]
+pub struct Outer { o: Box<Own>, t: (Own, u8), r: [Own; 3], n: [u8; 4], z: Option<Box<Own>> }
+
+/// ensures: ret.a == 7
+pub fn boxed() -> Box<Own> { Box::default() }
+/// ensures: ret.a == 0
+pub fn boxed_cannot_prove_this() -> Box<Own> { Box::default() }
+/// ensures: ret[2].a == 7 && ret.len() == 3
+pub fn array() -> [Own; 3] { Default::default() }
+/// ensures: ret[2][1].a == 7
+pub fn arrays() -> [[Own; 2]; 3] { Default::default() }
+/// ensures: ret.0.a == 7 && ret.1 == 0 && !ret.2
+pub fn tuple() -> (Own, u8, bool) { Default::default() }
+/// ensures: ret.o.a == 7 && ret.t.0.a == 7 && ret.r[1].a == 7 && ret.n[3] == 0
+pub fn outer() -> Outer { Outer::default() }
+pub fn given<T: Default>() -> Box<T> { Box::default() }
+
+pub struct Bad_cannot_prove_this(u8);
+type Bad = Bad_cannot_prove_this;
+impl Default for Bad_cannot_prove_this { fn default() -> Self { panic!("there is none") } }
+pub fn bad_cannot_prove_this() -> Box<Bad> { Box::default() }
+pub fn bad_array_cannot_prove_this() -> [Bad; 2] { Default::default() }
+pub fn bad_tuple_cannot_prove_this() -> (u8, Bad) { Default::default() }
+pub fn no_array() -> [Bad; 0] { Default::default() }
+"#,
+    );
+}
