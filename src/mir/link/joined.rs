@@ -353,7 +353,7 @@ impl<'k> Names<'k> {
 
     /// One path, as far as it is made of names alone, with what comes `after` it.
     fn path(&self, path: &str, after: &str, role: Role) -> String {
-        let names: Vec<&str> =
+        let mut names: Vec<&str> =
             path.split("::").map(|n| n.strip_prefix("r#").unwrap_or(n)).collect();
         let first = names[0];
         let is_alone = names.len() == 1 && !after.starts_with("::");
@@ -384,6 +384,14 @@ impl<'k> Names<'k> {
         if matches!(first, "std" | "core" | "alloc") && !(is_own && self.of_two.contains(first)) {
             return path.to_string();
         }
+        // What is in another crate has the name of that in front of it, or what this one calls it.
+        let called = self.root.externs.get(first).filter(|of| *of != first);
+        let called = called.filter(|_| is_either && role != Role::Written);
+        let in_it = called.map(|of| {
+            names[0] = of.as_str();
+            names.join("::")
+        });
+        let (first, path) = (names[0], in_it.as_deref().unwrap_or(path));
         // A crate never has its own name in front of what is in it.
         let root = self.krate.root_named(first).filter(|r| self.is_first || *r != self.root.scope);
         if let (Some(root), false) = (root, is_alone) {

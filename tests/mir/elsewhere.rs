@@ -399,6 +399,41 @@ fn a_crate_can_be_known_by_another_name() {
     told_apart(&[("old:c", c), ("d", d)]);
 }
 
+/// A compiler prints the name that a crate has, or the one that the crate which uses it has for
+/// it. That can be the name of another crate, or of a module of its own.
+#[test]
+fn a_crate_can_be_known_by_the_name_of_something_else() {
+    let of = |n: u32| {
+        format!(
+            "pub struct S(pub u32); pub trait Tr {{ fn t(&self) -> u32; }}
+             impl Tr for u8 {{ fn t(&self) -> u32 {{ {n} }} }} impl S {{ pub const N: u32 = {n}; }}
+             pub const N: u32 = {n}; pub fn f() -> u32 {{ {n} }}"
+        )
+    };
+    let d = "pub trait Mine { fn m(&self) -> u32; }
+         impl Mine for one::S { fn m(&self) -> u32 { 1 } }
+         impl Mine for two::S { fn m(&self) -> u32 { 2 } }
+         spec! { ensures: ret == 2 } pub fn a_cannot_prove_this(s: &one::S) -> u32 { s.m() }
+         spec! { ensures: ret == 1 } pub fn b_cannot_prove_this(s: &two::S) -> u32 { s.m() }
+         spec! { ensures: ret == 1 } pub fn c_cannot_prove_this() -> u32 { one::f() }
+         spec! { ensures: ret == 2 } pub fn d_cannot_prove_this() -> u32 { two::f() }
+         spec! { ensures: ret == 1 } pub fn e_cannot_prove_this() -> u32 { one::N }
+         spec! { ensures: ret == 1 } pub fn f_cannot_prove_this() -> u32 { one::S::N }
+         spec! { ensures: ret == 1 } pub fn g_cannot_prove_this() -> u32 { one::Tr::t(&0u8) }
+         spec! { ensures: ret == one::f() } pub fn h_cannot_prove_this() -> u32 { two::f() }";
+    told_apart(&[("two:one", &of(1)), ("one:two", &of(2)), ("d", d)]);
+
+    let d = "mod old { pub struct S(pub u32); pub const N: u32 = 1; pub fn f() -> u32 { 1 } }
+         pub trait Mine { fn m(&self) -> u32; }
+         impl Mine for old::S { fn m(&self) -> u32 { 1 } }
+         impl Mine for ::old::S { fn m(&self) -> u32 { 2 } }
+         spec! { ensures: ret == 1 } pub fn a_cannot_prove_this(s: &::old::S) -> u32 { s.m() }
+         spec! { ensures: ret == 1 } pub fn b_cannot_prove_this() -> u32 { ::old::f() }
+         spec! { ensures: ret == 1 } pub fn c_cannot_prove_this() -> u32 { ::old::N }
+         spec! { ensures: ret == old::f() } pub fn d_cannot_prove_this() -> u32 { ::old::f() }";
+    told_apart(&[("old:c", &of(2)), ("d", d)]);
+}
+
 /// A dump does not say of `core::cmp::max` or `u8::MAX` that it is another crate's.
 #[test]
 fn a_crate_can_have_the_name_of_what_the_language_has() {

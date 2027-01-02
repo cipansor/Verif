@@ -29,6 +29,15 @@ pub(crate) struct Root {
     pub(crate) impls: usize,
 }
 
+impl Root {
+    /// The crates that this one has another name for, which is the first of the two. What is in
+    /// them is printed with the one or with the other, as the compiler has it.
+    pub(crate) fn called_otherwise(&self) -> impl Iterator<Item = (&str, &str)> {
+        let all = self.externs.iter().map(|(name, of)| (name.as_str(), of.as_str()));
+        all.filter(|(name, of)| name != of)
+    }
+}
+
 /// By how much the numbers of a crate's items are greater among those of all of them.
 #[derive(Clone, Copy, Debug, Default)]
 struct Shift {
@@ -129,8 +138,9 @@ impl Crate {
     /// and for one of another crate: `m::f` is the `f` of the module `m` or of the crate.
     pub(crate) fn of_two(&self, root: &Root) -> BTreeSet<String> {
         const STD: [&str; 3] = ["std", "core", "alloc"];
+        let called = root.called_otherwise().map(|(name, _)| name);
         let libraries: BTreeSet<&str> =
-            root.libraries.iter().map(|n| n.as_str()).chain(STD).collect();
+            root.libraries.iter().map(|n| n.as_str()).chain(called).chain(STD).collect();
         // A function has a path in front of what is declared in its body.
         let own = self.scopes.iter().enumerate().filter(|(i, _)| self.root_scope(*i) == root.scope);
         let own: Vec<(ScopeId, &Scope)> = own.collect();
@@ -160,6 +170,9 @@ impl Crate {
         };
         let of_both = libraries.iter().filter(|name| has_items(name) || can_make(name));
         let mut out: BTreeSet<String> = of_both.map(|name| name.to_string()).collect();
+        // `--extern b=libc.rlib`, and then `b::f` is the `f` of `c` or of a crate called `b`.
+        let called = root.called_otherwise().map(|(name, _)| name);
+        out.extend(called.filter(|name| root.libraries.contains(*name)).map(String::from));
         // `extern crate b as c;`, and then `c::f` is the `f` of `b`.
         for &(i, s) in &own {
             for u in s.uses.iter().filter(|u| u.is_crate && u.presence != Presence::No) {
