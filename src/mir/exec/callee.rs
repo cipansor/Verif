@@ -530,7 +530,7 @@ impl<'a> Linked<'a> {
             (Ty::Other(a), Ty::Other(b)) => layouts.same_head(type_head(a), type_head(b)),
             _ => false,
         };
-        if self.does_it_for_a_pointer(layouts, ty, name) {
+        if self.does_it_otherwise(layouts, ty, name) {
             return true;
         }
         if known.clone().any(|b| b.derived && is_it(b)) {
@@ -550,18 +550,25 @@ impl<'a> Linked<'a> {
         all.any(|b| layouts.may_be(&behind_pointers(&b.ty), ty)) || self.is_unread(method)
     }
 
-    /// Whether a trait of the library does something for a pointer to a type of the crate that
-    /// somebody wrote. There can be an `impl` for a `Box<T>` where `T` has none. Who goes over the
-    /// parts of a value sees the same type in both.
-    fn does_it_for_a_pointer(&self, layouts: &Layouts<'_>, ty: &Ty, name: &str) -> bool {
+    /// Whether a trait of the library does something for a pointer to a type of the crate, or for
+    /// the type with other arguments, that somebody wrote. There can be an `impl` for a `Box<T>`
+    /// where `T` has none, and one that compares a `Box<T>` with a `T` where it has. Who goes over
+    /// the parts of a value sees the same type in all of them.
+    pub(crate) fn does_it_otherwise(&self, layouts: &Layouts<'_>, ty: &Ty, name: &str) -> bool {
         let krate = &self.specs.krate;
         let to_a_number = ["Box<usize>", "Pin<usize>"].map(|p| Ty::Other(p.into()));
         let lent = Ty::Ref { to: Box::new(Ty::Usize), mutable: false };
-        let mut all = [&lent].into_iter().chain(&to_a_number).flat_map(|of| {
+        let mut all = [ty, &lent].into_iter().chain(&to_a_number).flat_map(|of| {
             let all = krate.impls_for(ImplOf::Another(name), of).into_iter();
-            all.map(|i| &krate.impls[i].ty)
+            all.map(|i| &krate.impls[i]).filter(|b| !b.derived)
         });
-        all.any(|of| pointed_at(of).is_some() && layouts.may_be(&behind_pointers(of), ty))
+        let can_be = |of: &Ty| layouts.may_be(&behind_pointers(of), ty);
+        all.any(|b| {
+            let with = b.of.as_ref().and_then(|of| of.args.first());
+            let with = with.filter(|with| with.label() != "Self").unwrap_or(&b.ty);
+            let is_of_itself = pointed_at(&b.ty).is_none() && with.label() == b.ty.label();
+            !is_of_itself && can_be(&b.ty) && can_be(with)
+        })
     }
 
     /// Whether the crate says that a type of it is `Copy`.

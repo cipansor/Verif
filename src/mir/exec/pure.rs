@@ -134,6 +134,9 @@ impl<'a> Symbols<'a> {
         mem: &Memory,
     ) -> Option<(Pred, Pred)> {
         let name = type_name(ty)?;
+        if ["PartialOrd", "Ord"].iter().any(|tr| self.does_otherwise(name, tr)) {
+            return None;
+        }
         let method = |tr: &str, m: &str| {
             self.function(&format!("<{name} as std::cmp::{tr}>::{m}"), Meant::Path).ok()
         };
@@ -180,6 +183,9 @@ impl<'a> Symbols<'a> {
             return Ok(None);
         }
         let refuse = |why: &str| format!("`{name}` has a `PartialEq` of its own{why}");
+        if self.does_otherwise(name, "PartialEq") {
+            return Err(refuse(" for a pointer or for another type, so compare its parts"));
+        }
         let method =
             |m: &str| self.function(&format!("<{name} as std::cmp::PartialEq>::{m}"), Meant::Path);
         let f = method("eq").map_err(|_| refuse(", so compare its parts"))?;
@@ -207,6 +213,12 @@ impl<'a> Symbols<'a> {
         }
         let ty = Ty::Other(name.to_string());
         self.code.is_none_or(|(env, _)| env.does_itself(&self.layouts, &ty, of))
+    }
+
+    /// The same, where that is not an `impl` of the type for itself.
+    fn does_otherwise(&self, name: &str, tr: &str) -> bool {
+        let ty = Ty::Other(type_head(name).to_string());
+        self.code.is_none_or(|(env, _)| env.does_it_otherwise(&self.layouts, &ty, tr))
     }
 
     /// Whether a type is `Copy`, as far as that is known.

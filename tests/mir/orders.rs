@@ -453,3 +453,52 @@ fn an_impl_for_a_pointer_is_that_of_a_part_too() {
     ",
     );
 }
+
+/// The type that is compared is not all that says how: a `Box<T>` can be compared with a `T` in
+/// another way than two `T`s.
+#[test]
+fn two_types_are_not_compared_as_two_of_one() {
+    none_is_proved(
+        "
+         use core::marker::PhantomData;
+         #[derive(PartialEq, Debug)]
+         pub struct A(pub u8);
+         impl PartialEq<A> for Box<A> { fn eq(&self, _: &A) -> bool { false } }
+         impl PartialEq<Box<A>> for A { fn eq(&self, _: &Box<A>) -> bool { false } }
+         impl PartialEq<A> for &A { fn eq(&self, _: &A) -> bool { false } }
+         spec! { ensures: ret }
+         pub fn a_cannot_prove_this() -> bool { [Box::new(A(1))] == [A(1)] }
+         spec! { ensures: ret }
+         pub fn b_cannot_prove_this() -> bool { vec![A(1)] == vec![Box::new(A(1))] }
+         spec! { ensures: ret }
+         pub fn c_cannot_prove_this(a: &A) -> bool { [a] == [A(a.0)] }
+         spec! { ensures: ret == (a == b) }
+         pub fn d_cannot_prove_this(a: &[Box<A>; 1], b: &[A; 1]) -> bool { a[0].0 == b[0].0 }
+         pub fn e_cannot_prove_this() { assert_eq!([Box::new(A(1))], [A(1)]); }
+         #[derive(PartialEq)]
+         pub struct W<T>(pub u8, pub PhantomData<T>);
+         impl PartialEq<W<u16>> for W<u8> { fn eq(&self, _: &W<u16>) -> bool { false } }
+         spec! { requires: a[0].0 == b[0].0, ensures: ret }
+         pub fn f_cannot_prove_this(a: &[W<u8>; 1], b: &[W<u16>; 1]) -> bool { a == b }
+         spec! { ensures: ret == (a == b) }
+         pub fn g_cannot_prove_this(a: &W<u8>, b: &W<u16>) -> bool { a.0 == b.0 }
+         pub struct Own(pub u8);
+         impl PartialEq for Own { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
+         impl PartialEq<Own> for &Own { fn eq(&self, _: &Own) -> bool { false } }
+         spec! { ensures: ret }
+         pub fn h_cannot_prove_this(a: &Own) -> bool { [a] == [Own(a.0)] }
+    ",
+    );
+    told_apart(
+        "
+         pub struct Plain(pub u8);
+         impl PartialEq for Plain { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
+         impl PartialEq<u8> for Plain { fn eq(&self, o: &u8) -> bool { self.0 == *o } }
+         impl PartialEq<Plain> for u8 { fn eq(&self, o: &Plain) -> bool { *self == o.0 } }
+         spec! { ensures: ret }
+         pub fn a(a: u8) -> bool { [Plain(a)] == [Plain(a)] && Plain(a) == a && a == Plain(a) }
+         spec! { ensures: ret }
+         pub fn a_cannot_prove_this(a: u8, b: u8) -> bool { [Plain(a)] == [Plain(b)] }
+    ",
+    );
+}
