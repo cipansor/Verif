@@ -359,15 +359,22 @@ impl<'a> Machine<'_, 'a> {
         };
         let kind = Divergence::of(&name);
         let message = self.panic_message(frame, &st, &name, args);
+        let panics = kind == Divergence::Panic;
         if let Some(owed) = &mut self.owed {
-            owed.push((st.path, message));
+            match panics {
+                true => self.tells_of(st.path, message),
+                false => owed.push((st.path, message)),
+            }
             return Ok(());
         }
         if self.mode.keeps {
             self.seen_after_a_panic(&st, st.path);
             return Ok(());
         }
-        let verdict = self.whatever_the_layout(st.path, st.path, |m, path| m.find(path));
+        let unsaid =
+            if panics { self.unsaid_on(st.path, st.path, &message) } else { Some(st.path) };
+        let Some(path) = unsaid else { return Ok(()) };
+        let verdict = self.whatever_the_layout(path, path, |m, path| m.find(path));
         self.oblige(ObligationKind::DivergingCall { kind, message }, verdict);
         Ok(())
     }
@@ -444,6 +451,7 @@ impl<'a> Machine<'_, 'a> {
                         false => answer(self),
                     };
                     self.report.relied.extend(fact.relied.iter().cloned());
+                    self.report.may_panic.extend(fact.may_panic.iter().cloned());
                     self.report.may_not_end.extend(&fact.may_not_end);
                     return Some(done);
                 }
@@ -554,6 +562,9 @@ impl<'a> Machine<'_, 'a> {
                 "call to `{name}`: the callee has no `ensures`, so there is nothing to assume \
                  about its result and no body in the dump to execute"
             ));
+        }
+        if !promises.panics_if.is_empty() {
+            self.report.may_panic.insert(format!("`{}`", self.env.specs.krate.label(f)));
         }
         let words = self.words_of_a_callee(&promises, &params, f)?;
         self.assume_contract(st, c, (&promises, None), &words, &params, Why::Said)

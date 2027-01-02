@@ -12,6 +12,7 @@ use crate::mir::exec::loops::Loops;
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::memory::Memory;
 use crate::mir::exec::obligation::{MirReport, ObligationKind};
+use crate::mir::exec::panics::May;
 use crate::mir::exec::state::{Frame, Region, State};
 use crate::mir::exec::symbols::{Show, Symbols};
 use crate::mir::exec::value::{Loc, Maker, Slot, Value};
@@ -33,6 +34,8 @@ pub(crate) struct Promises {
     pub(crate) variant: Option<Clause>,
     pub(crate) decreases: Option<Clause>,
     pub(crate) unwind: Option<u32>,
+    /// When the function may panic.
+    pub(crate) panics_if: Vec<Clause>,
 }
 
 impl Promises {
@@ -58,17 +61,24 @@ impl Promises {
             variant: one(&variant, "variant")?,
             decreases: one(&c.decreases, "decreases")?,
             unwind: c.unwind,
+            panics_if: all(&c.panics_if, "panics_if")?,
         };
         if p.variant.is_some() && p.invariants.is_empty() {
             return Err("a `variant:` was declared with no `invariant:`; the measure needs the \
                         loop the invariant locates"
                 .into());
         }
+        if p.decreases.is_some() && !p.panics_if.is_empty() {
+            return Err("a `panics_if:` was declared with a `decreases:`; when a call in the \
+                        function to itself panics is not known"
+                .into());
+        }
         Ok(p)
     }
 
     fn clauses(&self) -> impl Iterator<Item = &Clause> {
-        self.requires.iter().chain(&self.ensures).chain(&self.decreases)
+        let all = self.requires.iter().chain(&self.ensures).chain(&self.decreases);
+        all.chain(&self.panics_if)
     }
 }
 
@@ -94,6 +104,8 @@ pub(crate) struct Root<'a> {
     pub(crate) entry: Memory,
     /// Its `decreases:` measure at entry.
     pub(crate) measure: Option<Size>,
+    /// When its contract lets it panic.
+    pub(super) may_panic: Option<May>,
     /// What is known of the functions that call themselves, where that is used.
     pub(crate) facts: Option<Facts>,
 }
@@ -109,6 +121,7 @@ impl<'a> Root<'a> {
             words: Words::default(),
             entry,
             measure: None,
+            may_panic: None,
             bindings: Bindings::new(),
             source: None,
             named: BTreeSet::new(),
@@ -350,6 +363,17 @@ impl<'a> Machine<'_, 'a> {
                 self.cx.take_facts();
             }
         }
+        if !promises.panics_if.is_empty() {
+            let one = |c: &Clause| self.at_entry(std::slice::from_ref(c), None);
+            let all = promises.panics_if.iter().map(one).collect::<Result<Vec<_>, _>>();
+            let all = all.map_err(|e| format!("unreadable `panics_if`: {e}"))?;
+            let mut when = smt::truth(false);
+            for (truth, more) in all {
+                when = smt::or(when, truth.yes);
+                needs.extend(more);
+            }
+            self.root.may_panic = self.own_name().map(|name| (name, when));
+        }
         if let Some(c) = &promises.decreases {
             let whole = self.named_whole(&c.expr, &mem);
             self.root.measure = match whole {
@@ -411,6 +435,13 @@ impl<'a> Machine<'_, 'a> {
         while self.run_some(&frame, &mut region) {
             // Each as it comes: there may be no time left when the last one does.
             std::mem::take(&mut region.returned).into_iter().for_each(|st| self.returned(st));
+        }
+        if let (false, Some(name)) = (promises.panics_if.is_empty(), self.report.brought.first()) {
+            let why = format!(
+                "`panics_if:` says for which input the function panics, and not when {name} does"
+            );
+            self.trace.clear();
+            self.unknown(why);
         }
         if self.cx.thawed.get() {
             self.trace.clear();

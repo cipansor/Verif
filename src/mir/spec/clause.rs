@@ -3,8 +3,17 @@
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::token::Tokens;
 
-const KEYWORDS: [&str; 8] =
-    ["requires", "ensures", "invariant", "decreases", "variant", "unwind", "steps", "breaks"];
+const KEYWORDS: [&str; 9] = [
+    "requires",
+    "ensures",
+    "invariant",
+    "decreases",
+    "variant",
+    "unwind",
+    "steps",
+    "breaks",
+    "panics_if",
+];
 
 /// Add the clause `keyword: body` to a contract.
 fn add(c: &mut FnContract, keyword: &str, body: &str, line: usize) {
@@ -24,6 +33,7 @@ fn add(c: &mut FnContract, keyword: &str, body: &str, line: usize) {
         "steps" => c.ensures.push(format!("steps() <= {body}")),
         "invariant" => c.invariants.push(body),
         "decreases" => c.decreases.push(body),
+        "panics_if" => c.panics_if.push(body),
         "breaks" => c.breaks.extend(body.split(',').map(|name| name.trim().to_string())),
         "variant" if c.variant.is_none() => c.variant = Some(body),
         "variant" => {
@@ -218,10 +228,11 @@ mod tests {
             " `variant: n - i`",
             " decreases: n",
             " unwind: 7",
+            " panics_if: a == 9",
         ]);
         let mut b = block(
             "{ requires: a < 5, ensures: ret == a, invariant: i <= n, variant: n - i, \
-             decreases: n, unwind: 7 }",
+             decreases: n, unwind: 7, panics_if: a == 9 }",
         );
         assert!(d.unknown.is_empty(), "{:?}", d.unknown);
         assert_eq!((d.line, b.line), (2, 1));
@@ -247,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_near_miss_is_refused_and_prose_is_not() {
-        for line in ["ensuers: ret == 1", "Requires: a > 0", "ensure: ret == 1"] {
+        for line in ["ensuers: ret == 1", "Requires: a > 0", "ensure: ret == 1", "panic_if: a"] {
             assert_eq!(docs(&[line]).unknown.len(), 1, "{line}");
         }
         for line in ["requires a > 0", "ensures ret == a && b"] {

@@ -54,6 +54,8 @@ pub(crate) struct Fact {
     pub(crate) relied: BTreeSet<String>,
     /// The loops that need not end, so that it is only true of a call that returns.
     pub(crate) may_not_end: BTreeSet<Place>,
+    /// The functions that it calls, that can panic there and say when they do.
+    pub(crate) may_panic: BTreeSet<String>,
 }
 
 /// A function that calls itself.
@@ -329,7 +331,8 @@ fn prove(env: &Linked<'_>, of: &About, options: RunOptions) -> Option<Fact> {
         }
         contract.ensures.push(takes_at_most(&bound));
     }
-    Some(Fact { contract, relied: report.relied, may_not_end: report.may_not_end })
+    let MirReport { relied, may_not_end, may_panic, .. } = report;
+    Some(Fact { contract, relied, may_not_end, may_panic })
 }
 
 /// How many of the calls in a body can be of a function: all of its name but those that certainly

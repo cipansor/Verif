@@ -86,6 +86,7 @@ mod loop_contracts;
 mod loops;
 mod loose;
 mod macros;
+mod may_panic;
 mod meant;
 mod numbers;
 mod orders;

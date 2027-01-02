@@ -21,7 +21,7 @@ use crate::mir::exec::{self, Kept, Layouts, Resolved, Shape, Subject};
 use crate::mir::link::Linked;
 use crate::mir::parse::{Callee, Len, MirFn, Operand, Place, Term, Ty};
 use crate::mir::spec::Specs;
-use crate::mir::spec::krate::{By, Item, Owner, SourceFn, StructDef};
+use crate::mir::spec::krate::{By, Item, SourceFn, StructDef};
 use crate::mir::verify::driver::in_parallel;
 use crate::mir::verify::function::Check;
 use crate::mir::verify::report::Found;
@@ -342,10 +342,7 @@ impl<'p> Search<'p> {
     }
 
     fn label(&self, f: &SourceFn) -> String {
-        match f.owner {
-            Owner::Impl(i) => format!("{}::{}", self.specs.krate.impls[i].label, f.name),
-            _ => f.path.clone(),
-        }
+        self.specs.krate.label(f)
     }
 
     fn guess(&mut self, of: usize, guesses: &[Guess]) {

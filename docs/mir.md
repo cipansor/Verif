@@ -49,6 +49,7 @@ dependency and shows up in the documentation.
 | `invariant` over a `struct`, `breaks` | what is [always true of a struct](#what-is-always-true-of-a-struct), and who may leave it for a while |
 | `decreases` | what gets smaller with each [recursive call](#recursion) |
 | `steps` | how many [steps](#running-time) the function takes at most |
+| `panics_if` | for which input the function [may panic](#a-panic-that-is-meant) |
 
 Several clauses of one kind all have to hold. A function that cannot panic is shown not to,
 whether its contract says something about it or not, so `ensures: true` asks for just that.
@@ -713,6 +714,55 @@ write. Of a struct behind a `&mut` that is only the fields that it can write to:
 method moves on still goes over the same text. A `struct` has [what is always true of
 it](#what-is-always-true-of-a-struct) afterwards. A caller that needs more than that is
 `incomplete`, and an `ensures` over the helper says it.
+
+### A panic that is meant
+
+A function that gives what an index leads to panics for one that leads nowhere. That is what its
+documentation says, as it does of `v[i]`. Its callers have an index that they got from the same
+place, and to show that in each of them would take a contract over every one. `panics_if:` says it
+once:
+
+```rust
+pub struct Arena<T> {
+    items: Vec<T>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Id(u32);
+
+impl<T> Arena<T> {
+    /// Gives what was put there.
+    ///
+    /// panics_if: id.0 as usize >= self.items.len()
+    pub fn get(&self, id: Id) -> &T {
+        &self.items[id.0 as usize]
+    }
+}
+
+pub fn sum(a: &Arena<u8>, x: Id, y: Id) -> u16 {
+    u16::from(*a.get(x)) + u16::from(*a.get(y))
+}
+```
+
+`Arena::get` is shown to panic for no other input. `sum` is `verified (…), as long as `Arena::get`
+does not panic`: nothing else goes wrong in it, and whether both are of this arena is for whoever
+calls it. Where a function makes sure of that itself, as with an `if`, the report does not say so.
+
+Only the inputs are meant that the clause is true for. For any other a panic in `Arena::get` is one
+like all others, as where a closure that the caller gives it divides by zero. And where the clause is
+true for all that the caller can give it at some place, the call is a mistake, and the caller is
+`FAILED`.
+
+- It is the function with the clause that the report names, and not the one that it calls and that
+  panics for it. With `--format json` the name is in the list `as_long_as`.
+- Of several clauses each is a reason to panic. What the function `ensures` is true where it returns.
+- It is no `requires`, which every caller has to show. To say that an input is a mistake that no
+  caller makes, and to have that checked, write `requires`.
+- A panic in a clause of a contract makes it meaningless, whatever function it is in.
+- In a trait it is for every `impl`, each of which is checked, and a call through a `dyn` or a type
+  parameter is good as long as the method does not panic.
+- It cannot be over a function with a `decreases:`, or one that runs code which the caller brings:
+  when that panics is not for this function to say.
 
 ### Recursion
 
@@ -1535,10 +1585,11 @@ is a state in the middle of the function, which may be one that no run gets to. 
 invariant says too little. `--emit-test` writes the ones that panic as a `#[test]`.
 
 A `verified` that ends in `as long as …` hangs on [code that the caller
-brings](#code-that-the-caller-brings), and names it. With `--format json` it is the list
-`as_long_as`. That of which each call is [one step](#running-time) is the list `one_step_each`.
-One that ends in `if the loop at … ends` has a loop that [may go on for ever](#loops), and with JSON
-that is the list `may_not_end`.
+brings](#code-that-the-caller-brings), or on a function that [says when it
+panics](#a-panic-that-is-meant), and names it. With `--format json` it is the list `as_long_as`.
+That of which each call is [one step](#running-time) is the list `one_step_each`. One that ends in
+`if the loop at … ends` has a loop that [may go on for ever](#loops), and with JSON that is the list
+`may_not_end`.
 
 A line ``every `Stack` has …`` below the functions says what was [found to be true of a
 struct](#where-none-is-written) and that a proof above rests on it. With JSON it is the list
