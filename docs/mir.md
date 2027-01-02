@@ -245,7 +245,8 @@ pub fn both_ways(a: &[u32], b: &[u32]) {
 
 Where that is not enough the loop is run, up to nine times, or to the end of an iterator that has at
 most 32 items more, and then given up. That is a proof where the precondition limits how often it
-runs, and `unwind: 40` raises the limit:
+runs, and `unwind: 40` raises the limit. A loop that fills the table of a `const` or a `static` is
+run to its end, as rustc did. Of others:
 
 ```rust
 /// requires: n <= 12

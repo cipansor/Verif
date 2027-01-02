@@ -55,6 +55,61 @@ pub fn locked() -> u32 { *LOCK.lock().unwrap() }
     );
 }
 
+/// A loop that fills a table is run to its end, however long the table is. What a trait leaves open
+/// can be any number, and the loop for it is as long as that.
+#[test]
+fn a_table_that_a_loop_fills_has_its_values() {
+    sorted(
+        r#"
+const fn letters(more: bool) -> [bool; 256] {
+    let mut t = [false; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let c = i as u8;
+        t[i] = c.is_ascii_alphabetic() || more && matches!(c, b'_' | b'.');
+        i += 1;
+    }
+    t
+}
+static WORD: [bool; 256] = letters(true);
+const PLAIN: [bool; 256] = letters(false);
+/// ensures: !ret || b < 128
+pub fn in_word(b: u8) -> bool { WORD[b as usize] }
+/// ensures: !ret || b != 46
+pub fn in_word_cannot_prove_this(b: u8) -> bool { WORD[b as usize] }
+/// ensures: ret == (b >= 65 && b <= 90 || b >= 97 && b <= 122)
+pub fn is_plain(b: u8) -> bool { PLAIN[b as usize] }
+
+const fn sums_is_not_known<const N: usize>() -> [u32; N] {
+    let mut t = [0; N];
+    let mut i = 1;
+    while i < N { t[i] = t[i - 1] + i as u32; i += 1; }
+    t
+}
+const SUMS: [u32; 40] = sums_is_not_known::<40>();
+/// requires: i < 40
+/// ensures: ret <= 780
+pub fn sum(i: usize) -> u32 { SUMS[i] }
+/// requires: i < 40
+/// ensures: ret < 780
+pub fn sum_cannot_prove_this(i: usize) -> u32 { SUMS[i] }
+
+pub trait Size {
+    const N: usize;
+    const LAST: usize = { let mut i = 0; while i < Self::N { i += 1; } i };
+}
+pub struct Big;
+impl Size for Big { const N: usize = 300; }
+/// ensures: ret == 300
+pub fn of_big() -> usize { Big::LAST }
+/// ensures: ret == 299
+pub fn of_big_cannot_prove_this() -> usize { Big::LAST }
+/// ensures: ret < 50
+pub fn of_any_is_not_known<T: Size>() -> usize { T::LAST }
+"#,
+    );
+}
+
 #[test]
 fn an_atomic_that_others_have_can_be_anything_each_time() {
     told_apart(

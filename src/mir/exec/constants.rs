@@ -13,6 +13,9 @@ use crate::smt::{self, Pred};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+/// How many blocks may be run for a constant, which can be a table that a loop fills.
+const MAX_BLOCKS: usize = 1 << 16;
+
 impl<'a> Machine<'_, 'a> {
     /// The value of a constant that is not a literal: an item, a promoted temporary,
     /// a function, a unit struct or variant.
@@ -279,10 +282,13 @@ impl<'a> Machine<'_, 'a> {
             let (region, report) = m.aside(|m| {
                 let start = State::new(smt::truth(true), Memory::default());
                 let mut region = Region::body(entry, start);
-                let outer = std::mem::replace(&mut m.exact, true);
+                let outer = (m.exact, m.in_a_constant, m.block_budget);
                 let read = std::mem::take(&mut m.compiled);
+                (m.exact, m.in_a_constant) = (true, true);
+                m.block_budget = outer.2.max(MAX_BLOCKS);
                 m.run(&frame, &mut region);
-                (m.exact, m.compiled) = (outer, read);
+                (m.exact, m.in_a_constant, m.block_budget) = outer;
+                m.compiled = read;
                 region
             });
             (region.returned, report)

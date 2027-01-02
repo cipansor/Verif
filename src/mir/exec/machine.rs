@@ -70,6 +70,8 @@ pub(crate) struct Machine<'m, 'a> {
     /// True while a constant is worked out. A loop on the way is run to its end then,
     /// whatever contract it has: an invariant says less than the value.
     pub(crate) exact: bool,
+    /// Whether that is one of the source, and not what a contract calls.
+    pub(super) in_a_constant: bool,
     clock: Option<TimeBudget>,
     blocks_run: usize,
     /// How many blocks the function has, with those of what it calls once for each call.
@@ -157,6 +159,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             bounds: BTreeMap::new(),
             changed: RefCell::default(),
             exact: false,
+            in_a_constant: false,
             clock,
             blocks_run: 0,
             blocks: root.f.map_or(0, |f| f.blocks.len()),
@@ -880,7 +883,11 @@ impl<'m, 'a> Machine<'m, 'a> {
                 let bound = contract.and_then(|c| c.unwind).or(self.root.promises.unwind);
                 self.report.went_round |= bound.is_none();
                 // One of a known size ends by itself.
-                let usual = if self.mode.size.is_some() { MAX_ROUNDS } else { DEFAULT_UNWIND };
+                let usual = match self.mode.size {
+                    _ if self.computes(&flow.state) => u32::MAX - MORE_ROUNDS,
+                    Some(_) => MAX_ROUNDS,
+                    None => DEFAULT_UNWIND,
+                };
                 let is_first = *n == usual + 1;
                 let is_known = |m: &Self, st: &State| match is_first {
                     true => m.is_soon_over(frame, st),
@@ -898,6 +905,12 @@ impl<'m, 'a> Machine<'m, 'a> {
             }
         }
         region.work.push(flow);
+    }
+
+    /// Whether a constant is being worked out that so far hangs on nothing. There is one way
+    /// through it then, which rustc went to its end.
+    fn computes(&self, st: &State) -> bool {
+        self.in_a_constant && smt::truth_of(st.path) == Some(true)
     }
 
     /// Whether a loop without a contract goes round so few times that it is run.
