@@ -524,8 +524,10 @@ impl<'a> Linked<'a> {
     pub(crate) fn does_itself(&self, layouts: &Layouts<'_>, ty: &Ty, of: (&str, &str)) -> bool {
         let (name, method) = of;
         let krate = &self.specs.krate;
-        let known = krate.impls_for(ImplOf::Another(name), ty);
-        let known = known.into_iter().map(|i| &krate.impls[i]);
+        let known = krate.impls_for(ImplOf::Another(name), ty).into_iter();
+        // One that gives back the value as it is does what `#[derive]` would do.
+        let known = known.filter(|&i| of != ("Clone", "clone") || !self.only_copies(i));
+        let known = known.map(|i| &krate.impls[i]);
         let is_it = |b: &ImplDef| match (&b.ty, ty) {
             (Ty::Other(a), Ty::Other(b)) => layouts.same_head(type_head(a), type_head(b)),
             _ => false,
@@ -569,6 +571,17 @@ impl<'a> Linked<'a> {
             let is_of_itself = pointed_at(&b.ty).is_none() && with.label() == b.ty.label();
             !is_of_itself && can_be(&b.ty) && can_be(with)
         })
+    }
+
+    /// Whether an `impl` of `Clone` has nothing but `fn clone(&self) -> Self { *self }`.
+    fn only_copies(&self, block: usize) -> bool {
+        let krate = &self.specs.krate;
+        let [only] = krate.fns_in(Owner::Impl(block)) else { return false };
+        let source = &krate.fns[*only];
+        let body = self.body(*only).map(|body| self.at(body));
+        source.name == "clone"
+            && source.contract.is_none()
+            && body.is_some_and(MirFn::only_copies_what_it_is_given)
     }
 
     /// Whether the crate says that a type of it is `Copy`.

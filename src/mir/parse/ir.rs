@@ -459,6 +459,23 @@ impl Term {
 const MAX_FLEETING: usize = 64;
 
 impl MirFn {
+    /// Whether all that this does is to give back a copy of what its only argument points at.
+    pub(crate) fn only_copies_what_it_is_given(&self) -> bool {
+        let ([block], [arg]) = (&self.blocks[..], &self.arg_locals[..]) else { return false };
+        let mut does = block.stmts.iter().filter(|s| **s != Stmt::Nop);
+        let (Some(Stmt::Assign(to, Rvalue::Use(Operand::Copy(from)))), None) =
+            (does.next(), does.next())
+        else {
+            return false;
+        };
+        let is_ref = matches!(self.ty_of(*arg), Some(Ty::Ref { mutable: false, .. }));
+        *to == Place::new(0)
+            && from.local == *arg
+            && from.proj == [Proj::Deref]
+            && is_ref
+            && block.term == Term::Return
+    }
+
     /// Whether this is what a tuple struct or a variant is as a function: `Some`, for one.
     pub(crate) fn is_constructor(&self) -> bool {
         let [block] = &self.blocks[..] else { return false };

@@ -2,7 +2,9 @@
 //! does with each part of a value.
 
 use crate::driver::verdicts;
-use crate::support::{Files, none_is_proved, pick, probe_opts, rustc, told_apart, verify_all_src};
+use crate::support::{
+    Files, none_is_proved, pick, probe_opts, rustc, sorted, told_apart, verify_all_src,
+};
 use verif::mir::verify::{FnOutcome, MirOptions};
 
 /// The verdicts on every function of a source, whether it has a contract or not.
@@ -346,5 +348,62 @@ pub fn in_a_box(a: Never, b: Never) -> bool { Box::new(a) != Box::new(b) }
 /// ensures: ret
 pub fn in_both(a: Never, b: Never) -> bool { Some(Box::new(a)) != Some(Box::new(b)) }
 "#,
+    );
+}
+
+/// `#[derive(Clone)]` asks for a `Clone` of each parameter, so a type that only has one in a
+/// `PhantomData` has `fn clone(&self) -> Self { *self }`. That does no more than the derived one.
+#[test]
+fn a_clone_that_copies_is_as_good_as_a_derived_one() {
+    sorted(
+        "
+         use core::marker::PhantomData;
+         pub struct Idx<T> { n: u32, of: PhantomData<fn() -> T> }
+         impl<T> Clone for Idx<T> { fn clone(&self) -> Self { *self } }
+         impl<T> Copy for Idx<T> {}
+         spec! { ensures: ret.is_some() == a.is_some() }
+         pub fn an_option(a: &Option<Idx<u8>>) -> Option<Idx<u8>> { a.clone() }
+         spec! { requires: a.len() > 0, ensures: ret == a[0].n }
+         pub fn a_vec(a: &Vec<Idx<u8>>) -> u32 { a.clone()[0].n }
+         pub fn a_box(a: &Box<[Idx<String>]>) -> Box<[Idx<String>]> { a.clone() }
+         spec! { ensures: ret.len() == n as usize }
+         pub fn many(n: u8) -> Vec<Option<Idx<u8>>> { vec![None; n as usize] }
+         #[derive(Clone)]
+         pub struct Has { at: Idx<Has>, all: Vec<Idx<Has>>, k: (u8, Idx<u8>) }
+         spec! { ensures: ret == a.at.n }
+         pub fn a_struct(a: &Has) -> u32 { a.clone().at.n }
+         spec! { requires: a.all.len() > 1, ensures: ret == a.all[0].n }
+         pub fn a_struct_cannot_prove_this(a: &Has) -> u32 { a.clone().all[1].n }
+
+         #[derive(Copy)]
+         pub struct Half(u8);
+         impl Clone for Half { fn clone(&self) -> Self { Half(self.0 / 2) } }
+         spec! { ensures: ret == a[0].0 }
+         pub fn half_is_not_known(a: &[Half; 1]) -> u8 { a.clone()[0].0 }
+         #[derive(Copy)]
+         pub struct From(u8);
+         impl Clone for From {
+             fn clone(&self) -> Self { *self }
+             fn clone_from(&mut self, o: &Self) { self.0 = o.0 / 2; }
+         }
+         spec! { ensures: ret == a[0].0 }
+         pub fn from_is_not_known(a: &[From; 1]) -> u8 {
+             let mut b = [From(0)];
+             b.clone_from(a);
+             b[0].0
+         }
+         pub struct Two<T>(u8, PhantomData<fn() -> T>);
+         impl Clone for Two<u8> { fn clone(&self) -> Self { *self } }
+         impl Copy for Two<u8> {}
+         impl Clone for Two<u16> { fn clone(&self) -> Self { Two(7, PhantomData) } }
+         spec! { ensures: ret == a[0].0 }
+         pub fn two_is_not_known(a: &[Two<u16>; 1]) -> u8 { a.clone()[0].0 }
+         pub struct Same(u8);
+         impl Clone for Same { fn clone(&self) -> Self { *ONE } }
+         impl Copy for Same {}
+         const ONE: &Same = &Same(1);
+         spec! { ensures: ret == a[0].0 }
+         pub fn same_is_not_known(a: &[Same; 1]) -> u8 { a.clone()[0].0 }
+    ",
     );
 }
