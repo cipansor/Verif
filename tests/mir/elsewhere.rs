@@ -419,3 +419,15 @@ fn a_crate_can_have_the_name_of_what_the_language_has() {
     told_apart(&[("u8", limit), ("d", of_u8)]);
     told_apart(&[("u8:x", limit), ("d", of_u8)]);
 }
+
+/// A function that a crate gives out under another name is printed with its own one.
+#[test]
+fn a_function_of_the_library_can_be_printed_like_one_of_another_crate() {
+    let m = "pub use std::cmp::max as biggest; pub fn max<T>(a: T, _b: T) -> T { a }
+         pub use std::cmp::min; pub fn least<T>(a: T, _b: T) -> T { a }";
+    let d = "spec! { ensures: ret == a }
+         pub fn max_cannot_prove_this(a: u32, b: u32) -> u32 { m::biggest(a, b) }
+         spec! { ensures: ret == a }
+         pub fn min_cannot_prove_this(a: u32, b: u32) -> u32 { m::min(a, b) }";
+    told_apart(&[("m", m), ("d", d)]);
+}

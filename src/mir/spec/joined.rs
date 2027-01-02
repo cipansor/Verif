@@ -400,7 +400,8 @@ impl Crate {
                     Res::Item(item) if !self.is_called(item, name) => {}
                     Res::Item(item) if found.is_none_or(|f| f == item) => found = Some(item),
                     Res::Item(_) => return None,
-                    Res::External(p) if is_std(&p) => {}
+                    // `pub use std::cmp::max as biggest` is printed like a `max` of this one.
+                    Res::External(p) if is_std(&p) && !p.ends_with(&format!("::{name}")) => {}
                     Res::Unknown if self.import(m, u, Space::Types) != Res::Unknown => {}
                     _ => return None,
                 }
