@@ -398,3 +398,24 @@ fn a_crate_can_be_known_by_another_name() {
          spec! { ensures: ret == 2 } pub fn of_s_cannot_prove_this(s: &old::S) -> u32 { s.m() }";
     told_apart(&[("old:c", c), ("d", d)]);
 }
+
+/// A dump does not say of `core::cmp::max` or `u8::MAX` that it is another crate's.
+#[test]
+fn a_crate_can_have_the_name_of_what_the_language_has() {
+    let max = "mod imp { pub fn max<T>(a: T, _b: T) -> T { a } }
+         pub mod cmp { pub use crate::imp::max; }";
+    let of_max = |name: &str| {
+        format!(
+            "spec! {{ ensures: ret == if a > b {{ a }} else {{ b }} }}
+             pub fn max_cannot_prove_this(a: u32, b: u32) -> u32 {{ {name}::cmp::max(a, b) }}"
+        )
+    };
+    let limit = "mod imp { pub const MAX: core::primitive::u8 = 1; } pub use imp::MAX;";
+    let of_u8 = "spec! { ensures: ret == 255 }
+         pub fn top_cannot_prove_this() -> core::primitive::u8 { u8::MAX }";
+    told_apart(&[("core", max), ("d", &of_max("core"))]);
+    told_apart(&[("x:core", max), ("d", &of_max("x"))]);
+    told_apart(&[("alloc:x", max), ("d", &of_max("alloc"))]);
+    told_apart(&[("u8", limit), ("d", of_u8)]);
+    told_apart(&[("u8:x", limit), ("d", of_u8)]);
+}

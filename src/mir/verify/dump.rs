@@ -119,8 +119,14 @@ impl Dump {
                 // `priv:name=path`, and a name alone is looked for in the directories.
                 _ => {
                     if let Some((name, path)) = value.split_once('=') {
-                        let name = name.rsplit(':').next().unwrap_or(name);
-                        self.externs.push((name.to_string(), PathBuf::from(path)));
+                        // The standard library that Cargo builds itself is `noprelude:core=path`,
+                        // and is no more another crate than the one that comes with `rustc`.
+                        let (how, name) = name.rsplit_once(':').unwrap_or(("", name));
+                        let path = PathBuf::from(path);
+                        match how.split(',').any(|o| o == "noprelude") {
+                            true => self.libraries.retain(|l| l.file_stem() != path.file_stem()),
+                            false => self.externs.push((name.to_string(), path)),
+                        }
                     }
                 }
             }

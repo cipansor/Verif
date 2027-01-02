@@ -125,10 +125,17 @@ impl Specs {
     }
 
     /// Why nothing can be said of this crate: a type of its own that a dump prints like a
-    /// primitive one.
+    /// primitive one, or a crate that it is built with and that has the name of something else.
     pub(crate) fn unreadable(&self) -> Option<String> {
-        self.krate.like_a_primitive().map(|n| {
+        let of_a_type = self.krate.like_a_primitive().map(|n| {
             format!("the crate declares a type named `{n}`, which prints like the primitive one")
+        });
+        of_a_type.or_else(|| {
+            let n = self.krate.built_with_a_double()?;
+            Some(format!(
+                "the crate is built with one named `{n}`, whose items print like those of the \
+                 standard library or of a primitive type"
+            ))
         })
     }
 }

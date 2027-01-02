@@ -106,6 +106,14 @@ impl Crate {
         self.roots = vec![Root { name, externs, libraries, shared, ..Root::default() }];
     }
 
+    /// A crate that it is built with and whose items a dump prints like those of the standard
+    /// library or of a primitive type, or whose name the source has for one that is not that.
+    pub(crate) fn built_with_a_double(&self) -> Option<&str> {
+        let is_taken = |name: &&String| is_std(name) || !matches!(Ty::parse(name), Ty::Other(_));
+        let mut names = self.roots.iter().flat_map(|r| r.libraries.iter().chain(r.externs.keys()));
+        names.find(is_taken).map(String::as_str)
+    }
+
     /// Whether what a path is of can be in either of two crates with one name.
     pub(crate) fn is_in_either(&self, path: &str) -> bool {
         let of = path.split("::").next().unwrap_or_default();
