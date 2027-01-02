@@ -489,3 +489,26 @@ pub fn through(c: char) -> String { let mut s = String::new(); to(&mut s, c).unw
 "#,
     );
 }
+
+/// Which number a text is that has more than 64 bits is not described, and neither is whether it is
+/// one. What holds whatever it is is shown, and what does not is left open.
+#[test]
+fn a_number_of_128_bits_that_is_read_can_be_any() {
+    sorted(
+        r#"
+pub fn read(s: &str) -> u128 { s.parse().unwrap_or(0) }
+/// ensures: ret <= u128::MAX / 2
+pub fn halved(s: &str) -> u128 { u128::from_str_radix(s, 16).map_or(0, |n| n / 2) }
+pub fn more_is_not_known(s: &str) -> i128 { s.parse::<i128>().map_or(0, |n| n + 1) }
+/// ensures: ret < 5
+pub fn small_is_not_known(s: &str) -> u128 { s.parse().unwrap_or(0) }
+/// ensures: s != "7" || ret == 7
+pub fn seven_is_not_known(s: &str) -> u128 { s.parse().unwrap_or(0) }
+pub fn unwrapped_is_not_known(s: &str) -> u128 { s.parse().unwrap() }
+/// requires: radix < 50
+pub fn in_radix_cannot_prove_this(s: &str, radix: u32) -> bool {
+    u128::from_str_radix(s, radix).is_ok()
+}
+"#,
+    );
+}

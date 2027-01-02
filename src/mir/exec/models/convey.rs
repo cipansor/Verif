@@ -191,9 +191,10 @@ impl Machine<'_, '_> {
         if s.elem != Ty::U8 {
             return None;
         }
-        // The steps are taken in more bits than the type has.
+        // The steps are taken in more bits than the type has, and there are none for these.
         if int.width() > 64 {
-            return Some(Err(c.refuse("of a number with more than 64 bits")));
+            let any = self.any_of(c, &c.call.ret, "gives a number that is not known");
+            return Some(any.map(|v| vec![(st, v)]));
         }
         let (ok, value) = match self.read_digits(s, int, radix) {
             Ok(read) => read,

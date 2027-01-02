@@ -1611,8 +1611,8 @@ included. A call to one that is not on this list is `incomplete`.
   `split_inclusive`, `split_terminator`, `lines`, `split_whitespace` and `split_ascii_whitespace`,
   piece by piece; `is_char_boundary`, `is_ascii`, `make_ascii_lowercase` and what is like it;
   `push`, `push_str`, `insert`, `insert_str`, `pop`, `remove`, `truncate`, `+` and `+=`;
-  `from_utf8`, `parse` of an integer, a `bool` or a `char`. For `from_utf8_unchecked` it has to be
-  shown that the bytes are UTF-8.
+  `from_utf8`, `parse` of an integer, a `bool` or a `char`, where one of 128 bits can be any. For
+  `from_utf8_unchecked` it has to be shown that the bytes are UTF-8.
 - **`format!`, `to_string`, and `write!`, `write_str` and `write_char` to a `String`**, with `{}`,
   `{name}` and `{0}`: the text of texts, characters, `bool`s and integers, and what the `Display` of
   a type of the crate writes. So too for `{:?}` of integers, `bool`s, and types with a `Debug` that
