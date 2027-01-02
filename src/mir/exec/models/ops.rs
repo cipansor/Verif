@@ -10,11 +10,14 @@ use crate::mir::exec::models::numeric::one;
 use crate::mir::exec::models::{Model, StdCall};
 use crate::mir::exec::rvalue::usize_word;
 use crate::mir::exec::state::State;
-use crate::mir::exec::value::{EnumValue, Loc, Seq, Step, Target, Value};
+use crate::mir::exec::value::{EnumValue, Loc, Seq, Step, Target, Value, constant};
 use crate::mir::parse::{Int, Ty};
 use crate::smt;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+
+/// The longest array that the library has a `Default` for.
+const MAX_DEFAULTS: u64 = 32;
 
 impl<'a> Machine<'_, 'a> {
     pub(crate) fn trait_call(&mut self, mut st: State, c: &StdCall<'_>) -> Model {
@@ -84,6 +87,9 @@ impl<'a> Machine<'_, 'a> {
             ("AsRef" | "AsMut" | "Borrow" | "BorrowMut", _) => self.as_sequence(st, c),
             ("Extend", "extend") => self.extend(st, c),
             ("Write", "write_fmt") if self.is_text_type(c) => self.written_behind(st, c),
+            ("Write", "write_str" | "write_char") if self.is_text_type(c) => {
+                self.written_at_once(st, c)
+            }
             ("Write", "write_fmt") => self.written_to(st, c),
             // What was in it was moved out, as in `let x = *b;`, or is dropped by itself.
             ("Drop", "drop")
@@ -95,8 +101,10 @@ impl<'a> Machine<'_, 'a> {
                 Some(one(st, Value::unit()))
             }
             ("Default", "default") => {
-                let v = self.default_of(&c.call.ret)?;
-                Some(one(st, v))
+                if let Some(v) = self.default_of(&c.call.ret) {
+                    return Some(one(st, v));
+                }
+                self.default_by_parts(st, &c.call.ret, c.call.depth)
             }
             ("Clone", "clone") => self.clone_of(st, c),
             ("Fn" | "FnMut" | "FnOnce", "call" | "call_mut" | "call_once") => {
@@ -306,6 +314,50 @@ impl<'a> Machine<'_, 'a> {
         }
         let (args, tys) = (Vec::new(), Vec::new());
         Some(self.dispatch(st, &Call { name, args, tys, ret: ty.clone(), depth }))
+    }
+
+    /// `default` of a `Box`, an array or a tuple, which is that of each of its parts in order.
+    fn default_by_parts(&mut self, st: State, ty: &Ty, depth: u32) -> Model {
+        let shape = self.cx.layouts.shape(ty);
+        let parts = match &shape {
+            Shape::Box(to) => vec![to.clone()],
+            // The library has it for no longer ones.
+            Shape::Array(elem, n) => {
+                let n = constant(self.cx.array_len(n)?).filter(|n| *n <= MAX_DEFAULTS)?;
+                vec![elem.clone(); n as usize]
+            }
+            Shape::Record(def) if def.name.is_empty() => {
+                def.fields.iter().map(|f| f.ty.clone()).collect()
+            }
+            _ => return None,
+        };
+        let mut all = vec![(st, Vec::new())];
+        for ty in &parts {
+            let name = format!("<{} as std::default::Default>::default", ty_label(ty));
+            let (args, tys) = (Vec::new(), Vec::new());
+            let c = Call { name, args, tys, ret: ty.clone(), depth };
+            for (st, made) in std::mem::take(&mut all) {
+                let ways = match self.default_of(ty) {
+                    Some(v) => vec![(st, v)],
+                    None => match self.dispatch(st, &c) {
+                        Ok(ways) => ways,
+                        Err(why) => return Some(Err(why)),
+                    },
+                };
+                all.extend(ways.into_iter().map(|(st, v)| {
+                    let made: Vec<Value> = made.iter().cloned().chain([v]).collect();
+                    (st, made)
+                }));
+            }
+        }
+        let whole = |made: Vec<Value>| match &shape {
+            Shape::Box(_) => made.into_iter().next().map(|v| Value::Boxed(Rc::new(v))),
+            Shape::Array(elem, _) => Some(Value::array(elem.clone(), made)),
+            Shape::Record(def) => Some(Value::Record(def.clone(), made)),
+            _ => None,
+        };
+        let done = all.into_iter().map(|(st, made)| Some((st, whole(made)?)));
+        Some(Ok(done.collect::<Option<_>>()?))
     }
 
     /// A `Vec` that nothing is in, with no buffer.

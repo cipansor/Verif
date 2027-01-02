@@ -33,6 +33,12 @@ impl Machine<'_, '_> {
         Target::At(Loc::slot(self.cx.outside(Value::Sink(Rc::new(sink)))))
     }
 
+    /// One for a text of which nothing is known.
+    pub(crate) fn any_sink(&self) -> Target {
+        let sink = Sink { wrote: None, plain: false, failed: Some(false) };
+        Target::At(Loc::slot(self.cx.outside(Value::Sink(Rc::new(sink)))))
+    }
+
     /// The text that a `Formatter` writes to, through the reference to it, or to what
     /// `debug_struct` made of it.
     pub(crate) fn sink_of(&self, st: &State, v: &Value) -> Option<(Target, Rc<Sink>)> {
@@ -53,7 +59,12 @@ impl Machine<'_, '_> {
     }
 
     /// Write something behind what there is, or something that is not known.
-    fn writes(&self, st: &mut State, at: &Target, more: Option<Seq>) -> Result<(), Stuck> {
+    pub(crate) fn writes(
+        &self,
+        st: &mut State,
+        at: &Target,
+        more: Option<Seq>,
+    ) -> Result<(), Stuck> {
         let Value::Sink(sink) = self.cx.force(&st.mem.read_target(self.cx, at)) else {
             return Err("what is printed goes to where it cannot be followed".into());
         };

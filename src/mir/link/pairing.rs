@@ -99,7 +99,7 @@ impl<'a> Places<'a> {
                     let outer = self.specs.krate.impls[i].within.split(IMPL).next();
                     let (before, outer) =
                         (before.trim_end_matches("::"), outer.unwrap_or("").trim_end_matches("::"));
-                    before == outer || (!before.is_empty() && is_path_suffix(outer, before))
+                    !before.is_empty() && self.specs.krate.prints(outer, before) || before == outer
                 });
             for (&n, &i) in named.iter().zip(&with).filter(|_| agree) {
                 let within = &self.specs.krate.impls[i].within;
@@ -171,7 +171,7 @@ impl<'a> Places<'a> {
         let within = before.trim_end_matches("::");
         let mut hits = self.at(at).into_iter().filter(|&i| {
             let have = &self.specs.krate.impls[i].within;
-            within.is_empty() || have == within || is_path_suffix(have, within)
+            within.is_empty() && !self.specs.krate.whole || self.specs.krate.prints(have, within)
         });
         let first = hits.next()?;
         hits.next().is_none().then_some(first)
@@ -186,6 +186,7 @@ impl<'a> Places<'a> {
 pub(super) fn pair(
     names: &[Printed],
     paths: &[&str],
+    whole: bool,
     inside: &dyn Fn(usize) -> bool,
     usable: &dyn Fn(usize) -> bool,
 ) -> Vec<Option<usize>> {
@@ -222,7 +223,7 @@ pub(super) fn pair(
         if by_tail.get(tail(name)).is_some_and(|v| v.iter().any(|&i| paths[i] == name)) {
             continue;
         }
-        let may = |i: usize| !taken[i] && (name.contains("::") || !inside(i));
+        let may = |i: usize| !whole && !taken[i] && (name.contains("::") || !inside(i));
         if let Some(hit) = find(name, &|i| may(i) && is_path_suffix(paths[i], name)) {
             wanted.entry(hit).or_default().push(i);
         }

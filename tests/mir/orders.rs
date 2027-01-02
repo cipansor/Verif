@@ -396,3 +396,109 @@ fn a_comparison_takes_as_long_as_its_parts() {
     ",
     );
 }
+
+/// A crate can have a `Clone` or a `PartialEq` for a `Box<T>` or a `&T` where `T` has none. That
+/// was run for one that stands alone, and not for one that is a part of something.
+#[test]
+fn an_impl_for_a_pointer_is_that_of_a_part_too() {
+    none_is_proved(
+        "
+         use core::cmp::Ordering;
+         use core::fmt::{Debug, Formatter, Result};
+         use core::hash::{Hash, Hasher};
+         pub struct L(pub u8);
+         impl Clone for Box<L> { fn clone(&self) -> Self { Box::new(L(self.0 / 2)) } }
+         impl Debug for Box<L> { fn fmt(&self, _: &mut Formatter<'_>) -> Result { panic!() } }
+         impl Hash for Box<L> { fn hash<S: Hasher>(&self, _: &mut S) { panic!() } }
+         impl PartialEq for Box<L> { fn eq(&self, _: &Self) -> bool { false } }
+         impl PartialOrd for Box<L> {
+             fn partial_cmp(&self, _: &Self) -> Option<Ordering> { Some(Ordering::Less) }
+         }
+         spec! { requires: a.is_some(), ensures: ret == a.as_ref().unwrap().0 }
+         pub fn a_cannot_prove_this(a: &Option<Box<L>>) -> u8 {
+             match a.clone() { Some(b) => b.0, None => 0 }
+         }
+         spec! { ensures: ret[0].0 == a[0].0 }
+         pub fn b_cannot_prove_this(a: &[Box<L>; 1]) -> [Box<L>; 1] { a.clone() }
+         spec! { ensures: ret == a.0.0 }
+         pub fn c_cannot_prove_this(a: &(Box<L>, u8)) -> u8 { a.clone().0.0 }
+         #[derive(Clone)]
+         pub struct Has { all: Vec<Box<L>> }
+         spec! { requires: a.all.len() == 1, ensures: ret == a.all[0].0 }
+         pub fn d_cannot_prove_this(a: &Has) -> u8 { a.clone().all[0].0 }
+         pub fn e_cannot_prove_this(a: &Option<Box<L>>) -> String { format!(\"{a:?}\") }
+         pub fn f_cannot_prove_this<S: Hasher>(a: &Option<Box<L>>, s: &mut S) { a.hash(s) }
+         spec! { ensures: ret }
+         pub fn g_cannot_prove_this() -> bool { Some(Box::new(L(3))) == Some(Box::new(L(3))) }
+         spec! { ensures: ret }
+         pub fn h_cannot_prove_this() -> bool { vec![Box::new(L(3))] == vec![Box::new(L(3))] }
+         spec! { ensures: !ret }
+         pub fn i_cannot_prove_this() -> bool { Some(Box::new(L(3))) < Some(Box::new(L(3))) }
+         spec! { ensures: ret == (*a == *b) }
+         pub fn j_cannot_prove_this(a: &[Box<L>; 1], b: &[Box<L>; 1]) -> bool { a[0].0 == b[0].0 }
+         pub struct R(pub u8);
+         impl PartialEq for &R { fn eq(&self, _: &Self) -> bool { false } }
+         impl Debug for &R { fn fmt(&self, _: &mut Formatter<'_>) -> Result { panic!() } }
+         spec! { ensures: ret }
+         pub fn k_cannot_prove_this(a: &R) -> bool { Some(a) == Some(a) }
+         pub fn l_cannot_prove_this(a: &[&R]) -> String { format!(\"{a:?}\") }
+         pub struct W<T>(pub u8, pub T);
+         pub type Two<T> = Box<Box<W<T>>>;
+         use core::clone::Clone as Same;
+         impl<T: Copy> Same for Two<T> {
+             fn clone(&self) -> Self { Box::new(Box::new(W(self.0 / 2, self.1))) }
+         }
+         spec! { ensures: ret[0].0 == a[0].0 }
+         pub fn m_cannot_prove_this(a: &[Box<Box<W<u8>>>; 1]) -> [Two<u8>; 1] { a.clone() }
+    ",
+    );
+}
+
+/// The type that is compared is not all that says how: a `Box<T>` can be compared with a `T` in
+/// another way than two `T`s.
+#[test]
+fn two_types_are_not_compared_as_two_of_one() {
+    none_is_proved(
+        "
+         use core::marker::PhantomData;
+         #[derive(PartialEq, Debug)]
+         pub struct A(pub u8);
+         impl PartialEq<A> for Box<A> { fn eq(&self, _: &A) -> bool { false } }
+         impl PartialEq<Box<A>> for A { fn eq(&self, _: &Box<A>) -> bool { false } }
+         impl PartialEq<A> for &A { fn eq(&self, _: &A) -> bool { false } }
+         spec! { ensures: ret }
+         pub fn a_cannot_prove_this() -> bool { [Box::new(A(1))] == [A(1)] }
+         spec! { ensures: ret }
+         pub fn b_cannot_prove_this() -> bool { vec![A(1)] == vec![Box::new(A(1))] }
+         spec! { ensures: ret }
+         pub fn c_cannot_prove_this(a: &A) -> bool { [a] == [A(a.0)] }
+         spec! { ensures: ret == (a == b) }
+         pub fn d_cannot_prove_this(a: &[Box<A>; 1], b: &[A; 1]) -> bool { a[0].0 == b[0].0 }
+         pub fn e_cannot_prove_this() { assert_eq!([Box::new(A(1))], [A(1)]); }
+         #[derive(PartialEq)]
+         pub struct W<T>(pub u8, pub PhantomData<T>);
+         impl PartialEq<W<u16>> for W<u8> { fn eq(&self, _: &W<u16>) -> bool { false } }
+         spec! { requires: a[0].0 == b[0].0, ensures: ret }
+         pub fn f_cannot_prove_this(a: &[W<u8>; 1], b: &[W<u16>; 1]) -> bool { a == b }
+         spec! { ensures: ret == (a == b) }
+         pub fn g_cannot_prove_this(a: &W<u8>, b: &W<u16>) -> bool { a.0 == b.0 }
+         pub struct Own(pub u8);
+         impl PartialEq for Own { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
+         impl PartialEq<Own> for &Own { fn eq(&self, _: &Own) -> bool { false } }
+         spec! { ensures: ret }
+         pub fn h_cannot_prove_this(a: &Own) -> bool { [a] == [Own(a.0)] }
+    ",
+    );
+    told_apart(
+        "
+         pub struct Plain(pub u8);
+         impl PartialEq for Plain { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
+         impl PartialEq<u8> for Plain { fn eq(&self, o: &u8) -> bool { self.0 == *o } }
+         impl PartialEq<Plain> for u8 { fn eq(&self, o: &Plain) -> bool { *self == o.0 } }
+         spec! { ensures: ret }
+         pub fn a(a: u8) -> bool { [Plain(a)] == [Plain(a)] && Plain(a) == a && a == Plain(a) }
+         spec! { ensures: ret }
+         pub fn a_cannot_prove_this(a: u8, b: u8) -> bool { [Plain(a)] == [Plain(b)] }
+    ",
+    );
+}

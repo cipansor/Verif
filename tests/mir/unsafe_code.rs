@@ -1247,7 +1247,7 @@ fn the_sizes_of_today_are_those_of_rustc() {
         (u8, (u32, u8)), Option<u32>, Option<u8>, Option<f64>, Vec<u8>, String,
         std::ops::Range<u32>, [Mixed; 3], [(u8, u16); 5], Option<*const u32>, Option<*mut [u8]>,
         Option<(u8, u32)>, Option<One>, Option<bool>, Option<Kind>, Result<u8, u32>,
-        Option<std::num::NonZeroU32>, Option<Vec<u8>>, Option<Box<u8>>, Option<char>,
+        Option<std::num::NonZeroU32>, Option<std::num::NonZero<u8>>, Option<Vec<u8>>, Option<std::time::Duration>, Option<Box<u8>>, Option<char>,
         Tree, Some8, Room, Only, Text, Within, Option<Tree>, Option<Some8>, Option<Room>,
         Result<Tree, u8>, Result<u64, String>, Result<(), u8>, [Tree; 2], (Some8, u8),
     };
@@ -1263,11 +1263,7 @@ fn the_sizes_of_today_are_those_of_rustc() {
         let Some(o) = verify_src("it_is", &src) else { return };
         assert!(!matches!(o, FnOutcome::Failed { .. }), "`{ty}` has {size} bytes: {o}");
         let Some(o) = verify_src("it_is_not", &src) else { return };
-        let said = match ty {
-            "Option<std::num::NonZeroU32>" => !o.is_verified(),
-            _ => matches!(o, FnOutcome::Failed { .. }),
-        };
-        assert!(said, "`{ty}` has {size} bytes: {o}");
+        assert!(matches!(o, FnOutcome::Failed { .. }), "`{ty}` has {size} bytes: {o}");
     }
 }
 

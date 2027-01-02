@@ -23,6 +23,7 @@ pub(crate) enum Cached {
         one_step_each: Vec<String>,
         given: Vec<String>,
         processor: Vec<String>,
+        may_not_end: Vec<Site>,
     },
     Failed {
         kind: String,
@@ -42,6 +43,7 @@ impl Cached {
                 one_step_each,
                 given,
                 processor,
+                may_not_end,
             } => FnOutcome::Verified {
                 obligations,
                 panics_ruled_out,
@@ -49,6 +51,7 @@ impl Cached {
                 one_step_each,
                 given,
                 processor,
+                may_not_end,
             },
             Cached::Failed { kind, detail, clause, at } => {
                 FnOutcome::Failed { kind, detail, clause, at }
@@ -66,6 +69,7 @@ impl Cached {
                 one_step_each,
                 given,
                 processor,
+                may_not_end,
             } => Some(Cached::Verified {
                 obligations,
                 panics_ruled_out,
@@ -73,6 +77,7 @@ impl Cached {
                 one_step_each,
                 given,
                 processor,
+                may_not_end,
             }),
             FnOutcome::Failed { kind, detail, clause, at } => {
                 Some(Cached::Failed { kind, detail, clause, at })
@@ -135,10 +140,12 @@ impl Store {
                     one_step_each,
                     given,
                     processor,
+                    may_not_end,
                 }) => {
                     fields.insert(0, "V".into());
                     fields.extend([obligations.to_string(), panics_ruled_out.to_string()]);
-                    fields.extend(lists([as_long_as, one_step_each, given, processor]));
+                    let loops = may_not_end.iter().map(written).collect();
+                    fields.extend(lists([as_long_as, one_step_each, given, processor, &loops]));
                 }
                 Known::Found(Found { of, says, as_long_as, but_for }) => {
                     fields.insert(0, "S".into());
@@ -154,10 +161,7 @@ impl Store {
                     fields.insert(0, "F".into());
                     let clause = clause.as_ref().map_or(String::new(), |c| format!("`{c}"));
                     fields.extend([kind.clone(), detail.clone(), clause]);
-                    fields.extend(at.iter().map(|s| {
-                        let file = s.file.as_deref().map_or("".into(), Path::to_string_lossy);
-                        format!("{}:{}:{file}", s.line, s.col)
-                    }));
+                    fields.extend(at.iter().map(written));
                 }
             };
             let fields: Vec<String> = fields.iter().map(|f| escape(f)).collect();
@@ -171,6 +175,12 @@ impl Store {
         std::fs::write(&part, text)?;
         std::fs::rename(&part, &self.file)
     }
+}
+
+/// A place in a line of the store.
+fn written(at: &Site) -> String {
+    let file = at.file.as_deref().map_or("".into(), Path::to_string_lossy);
+    format!("{}:{}:{file}", at.line, at.col)
 }
 
 /// Some lists in one, with how long each is in front. A line that ends too early must not be a
@@ -201,7 +211,8 @@ fn entry(line: &str) -> Option<(String, Known)> {
     let (name, c) = match fields.as_slice() {
         [tag, name, a, b, names @ ..] if tag == "V" => {
             let (obligations, panics_ruled_out) = (a.parse().ok()?, b.parse().ok()?);
-            let [as_long_as, one_step_each, given, processor] = listed(names)?;
+            let [as_long_as, one_step_each, given, processor, loops] = listed(names)?;
+            let may_not_end = loops.iter().map(site).collect::<Option<Vec<Site>>>()?;
             (
                 name,
                 Known::Outcome(Cached::Verified {
@@ -211,6 +222,7 @@ fn entry(line: &str) -> Option<(String, Known)> {
                     one_step_each,
                     given,
                     processor,
+                    may_not_end,
                 }),
             )
         }
@@ -363,6 +375,7 @@ mod tests {
                 one_step_each: as_long_as.iter().rev().cloned().collect(),
                 as_long_as,
                 processor,
+                may_not_end: names.iter().map(|_| Site { file: None, line: 7, col: 5 }).collect(),
             })
         };
         let bound = |most: &str, names: &[&str]| {

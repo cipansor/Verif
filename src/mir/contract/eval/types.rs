@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 /// What the words of a contract stand for, besides its variables.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Words {
+    /// Where the contract is written, by the number of the scope.
+    pub(crate) scope: Option<usize>,
     /// The constants that it names, and `f()` for each function that it calls.
     pub(crate) consts: BTreeMap<String, Value>,
     /// When a constant has a value, for one that has none for some sizes.
@@ -23,6 +25,8 @@ pub(crate) struct Words {
     pub(crate) types: BTreeMap<String, Ty>,
     /// Its type parameters, with what each stands for if that is known.
     pub(crate) params: BTreeMap<String, Option<Ty>>,
+    /// The names of all type parameters in effect. Each hides a type of the same name.
+    pub(crate) hidden: Vec<String>,
     /// The methods that its type parameters have by what is asked of them.
     pub(crate) asked: Vec<ByBound>,
 }
@@ -52,7 +56,7 @@ impl<'a> Eval<'_, 'a> {
             return Ok(None);
         }
         let declared = declared(v);
-        let own = |ty: &Ty| cx.function(m, Meant::MethodOf(ty)).map(Some);
+        let own = |ty: &Ty| cx.function(m, Meant::MethodOf(ty, words.scope)).map(Some);
         let of_the_type = || declared.as_ref().map_or(Ok(None), own);
         let written = self.written(x).map(through);
         let param = match &written {
@@ -148,6 +152,12 @@ impl<'a> Eval<'_, 'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether an expression is certainly of a type that has elements, and no text.
+    pub(super) fn is_of_elements(&self, e: &Expr) -> bool {
+        let shape = self.written(e).map(|ty| self.s.cx.layouts.shape(&through(ty)));
+        matches!(shape, Some(Shape::Slice(_) | Shape::Array(..) | Shape::Vec(_)))
     }
 
     /// The type of an expression where the contract is written, if that is certain.

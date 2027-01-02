@@ -2,7 +2,9 @@
 //! does with each part of a value.
 
 use crate::driver::verdicts;
-use crate::support::{Files, none_is_proved, pick, probe_opts, rustc, told_apart, verify_all_src};
+use crate::support::{
+    Files, none_is_proved, pick, probe_opts, rustc, sorted, told_apart, verify_all_src,
+};
 use verif::mir::verify::{FnOutcome, MirOptions};
 
 /// The verdicts on every function of a source, whether it has a contract or not.
@@ -345,6 +347,209 @@ pub fn in_an_option_either(a: Never, b: Never) -> bool { Some(a) != Some(b) }
 pub fn in_a_box(a: Never, b: Never) -> bool { Box::new(a) != Box::new(b) }
 /// ensures: ret
 pub fn in_both(a: Never, b: Never) -> bool { Some(Box::new(a)) != Some(Box::new(b)) }
+"#,
+    );
+}
+
+/// `#[derive(Clone)]` asks for a `Clone` of each parameter, so a type that only has one in a
+/// `PhantomData` has `fn clone(&self) -> Self { *self }`. That does no more than the derived one.
+#[test]
+fn a_clone_that_copies_is_as_good_as_a_derived_one() {
+    sorted(
+        "
+         use core::marker::PhantomData;
+         pub struct Idx<T> { n: u32, of: PhantomData<fn() -> T> }
+         impl<T> Clone for Idx<T> { fn clone(&self) -> Self { *self } }
+         impl<T> Copy for Idx<T> {}
+         spec! { ensures: ret.is_some() == a.is_some() }
+         pub fn an_option(a: &Option<Idx<u8>>) -> Option<Idx<u8>> { a.clone() }
+         spec! { requires: a.len() > 0, ensures: ret == a[0].n }
+         pub fn a_vec(a: &Vec<Idx<u8>>) -> u32 { a.clone()[0].n }
+         pub fn a_box(a: &Box<[Idx<String>]>) -> Box<[Idx<String>]> { a.clone() }
+         spec! { ensures: ret.len() == n as usize }
+         pub fn many(n: u8) -> Vec<Option<Idx<u8>>> { vec![None; n as usize] }
+         #[derive(Clone)]
+         pub struct Has { at: Idx<Has>, all: Vec<Idx<Has>>, k: (u8, Idx<u8>) }
+         spec! { ensures: ret == a.at.n }
+         pub fn a_struct(a: &Has) -> u32 { a.clone().at.n }
+         spec! { requires: a.all.len() > 1, ensures: ret == a.all[0].n }
+         pub fn a_struct_cannot_prove_this(a: &Has) -> u32 { a.clone().all[1].n }
+
+         #[derive(Copy)]
+         pub struct Half(u8);
+         impl Clone for Half { fn clone(&self) -> Self { Half(self.0 / 2) } }
+         spec! { ensures: ret == a[0].0 }
+         pub fn half_is_not_known(a: &[Half; 1]) -> u8 { a.clone()[0].0 }
+         #[derive(Copy)]
+         pub struct From(u8);
+         impl Clone for From {
+             fn clone(&self) -> Self { *self }
+             fn clone_from(&mut self, o: &Self) { self.0 = o.0 / 2; }
+         }
+         spec! { ensures: ret == a[0].0 }
+         pub fn from_is_not_known(a: &[From; 1]) -> u8 {
+             let mut b = [From(0)];
+             b.clone_from(a);
+             b[0].0
+         }
+         pub struct Two<T>(u8, PhantomData<fn() -> T>);
+         impl Clone for Two<u8> { fn clone(&self) -> Self { *self } }
+         impl Copy for Two<u8> {}
+         impl Clone for Two<u16> { fn clone(&self) -> Self { Two(7, PhantomData) } }
+         spec! { ensures: ret == a[0].0 }
+         pub fn two_is_not_known(a: &[Two<u16>; 1]) -> u8 { a.clone()[0].0 }
+         pub struct Same(u8);
+         impl Clone for Same { fn clone(&self) -> Self { *ONE } }
+         impl Copy for Same {}
+         const ONE: &Same = &Same(1);
+         spec! { ensures: ret == a[0].0 }
+         pub fn same_is_not_known(a: &[Same; 1]) -> u8 { a.clone()[0].0 }
+    ",
+    );
+}
+
+/// What the library prints or hashes part by part runs the code that the crate has for the parts.
+/// It is run for any value, as often as you like.
+#[test]
+fn what_is_in_an_option_or_a_vec_is_printed_and_hashed_by_its_own_code() {
+    sorted(
+        r##"
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::fmt::{self, Debug, Formatter};
+use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
+pub struct Idx<T> { n: u32, of: PhantomData<fn() -> T> }
+impl<T> Debug for Idx<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "#{}", self.n) }
+}
+impl<T> Hash for Idx<T> {
+    fn hash<S: Hasher>(&self, state: &mut S) { self.n.hash(state) }
+}
+#[derive(Debug, Hash)]
+pub enum Kind { A(Option<Idx<u8>>), B { all: Vec<Idx<Kind>>, t: (u8, Idx<u8>) }, C(Box<Idx<u8>>) }
+pub fn shown(a: &Option<Idx<u8>>, f: &mut Formatter<'_>) -> fmt::Result { a.fmt(f) }
+pub fn text(a: &[Idx<u8>]) -> String { format!("{:?} {:#?}", a, Some(a)) }
+pub fn text_of_a_table(a: &HashMap<u8, Idx<u8>>) -> String { format!("{a:?}") }
+pub fn hashed<S: Hasher>(a: &Option<Idx<u8>>, s: &mut S) { a.hash(s) }
+pub fn hashed_by_the_library(a: &Vec<Idx<u8>>) -> u64 {
+    let mut s = DefaultHasher::new();
+    a.hash(&mut s);
+    s.finish()
+}
+pub struct Fast(u64);
+impl Hasher for Fast {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, b: &[u8]) { self.0 ^= b.len() as u64; }
+    fn write_u32(&mut self, n: u32) { self.0 = self.0.rotate_left(5) ^ n as u64; }
+}
+pub fn hashed_by_ours(a: &Vec<Idx<u8>>) -> u64 {
+    let mut s = Fast(0);
+    a.hash(&mut s);
+    s.finish()
+}
+spec! { ensures: ret == 0 }
+pub fn what_ours_makes_is_not_known(a: &[Idx<u8>; 1]) -> u64 {
+    let mut s = Fast(0);
+    a.hash(&mut s);
+    s.finish()
+}
+
+spec! { invariant: self.lo <= self.hi }
+pub struct Span { lo: u8, hi: u8 }
+impl Debug for Span {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "{}", self.hi - self.lo) }
+}
+impl Hash for Span {
+    fn hash<S: Hasher>(&self, state: &mut S) { state.write_u8(self.hi - self.lo) }
+}
+impl Span {
+    pub fn text(s: &[Span]) -> String { format!("{s:?}") }
+    pub fn text_cannot_prove_this(&mut self) -> String {
+        let hi = std::mem::replace(&mut self.hi, 0);
+        let s = format!("{:?}", Some(&*self));
+        self.hi = hi;
+        s
+    }
+    pub fn hash_cannot_prove_this<S: Hasher>(s: &mut S) {
+        let v = vec![Span { lo: 3, hi: 1 }];
+        v.hash(s);
+        std::mem::forget(v)
+    }
+}
+
+pub struct Odd_cannot_prove_this(pub u8);
+impl Debug for Odd_cannot_prove_this {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0 == 3 { panic!() }
+        f.write_str("x")
+    }
+}
+pub fn one_that_panics_is_not_known(a: &Option<Odd_cannot_prove_this>, f: &mut Formatter<'_>) -> fmt::Result { a.fmt(f) }
+pub fn one_in_a_table_is_not_known(a: &HashMap<u8, Vec<Odd_cannot_prove_this>>) -> String { format!("{a:?}") }
+pub struct Fails;
+impl Debug for Fails {
+    fn fmt(&self, _: &mut Formatter<'_>) -> fmt::Result { Err(fmt::Error) }
+}
+pub fn one_that_fails_is_not_known(a: &[Fails]) -> String { format!("{a:?}") }
+pub struct Once_cannot_prove_this(Cell<bool>);
+impl Debug for Once_cannot_prove_this {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.0.replace(true) { panic!() }
+        f.write_str("o")
+    }
+}
+pub fn the_second_time_is_not_known() -> String {
+    let o = [Once_cannot_prove_this(Cell::new(false))];
+    format!("{o:?}{o:?}")
+}
+pub struct Writes<'a>(&'a Cell<u8>);
+impl Debug for Writes<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { self.0.set(7); f.write_str("w") }
+}
+spec! { ensures: ret == 0 }
+pub fn what_it_writes_is_not_known(c: &Cell<u8>) -> u8 {
+    c.set(0);
+    let w = [Writes(c)];
+    let _ = format!("{w:?}");
+    c.get()
+}
+"##,
+    );
+}
+
+/// `default` of a `Box`, an array or a tuple is that of each of its parts, one after the other.
+#[test]
+fn the_default_of_a_part_is_the_one_that_the_crate_wrote() {
+    sorted(
+        r#"
+pub struct Own { a: u8, v: Vec<u16> }
+impl Default for Own { fn default() -> Self { Own { a: 7, v: Vec::new() } } }
+#[derive(Default)]
+pub struct Outer { o: Box<Own>, t: (Own, u8), r: [Own; 3], n: [u8; 4], z: Option<Box<Own>> }
+
+/// ensures: ret.a == 7
+pub fn boxed() -> Box<Own> { Box::default() }
+/// ensures: ret.a == 0
+pub fn boxed_cannot_prove_this() -> Box<Own> { Box::default() }
+/// ensures: ret[2].a == 7 && ret.len() == 3
+pub fn array() -> [Own; 3] { Default::default() }
+/// ensures: ret[2][1].a == 7
+pub fn arrays() -> [[Own; 2]; 3] { Default::default() }
+/// ensures: ret.0.a == 7 && ret.1 == 0 && !ret.2
+pub fn tuple() -> (Own, u8, bool) { Default::default() }
+/// ensures: ret.o.a == 7 && ret.t.0.a == 7 && ret.r[1].a == 7 && ret.n[3] == 0
+pub fn outer() -> Outer { Outer::default() }
+pub fn given<T: Default>() -> Box<T> { Box::default() }
+
+pub struct Bad_cannot_prove_this(u8);
+type Bad = Bad_cannot_prove_this;
+impl Default for Bad_cannot_prove_this { fn default() -> Self { panic!("there is none") } }
+pub fn bad_cannot_prove_this() -> Box<Bad> { Box::default() }
+pub fn bad_array_cannot_prove_this() -> [Bad; 2] { Default::default() }
+pub fn bad_tuple_cannot_prove_this() -> (u8, Bad) { Default::default() }
+pub fn no_array() -> [Bad; 0] { Default::default() }
 "#,
     );
 }

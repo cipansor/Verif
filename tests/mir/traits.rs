@@ -1826,3 +1826,29 @@ pub fn by_a_type_cannot_prove_this(x: u8, to: impl Write) -> fmt::Result { Eight
 "#,
     );
 }
+
+/// A function that is given an `impl Tr` can give it to another one, whose argument is written the
+/// same. What that runs depends on the type of the first call.
+#[test]
+fn an_argument_written_as_an_impl_can_be_handed_on() {
+    told_apart(
+        "pub trait Tr { fn m(&self) -> u8; }
+         impl Tr for u8 { fn m(&self) -> u8 { 1 } }
+         impl Tr for bool { fn m(&self) -> u8 { 2 } }
+         fn last(x: impl Tr) -> u8 { x.m() }
+         fn first(x: impl Tr) -> u8 { last(x) }
+         pub struct S(u8);
+         impl S {
+             fn new(x: impl Into<u8>, y: u8) -> S { S(x.into() + y) }
+             fn two(x: impl Into<u8>) -> S { Self::new(x, 2) }
+             fn swapped(a: impl Tr, b: impl Into<u8>) -> u8 { S::two(b).0 * 10 + first(a) }
+         }
+         spec! { ensures: ret == 1 } pub fn of_a_number() -> u8 { first(7u8) }
+         spec! { ensures: ret == 2 } pub fn of_a_bool() -> u8 { first(true) }
+         spec! { ensures: ret == 1 } pub fn of_a_bool_cannot_prove_this() -> u8 { first(true) }
+         spec! { ensures: ret.0 == 3 } pub fn into() -> S { S::two(true) }
+         spec! { ensures: ret.0 == 2 } pub fn into_cannot_prove_this() -> S { S::two(true) }
+         spec! { ensures: ret == 32 } pub fn both() -> u8 { S::swapped(false, 1u8) }
+         spec! { ensures: ret == 31 } pub fn both_cannot_prove_this() -> u8 { S::swapped(false, 1u8) }",
+    );
+}

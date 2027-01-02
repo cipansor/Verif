@@ -63,6 +63,16 @@ pub(crate) fn variables(roots: &[Term]) -> std::vec::Vec<u32> {
     })
 }
 
+/// What has to hold for `p` to, each once.
+#[cfg(feature = "std")]
+pub(crate) fn conjuncts(p: Pred) -> std::vec::Vec<Pred> {
+    with_engine(|e| {
+        let p = e.terms.open(p.0);
+        let all = e.terms.conjuncts(p);
+        all.into_iter().map(|id| Pred(e.terms.close(id))).collect()
+    })
+}
+
 /// The variables of what has to hold for `p` to, besides what `known` says.
 #[cfg(feature = "std")]
 pub(crate) fn variables_besides(p: Pred, known: &[Pred]) -> std::vec::Vec<u32> {

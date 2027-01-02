@@ -5,7 +5,7 @@
 //! first choice. What is found under a name may still be another item, and is compared in full.
 
 use crate::mir::parse::Ty;
-use crate::mir::parse::path::{std_path, tail, type_head};
+use crate::mir::parse::path::{is_std_alias, std_path, tail, type_head};
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::krate::{
     By, Crate, Glob, ImplDef, Item, Library, Named, Owner, Place, SourceFn, TraitId,
@@ -32,6 +32,8 @@ pub(crate) struct Index {
     of_another: BTreeMap<String, ByKind>,
     /// Those of a trait that is not known.
     unknown: Vec<usize>,
+    /// Those of a trait of another crate, which is not the library.
+    others: Vec<usize>,
     /// What has another name where it is imported.
     renamed: BTreeSet<String>,
     /// What is imported by a name of its own that need not be of the standard library.
@@ -180,6 +182,9 @@ impl Crate {
                 None => &mut index.own,
                 Some(TraitId::Local(t)) => index.of_a_trait.entry(t).or_default(),
                 Some(TraitId::External(path)) => {
+                    if std_path(&path).is_none() {
+                        index.others.push(i);
+                    }
                     index.of_another.entry(tail(&path).to_string()).or_default()
                 }
                 Some(TraitId::Unknown) => {
@@ -195,7 +200,11 @@ impl Crate {
     fn is_not_found(&self, name: &str) -> bool {
         match self.type_named(name) {
             Ok(Some(_)) => false,
-            Ok(None) => name.starts_with(['<', '?', '{']) || !name.contains("::"),
+            // One of another crate can be an alias, or have another name there.
+            Ok(None) => std_path(name).is_none_or(|path| {
+                let old = |of: &str| tail(path).len() > of.len() && tail(path).starts_with(of);
+                is_std_alias(path) || old("NonZero") || old("Atomic")
+            }),
             Err(()) => true,
         }
     }
@@ -248,7 +257,7 @@ impl Crate {
         };
         match only(true)? {
             Some(hit) => Ok(Some(hit)),
-            None if whole || std_path(path).is_some() => Ok(None),
+            None if whole || self.whole || std_path(path).is_some() => Ok(None),
             None => match only(false)? {
                 None if self.is_of_another(path) => Err(()),
                 hit => Ok(hit),
@@ -401,9 +410,36 @@ impl Crate {
         &self.index.unknown
     }
 
+    /// The `impl`s of a trait of another crate than the library's.
+    pub(crate) fn impls_of_others(&self) -> &[usize] {
+        &self.index.others
+    }
+
     /// Every `impl` of a trait of the crate.
     pub(crate) fn impls_of(&self, t: usize) -> impl Iterator<Item = &ImplDef> {
-        self.all(self.index.of_a_trait.get(&t)).into_iter().map(|i| &self.impls[i])
+        self.impls_numbered(t).into_iter().map(|i| &self.impls[i])
+    }
+
+    /// Their numbers.
+    pub(crate) fn impls_numbered(&self, t: usize) -> Vec<usize> {
+        self.all(self.index.of_a_trait.get(&t))
+    }
+
+    /// Those of a trait of another crate, by its last name.
+    pub(crate) fn impls_of_another(&self, name: &str) -> Vec<usize> {
+        self.all(self.index.of_another.get(name))
+    }
+
+    /// Those of no trait that have a function or a constant of this name.
+    pub(crate) fn own_impls_with(&self, name: &str) -> Vec<usize> {
+        let fns = self.fns_named(name).iter().map(|&i| self.fns[i].owner);
+        let consts = self.consts_ending(name).iter().map(|&i| self.consts[i].owner);
+        let block = |owner| match owner {
+            Owner::Impl(i) if self.impls[i].of.is_none() => Some(i),
+            _ => None,
+        };
+        let all: BTreeSet<usize> = fns.chain(consts).filter_map(block).collect();
+        all.into_iter().collect()
     }
 
     fn all(&self, of: Option<&ByKind>) -> Vec<usize> {

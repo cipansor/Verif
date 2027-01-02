@@ -87,6 +87,8 @@ pub(crate) struct Memory {
     left: Rc<BTreeMap<Slot, u32>>,
     /// How many of these times it was through a place that can stand for it, which is there still.
     own: Rc<BTreeMap<(Slot, Slot), u32>>,
+    /// What was written to a place, the second one, through the first one that can stand for it.
+    through: Rc<BTreeMap<(Slot, Slot), Rc<Value>>>,
     /// The numbers of the [`Source`]s that code which came from elsewhere can have kept references
     /// to.
     ///
@@ -212,6 +214,31 @@ impl Memory {
     /// What was written to a slot on this path.
     pub(super) fn there(&self, slot: Slot) -> Option<&Value> {
         self.slots.get(&slot).map(|v| &**v)
+    }
+
+    /// The same, to ask later whether it [`still_has`](Memory::still_has) that.
+    pub(super) fn what_is_at(&self, slot: Slot) -> Option<Rc<Value>> {
+        self.slots.get(&slot).cloned()
+    }
+
+    /// Whether nothing else was written to a slot since this was there.
+    pub(super) fn still_has(&self, slot: Slot, was: &Option<Rc<Value>>) -> bool {
+        match (self.slots.get(&slot), was) {
+            (Some(now), Some(was)) => Rc::ptr_eq(now, was) || now == was,
+            (now, was) => now.is_none() && was.is_none(),
+        }
+    }
+
+    /// The same, but for what was written through `by`, which can stand for the slot.
+    pub(super) fn has_from(&self, by: Slot, slot: Slot) -> bool {
+        self.through.get(&(by, slot)).is_some_and(|v| self.still_has(slot, &Some(v.clone())))
+    }
+
+    /// What is in a slot by now was written there through `by`.
+    pub(super) fn is_from(&mut self, by: Slot, slot: Slot) {
+        if let Some(v) = self.what_is_at(slot) {
+            Rc::make_mut(&mut self.through).insert((by, slot), v);
+        }
     }
 
     /// The cells of which the function has, or had, a `Ref`.
@@ -1074,9 +1101,30 @@ impl Memory {
             };
             slots.insert(*slot, merged);
         }
+        let mut through = a.through.clone();
+        if !Rc::ptr_eq(&a.through, &b.through) {
+            Rc::make_mut(&mut through).retain(|(by, slot), v| {
+                let is_last = a.has_from(*by, *slot) && b.has_from(*by, *slot);
+                slots.get(slot).filter(|_| is_last).map(|now| *v = now.clone()).is_some()
+            });
+        }
         let shaken = Memory::both_shaken(cx, a, b, false);
         let copies = Copies::select(c, &a.copies, &b.copies);
-        Memory { slots, freed, room, owner, spare, lives, left, own, kept, last, shaken, copies }
+        Memory {
+            slots,
+            freed,
+            room,
+            owner,
+            spare,
+            lives,
+            left,
+            own,
+            through,
+            kept,
+            last,
+            shaken,
+            copies,
+        }
     }
 
     /// A reference to a whole sequence as one to the part that is all of it, where the other one

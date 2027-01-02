@@ -24,7 +24,7 @@ use std::rc::Rc;
 ///
 /// Without a path there is no directory to look for other files in, and each such
 /// module is a stray.
-pub(super) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
+pub(crate) fn read_crate(path: Option<&Path>, text: &str, build: &Build) -> Crate {
     // What a name stands for is known when all of the crate is read.
     read(path, text, build, true)
         .or_else(|| read(path, text, build, false))
@@ -53,6 +53,7 @@ fn read(path: Option<&Path>, text: &str, build: &Build, knows_arms: bool) -> Opt
         knows_arms,
         by_arms: BTreeSet::new(),
         macro_uses: Vec::new(),
+        over: Vec::new(),
     };
     r.krate.scopes.push(Scope::default());
     let dir = path.map(|p| p.parent().unwrap_or(Path::new("")).to_path_buf());
@@ -93,6 +94,8 @@ struct Reader<'c> {
     by_arms: BTreeSet<(String, ScopeId, bool)>,
     /// The crates that all macros are taken from.
     macro_uses: Vec<String>,
+    /// The attributes over the item being read and those it is in, that can be macros.
+    over: Vec<Over>,
 }
 
 /// How deep macros may expand to one another. It is the limit of `rustc`.
@@ -231,6 +234,14 @@ impl Reader<'_> {
             let named = not_seen.words.iter().filter(|w| names.contains(*w)).cloned();
             not_seen.calls.extend(named.collect::<Vec<_>>());
         }
+        // Any word can be the name of a macro that is called with the rest.
+        let mut left: Vec<String> = not_seen.of_items.iter().cloned().collect();
+        while let Some(name) = left.pop() {
+            for (m, _) in self.macros.iter().filter(|(m, _)| m.name == name) {
+                let new = m.words.iter().filter(|w| not_seen.of_items.insert((*w).clone()));
+                left.extend(new.cloned());
+            }
+        }
         let mut left: Vec<String> = not_seen.calls.iter().cloned().collect();
         while let Some(name) = left.pop() {
             for (m, _) in self.macros.iter().filter(|(m, _)| m.name == name) {
@@ -246,7 +257,11 @@ impl Reader<'_> {
         not_seen.others = not_seen
             .calls
             .iter()
-            .any(|c| !names.contains(c) && !OF_EXPRESSIONS.contains(&c.as_str()));
+            .find(|c| !names.contains(*c) && !OF_EXPRESSIONS.contains(&c.as_str()))
+            .cloned();
+        if not_seen.others.is_some() {
+            not_seen.given.extend(not_seen.words.iter().cloned());
+        }
         for (n, (m, contract)) in self.macros.iter().enumerate() {
             let Some(at) = contract else { continue };
             if !self.expanded.contains(&n) || self.krate.not_seen.calls.contains(&m.name) {
@@ -272,6 +287,13 @@ impl Reader<'_> {
         self.krate.scopes.push(scope);
         self.krate.scopes.len() - 1
     }
+}
+
+/// Whether the word at `i` is the name of a macro that is called there. There is a `!` in
+/// `a != b` and in `if !a` too.
+pub(super) fn is_a_call(t: &Tokens<'_>, i: usize) -> bool {
+    let named = t.ident(i).is_some_and(|n| !NOT_MACROS.contains(&n));
+    named && t.text(i + 1) == "!" && t.text(i + 2) != "="
 }
 
 /// The names of some parameters.
@@ -392,6 +414,15 @@ fn needed(t: &Tokens<'_>, a: &Attr) -> Vec<Needed> {
         all.split(',').map(|name| Needed { name: name.trim().to_string(), sure }).collect()
     };
     read.flat_map(one).collect()
+}
+
+/// The path of an attribute, without what it is given.
+fn attribute_path(t: &Tokens<'_>, a: &Attr) -> String {
+    let mut to = a.from + 1;
+    while to < a.to && (t.text(to) == "::" || t.text(to - 1) == "::") {
+        to += 1;
+    }
+    t.source(a.from, to).replace(' ', "")
 }
 
 /// Whether what an attribute makes of an item is known.
@@ -571,7 +602,10 @@ impl<'s> Items<'_, '_, 's> {
         for i in from..t.close(open) {
             let Some(word) = t.ident(i) else { continue };
             self.r.krate.not_seen.words.insert(word.to_string());
-            if t.text(i + 1) == "!" {
+            if self.r.bodies == 0 {
+                self.r.krate.not_seen.of_items.insert(word.to_string());
+            }
+            if is_a_call(t, i) {
                 self.r.krate.not_seen.calls.insert(word.to_string());
             }
         }
@@ -718,7 +752,9 @@ impl<'s> Items<'_, '_, 's> {
                     let first = front.attrs.len();
                     expand(self.r.cfg, t, whole, &mut front.attrs);
                     for a in &front.attrs[first..] {
-                        self.r.krate.not_seen.attributes |= !is_builtin(t, a);
+                        if !is_builtin(t, a) {
+                            self.r.krate.not_seen.attributes = Some(t.source(a.from, a.to));
+                        }
                         if t.ident(a.from) == Some("doc") {
                             let line = t.at(a.from).line;
                             let text = attr_value(t, a).unwrap_or_default();
@@ -865,7 +901,26 @@ impl<'s> Items<'_, '_, 's> {
     }
 
     /// Read the item at `i` and return the index after it.
-    fn item(
+    fn item(&mut self, scope: ScopeId, i: usize, end: usize, owner: Owner, front: Front) -> usize {
+        let t = self.t;
+        let before = self.r.over.len();
+        let others =
+            front.attrs.iter().filter(|a| t.ident(a.from) != Some("derive") && !is_builtin(t, a));
+        let others = others.map(|a| Over { scope, path: attribute_path(t, a) });
+        self.r.over.extend(others);
+        // What is in the item is given to the macro as well.
+        if before == 0 && !self.r.over.is_empty() {
+            let after = item_end(t, i, end);
+            let all = front.attrs.iter().flat_map(|a| a.from..a.to).chain(i..after);
+            let given = all.filter_map(|i| t.ident(i)).map(str::to_string);
+            self.r.krate.not_seen.given.extend(given);
+        }
+        let after = self.item_under(scope, i, end, owner, front);
+        self.r.over.truncate(before);
+        after
+    }
+
+    fn item_under(
         &mut self,
         scope: ScopeId,
         i: usize,
@@ -919,6 +974,7 @@ impl<'s> Items<'_, '_, 's> {
             let id = self.r.krate.fns.len();
             let after = self.function(scope, start, k, end, owner, presence, contract);
             self.r.krate.fns[id].exported = exported;
+            self.r.krate.fns[id].sight = sight;
             self.r.krate.fns[id].is_unsafe = (start..k).any(|j| t.text(j) == "unsafe");
             self.r.krate.fns[id].needs = needs;
             return after;
@@ -929,6 +985,11 @@ impl<'s> Items<'_, '_, 's> {
             }
             return after;
         }
+        // A macro over one can make it lead elsewhere.
+        let leads = match word {
+            "type" | "use" if !self.r.over.is_empty() => presence.and(Presence::Unknown),
+            _ => presence,
+        };
         let attrs = std::mem::take(&mut front.attrs);
         let invariant = (word == "struct").then(|| self.invariant(&mut front, name, k)).flatten();
         let what = match word {
@@ -974,14 +1035,14 @@ impl<'s> Items<'_, '_, 's> {
                 self.items(inner, open + 1, body, Owner::Trait(id));
             }
             "impl" => self.implementation(scope, start, k, body, presence),
-            "type" => self.alias(scope, k, after, owner, name, presence, sight),
+            "type" => self.alias(scope, k, after, owner, name, leads, sight),
             "const" | "static" => self.constant(scope, k, after, owner, presence, sight),
             "use" => {
                 let mut path = Vec::new();
                 if t.text(k + 1) == "::" {
                     path.push(String::new());
                 }
-                self.imports(scope, k + 1, body, path, presence, sight);
+                self.imports(scope, k + 1, body, path, leads, sight);
             }
             "extern" if t.text(k + 1) == "crate" => {
                 let krate = t.ident(k + 2).unwrap_or("").to_string();
@@ -993,7 +1054,9 @@ impl<'s> Items<'_, '_, 's> {
                 library.has_alloc |= krate == "alloc" && presence == Presence::Yes;
                 let alias = if t.text(k + 3) == "as" { t.text(k + 4) } else { &krate };
                 let path = vec![String::new(), krate.clone()];
-                self.import(scope, path, Some(alias.to_string()), presence, sight);
+                self.import(scope, path, Some(plain(alias).to_string()), presence, sight);
+                let own = &mut self.r.krate.scopes[scope].uses;
+                own.iter_mut().last().into_iter().for_each(|u| u.is_crate = true);
             }
             "extern" if t.text(body) == "}" && t.text(self.open_of(body)) == brace => {
                 self.items(scope, self.open_of(body) + 1, body, owner);
@@ -1206,6 +1269,7 @@ impl<'s> Items<'_, '_, 's> {
             at: self.place(start),
             presence,
             exported: false,
+            sight: Sight::Module,
             is_unsafe: false,
             loosens: Vec::new(),
             says_unsafe: (start..t.close(stop)).any(|j| t.text(j) == "unsafe"),
@@ -1361,10 +1425,9 @@ impl<'s> Items<'_, '_, 's> {
         let public = self.public_fields(open);
         let invariant = None;
         let own = params.clone();
-        let is_a_macro = |a: &&Attr| t.ident(a.from) != Some("derive") && !is_builtin(t, a);
-        let remade = attrs.iter().find(is_a_macro).map(|a| type_text(t, a.from, a.from + 1));
         let (open, by) = (public, By::Contract);
-        let def = StructDef { path, scope, params: own, fields, open, repr, invariant, by, remade };
+        let over = self.r.over.clone();
+        let def = StructDef { path, scope, params: own, fields, open, repr, invariant, by, over };
         self.r.krate.structs.push(def);
         self.derives(scope, name, &params, attrs);
     }
@@ -1490,7 +1553,8 @@ impl<'s> Items<'_, '_, 's> {
         let variants = self.variants(self.open_of(close));
         self.declare(scope, name, Item::Enum(self.r.krate.enums.len()), presence, sight);
         let repr = self.repr(attrs);
-        let def = EnumDef { path: path.clone(), scope, params: params.clone(), variants, repr };
+        let (own, over) = (params.clone(), self.r.over.clone());
+        let def = EnumDef { path: path.clone(), scope, params: own, variants, repr, over };
         self.r.krate.enums.push(def);
         self.derives(scope, name, &params, attrs);
     }
@@ -1580,8 +1644,11 @@ impl<'s> Items<'_, '_, 's> {
         });
         let ty_at = divide.map_or(i, |d| d + 1);
         let of = divide.filter(|_| !negative).map(|d| self.trait_ref(i, d));
-        let (_, wheres) = self.conditions(stop + 1, open, &mut params);
+        let (of_self, mut wheres) = self.conditions(stop + 1, open, &mut params);
         let ty = type_text(t, ty_at, stop);
+        if !of_self.is_empty() {
+            wheres.push(Where { ty: Ty::parse(&ty), bounds: of_self });
+        }
         let id = self.r.krate.impls.len();
         let within = self.r.krate.scopes[scope].path.clone();
         let inner = join(&within, &format!("impl#{id}"));
@@ -1665,7 +1732,14 @@ impl<'s> Items<'_, '_, 's> {
             self.declare(scope, name, Item::Const(self.r.krate.consts.len()), presence, sight);
             let init = eq.map(|e| t.source(e + 1, after - 1));
             let ty = self.ty(at + 2, eq.unwrap_or(after - 1));
-            self.r.krate.consts.push(ConstDef { path: path.clone(), owner, scope, ty, init });
+            self.r.krate.consts.push(ConstDef {
+                path: path.clone(),
+                owner,
+                scope,
+                ty,
+                sight,
+                init,
+            });
         }
         if let Some(e) = eq {
             let inner = self.r.scope(scope, path, Vec::new(), self.r.krate.scopes[scope].owner);
@@ -1681,7 +1755,7 @@ impl<'s> Items<'_, '_, 's> {
         presence: Presence,
         sight: Sight,
     ) {
-        let u = Use { path, name, presence, sight, glob: Glob::Pending };
+        let u = Use { path, name, presence, sight, glob: Glob::Pending, is_crate: false };
         self.r.krate.scopes[scope].uses.push(u);
     }
 

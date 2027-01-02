@@ -99,6 +99,13 @@ impl Cfg {
         self.loops.get(&header).is_some_and(|b| b.contains(&block))
     }
 
+    /// The blocks that the entry leads to, each before those that it goes to.
+    pub(crate) fn blocks(&self) -> Vec<usize> {
+        let mut all: Vec<usize> = self.rank.keys().copied().collect();
+        all.sort_by_key(|b| self.rank[b]);
+        all
+    }
+
     /// The headers, outermost and earliest first.
     pub(crate) fn headers(&self) -> &[usize] {
         &self.order

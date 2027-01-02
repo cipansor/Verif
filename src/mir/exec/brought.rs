@@ -22,7 +22,7 @@ use crate::mir::exec::state::State;
 use crate::mir::exec::steps::number;
 use crate::mir::exec::symbols::{GUESSED, Kind, Show, Symbols};
 use crate::mir::exec::value::{self, Elements, Iter, Maker, Sink, Target, Value};
-use crate::mir::parse::path::{split_as, split_last, tail, type_args, type_head};
+use crate::mir::parse::path::{said, split_as, split_last, tail, type_args, type_head};
 use crate::mir::parse::{Int, Real, Ty};
 use crate::mir::spec::krate::Owner;
 use crate::smt::{self, Var};
@@ -52,6 +52,8 @@ pub(super) struct Visit<'c> {
     pub(super) tys: &'c [Ty],
     pub(super) ret: &'c Ty,
     pub(super) lasts: Lasts,
+    /// Whether it is a function of the library, which does not panic. It is only not followed.
+    pub(super) is_of_library: bool,
 }
 
 /// How many steps a call of it is.
@@ -179,7 +181,7 @@ impl<'a> Machine<'_, 'a> {
             return None;
         }
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
-        let name = format!("`{}`", c.name);
+        let name = format!("`{}`", said(&c.name));
         let is_one = self.is_one_call(&path) && !self.names_code_of_the_crate(&path);
         let lasts = match () {
             () if is_one => Lasts::Once,
@@ -189,7 +191,7 @@ impl<'a> Machine<'_, 'a> {
             () => Lasts::Steps(None),
         };
         let (args, tys, ret) = (&c.args, &c.tys, &c.ret);
-        let visit = Visit { name: &name, label, args, tys, ret, lasts };
+        let visit = Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false };
         let done = self.visit(st.clone(), &visit);
         self.notes_what_is_not_printed(&path, &done);
         Some(done)
@@ -221,9 +223,10 @@ impl<'a> Machine<'_, 'a> {
     /// what it is given it can only change as anybody can.
     pub(super) fn call_outside(&mut self, st: State, c: &Call) -> Result<Returns, Stuck> {
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
-        let name = format!("`{}`", c.name);
+        let name = format!("`{}`", said(&c.name));
         let (args, tys, ret) = (&c.args, &c.tys, &c.ret);
-        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts: Lasts::Steps(None) })
+        let lasts = Lasts::Steps(None);
+        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false })
     }
 
     /// A call with what is known of a value whose type came with the caller: that nothing got
@@ -255,7 +258,8 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Returns, Stuck> {
         let label = format!("{name}(..)");
         let name = format!("`{}`", name.replace(GUESSED, ""));
-        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts: Lasts::Once })
+        let lasts = Lasts::Once;
+        self.visit(st, &Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false })
     }
 
     /// What a report calls a function that is a value of a type parameter: the name of the only
@@ -320,8 +324,10 @@ impl<'a> Machine<'_, 'a> {
         }
         let tys = v.tys.iter().map(|ty| (String::new(), ty.clone()));
         self.passes_invariants(&st, v.args, &tys.collect::<Vec<_>>())?;
-        self.report.brought.insert(name.to_string());
-        self.seen_after_a_panic(&st, st.path);
+        if !v.is_of_library {
+            self.report.brought.insert(name.to_string());
+            self.seen_after_a_panic(&st, st.path);
+        }
         self.at_start = false;
         self.passes_all(&st, v.args, v.tys);
         for (arg, ty) in v.args.iter().zip(v.tys) {
@@ -359,6 +365,7 @@ impl<'a> Machine<'_, 'a> {
             return Ok(Vec::new());
         }
         let ret = self.cx.any_at(v.ret, &v.label, None, left_by_others(self.cx, &st));
+        self.cx.has_written(&st.mem);
         st.absorb(self.cx);
         Ok(vec![(st, ret)])
     }
@@ -391,43 +398,52 @@ impl<'a> Machine<'_, 'a> {
         Ok(())
     }
 
-    /// Call methods of a value any number of times, in any order and with anything: whoever does
-    /// that is not here. Each is called once, on what any number of calls before can have left,
-    /// and that is all there is to show. `Err` where that is not known.
+    /// Call functions that are given these values, or what is in them, any number of times and in
+    /// any order: whoever does that is not here. An argument that is not known can be anything.
+    /// Each is called once, on what any number of calls before can have left, and that is all
+    /// there is to show. `Err` where that is not known, and else what they gave.
     pub(super) fn call_often(
         &mut self,
         st: &mut State,
-        of: (&Value, &Ty),
-        methods: &[Call],
+        (given, tys): (&[Value], &[Ty]),
+        calls: &[Call],
         by: &str,
-    ) -> Result<(), Stuck> {
+    ) -> Result<Returns, Stuck> {
         let mut open = Vec::new();
-        self.opens(st, of.0, of.1, false, 0, &mut open)
-            .map_err(|what| format!("{by} changes a value that has {what}"))?;
-        let has = [(String::new(), of.1.clone())];
-        let this = std::slice::from_ref(of.0);
-        self.passes_invariants(st, this, &has)?;
-        self.changes_inside(st, Some((this, std::slice::from_ref(of.1))));
-        self.others_run(st, this, false);
+        for (v, ty) in given.iter().zip(tys) {
+            self.opens(st, v, ty, false, 0, &mut open)
+                .map_err(|what| format!("{by} changes a value that has {what}"))?;
+        }
+        let has: Vec<(String, Ty)> = tys.iter().map(|ty| (String::new(), ty.clone())).collect();
+        self.passes_invariants(st, given, &has)?;
+        self.changes_inside(st, Some((given, tys)));
+        self.others_run(st, given, false);
         self.cx.begins_to_guess();
         self.often.insert(by.to_string());
         let left = format!("{GUESSED}what {by} leaves");
-        let before = self.follow(st, of.0);
+        // Of what it is given to change, with what is in there.
+        let changed = given.iter().zip(tys);
+        let changed = changed.filter(|(_, ty)| matches!(ty, Ty::Ref { mutable: true, .. }));
+        let changed: Vec<(&Value, Value)> = changed.map(|(v, _)| (v, self.follow(st, v))).collect();
         let lost = || format!("what {by} leaves is not known");
         self.leaves_any(st, open, &left).map_err(|()| lost())?;
         // A `&mut` in it is the same one, for each call is shown to leave it.
-        if let Value::Ref(at) = self.cx.force(of.0) {
-            let v = self.with_refs_of(self.cx.force(&st.mem.read_target(self.cx, &at)), &before);
-            st.mem.write_target(self.cx, &at, v).map_err(|_| lost())?;
+        for (v, before) in &changed {
+            if let Value::Ref(at) = self.cx.force(v) {
+                let now = self.cx.force(&st.mem.read_target(self.cx, &at));
+                let now = self.with_refs_of(now, before);
+                st.mem.write_target(self.cx, &at, now).map_err(|_| lost())?;
+            }
         }
         st.absorb(self.cx);
-        for c in methods {
+        let mut gave = Vec::new();
+        for c in calls {
             let mut st = st.clone();
             let called = self.cx.any_at(&Ty::Bool, &format!("{GUESSED}{by} calls it"), None, LEFT);
             let Value::Bool(called) = self.cx.force(&called) else { return Err(by.into()) };
             st.assume(called);
             let mut args = c.args.clone();
-            for (v, ty) in args.iter_mut().zip(&c.tys).skip(1) {
+            for (v, ty) in args.iter_mut().zip(&c.tys).filter(|(v, _)| **v == Value::Unknown) {
                 *v = self.cx.any_at(
                     ty,
                     &format!("{GUESSED}what {by} gives"),
@@ -435,16 +451,20 @@ impl<'a> Machine<'_, 'a> {
                     left_by_others(self.cx, &st),
                 );
             }
-            for (st, _) in self.dispatch(st, &Call { args, ..c.clone() })? {
-                self.passes_invariants(&st, this, &has)?;
-                let after = self.follow(&st, of.0);
-                if after != self.with_refs_of(after.clone(), &before) {
-                    return Err(format!("`{}` may put another reference in place of one", c.name));
+            for (st, v) in self.dispatch(st, &Call { args, ..c.clone() })? {
+                self.passes_invariants(&st, given, &has)?;
+                for (v, before) in &changed {
+                    let after = self.follow(&st, v);
+                    if after != self.with_refs_of(after.clone(), before) {
+                        let name = &c.name;
+                        return Err(format!("`{name}` may put another reference in place of one"));
+                    }
                 }
+                gave.push((st, v));
             }
         }
         self.takes_unknown(st, format!("how often {by} calls something is not known"));
-        Ok(())
+        Ok(gave)
     }
 
     /// A value with the references of another one, where that has some in its fields.

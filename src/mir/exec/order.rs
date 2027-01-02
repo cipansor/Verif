@@ -169,6 +169,37 @@ impl Symbols<'_> {
         }
     }
 
+    /// Whether two values have the same numbers in them, whatever a `PartialEq` says of that.
+    /// `None` for what is made of more than numbers.
+    pub(super) fn is_same_data(&self, mem: &Memory, a: &Value, b: &Value) -> Option<Pred> {
+        let all = |xs: &[Value], ys: &[Value]| {
+            let mut pairs = xs.iter().zip(ys);
+            pairs.try_fold(smt::truth(true), |all, (x, y)| {
+                Some(smt::and(all, self.is_same_data(mem, x, y)?))
+            })
+        };
+        self.comparing(|| match (self.looked_at(mem, a), self.looked_at(mem, b)) {
+            (Value::Float(_), _) => None,
+            (a, b) if is_simple(&a) && is_simple(&b) => match binary(BinOp::Eq, &a, &b) {
+                Value::Bool(p) => Some(p),
+                _ => None,
+            },
+            (Value::Enum(x), Value::Enum(y)) if x.def.name == y.def.name => {
+                let (s, t) = (self.settled(x.tag?), self.settled(y.tag?));
+                in_both(&x, &y).try_fold(smt::eq(s, t), |same, (k, p, q)| {
+                    let is_it = smt::eq_const(s, u128::from(k));
+                    Some(smt::and(same, smt::implies(is_it, all(p?, q?)?)))
+                })
+            }
+            (Value::Record(d, xs), Value::Record(e, ys))
+                if d.name == e.name && d.goes_by_parts() && xs.len() == ys.len() =>
+            {
+                all(&xs, &ys)
+            }
+            _ => None,
+        })?
+    }
+
     fn same_parts(&self, mem: &Memory, a: &Value, b: &Value) -> Option<Pred> {
         if self.is_one_input(a, b) {
             return Some(smt::truth(true));

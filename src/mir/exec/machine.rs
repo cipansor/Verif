@@ -49,6 +49,8 @@ pub(crate) struct Machine<'m, 'a> {
     pub(crate) constants: BTreeMap<String, Option<Value>>,
     /// What calls methods of a value any number of times, with anything.
     pub(crate) often: BTreeSet<String>,
+    /// The functions of the library that were called of which what they give is not followed.
+    pub(crate) unfollowed: BTreeSet<String>,
     /// When a constant has a value, for those that need not have one. `None` where that is not
     /// known.
     pub(crate) compiles: BTreeMap<String, Option<Pred>>,
@@ -68,6 +70,8 @@ pub(crate) struct Machine<'m, 'a> {
     /// True while a constant is worked out. A loop on the way is run to its end then,
     /// whatever contract it has: an invariant says less than the value.
     pub(crate) exact: bool,
+    /// Whether that is one of the source, and not what a contract calls.
+    pub(super) in_a_constant: bool,
     clock: Option<TimeBudget>,
     blocks_run: usize,
     /// How many blocks the function has, with those of what it calls once for each call.
@@ -145,6 +149,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             overflow_checks,
             constants: BTreeMap::new(),
             often: BTreeSet::new(),
+            unfollowed: BTreeSet::new(),
             compiles: BTreeMap::new(),
             compiled: Vec::new(),
             confirmed: Default::default(),
@@ -154,6 +159,7 @@ impl<'m, 'a> Machine<'m, 'a> {
             bounds: BTreeMap::new(),
             changed: RefCell::default(),
             exact: false,
+            in_a_constant: false,
             clock,
             blocks_run: 0,
             blocks: root.f.map_or(0, |f| f.blocks.len()),
@@ -280,6 +286,12 @@ impl<'m, 'a> Machine<'m, 'a> {
                     format!("it hangs on what {name} writes, and that is not known here")
                 }),
             );
+            open.extend(
+                self.unfollowed
+                    .iter()
+                    .take(3)
+                    .map(|name| format!("it hangs on what {name} gives, and that is not followed")),
+            );
             let constants = self.constants.keys().filter(|name| self.is_a_brought_constant(name));
             open.extend(
                 constants.take(3).map(|name| {
@@ -312,6 +324,11 @@ impl<'m, 'a> Machine<'m, 'a> {
 
     /// Whether `goal` is true wherever `path` is.
     pub(crate) fn prove(&self, path: Pred, goal: Pred) -> Verdict {
+        // Each part of it was often asked about before, and an input is of use only for one that
+        // does not hold.
+        if self.always(path, goal) {
+            return Verdict::Valid;
+        }
         let deadline = self.clock.map(|c| c.deadline());
         let ask = |path| {
             let ask = |known| smt::until::prove_implies(smt::and(path, known), goal, deadline);
@@ -375,8 +392,26 @@ impl<'m, 'a> Machine<'m, 'a> {
         }
     }
 
+    /// An input that takes `path` and that `wrong` is true of.
+    pub(crate) fn find_where(&self, path: Pred, wrong: Pred) -> Verdict {
+        match self.cannot_be(path, wrong) {
+            true => Verdict::Unsat,
+            false => self.find(smt::and(path, wrong)),
+        }
+    }
+
+    /// Whether a few conditions of `path` tell that `wrong` is never true on it.
+    fn cannot_be(&self, path: Pred, wrong: Pred) -> bool {
+        let deadline = self.clock.map(|c| c.deadline());
+        let ask = |all| smt::until::is_soon_possible(all, Effort::Little, deadline);
+        self.cx.few_rule_out(path, wrong, &ask)
+    }
+
     /// An input that takes `path`.
     pub(crate) fn find(&self, path: Pred) -> Verdict {
+        if self.never(path) {
+            return Verdict::Unsat;
+        }
         self.vouched(path, path, &|path| self.find_any(path), &|v| *v == Verdict::Unsat)
     }
 
@@ -387,10 +422,11 @@ impl<'m, 'a> Machine<'m, 'a> {
         self.cx.decide(path, &ask, &|v| *v == Verdict::Unsat)
     }
 
-    /// Whether a path need not be followed, because no input takes it.
+    /// Whether a path need not be followed, because no input takes it. Where that is hard to tell
+    /// it is followed: what is asked about on the way is mostly easier, and there is time for it.
     pub(crate) fn is_dead(&self, path: Pred) -> bool {
         let deadline = self.clock.map(|c| c.deadline());
-        let ask = |known| smt::until::is_possible(smt::and(path, known), deadline);
+        let ask = |all| smt::until::is_soon_possible(all, Effort::Fair, deadline);
         self.cx.is_ruled_out(path, &ask)
     }
 
@@ -398,8 +434,7 @@ impl<'m, 'a> Machine<'m, 'a> {
     /// is one, since one that was found for something else can do.
     pub(crate) fn never(&self, path: Pred) -> bool {
         let deadline = self.clock.map(|c| c.deadline());
-        let ask = |known| smt::until::is_possible(smt::and(path, known), deadline);
-        self.cx.is_never(path, &ask)
+        self.cx.is_never(path, &|all| smt::until::is_possible(all, deadline)) == Some(true)
     }
 
     /// Whether [`Self::never`] says yes without more of a search than this.
@@ -410,19 +445,19 @@ impl<'m, 'a> Machine<'m, 'a> {
     /// The same, and `None` where that was given up.
     pub(crate) fn soon(&self, path: Pred, effort: Effort) -> Option<bool> {
         let deadline = self.clock.map(|c| c.deadline());
-        let gave_up = std::cell::Cell::new(false);
-        let ask = |known| {
-            let can = smt::until::is_soon_possible(smt::and(path, known), effort, deadline);
-            gave_up.set(can.is_none());
-            can
-        };
-        let never = self.cx.is_never(path, &ask);
-        (never || !gave_up.get()).then_some(never)
+        self.cx.is_never(path, &|all| smt::until::is_soon_possible(all, effort, deadline))
     }
 
     /// Whether [`Self::prove`] proves `goal`, for one who needs no input for which it is wrong.
     pub(crate) fn always(&self, path: Pred, goal: Pred) -> bool {
-        self.never(smt::and(path, smt::not(goal)))
+        let wrong = smt::not(goal);
+        self.cannot_be(path, wrong) || self.never(smt::and(path, wrong))
+    }
+
+    /// The same without much of a search.
+    pub(crate) fn soon_always(&self, path: Pred, goal: Pred) -> bool {
+        let wrong = smt::not(goal);
+        self.cannot_be(path, wrong) || self.soon_never(smt::and(path, wrong), Effort::Little)
     }
 
     /// Report a panic reachable under `when`, and go on assuming it did not happen.
@@ -447,7 +482,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         if self.mode.keeps {
             return self.seen_after_a_panic(st, smt::and(before, when));
         }
-        let ask = |m: &Self, path| m.find(smt::and(path, when));
+        let ask = |m: &Self, path| m.find_where(path, when);
         let verdict = self.whatever_the_layout(before, when, ask);
         self.oblige(ObligationKind::Panic { message }, verdict);
     }
@@ -870,7 +905,11 @@ impl<'m, 'a> Machine<'m, 'a> {
                 let bound = contract.and_then(|c| c.unwind).or(self.root.promises.unwind);
                 self.report.went_round |= bound.is_none();
                 // One of a known size ends by itself.
-                let usual = if self.mode.size.is_some() { MAX_ROUNDS } else { DEFAULT_UNWIND };
+                let usual = match self.mode.size {
+                    _ if self.computes(&flow.state) => u32::MAX - MORE_ROUNDS,
+                    Some(_) => MAX_ROUNDS,
+                    None => DEFAULT_UNWIND,
+                };
                 let is_first = *n == usual + 1;
                 let is_known = |m: &Self, st: &State| match is_first {
                     true => m.is_soon_over(frame, st),
@@ -888,6 +927,12 @@ impl<'m, 'a> Machine<'m, 'a> {
             }
         }
         region.work.push(flow);
+    }
+
+    /// Whether a constant is being worked out that so far hangs on nothing. There is one way
+    /// through it then, which rustc went to its end.
+    fn computes(&self, st: &State) -> bool {
+        self.in_a_constant && smt::truth_of(st.path) == Some(true)
     }
 
     /// Whether a loop without a contract goes round so few times that it is run.
@@ -911,11 +956,23 @@ impl<'m, 'a> Machine<'m, 'a> {
             Some(smt::ule(self.positions_left(st, &it)?, most))
         };
         let mut all = frame.f.locals.keys().filter_map(|l| few(frame.local(*l)));
-        all.any(|p| self.always(st.path, p))
+        all.any(|p| {
+            let many = smt::not(p);
+            self.cannot_be(st.path, many) || self.never_goes_on(smt::and(st.path, many))
+        })
+    }
+
+    /// Whether there is no input with which a loop goes on. What is hard to tell takes the time of
+    /// the invariant that is looked for next, and is asked again where none is found.
+    fn never_goes_on(&self, path: Pred) -> bool {
+        match self.mode.yields {
+            true => self.soon_never(path, Effort::Little),
+            false => self.never(path),
+        }
     }
 
     fn unwound_past(&mut self, frame: &Frame<'a>, block: usize, st: &State, bound: Option<u32>) {
-        if self.never(st.path) {
+        if self.never_goes_on(st.path) {
             return;
         }
         if let Some(bound) = bound {
@@ -953,18 +1010,17 @@ impl<'m, 'a> Machine<'m, 'a> {
         })
     }
 
-    /// Run a body to its returns, giving each path's state and what it returned.
     /// Check what the source says of the fields a body uses against what rustc printed of
     /// them. The two only differ when the source was misread, and then every verdict that
     /// depends on the layout would be about another program.
-    fn confirm(&mut self, f: &'a MirFn) -> Result<(), Stuck> {
+    pub(super) fn confirm(&mut self, f: &'a MirFn) -> Result<(), Stuck> {
         if !self.confirmed.insert(std::ptr::from_ref(f)) {
             return Ok(());
         }
         let frame = self.frame(f, 0);
         for (place, printed) in &f.field_types {
             let Some(ty) = self.place_ty(&frame, place) else { continue };
-            if !self.cx.layouts.may_be(&ty, printed) {
+            if !self.cx.layouts.is_read_as(&ty, printed) {
                 self.confirmed.remove(&std::ptr::from_ref(f));
                 return Err(format!(
                     "the source gives a field the type `{}` and rustc gives it `{}`",
@@ -976,6 +1032,7 @@ impl<'m, 'a> Machine<'m, 'a> {
         Ok(())
     }
 
+    /// Run a body to its returns, giving each path's state and what it returned.
     pub(crate) fn run_body(
         &mut self,
         f: &'a MirFn,

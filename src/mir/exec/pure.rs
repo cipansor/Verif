@@ -77,7 +77,7 @@ const REMEMBERED: usize = 64;
 pub(crate) enum Meant<'t> {
     Path,
     /// The method of a value of this type.
-    MethodOf(&'t Ty),
+    MethodOf(&'t Ty, Option<usize>),
     /// The method that this type has by a trait.
     OfATrait(&'t Ty, &'t ByBound),
 }
@@ -89,7 +89,7 @@ impl<'a> Symbols<'a> {
         let (env, _) = self.code.ok_or_else(other)?;
         let found = match of {
             Meant::Path => env.resolve(&self.layouts, name),
-            Meant::MethodOf(ty) => env.method(&self.layouts, ty, name),
+            Meant::MethodOf(ty, from) => env.method(&self.layouts, ty, name, from),
             Meant::OfATrait(ty, a) => {
                 env.trait_method(&self.layouts, ty, a.of, a.args.as_deref(), name)
             }
@@ -134,6 +134,9 @@ impl<'a> Symbols<'a> {
         mem: &Memory,
     ) -> Option<(Pred, Pred)> {
         let name = type_name(ty)?;
+        if ["PartialOrd", "Ord"].iter().any(|tr| self.does_otherwise(name, tr)) {
+            return None;
+        }
         let method = |tr: &str, m: &str| {
             self.function(&format!("<{name} as std::cmp::{tr}>::{m}"), Meant::Path).ok()
         };
@@ -180,6 +183,9 @@ impl<'a> Symbols<'a> {
             return Ok(None);
         }
         let refuse = |why: &str| format!("`{name}` has a `PartialEq` of its own{why}");
+        if self.does_otherwise(name, "PartialEq") {
+            return Err(refuse(" for a pointer or for another type, so compare its parts"));
+        }
         let method =
             |m: &str| self.function(&format!("<{name} as std::cmp::PartialEq>::{m}"), Meant::Path);
         let f = method("eq").map_err(|_| refuse(", so compare its parts"))?;
@@ -207,6 +213,12 @@ impl<'a> Symbols<'a> {
         }
         let ty = Ty::Other(name.to_string());
         self.code.is_none_or(|(env, _)| env.does_itself(&self.layouts, &ty, of))
+    }
+
+    /// The same, where that is not an `impl` of the type for itself.
+    pub(crate) fn does_otherwise(&self, name: &str, tr: &str) -> bool {
+        let ty = Ty::Other(type_head(name).to_string());
+        self.code.is_none_or(|(env, _)| env.does_it_otherwise(&self.layouts, &ty, tr))
     }
 
     /// Whether a type is `Copy`, as far as that is known.
@@ -308,27 +320,55 @@ impl<'a> Symbols<'a> {
         while let Value::Ref(at) = &f {
             f = self.force(&mem.read_target(self, at));
         }
-        let body = match &f {
+        let code = self.code_of(&f)?;
+        if matches!(f, Value::Closure(..)) {
+            args.insert(0, f);
+        }
+        self.answer(code, args, mem, false)
+    }
+
+    /// The same for a contract that calls a variable.
+    pub(crate) fn run_value(
+        &self,
+        f: &Value,
+        mut args: Vec<Value>,
+        mem: &Memory,
+    ) -> Result<Answer, String> {
+        let code = self.code_of(f)?;
+        if matches!(f, Value::Closure(..)) {
+            args.insert(0, f.clone());
+        }
+        self.ask_for(code, args, mem, true)
+            .map_err(|why| format!("this closure cannot be used in a contract: {why}"))
+    }
+
+    /// The types of what a closure or a function takes, where that is known.
+    pub(crate) fn taken_by(&self, f: &Value) -> Option<Vec<Ty>> {
+        let Code::Body(body) = self.code_of(f).ok()? else { return None };
+        // A closure takes itself first.
+        let own = usize::from(matches!(f, Value::Closure(..)));
+        Some(self.parameters(body).split_off(own))
+    }
+
+    /// What is run where a closure or a function is called.
+    fn code_of(&self, f: &Value) -> Result<Code<'a>, String> {
+        match f {
             Value::Fn(name) => match self.function(name, Meant::Path) {
-                Ok(f) => f,
+                Ok(f) => Ok(Code::Body(f)),
                 Err(why) => {
                     let (env, _) = self.code.ok_or("there is no code")?;
                     let Resolved::Elsewhere = env.resolve(&self.layouts, name) else {
                         return Err(why);
                     };
-                    let code = Code::Library(name.clone(), Ty::Other("?".into()));
-                    return self.answer(code, args, mem, false);
+                    Ok(Code::Library(name.clone(), Ty::Other("?".into())))
                 }
             },
             Value::Closure(ty, _) => {
                 let (env, _) = self.code.ok_or("there is no code")?;
-                let body = env.closure_body(ty)?;
-                args.insert(0, f);
-                body
+                Ok(Code::Body(env.closure_body(ty)?))
             }
-            _ => return Err("a call through a value that is not known".into()),
-        };
-        self.answer(Code::Body(body), args, mem, false)
+            _ => Err("a call through a value that is not known".into()),
+        }
     }
 
     fn answer(

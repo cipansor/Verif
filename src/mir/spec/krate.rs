@@ -5,6 +5,7 @@ use crate::mir::parse::{Int, LocalIdx, MirFn, Ty};
 pub(crate) use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::contract::FnContract;
 use crate::mir::spec::index::Index;
+use crate::mir::spec::joined::Root;
 pub(crate) use crate::mir::spec::token::Pos;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -41,6 +42,9 @@ pub(crate) struct Crate {
     pub(crate) macros: BTreeSet<String>,
     /// Whether `#[macro_use]` brings in those of another crate.
     pub(crate) uses_macros_of_another: bool,
+    /// Whether the build has no library of procedural macros, so that each `#[derive]` of a name
+    /// that the standard library has is that one.
+    pub(crate) has_no_derives: bool,
     /// What may be made by the macros that were not expanded.
     pub(crate) not_seen: NotSeen,
     /// The crates of the standard library that it certainly has.
@@ -59,6 +63,10 @@ pub(crate) struct Crate {
     pub(crate) minds_features: bool,
     /// Whether code that came from elsewhere may be given a reference that it can keep.
     pub(crate) lets_keep: bool,
+    /// What it is called, and then the crates that were joined to it.
+    pub(crate) roots: Vec<Root>,
+    /// Whether the dump of it has every path whole.
+    pub(crate) whole: bool,
 }
 
 /// What the items that a macro makes can be about, where the macro was not expanded.
@@ -68,10 +76,15 @@ pub(crate) struct NotSeen {
     pub(crate) calls: BTreeSet<String>,
     /// Every name in what they were given, and in those of them that are the crate's.
     pub(crate) words: BTreeSet<String>,
-    /// Whether there is a call of a macro that another crate defines.
-    pub(crate) others: bool,
-    /// Whether there is a `#[derive]` or an attribute that is another crate's macro.
-    pub(crate) attributes: bool,
+    /// Those of the macros that are called outside of any body. What another one makes is in the
+    /// function that it is called in.
+    pub(crate) of_items: BTreeSet<String>,
+    /// A macro that is called and that another crate defines.
+    pub(crate) others: Option<String>,
+    /// A `#[derive]` or an attribute that is another crate's macro.
+    pub(crate) attributes: Option<String>,
+    /// Every name that a macro of another crate was given, as its input or in the item it is over.
+    pub(crate) given: BTreeSet<String>,
     /// Whether there is a file or a module that could not be read.
     pub(crate) files: bool,
 }
@@ -196,6 +209,15 @@ pub(crate) struct Use {
     pub(crate) sight: Sight,
     /// What a glob is over, once [`Crate::follow_globs`] has found it.
     pub(crate) glob: Glob,
+    /// Whether it is an `extern crate`, whose name `rustc` prints in front of what is in it.
+    pub(crate) is_crate: bool,
+}
+
+impl NotSeen {
+    /// Whether there is something of which nothing is known but that it can make items.
+    pub(crate) fn can_be_anything(&self) -> bool {
+        self.others.is_some() || self.attributes.is_some() || self.files
+    }
 }
 
 /// The place whose names a glob import brings in.
@@ -235,6 +257,7 @@ pub(crate) struct SourceFn {
     /// True for a `pub fn` and for one that a linker finds by its name. Those with a
     /// `pub(…)` are for this crate alone.
     pub(crate) exported: bool,
+    pub(crate) sight: Sight,
     pub(crate) is_unsafe: bool,
     /// The structs of which it does not keep what was found to be true of them, by their paths.
     /// Whoever calls it sees to that.
@@ -278,6 +301,7 @@ impl SourceFn {
             at: Place::default(),
             presence: Presence::Yes,
             exported: false,
+            sight: Sight::Module,
             is_unsafe: false,
             loosens: Vec::new(),
             says_unsafe: false,
@@ -375,8 +399,15 @@ pub(crate) struct StructDef {
     /// The `invariant:` clauses over it, and where the first one is.
     pub(crate) invariant: Option<(FnContract, Place)>,
     pub(crate) by: By,
-    /// The first attribute over it that is another crate's macro. It can make anything of it.
-    pub(crate) remade: Option<String>,
+    pub(crate) over: Vec<Over>,
+}
+
+/// An attribute over a type, or over what it is declared in, that the language gives no meaning to,
+/// and where it is. It is a macro, or a word for the macro of a `#[derive]`.
+#[derive(Clone, Debug)]
+pub(crate) struct Over {
+    pub(crate) scope: ScopeId,
+    pub(crate) path: String,
 }
 
 /// What `#[repr(…)]` says of where the parts of a type are.
@@ -417,6 +448,7 @@ pub(crate) struct EnumDef {
     /// `None` when which variants it has is not known.
     pub(crate) variants: Option<Vec<VariantDef>>,
     pub(crate) repr: Repr,
+    pub(crate) over: Vec<Over>,
 }
 
 #[derive(Clone, Debug)]
@@ -523,6 +555,7 @@ pub(crate) struct ConstDef {
     pub(crate) owner: Owner,
     pub(crate) scope: ScopeId,
     pub(crate) ty: Ty,
+    pub(crate) sight: Sight,
     /// The expression it is set to.
     pub(crate) init: Option<String>,
 }

@@ -21,11 +21,12 @@ use crate::mir::exec::obligation::ObligationKind;
 use crate::mir::exec::root::{Promises, Root, Whose, each_of};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::{Kind, Symbols};
+use crate::mir::exec::unfollowed::is_keeper;
 use crate::mir::exec::value::{
     Elements, Index, Iter, Loc, Maker, Owner, Seq, Slot, Target, Value, constant,
 };
 use crate::mir::link::Linked;
-use crate::mir::parse::path::{tail, type_args, type_head};
+use crate::mir::parse::path::{std_path, tail, type_args, type_head};
 use crate::mir::parse::{Int, Len, MirFn, Ty, USIZE_WIDTH};
 use crate::mir::spec::krate::{By, StructDef};
 use crate::smt::{self, Pred, Var};
@@ -827,6 +828,8 @@ impl<'a> Machine<'_, 'a> {
             (Shape::Chars, _) => {}
             // What it does with a value is what everybody outside of the crate can do.
             (Shape::Opaque(_), Value::Brought(_) | Value::Owned(_, Owner::Own)) => {}
+            // All that was put in there had its invariant, and who changes it there keeps it.
+            (Shape::Opaque(_), Value::Unknown) if self.is_table(ty) || is_keeper(layouts, ty) => {}
             // Whoever calls a function of the crate finds the invariants kept.
             (Shape::Opaque(_), Value::Fn(name)) if self.is_checked(&name) => {}
             (Shape::Opaque(name), v) => {
@@ -890,6 +893,19 @@ impl<'a> Machine<'_, 'a> {
         };
         match name.contains('<') {
             true if SHARED.contains(&tail(head)) => true,
+            // Who has one can only have its `write_str` run, which is checked on its own. To make
+            // one that leads to a field is a call that is not modelled.
+            true if std_path(head) == Some("fmt::Formatter") => true,
+            // It has a `str` or a slice, or the `String` or the `Vec` that is made of one. What is
+            // made of another type is said by that.
+            true if std_path(head) == Some("borrow::Cow") => {
+                let of: Vec<Ty> = type_args(name);
+                matches!(of.as_slice(), [of] if match self.cx.layouts.shape(of) {
+                    Shape::Str => true,
+                    Shape::Slice(elem) => through(&elem),
+                    _ => false,
+                })
+            }
             true => OVER.contains(&tail(head)) && type_args(name).iter().all(through),
             false => !name.contains(' '),
         }

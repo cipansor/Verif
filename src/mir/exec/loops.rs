@@ -196,9 +196,20 @@ impl<'a> Machine<'_, 'a> {
         let bound = f.debug_bindings.iter().map(|b| &b.name);
         let known: BTreeSet<String> = f.local_names.values().chain(bound).cloned().collect();
         let whose = if frame.call == 0 { Whose::Mine } else { Whose::Another };
-        let words = self.words(&clauses, &known, place, whose)?;
-        let Promises { invariants, variant, unwind, .. } = p;
+        let mut words = self.words(&clauses, &known, place, whose)?;
+        let bound: BTreeSet<&str> = clauses.iter().flat_map(|c| c.expr.bound()).collect();
         let (names, counter) = self.names_at(frame, header, written);
+        for (name, of) in names.iter().flatten() {
+            let ty = match of.as_slice() {
+                [Some(one)] => one.as_local().and_then(|l| f.ty_of(l)),
+                _ => None,
+            };
+            match ty.filter(|_| !bound.contains(name.as_str())) {
+                Some(ty) => _ = words.types.insert(name.clone(), ty.clone()),
+                None => _ = words.types.remove(name),
+            }
+        }
+        let Promises { invariants, variant, unwind, .. } = p;
         let inferred = false;
         let c = LoopContract { invariants, variant, unwind, words, names, counter, inferred };
         Ok(Rc::new(c))
@@ -377,6 +388,7 @@ impl<'a> Machine<'_, 'a> {
             overwritten.iter().for_each(|slot| head.mem.overwrite_spare(*slot));
             self.copied_before(&mut head, &copied);
             let around = self.cx.source.take();
+            let made = self.cx.sources.borrow().len();
             for loc in &changed {
                 let now = head.mem.held(self.cx, loc);
                 let of_iter = |(_, iter): &&(String, _)| loc.slot == frame.local(*iter).slot;
@@ -405,6 +417,12 @@ impl<'a> Machine<'_, 'a> {
                     },
                     _ => None,
                 };
+                // It leads at least to where it led before the first round.
+                if self.cx.lets_loose && !led.iter().any(|(l, _)| l == loc) {
+                    let first = before.mem.held(self.cx, loc);
+                    let first = self.led_to_in_a_round((&before, &before), &first, ty.as_ref());
+                    led.extend(first.filter(|f| !f.is_empty()).map(|first| (loc.clone(), first)));
+                }
                 let places = led.iter().find(|(l, _)| l == loc).map(|(_, places)| places);
                 let source = places
                     .and_then(|places| self.cx.new_source(&head.mem, (places, &writes), true));
@@ -439,6 +457,7 @@ impl<'a> Machine<'_, 'a> {
                 }
             }
             self.cx.source.set(around);
+            self.cx.are_as_in(&head.mem, made);
             for loc in &changed {
                 let any = head.mem.held(self.cx, loc);
                 head.assume(self.cx.bounded(&head.mem, &any));

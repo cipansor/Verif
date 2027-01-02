@@ -78,9 +78,9 @@ pub use engine::MEMORY;
 pub use engine::{
     Why, generation, is_ill_formed, node_count, reset, term_count, why_unknown, with_fresh,
 };
-pub use eval::{depends_on, evaluate, evaluate_pred, var_width};
 #[cfg(feature = "std")]
-pub(crate) use eval::{needs, variables, variables_besides};
+pub(crate) use eval::{conjuncts, needs, variables, variables_besides};
+pub use eval::{depends_on, evaluate, evaluate_pred, var_width};
 pub use limits::{CAP, MAX_CEX, MAX_VARS};
 pub(crate) use ops::has_meaning;
 pub use ops::{

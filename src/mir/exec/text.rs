@@ -23,13 +23,15 @@ pub(super) struct Byte {
     pub(super) at: Index,
     /// Whether something read it for itself.
     pub(super) asked: bool,
+    /// Whether it is the one before one that was. Where that begins a character hangs on it.
+    pub(super) is_before: bool,
     /// That it is in a character, once something needed it.
     fact: Option<Pred>,
 }
 
 impl Byte {
     pub(super) fn new(origin: u32, at: Index, asked: bool) -> Byte {
-        Byte { origin, at, asked, fact: None }
+        Byte { origin, at, asked, is_before: false, fact: None }
     }
 }
 
@@ -383,7 +385,14 @@ impl Symbols<'_> {
             };
             match smt::truth_of(there) {
                 Some(false) => (there, smt::word(0, 8)),
-                _ => (there, self.beside(origin, at)),
+                _ => {
+                    let byte = self.beside(origin, at);
+                    if by == -1 {
+                        let mut all = self.bytes.borrow_mut();
+                        all.entry(smt::index(byte)).and_modify(|b| b.is_before = true);
+                    }
+                    (there, byte)
+                }
             }
         };
         smt::implies(smt::ult(i, len), is_in_one(&near))

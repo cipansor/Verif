@@ -5,6 +5,7 @@ use crate::mir::exec::induction::About;
 use crate::mir::exec::machine::UNDEFINED;
 use crate::mir::parse::At;
 use crate::mir::parse::path::{tail, type_head};
+use crate::mir::spec::krate::Place;
 use crate::smt::Verdict;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -303,6 +304,8 @@ pub struct MirReport {
     pub one_step_each: BTreeSet<String>,
     /// The features that the processor has to have, where nothing says that it does.
     pub processor: BTreeSet<String>,
+    /// Where the loops are that have a contract, and of which it is not shown that they end.
+    pub(crate) may_not_end: BTreeSet<Place>,
     /// Whether a loop was gone round one round after the other, with nothing written over it.
     pub(crate) went_round: bool,
     /// Whether what a sort does was followed for a few elements, and is known for any number.

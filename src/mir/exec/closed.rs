@@ -12,9 +12,9 @@
 use crate::mir::contract::{ByBound, Words};
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::induction::Facts;
-use crate::mir::exec::layout::Layouts;
+use crate::mir::exec::layout::{Layouts, Named};
 use crate::mir::link::{Bindings, Linked};
-use crate::mir::parse::path::tail;
+use crate::mir::parse::path::{tail, type_head};
 use crate::mir::parse::{Int, MirFn, Ty};
 use crate::mir::spec::bounds::Bound;
 use crate::mir::spec::krate::{
@@ -105,7 +105,7 @@ pub(crate) struct Written<'s> {
     pub(crate) scope: ScopeId,
     /// The parameters that are declared with it.
     pub(crate) generics: &'s [Generic],
-    function: Option<&'s SourceFn>,
+    pub(crate) function: Option<&'s SourceFn>,
     /// What its names are, where that is the arguments of the function or the struct.
     of: Of<'s>,
 }
@@ -462,13 +462,35 @@ impl Linked<'_> {
         self.closed_traits(|| {
             let outside = self.specs.krate.traits_named_outside();
             let all = (0..self.specs.krate.traits.len()).filter(|t| !outside.contains(t));
-            all.filter(|t| self.has_every_impl(*t)).collect()
+            all.filter(|t| self.has_every_impl(*t) && self.reads_every_impl(*t)).collect()
         })
         .contains(&t)
     }
 
-    /// Whether every `impl` of a trait is in the source that was read, if they are all in the
-    /// crate.
+    /// Whether there is no `impl` that was not read and that a path can go through: one for a
+    /// method or a constant, of this trait or else of none.
+    pub(crate) fn sees_every_impl(&self, of: Option<&Named<'_>>, name: &str) -> bool {
+        let is_unread = |name: &str| {
+            let ending = format!("::{name}");
+            self.is_unread(name) || self.prog.unread.iter().any(|l| l.contains(&ending))
+        };
+        match of {
+            None => !is_unread(name),
+            Some(Named::Local(t)) => self.reads_every_impl(*t),
+            Some(Named::External(path)) => match needed_by(path) {
+                Some("") => !self.specs.krate.not_seen.can_be_anything(),
+                Some(needed) => {
+                    let is_text = needed == "write" && is_unread("write_str");
+                    !is_unread(needed) && !is_unread(name) && !is_text
+                }
+                None => !is_unread(name),
+            },
+            Some(Named::Unclear) => false,
+        }
+    }
+
+    /// Whether every `impl` of a trait whose trait is known by name is in the source that was read,
+    /// if they are all in the crate.
     fn has_every_impl(&self, t: usize) -> bool {
         let krate = &self.specs.krate;
         // An `impl` whose trait is not known can be one of it.
@@ -477,9 +499,14 @@ impl Linked<'_> {
             let of = b.of.as_ref().filter(|_| !b.derived);
             of.is_some_and(|of| tail(&of.path) == name || krate.renames(name))
         };
-        if krate.impls_of_unknown().iter().any(|&i| unknown(&krate.impls[i])) {
-            return false;
-        }
+        !krate.impls_of_unknown().iter().any(|&i| unknown(&krate.impls[i]))
+    }
+
+    /// Whether the dump has no `impl` of a trait of the crate that the source was not read to have,
+    /// and there can be none that it does not show.
+    fn reads_every_impl(&self, t: usize) -> bool {
+        let krate = &self.specs.krate;
+        let name = tail(&krate.traits[t].path);
         let own = Owner::Trait(t);
         let fns = krate.fns_in(own).iter().map(|&i| &krate.fns[i]);
         let fns = fns.filter(|f| !f.has_body && f.sure()).map(|f| f.name.as_str());
@@ -489,10 +516,10 @@ impl Linked<'_> {
             // The dump has nothing of an `impl` that is made by a macro nobody expanded.
             let left = &krate.not_seen;
             let may_name = left.words.contains(name) || krate.renames(name);
-            return !(left.others || left.attributes || left.files || may_name);
+            return !(left.can_be_anything() || may_name);
         };
         let ending = format!("::{needed}");
-        !self.is_unclear(needed) && !self.prog.unread.iter().any(|l| l.contains(&ending))
+        !self.is_unread(needed) && !self.prog.unread.iter().any(|l| l.contains(&ending))
     }
 
     /// The types that have a trait of the crate, with the parameters of each `impl` renamed to
@@ -560,27 +587,21 @@ impl Linked<'_> {
         let krate = &self.specs.krate;
         let me = |n: &str| (n == param).then(|| ty.clone());
         let args: Vec<Ty> = b.args.iter().map(|a| a.substitute(&me)).collect();
+        if layouts.surely_has(ty, &Bound { id: b.id.clone(), args: args.clone() }) {
+            return Has::Yes;
+        }
         let path = match &b.id {
             TraitId::Local(t) => krate.traits[*t].path.clone(),
             TraitId::External(p) => p.clone(),
             TraitId::Unknown => return Has::Unsure,
         };
-        if matches!(b.id, TraitId::External(_)) && is_basic(ty, &path) {
-            return Has::Yes;
-        }
         let path = through(ty, path, args);
-        // Whoever has a `dyn Tr` was given it with a `Tr`.
-        if layouts.is_promised(&path) {
-            return Has::Unsure;
-        }
-        let blocks = layouts.blocks(&path);
-        let certain = |i: usize| {
-            let b = &krate.impls[i];
-            b.sure() && b.params.iter().all(|g| g.bounds.is_empty())
-        };
-        match (blocks.as_slice(), &b.id) {
-            ([(i, _)], _) if certain(*i) => Has::Yes,
-            ([], TraitId::Local(t)) if self.is_closed(*t) => Has::No,
+        match (layouts.certain_blocks(&path), &b.id) {
+            (Ok(blocks), TraitId::Local(t))
+                if blocks.is_empty() && self.is_closed(*t) && !layouts.is_promised(&path) =>
+            {
+                Has::No
+            }
             _ => Has::Unsure,
         }
     }
@@ -649,6 +670,36 @@ pub(crate) fn through(ty: &Ty, trait_path: String, trait_args: Vec<Ty>) -> Calle
     }
 }
 
+/// What an `impl` of a trait of the library has to have, where that says whether there is one for a
+/// type of the crate: a method, or nothing. One that has nothing is not in the dump.
+pub(super) fn needed_by(path: &str) -> Option<&'static str> {
+    const NEEDED: [(&str, &str); 21] = [
+        ("BufRead", "fill_buf"),
+        ("Clone", "clone"),
+        ("Copy", ""),
+        ("Debug", "fmt"),
+        ("Default", "default"),
+        ("Deref", "deref"),
+        ("Display", "fmt"),
+        ("DoubleEndedIterator", "next_back"),
+        ("Eq", ""),
+        ("Error", ""),
+        ("ExactSizeIterator", ""),
+        ("Extend", "extend"),
+        ("Hash", "hash"),
+        ("Hasher", "finish"),
+        ("Iterator", "next"),
+        ("Ord", "cmp"),
+        ("PartialEq", "eq"),
+        ("PartialOrd", "partial_cmp"),
+        ("Read", "read"),
+        ("Seek", "seek"),
+        ("Write", "write"),
+    ];
+    let of = tail(type_head(path));
+    NEEDED.iter().find(|(t, _)| *t == of).map(|(_, needed)| *needed)
+}
+
 /// Whether a trait is one of the library's that have neither a constant nor a function that is
 /// called without a value of the type.
 fn is_plain(path: &str) -> bool {
@@ -675,7 +726,7 @@ pub(crate) fn is_blanket(b: &ImplDef) -> bool {
 
 /// Whether a number, a `bool` or a `char` has a trait of the standard library that all of them
 /// have.
-fn is_basic(ty: &Ty, path: &str) -> bool {
+pub(super) fn is_basic(ty: &Ty, path: &str) -> bool {
     let std = path.split("::").next().is_some_and(|p| matches!(p, "std" | "core"));
     let whole = Int::of(ty).is_some() || *ty == Ty::Bool;
     std && match tail(path) {

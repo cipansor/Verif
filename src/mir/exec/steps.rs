@@ -132,6 +132,17 @@ impl<'a> Machine<'_, 'a> {
     ) -> Result<Option<Taken>, String> {
         let counted = self.counting(before);
         if counted.is_none() && !contract.inferred {
+            // A `variant:` is shown to get less where the round ends.
+            let ends = measure.is_some()
+                || self.goes_in_order(before, head, changed, back).is_some()
+                || self.goes_into_a_tree(frame, &head.mem, changed, back)
+                || self
+                    .rounds(frame, contract, (before, head), changed, measure, back)
+                    .is_ok_and(|all| !all.is_empty());
+            if !ends && !self.mode.keeps {
+                let at = self.trace.last().and_then(|at| self.env.place(*at));
+                self.report.may_not_end.insert(at.unwrap_or_default());
+            }
             return Ok(None);
         }
         let line = self.trace.last().map_or(0, |at| at.line);
@@ -320,6 +331,22 @@ impl<'a> Machine<'_, 'a> {
         changed: &[Loc],
         back: &[State],
     ) -> Option<Vec<Vec<(Number, bool)>>> {
+        // Most numbers are none that do, and to find an input that says so can take long.
+        let soon = |path, goal| self.soon_always(path, goal);
+        let found = self.order_of(before, head, changed, back, &soon);
+        found
+            .or_else(|| self.order_of(before, head, changed, back, &|p, goal| self.always(p, goal)))
+    }
+
+    /// The same, where `always` says whether something holds wherever a path is.
+    fn order_of(
+        &self,
+        before: &State,
+        head: &State,
+        changed: &[Loc],
+        back: &[State],
+        always: &dyn Fn(Pred, Pred) -> bool,
+    ) -> Option<Vec<Vec<(Number, bool)>>> {
         let numbers = self.numbers_within(before, head, changed);
         let mut ways: Vec<_> = numbers.iter().flat_map(|n| [(n, false), (n, true)]).collect();
         // The rounds that left those as they are that were found so far.
@@ -332,7 +359,7 @@ impl<'a> Machine<'_, 'a> {
                 let Some(now) = self.left_of(head, n, *up) else { return false };
                 let each = stays.iter().map(|(st, path)| {
                     let after = self.left_of(st, n, *up)?;
-                    self.always(*path, smt::ule(after, now)).then(|| smt::eq(after, now))
+                    always(*path, smt::ule(after, now)).then(|| smt::eq(after, now))
                 });
                 let on = each.collect::<Option<Vec<Pred>>>();
                 let Some(on) = on else { return true };

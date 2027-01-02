@@ -3,7 +3,7 @@
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::number::type_constant;
 use crate::mir::contract::eval::{Eval, Known, Term, USIZE, show};
-use crate::mir::exec::{EnumValue, Index, Seq, Step, Value, constant};
+use crate::mir::exec::{EnumValue, Index, Seq, Step, Text, Value, constant};
 use crate::mir::parse::Int;
 use crate::smt::{self, Pred, Var};
 
@@ -37,6 +37,12 @@ impl Eval<'_, '_> {
             self.computed.set(true);
             return Ok(Known::plain(ret.clone()));
         }
+        // A variant goes before a constant of the same name that the enum has.
+        let variant = self.variant(n);
+        if let Ok(Some((def, k))) = variant {
+            let tag = smt::word(k.into(), def.tag_width());
+            return Ok(Known::plain(Value::Tag(def, tag)));
+        }
         // One of the crate goes before that of a type: there can be a module `u8`.
         if let Some(v) = self.s.words.consts.get(n) {
             if let Some(compiles) = self.s.words.compiles.get(n) {
@@ -54,11 +60,21 @@ impl Eval<'_, '_> {
                 return Ok(Known::plain(v));
             }
         }
-        if let Some((def, k)) = self.variant(n)? {
-            let tag = smt::word(k.into(), def.tag_width());
-            return Ok(Known::plain(Value::Tag(def, tag)));
-        }
+        variant?;
         Err(format!("unknown name `{n}`"))
+    }
+
+    /// Whether a name is one of a variable here.
+    pub(super) fn is_variable(&self, n: &str) -> bool {
+        let then = self.s.entry.filter(|_| self.past.get()).is_some_and(|e| e.0.contains_key(n));
+        let local = self.locals.borrow().iter().any(|(m, _)| m == n);
+        local || then || self.s.names.contains_key(n) || self.s.unclear.contains_key(n)
+    }
+
+    /// The sequence that a place is, which has elements where it was declared as one of bytes. What
+    /// `as_bytes()` gave is known to be a text, and is none.
+    pub(super) fn as_written(&self, e: &Expr, s: Seq) -> Seq {
+        if s.is_text() && self.is_of_elements(e) { Seq { text: Text::No, ..s } } else { s }
     }
 
     pub(super) fn field(&self, e: &Expr, name: &str) -> Result<Known, String> {
@@ -72,6 +88,13 @@ impl Eval<'_, '_> {
                 let i = def
                     .position(name)
                     .ok_or_else(|| format!("unknown field `{name}` of `{}`", show(e)))?;
+                if self.s.cx.layouts.is_field_passed_over(def, name, self.s.words.scope) {
+                    return Err(format!(
+                        "the field `{name}` of `{}` is not for everybody, and something else can \
+                         be meant here",
+                        show(e)
+                    ));
+                }
                 let value = self.s.cx.part(&base, Step::Field(i as u32));
                 Ok(Known { value, exact: false, given: k.given, fields: false })
             }
@@ -108,7 +131,7 @@ impl Eval<'_, '_> {
         let outer = self.computed.replace(false);
         let k = self.place(e)?;
         let seq = match self.settled(&k) {
-            Value::Seq(s) => s,
+            Value::Seq(s) => self.as_written(e, s),
             v => return Err(self.not_a(e, &v, "an array, a slice or a `Vec`")),
         };
         if seq.is_text() {
@@ -155,7 +178,7 @@ impl Eval<'_, '_> {
         let outer = self.computed.replace(false);
         let k = self.place(e)?;
         let seq = match self.settled(&k) {
-            Value::Seq(s) => s,
+            Value::Seq(s) => self.as_written(e, s),
             v => return Err(self.not_a(e, &v, "an array, a slice or a `Vec`")),
         };
         let len = self.s.cx.settled(seq.len);

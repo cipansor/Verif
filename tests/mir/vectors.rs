@@ -2,7 +2,8 @@
 #![cfg(target_arch = "x86_64")]
 
 use crate::support::{
-    Dice, hold_what_they_gave, none_is_proved, pick, rustc, sweep, told_apart, verify_all_src,
+    Dice, hold_what_they_gave, minor_of, none_is_proved, pick, rustc, sweep, told_apart,
+    verify_all_src,
 };
 use verif::mir::verify::FnOutcome;
 
@@ -316,13 +317,6 @@ const WIDE_ALONE: [(&str, &str); 58] = [
     ),
     ("avx", "_mm256_castpd_si256(_mm256_and_pd(_mm256_setzero_pd(), _mm256_castsi256_pd(w)))"),
 ];
-
-/// The `97` of `rustc 1.97.0`.
-fn minor_of(rustc: &str) -> u32 {
-    let out = std::process::Command::new(rustc).arg("--version").output().unwrap();
-    let said = String::from_utf8(out.stdout).unwrap();
-    said.split('.').nth(1).unwrap().parse().unwrap()
-}
 
 /// Put a number in the place of `#` and the number behind it.
 fn filled(text: &str, dice: &mut Dice) -> String {

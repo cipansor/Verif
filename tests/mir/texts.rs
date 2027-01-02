@@ -1,6 +1,6 @@
 //! What is known of a `str` and a `String`, and what their methods do.
 
-use crate::support::{none_is_proved, told_apart};
+use crate::support::{none_is_proved, sorted, told_apart};
 
 #[test]
 fn a_text_is_utf_8() {
@@ -456,6 +456,59 @@ pub fn f(c: char) -> usize { let mut b = [0; 4]; let s: &str = c.encode_utf8(&mu
 pub fn g(c: char) -> [u8; 6] { let mut b = [7; 6]; if c < '\u{800}' { c.encode_utf8(&mut b[1..4]); } b }
 /// ensures: ret[2] == 7
 pub fn g_cannot_prove_this(c: char) -> [u8; 6] { let mut b = [7; 6]; if c < '\u{800}' { c.encode_utf8(&mut b[1..4]); } b }
+"#,
+    );
+}
+
+#[test]
+fn a_string_is_written_to_like_any_writer() {
+    sorted(
+        r#"
+use std::fmt::{Result, Write};
+/// ensures: ret.len() == 2 && ret.as_bytes()[1] == b'x'
+pub fn chars() -> String { let mut s = String::new(); s.write_char('a').unwrap(); s.write_char('x').unwrap(); s }
+/// ensures: ret.len() == s.len() + n
+pub fn text(s: &str, n: usize) -> String {
+    let mut out = String::new();
+    out.write_str(s).unwrap();
+    for _ in 0..n { out.write_char('.').unwrap(); }
+    out
+}
+/// ensures: 1 <= ret.len() && ret.len() <= 4
+pub fn wide(c: char) -> String { let mut s = String::new(); s.write_char(c).unwrap(); s }
+/// ensures: ret.len() == 1
+pub fn wide_cannot_prove_this(c: char) -> String { let mut s = String::new(); s.write_char(c).unwrap(); s }
+/// ensures: s.len() == old(s.len()) + 1
+pub fn behind(s: &mut String) -> Result { s.write_char('q') }
+/// ensures: s.len() == old(s.len())
+pub fn behind_cannot_prove_this(s: &mut String) -> Result { s.write_char('q') }
+pub fn error_cannot_prove_this(s: &mut String) { s.write_str("a").unwrap_err(); }
+fn to<W: Write>(w: &mut W, c: char) -> Result { w.write_str("c: ")?; w.write_char(c) }
+/// ensures: ret.len() >= 4
+pub fn through(c: char) -> String { let mut s = String::new(); to(&mut s, c).unwrap(); s }
+"#,
+    );
+}
+
+/// Which number a text is that has more than 64 bits is not described, and neither is whether it is
+/// one. What holds whatever it is is shown, and what does not is left open.
+#[test]
+fn a_number_of_128_bits_that_is_read_can_be_any() {
+    sorted(
+        r#"
+pub fn read(s: &str) -> u128 { s.parse().unwrap_or(0) }
+/// ensures: ret <= u128::MAX / 2
+pub fn halved(s: &str) -> u128 { u128::from_str_radix(s, 16).map_or(0, |n| n / 2) }
+pub fn more_is_not_known(s: &str) -> i128 { s.parse::<i128>().map_or(0, |n| n + 1) }
+/// ensures: ret < 5
+pub fn small_is_not_known(s: &str) -> u128 { s.parse().unwrap_or(0) }
+/// ensures: s != "7" || ret == 7
+pub fn seven_is_not_known(s: &str) -> u128 { s.parse().unwrap_or(0) }
+pub fn unwrapped_is_not_known(s: &str) -> u128 { s.parse().unwrap() }
+/// requires: radix < 50
+pub fn in_radix_cannot_prove_this(s: &str, radix: u32) -> bool {
+    u128::from_str_radix(s, radix).is_ok()
+}
 "#,
     );
 }

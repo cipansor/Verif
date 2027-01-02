@@ -191,9 +191,10 @@ impl Machine<'_, '_> {
         if s.elem != Ty::U8 {
             return None;
         }
-        // The steps are taken in more bits than the type has.
+        // The steps are taken in more bits than the type has, and there are none for these.
         if int.width() > 64 {
-            return Some(Err(c.refuse("of a number with more than 64 bits")));
+            let any = self.any_of(c, &c.call.ret, "gives a number that is not known");
+            return Some(any.map(|v| vec![(st, v)]));
         }
         let (ok, value) = match self.read_digits(s, int, radix) {
             Ok(read) => read,
@@ -378,6 +379,23 @@ impl Machine<'_, '_> {
             }
         }
         Some(Ok(out))
+    }
+
+    /// `write_str` and `write_char` of a `String`, which always has room.
+    pub(super) fn written_at_once(&mut self, st: State, c: &StdCall<'_>) -> Model {
+        let Value::Ref(at) = self.cx.force(&c.arg(0)) else { return None };
+        let Value::Seq(s) = st.mem.read_target(self.cx, &at) else { return None };
+        let more = match self.follow(&st, &c.arg(1)) {
+            Value::Word(v, Int::Char) => encoded(v),
+            Value::Seq(more) if more.is_text() => more,
+            _ => return Some(Err(c.refuse("of what is not known"))),
+        };
+        let done = self.pushed_text(st, c, at, s, more)?;
+        Some(
+            done.and_then(|all| {
+                self.ended(c, all.into_iter().map(|(st, _)| (st, false)).collect())
+            }),
+        )
     }
 
     fn any_text(&mut self, c: &StdCall<'_>) -> Result<Seq, Stuck> {

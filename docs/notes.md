@@ -97,8 +97,10 @@ The MIR is text for people, and it changes. What differed between 1.85 and the n
 - what a closure takes with it: `|| { s.a = 1; s.b = 2 }` is `{closure@…} { s: move _6 }`, where
   `move _7` is nowhere, and from 1.100 on `{ s__a: move _6, s__b: move _7 }`. The body says how
   many parts there are, so it can be seen that one is missing;
-- paths: `RangeInclusive<u32>` with its module or without. A type is printed by the shortest path
-  that is unique in the crate, so a name gets longer when another file declares a second one.
+- paths: `RangeInclusive<u32>` with its module or without. Left to itself
+  rustc prints a type by the shortest path that is unique in all the crates there are, so a name
+  gets longer when another crate declares a second one. `-Ztrim-diagnostic-paths=no` has it print
+  every path whole.
   What it depends on directly counts as well: in a crate with `#![no_std]` a bare `Vec` is that of
   a dependency.
 

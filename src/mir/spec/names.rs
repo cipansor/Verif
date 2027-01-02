@@ -4,7 +4,7 @@
 //! answer is a bug. What it cannot follow (a glob over another crate, a macro's items, a
 //! `cfg` nothing decides) is [`Res::Unknown`], which every caller refuses.
 
-use crate::mir::parse::path::{std_path, type_args, type_head};
+use crate::mir::parse::path::{split_as, split_last, std_path, type_args, type_head};
 use crate::mir::parse::{Int, Ty, split_top_level};
 use crate::mir::spec::cfg::Presence;
 use crate::mir::spec::krate::*;
@@ -101,7 +101,7 @@ fn prelude(name: &str) -> Option<String> {
     })
 }
 
-fn is_std(path: &str) -> bool {
+pub(super) fn is_std(path: &str) -> bool {
     matches!(path.split("::").next(), Some("std" | "core" | "alloc"))
 }
 
@@ -132,7 +132,7 @@ impl Crate {
         let Some((&first, mut rest)) = path.split_first() else { return Res::Unknown };
         let here = self.scopes[scope].module;
         let mut at = match first {
-            "crate" => Res::Item(Item::Module(0)),
+            "crate" => Res::Item(Item::Module(self.root_scope(scope))),
             "self" => Res::Item(Item::Module(here)),
             "super" => {
                 let mut module = here;
@@ -150,7 +150,7 @@ impl Crate {
             "" => match rest.split_first() {
                 Some((krate, more)) => {
                     rest = more;
-                    Res::External(krate.to_string())
+                    self.another(scope, krate)
                 }
                 None => return Res::Unknown,
             },
@@ -161,7 +161,7 @@ impl Crate {
                 let from = if import && self.edition_2015 { 0 } else { scope };
                 match self.lookup(from, name, space, import, via) {
                     Some(r) => r,
-                    None if !rest.is_empty() || import => Res::External(name.to_string()),
+                    None if !rest.is_empty() || import => self.another(scope, name),
                     None => return Res::Unknown,
                 }
             }
@@ -177,6 +177,20 @@ impl Crate {
             };
         }
         at
+    }
+
+    /// The crate that is called like this where a scope is. What `rustc` prints has its own name.
+    fn another(&self, scope: ScopeId, name: &str) -> Res {
+        let own = self.root_of(scope).and_then(|r| r.externs.get(name)).map_or(name, |own| own);
+        match self.joined_as(scope, name) {
+            Some(root) => Res::Item(Item::Module(root)),
+            None => Res::External(own.to_string()),
+        }
+    }
+
+    /// What `name` is in a module, for somebody who stands there.
+    pub(super) fn seen(&self, module: ScopeId, name: &str, space: Space) -> Option<Res> {
+        self.member(module, module, name, space, false, None)
     }
 
     /// The `impl` or trait whose `Self` a scope is in.
@@ -212,6 +226,24 @@ impl Crate {
             return Some(Res::External(name.to_string()));
         }
         (space == Space::Types).then(|| prelude(name).map(Res::External))?
+    }
+
+    /// Whether one of these attributes can be a macro. It is given the item and can put another one
+    /// there, with other fields or in another order.
+    ///
+    /// What is none has its name from a `#[derive]`, and there is nothing else by that name.
+    pub(crate) fn is_remade(&self, over: &[Over]) -> bool {
+        over.iter().any(|Over { scope, path }| {
+            if path.contains("::") || self.macros.contains(path) {
+                return true;
+            }
+            match self.lookup(*scope, path, Space::Types, false, None) {
+                None => self.uses_macros_of_another && !self.has_no_derives,
+                Some(Res::External(of)) => of.contains("::"),
+                Some(Res::Unknown) => !self.has_no_derives,
+                Some(_) => false,
+            }
+        })
     }
 
     /// Find what each glob import of the crate is over.
@@ -355,6 +387,71 @@ impl Crate {
         found
     }
 
+    /// Whether a scope is in the module that another one is in.
+    pub(crate) fn is_within_module_of(&self, from: ScopeId, home: ScopeId) -> bool {
+        let module = self.scopes[home].module;
+        let mut up = std::iter::successors(Some(from), |s| self.scopes[*s].parent);
+        up.any(|s| s == module)
+    }
+
+    /// Whether a trait has a name in a scope, or is brought in without one. `is_it` says whether
+    /// what a name stands for is the one with this `path`. `None` where either is not certain.
+    pub(crate) fn trait_in_scope(
+        &self,
+        scope: ScopeId,
+        path: &str,
+        is_it: &dyn Fn(&Res) -> Option<bool>,
+    ) -> Option<bool> {
+        let name = path.rsplit("::").next().unwrap_or(path);
+        let mut certain = !self.not_seen.can_be_anything();
+        let mut answer = |is_it: Option<bool>, presence: Presence| {
+            certain &= is_it == Some(false) || is_it.is_some() && presence == Presence::No;
+            is_it == Some(true) && presence == Presence::Yes
+        };
+        let module = self.scopes[scope].module;
+        let up =
+            std::iter::successors(Some(scope), |s| self.scopes[*s].parent.filter(|_| *s != module));
+        let mut seen: Vec<ScopeId> = up.collect();
+        let mut left = seen.clone();
+        while let Some(at) = left.pop() {
+            let s = &self.scopes[at];
+            let is_open =
+                |sight: Sight| sight != Sight::Module || self.is_within_module_of(scope, at);
+            for n in s.names.values().flatten().filter(|n| is_open(n.sight)) {
+                if answer(is_it(&Res::Item(n.item)), n.presence) {
+                    return Some(true);
+                }
+            }
+            for u in s.uses.iter().filter(|u| is_open(u.sight)) {
+                let is_it = match (&u.name, &u.glob) {
+                    (None, Glob::Module(m)) => {
+                        if !seen.contains(m) {
+                            seen.push(*m);
+                            left.push(*m);
+                        }
+                        // What is in it is looked at as if it were here.
+                        (u.presence == Presence::Yes).then_some(false)
+                    }
+                    (None, Glob::Variants) => Some(false),
+                    // The library brings in nothing but what is its own.
+                    (None, Glob::External(p)) if is_std(p) && !is_std(path) => Some(false),
+                    (None, Glob::External(p)) => is_it(&Res::External(format!("{p}::{name}"))),
+                    (None, _) => None,
+                    _ => match self.import(at, u, Space::Types) {
+                        Res::Unknown if self.import(at, u, Space::Values) != Res::Unknown => {
+                            Some(false)
+                        }
+                        r => is_it(&r),
+                    },
+                };
+                if answer(is_it, u.presence) {
+                    return Some(true);
+                }
+            }
+        }
+        certain.then_some(false)
+    }
+
     /// Whether everything called `name` in a module is private to it, and `from` is
     /// outside.
     fn hides(&self, module: ScopeId, from: ScopeId, name: &str, space: Space) -> bool {
@@ -368,7 +465,13 @@ impl Crate {
         let s = &self.scopes[module];
         let mut named = s.names.get(name).into_iter().flatten().filter(|n| n.item.is_in(space));
         let mut used = s.uses.iter().filter(|u| u.name.as_deref().is_none_or(|n| n == name));
-        named.all(|n| n.sight == Sight::Module) && used.all(|u| u.sight == Sight::Module)
+        let is_elsewhere = self.root_scope(module) != self.root_scope(from);
+        let private = |sight: Sight| match sight {
+            Sight::Module => true,
+            Sight::Crate => is_elsewhere,
+            Sight::Everyone => false,
+        };
+        named.all(|n| private(n.sight)) && used.all(|u| private(u.sight))
     }
 
     /// The crate's own path of a type, trait or constant.
@@ -437,6 +540,9 @@ impl Crate {
                 Some(n) => Ty::Array(Box::new(elem), n),
                 None => Ty::Other(format!("[{}; {len}]", elem.label())),
             };
+        }
+        if name.starts_with('<') {
+            return self.projection(name, scope, params, depth).unwrap_or_else(unknown);
         }
         let word = name.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
         if !name.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == ':')
@@ -508,6 +614,34 @@ impl Crate {
             Res::Owner(Owner::Trait(_)) => Ty::Other(name.to_string()),
             _ => unknown(),
         }
+    }
+
+    /// `<W as Tr>::Out` with what its names mean here: another module can have a `W` and a `Tr` of
+    /// its own.
+    fn projection(
+        &self,
+        name: &str,
+        scope: ScopeId,
+        params: &[Generic],
+        depth: usize,
+    ) -> Option<Ty> {
+        let (of, out) = split_last(name);
+        let (of, by) = split_as(of.strip_prefix('<')?.strip_suffix('>')?);
+        let by = by?;
+        let path = match self.resolve(scope, type_head(by), Space::Types) {
+            Res::Item(Item::Trait(t)) => self.traits[t].path.clone(),
+            Res::External(path) => path,
+            _ => return None,
+        };
+        let of = self.ty_at(&Ty::parse(of), scope, params, depth).label();
+        let args = |text: &str| {
+            let args = type_args(text);
+            let args: Vec<String> =
+                args.iter().map(|a| self.ty_at(a, scope, params, depth).label()).collect();
+            if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) }
+        };
+        let (by, own) = (args(by), args(out));
+        Some(Ty::Other(format!("<{of} as {path}{by}>::{}{own}", type_head(out))))
     }
 
     /// The trait that says what `P::Name` is of a type parameter `P`, as far as one of the crate

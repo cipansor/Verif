@@ -197,7 +197,8 @@ impl<'a> Machine<'_, 'a> {
             ) => {
                 return Some(Work::Nothing);
             }
-            ("str" | "", "from_utf8_unchecked" | "from_utf8_unchecked_mut" | "must_use") => {
+            ("str" | "", "from_utf8_unchecked" | "from_utf8_unchecked_mut")
+            | ("hint" | "", "must_use") => {
                 return Some(Work::Nothing);
             }
             ("str" | "", "from_utf8" | "from_utf8_mut") => {

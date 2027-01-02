@@ -81,7 +81,9 @@ capped!(Reading, u16, 4095);
 This checks `Percent::new` and `Reading::new`. It has to be a `spec!` block, as Rust replaces no
 `$max` in documentation. The same goes for a macro that is called in the body of a function, with
 the functions and the loops that it makes there. A macro of another crate is not expanded, and a
-contract that is in there is reported as not checked.
+contract that is in there is reported as not checked. Nor is it known what one makes of an item that
+it is over, as `#[name]` or over the module: which fields and variants a type has, or what an alias
+or an import is for.
 `cfg_if::cfg_if!` and `cfg_select!` are known: what is in the arm that this build has is read like
 the rest of the crate.
 
@@ -163,6 +165,10 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
   bound on how many items there are: `ret == xs.iter().filter(|x| **x > t).count()`.
 - **Functions** of the crate that only compute something can be called, and so can the
   integer methods [below](#the-standard-library).
+- **A closure** or a function that a variable holds is called by the name of the variable:
+  `(0..i).all(|k| more(xs[k]))` for a `more: impl Fn(u8) -> bool`. It may write nothing. What it
+  does is known where the function is run for somebody who calls it, and on its own the function is
+  `incomplete` or `skipped`.
 - **`x.clone()`** is the value of `x`, or what the type's own `Clone` makes of it where somebody
   wrote one. Within an `Option`, a tuple or a sequence such a type has to be named part by part.
 - **Arithmetic** is that of the types. Where the code would panic, the clause does not hold:
@@ -243,7 +249,8 @@ pub fn both_ways(a: &[u32], b: &[u32]) {
 
 Where that is not enough the loop is run, up to nine times, or to the end of an iterator that has at
 most 32 items more, and then given up. That is a proof where the precondition limits how often it
-runs, and `unwind: 40` raises the limit:
+runs, and `unwind: 40` raises the limit. A loop that fills the table of a `const` or a `static` is
+run to its end, as rustc did. Of others:
 
 ```rust
 /// requires: n <= 12
@@ -432,8 +439,9 @@ pub fn total(bytes: &[u8]) -> Option<usize> {
 ```
 
 A `variant` is a number that gets smaller each time around and so shows that the loop ends.
-`for` loops do. For another loop with an `invariant` and without a `variant`, `verified` means
-that what it promises is true *if* it returns.
+`for` loops do, and so do those where something simple is seen to get less. For another loop with
+an `invariant` and without a `variant`, what the function promises is true *if* it returns, and the
+report says so: `verified (…), if the loop at src/lib.rs:12:5 ends`.
 
 ## Calls
 
@@ -460,8 +468,9 @@ pub fn sum_of_all() -> u16 {
 }
 ```
 
-That is the way to say something of a function in another crate as well: a wrapper of yours
-whose body is not in the build, or a trait.
+That is the way to say something of a function in a crate of somebody else as well: a wrapper of
+yours whose body is not in the build, or a trait. One in another crate of [the
+workspace](#several-crates) is run like one of the crate.
 
 The contract of a method in a trait is a promise of every type that implements it. Each `impl`
 is checked against it, and a call through `&dyn Trait` or a type parameter relies on it:
@@ -485,6 +494,48 @@ pub fn both(a: &dyn Sensor, b: &dyn Sensor) -> u16 {
     a.read() + b.read()
 }
 ```
+
+### Several crates
+
+`cargo verif` compiles the crates of a workspace one after another, and leaves what it read of each
+beside its library. A crate is checked together with all of those that it is built with: what they
+have is run where this one calls it.
+
+What another crate says of its own, in an `invariant:` or in the contract of a trait, is taken to be
+true here and is checked with that crate. So all of them have to be checked, and the report has a
+line for it: ``what `m` says of its own is checked there, not here``. With `--format json` they are
+in the list `relies_on`.
+
+A crate is left out where it cannot be told for certain which item a name in the MIR is for. Then
+what it does is not known, as for any crate from elsewhere, and a line ``not read with this crate``
+says why. The list `apart` has the same. It is so for a crate
+
+- of the 2015 edition, or for which overflow is checked and for the other one it is not;
+- that has a file or a module that was not read, or a macro or an attribute of a third crate which
+  could make an item;
+- that has an item at its root with the name of a crate, or of a type or a constant that a function
+  has as a parameter.
+
+And where a crate has a module `m` and is built with a crate `m`, `m::f` is not known: rustc prints
+the same for both.
+
+An `impl` of a trait of a crate that is left out may owe what the trait says, and where that crate is
+checked it is taken to keep it. So each method with the name of one that has a contract there is
+`NOT CHECKED` here, unless it is certainly of another trait.
+
+### What a name in a contract is
+
+No compiler sees a contract, so Verif looks up what is meant as Rust would. A method, a constant or a
+field that is private elsewhere is passed over, and so is a method of a trait that is not in scope
+where the contract is. A method that takes the value goes before one that takes a reference, the
+type's own before that of a trait, and both before those of what the type derefs to.
+
+A type is the one that Rust finds from there, by an import, by `Self` or in the module, and a type
+parameter hides one of its name. A variant goes before a constant of that name.
+
+Where it is not certain which one Rust would take, the contract is not read and says so: ``cannot
+read contract `ret == s.t()`: `t` is not for everybody, and something else can be meant here``. A
+contract cannot call a method by the path of its trait, as in `Tr::t(s)`.
 
 ### A type parameter with few types
 
@@ -816,8 +867,9 @@ What else there is to know:
 - No field that it is about may be `pub`, since code outside the crate could set it to anything.
   `pub(crate)` is fine.
 - No trait of another crate may say that any bytes are such a value, as `unsafe impl bytemuck::Pod`
-  does. Code outside the crate could make one that no function here has made. A `#[derive]` or an
-  attribute that is not known could write that too.
+  does. Code outside the crate could make one that no function here has made. A macro of another
+  crate could write that too, so none may be given the name of the struct or of a type that has one
+  in it.
 - It is about the value alone, with its methods and constants: `self.ok()`, `Self::MAX`. What a
   `Cell`, an atomic or a raw pointer leads to can change behind its back and is refused.
 - A loop that changes the struct needs nothing written over it, if each round leaves the invariant
@@ -1054,7 +1106,9 @@ What is checked is that a pointer
 - makes no reference that lives longer than what it leads to. Neither does `mem::transmute`. Such a
   reference may not be used, copied, returned or given to anybody. Where one is left behind a
   pointer or in a cell, or a call that is not followed could have looked at one, the function is
-  `incomplete`;
+  `incomplete`. So it is with a raw pointer that is made of what such a call gave or what a round of
+  a loop left, where nobody can tell which place that leads to, and with such a reference that is
+  made to live longer, where one of the places can be in a cell or an `Rc`;
 - goes to `copy_nonoverlapping` only with places that do not overlap;
 - leaves no place without a value that has to have one, as a `*mut T` that is cast to a
   `*mut MaybeUninit<T>` can.
@@ -1483,6 +1537,8 @@ invariant says too little. `--emit-test` writes the ones that panic as a `#[test
 A `verified` that ends in `as long as …` hangs on [code that the caller
 brings](#code-that-the-caller-brings), and names it. With `--format json` it is the list
 `as_long_as`. That of which each call is [one step](#running-time) is the list `one_step_each`.
+One that ends in `if the loop at … ends` has a loop that [may go on for ever](#loops), and with JSON
+that is the list `may_not_end`.
 
 A line ``every `Stack` has …`` below the functions says what was [found to be true of a
 struct](#where-none-is-written) and that a proof above rests on it. With JSON it is the list
@@ -1540,6 +1596,8 @@ included. A call to one that is not on this list is `incomplete`.
   constant, `len_utf8`, `encode_utf8`, `then`, `then_some`, and the `is_ascii_…` and
   `to_ascii_…` methods.
 - **`Ordering`**: `is_lt` and its like, `reverse`, `then`, `then_with`.
+- **`Default`** of whatever the library makes of numbers, texts and empty collections, and of a `Box`,
+  an array and a tuple, whose parts are made by what the crate wrote for them, one after the other.
 - **`Option` and `Result`**: `?`, `unwrap` and `expect` with their variants, `is_some` and the
   like, `map`, `map_err`, `map_or`, `and_then`, `or`, `or_else`, `xor`, `filter`, `ok`, `err`,
   `ok_or`, `take`, `take_if`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `zip`,
@@ -1553,13 +1611,13 @@ included. A call to one that is not on this list is `incomplete`.
   `split_inclusive`, `split_terminator`, `lines`, `split_whitespace` and `split_ascii_whitespace`,
   piece by piece; `is_char_boundary`, `is_ascii`, `make_ascii_lowercase` and what is like it;
   `push`, `push_str`, `insert`, `insert_str`, `pop`, `remove`, `truncate`, `+` and `+=`;
-  `from_utf8`, `parse` of an integer, a `bool` or a `char`. For `from_utf8_unchecked` it has to be
-  shown that the bytes are UTF-8.
-- **`format!`, `to_string` and `write!` to a `String`**, with `{}`, `{name}` and `{0}`: the text of
-  texts, characters, `bool`s and integers, and what the `Display` of a type of the crate writes. So
-  too for `{:?}` of integers, `bool`s, and types with a `Debug` that somebody wrote or that is
-  derived. What a width, a `#`, or `{:?}` of a text or a list makes of it can be any text, and what
-  goes wrong only for some of those leaves a function `incomplete`. A
+  `from_utf8`, `parse` of an integer, a `bool` or a `char`, where one of 128 bits can be any. For
+  `from_utf8_unchecked` it has to be shown that the bytes are UTF-8.
+- **`format!`, `to_string`, and `write!`, `write_str` and `write_char` to a `String`**, with `{}`,
+  `{name}` and `{0}`: the text of texts, characters, `bool`s and integers, and what the `Display` of
+  a type of the crate writes. So too for `{:?}` of integers, `bool`s, and types with a `Debug` that
+  somebody wrote or that is derived. What a width, a `#`, or `{:?}` of a text or a list makes of it
+  can be any text, and what goes wrong only for some of those leaves a function `incomplete`. A
   `String` takes all that is written to it. So a `fmt` that gives an error makes one up, and then
   `format!`, `to_string` and `println!` panic, and `write!` gives that error. A width or a precision
   that is given as a number, as in `{:1$}`, panics for more than 65535. Versions of Rust that may do
@@ -1604,7 +1662,9 @@ included. A call to one that is not on this list is `incomplete`.
   `n` characters can have, and a mistake that depends on it is `incomplete`.
 - **`Formatter`**: `write!`, `write_str`, `write_char`, `pad`, `pad_integral`, `debug_struct`,
   `debug_tuple`, `debug_list`, `debug_set` and `debug_map` with their entries, and how it was asked
-  to print. The `Display`, `Debug` and so on of each value of the crate is run. For a `fmt` that is
+  to print. The `Display`, `Debug` and so on of each value of the crate is run, and for one that is
+  in an `Option`, a `Vec`, a table or the like it is run for any value of its type. It is the same
+  with `Hash`. For a `fmt` that is
   checked by itself it is not known what was written before, nor whether a write works, and after an
   error the rest is not printed.
 - **A `fmt::Write` of the crate**: `write!` calls its `write_str` and `write_char` any number of
@@ -1645,11 +1705,55 @@ Rust says nothing of it either.
 
 A function in the crate with one of these names is run, and is not taken for the one here.
 
+### `HashMap`, `BTreeMap` and the sets of both
+
+What is in one is not followed. What it gives is any value of the type, whether a key is there can
+be either, and a counterexample that hangs on that is `incomplete`. So a function that uses a table
+can be shown not to panic, whatever is in it, and not that it finds again what it put in.
+
+The library hashes and compares the keys. Where the crate has the code for that, a `Hasher` in a
+`BuildHasherDefault`, a `Hash` or a `PartialEq`, it is run for any key, and the methods of the
+`Hasher` in any order. That code must not panic, and each of its loops needs what
+[every loop](#loops) does. Two keys have to be equal exactly where they have the same numbers in
+them: the library says that it can do anything, and panic, where equal keys have another hash. An
+`Ord` of the crate is not known to be an order, so a `BTreeMap` with such keys is `incomplete`.
+
+What is put in has to have the invariant of its type, and what is taken out has it. A value with an
+invariant that is changed through a `&mut` out of a table is `incomplete`, and so is what hangs on a
+raw pointer into one. An `Entry` does not say which table it is of, so in a program that looks
+through raw pointers or has a `transmute` none is followed. What a table drops may run code that
+came with a type parameter, or make an `Rc` or an `Arc` one less, and no `Drop` of the crate.
+
+There are `new`, `default`, `from` an array, `with_hasher`, `with_capacity`,
+`with_capacity_and_hasher`, `len`, `is_empty`, `capacity`, `reserve`, `shrink_to_fit`, `clear`,
+`get`, `insert` and `remove` of all, `get_mut`, `get_key_value`, `contains_key`, `remove_entry` and
+`entry` of a map, with `or_insert`, `or_insert_with` and `or_default` of what that gives, and
+`contains`, `take` and `replace` of a set. Of those in order there are the first and the last as
+well. To go over one is not modelled, and neither are `collect`, `extend`, `range` and `map[key]`.
+
+### Functions that are not followed
+
+Of these it is known that they come back, and nothing of what they give but its type. So a function
+that calls one can be shown not to panic whatever it gives, and what hangs on that is `incomplete`:
+
+- `thread::available_parallelism`, `fs::read` and `fs::read_to_string`.
+- Of a `File` `open`, `create`, `create_new`, `set_len`, `sync_all` and `sync_data`, `write`,
+  `write_all` and `flush`, `read` and `read_exact`, and `seek`, `rewind` and `stream_position`. What
+  is read can be anything, and is written over what was there.
+- `Rc::as_ptr` and `Arc::as_ptr`: an address, which another one can have later.
+- `as_chunks` and `as_chunks_mut` of a slice of numbers. How many arrays there are is known, and how
+  many elements are left.
+- `new` and `default` of a `Mutex`, a `RwLock` and a `OnceLock`, `get_mut` and `into_inner`, which
+  only who has it alone can call, and `get` and `take` of a `OnceLock`. The `PoisonError` that
+  `get_mut` gives has the same `&mut` in it, for `into_inner`. To take a lock is not
+  modelled, and neither is `get_or_init`: who has the lock already waits for ever or panics, and
+  that can be whoever calls the function.
+
 ## What is not modelled
 
 What a raw pointer leads to that a function is given, as long as no [`valid(p,
 n)`](#a-pointer-that-a-function-is-given) says it, a pointer that is made of a number, `union`, an
-atomic in a row of them that nobody else has, threads that a function starts, `async`, `HashMap` and
+atomic in a row of them that nobody else has, threads that a function starts, `async`, `VecDeque` and
 the other collections, `UnsafeCell::get` and `OnceCell`, files and time, the text that a width or
 `{:?}` of a text gives, `to_uppercase` and `to_lowercase`, a `static mut`, and inline assembly.
 

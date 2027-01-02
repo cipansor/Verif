@@ -85,6 +85,7 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
                     one_step_each,
                     given,
                     processor,
+                    may_not_end,
                 } => {
                     let fields = vec![
                         ("obligations", Json::from(*obligations)),
@@ -93,6 +94,7 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
                         ("one_step_each", list(one_step_each)),
                         ("given", list(given)),
                         ("processor", list(processor)),
+                        ("may_not_end", sites(report, may_not_end)),
                     ];
                     ("verified", fields)
                 }
@@ -146,6 +148,8 @@ fn json(results: &[(Unit, FileReport)]) -> Json {
             ("not_checked", unchecked(&report.missing)),
             ("not_in_this_build", unchecked(&report.left_out)),
             ("not_run", list(&report.not_run)),
+            ("relies_on", list(&report.relies_on)),
+            ("apart", list(&report.apart)),
             ("found", report.found.iter().map(found).collect::<Vec<_>>().into()),
         ])
     };

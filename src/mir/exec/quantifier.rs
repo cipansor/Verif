@@ -15,6 +15,7 @@
 //! only after the search has been made again with every range cut down to a few indices and
 //! every property spelled out for each of them.
 
+use crate::mir::exec::parted::origin_of;
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::text::goes_on;
 use crate::mir::exec::value::Index;
@@ -30,7 +31,7 @@ const ROUNDS: usize = 4;
 /// And of a path that may be dead.
 const FEW_ROUNDS: usize = 1;
 /// How many facts about quantifiers one query gets.
-const MAX_INSTANCES: usize = 256;
+pub(super) const MAX_INSTANCES: usize = 256;
 /// The longest ranges of an input that is searched for.
 const SMALL: u64 = 8;
 /// The longest ones where every size is searched at once.
@@ -108,12 +109,14 @@ pub(crate) struct Quantifier {
     witness: Var,
     /// The elements the property is about: of which input, and at what distance from the
     /// number it is asked about.
-    reads: Vec<(u32, Distance)>,
+    reads: Vec<Read>,
     /// The elements it is about whatever the number.
     fixed: Vec<(u32, Var)>,
     /// The texts of which it says that each character is one of ASCII, and how far the byte is
     /// from the number.
     ascii: Vec<(u32, Var)>,
+    /// What it is about besides the number that it is asked of.
+    about: Vec<Var>,
     /// Whether it is asked about the first number of the range, whatever else a query is about.
     asks_first: bool,
 }
@@ -129,6 +132,9 @@ pub(crate) enum Distance {
     Other,
 }
 
+/// An input whose elements are read, and which of them.
+pub(super) type Read = (u32, Distance);
+
 /// Whether two numbers are related, the first of them the smaller one.
 pub(crate) type Relation = Rc<dyn Fn(&Symbols<'_>, Var, Var) -> Result<Pred, String>>;
 
@@ -137,7 +143,7 @@ struct Chain {
     to: Var,
     related: Relation,
     /// The elements that it is about, as for a quantifier.
-    reads: Vec<(u32, Distance)>,
+    reads: Vec<Read>,
 }
 
 /// The quantifiers of one run.
@@ -162,6 +168,22 @@ pub(crate) struct Quantifiers {
 }
 
 impl Quantifiers {
+    /// What the facts about a variable are about, where it stands for one of these.
+    pub(super) fn brings_in(&self, v: u32, reads: &mut dyn FnMut(&[Read]), also: &mut Vec<Var>) {
+        let Some(q) = self.all.get(&v) else { return };
+        reads(&q.reads);
+        for (origin, at) in &q.fixed {
+            reads(&[(*origin, Distance::Plus(*at))]);
+            also.push(*at);
+        }
+        also.extend([q.witness, q.range.from, q.range.to]);
+        also.extend(&q.about);
+        if let Some(chain) = self.chains.get(&v) {
+            reads(&chain.reads);
+            also.push(chain.to);
+        }
+    }
+
     pub(super) fn note_read(&mut self, origin: u32, at: Index) {
         if self.logging > 0 {
             self.log.push((origin, at));
@@ -230,8 +252,18 @@ impl<'a> Symbols<'a> {
         fixed.retain(|(_, at)| !of_probe(*at));
         let (witness, reads) = (self.hidden(w), distances(reads, probe));
         let ascii = self.all_ascii(&range, seen, probe, &reads);
-        let q =
-            Quantifier { holds, range, property, witness, reads, fixed, ascii, asks_first: true };
+        let about = vec![Var(seen.0)];
+        let q = Quantifier {
+            holds,
+            range,
+            property,
+            witness,
+            reads,
+            fixed,
+            ascii,
+            about,
+            asks_first: true,
+        };
         let mut known = self.quantifiers.borrow_mut();
         known.all.insert(smt::index(holds), Rc::new(q));
         known.same.insert(key, holds);
@@ -248,9 +280,17 @@ impl<'a> Symbols<'a> {
         reads: &[(u32, Index)],
     ) -> Pred {
         let (holds, witness) = (self.hidden(1), self.hidden(smt::bits(range.from)));
-        let (reads, fixed, ascii) = (distances(reads, probe), Vec::new(), Vec::new());
-        let q =
-            Quantifier { holds, range, property, witness, reads, fixed, ascii, asks_first: false };
+        let q = Quantifier {
+            holds,
+            range,
+            property,
+            witness,
+            reads: distances(reads, probe),
+            fixed: Vec::new(),
+            ascii: Vec::new(),
+            about: Vec::new(),
+            asks_first: false,
+        };
         self.quantifiers.borrow_mut().all.insert(smt::index(holds), Rc::new(q));
         holds.eq_val(1)
     }
@@ -258,13 +298,7 @@ impl<'a> Symbols<'a> {
     /// The texts of which a property says that a byte is one of ASCII where a character begins.
     /// Then every byte of the range is, and that is what a byte read later has to be told: what
     /// is said of characters says nothing of a byte inside one.
-    fn all_ascii(
-        &self,
-        range: &Range,
-        seen: Pred,
-        probe: Var,
-        reads: &[(u32, Distance)],
-    ) -> Vec<(u32, Var)> {
+    fn all_ascii(&self, range: &Range, seen: Pred, probe: Var, reads: &[Read]) -> Vec<(u32, Var)> {
         let there = smt::and(seen, range.holds(probe));
         let of_text = reads.iter().filter_map(|(origin, d)| match d {
             Distance::Plus(by) if self.is_of_text(*origin) => Some((*origin, *by)),
@@ -302,7 +336,7 @@ impl<'a> Symbols<'a> {
         let (placed, quantifiers) = (self.placed.borrow(), self.quantifiers.borrow());
         let sums = self.sums.borrow();
         let mut out = Mentions::default();
-        for (v, yes, no) in smt::needs(of, also) {
+        for (v, yes, no) in self.needs(of, also) {
             if placed.contains_key(&v) {
                 out.elements.push(v);
             }
@@ -318,13 +352,17 @@ impl<'a> Symbols<'a> {
 
     /// The inputs these are elements of, and at which index. Those that were only looked at
     /// because they are near one of a text are left out.
-    fn read(&self, elements: &[u32]) -> Vec<(u32, Var)> {
-        let (placed, bytes) = (self.placed.borrow(), self.bytes.borrow());
+    pub(super) fn read(&self, elements: &[u32]) -> Vec<(u32, Var)> {
+        let bytes = self.bytes.borrow();
+        self.places_of(elements.iter().filter(|v| bytes.get(v).is_none_or(|b| b.asked)))
+    }
+
+    fn places_of<'v>(&self, elements: impl Iterator<Item = &'v u32>) -> Vec<(u32, Var)> {
+        let placed = self.placed.borrow();
         let mut read = Vec::new();
-        for v in elements.iter().filter(|v| bytes.get(v).is_none_or(|b| b.asked)) {
+        for v in elements {
             let place = &placed[v].place;
-            let origin = place.shape.split('[').next().and_then(|o| o.parse().ok());
-            let (Some(origin), Some(at)) = (origin, place.at.first()) else { continue };
+            let (Some(origin), Some(at)) = (origin_of(place), place.at.first()) else { continue };
             if !read.contains(&(origin, at.word())) {
                 read.push((origin, at.word()));
             }
@@ -343,16 +381,23 @@ impl<'a> Symbols<'a> {
         Some((holds.ok()?, smt::all(&relied)))
     }
 
-    /// The facts about the quantifiers that the query mentions, at the numbers it is about.
-    /// The terms of a sum are looked at only where the question itself is about them, `asked`.
-    fn instances(&self, m: &Mentions, asked: &[(u32, Var)], budget: &mut usize) -> Pred {
+    /// The facts about the quantifiers that the query mentions, at the numbers it is about and
+    /// where there is one of `also`. The terms of a sum are looked at only where the question
+    /// itself is about them, `asked`.
+    pub(super) fn instances(
+        &self,
+        m: &Mentions,
+        asked: &[(u32, Var)],
+        also: &[(u32, Var)],
+        budget: &mut usize,
+    ) -> Pred {
         let all: Vec<(Rc<Quantifier>, bool, bool)> = {
             let known = self.quantifiers.borrow();
             let with = |(q, yes, no): &(u32, bool, bool)| (known.all[q].clone(), *yes, *no);
             m.quantifiers.iter().map(with).collect()
         };
         let mut read = self.read(&m.elements);
-        for (origin, at) in all.iter().flat_map(|(q, ..)| &q.fixed) {
+        for (origin, at) in all.iter().flat_map(|(q, ..)| &q.fixed).chain(also) {
             if !read.contains(&(*origin, *at)) {
                 read.push((*origin, *at));
             }
@@ -460,42 +505,60 @@ impl<'a> Symbols<'a> {
     /// Whether something cannot be, as far as a few facts about it tell. This is for a path
     /// that is not worth following: what holds there is proved with all of them.
     pub(crate) fn is_ruled_out(&self, question: Pred, ask: &dyn Fn(Pred) -> Option<bool>) -> bool {
-        self.cannot_be(question, ask, FEW_ROUNDS)
+        self.cannot_be(question, ask, FEW_ROUNDS, true) == Some(true)
     }
 
     /// Whether something cannot be, as far as all facts about it tell that [`Self::decide`]
-    /// uses. `ask` puts what it is given beside the question, and says whether that can be.
-    pub(crate) fn is_never(&self, question: Pred, ask: &dyn Fn(Pred) -> Option<bool>) -> bool {
-        self.cannot_be(question, ask, ROUNDS)
+    /// uses. `ask` says whether what it is given can be, and `None` where it gave up.
+    pub(crate) fn is_never(
+        &self,
+        question: Pred,
+        ask: &dyn Fn(Pred) -> Option<bool>,
+    ) -> Option<bool> {
+        self.cannot_be(question, ask, ROUNDS, false)
     }
 
-    fn cannot_be(&self, question: Pred, ask: &dyn Fn(Pred) -> Option<bool>, rounds: usize) -> bool {
-        let ask =
-            &|known| self.where_they_agree(question, known, ask, &|v| *v == Some(true), &smt::held);
-        self.put_off.set(false);
-        let mut known = smt::truth(true);
-        let mut budget = MAX_INSTANCES;
+    fn cannot_be(
+        &self,
+        question: Pred,
+        ask: &dyn Fn(Pred) -> Option<bool>,
+        rounds: usize,
+        soon: bool,
+    ) -> Option<bool> {
         // A property that runs a closure has questions of its own on the way. If those needed what
         // the property is asked for, they would never end.
         let rounds = if self.is_asking.get() { 0 } else { rounds };
+        let never = |part| self.all_cannot_be(part, ask, rounds);
+        self.is_a_part_never(question, rounds, soon, &never)
+    }
+
+    /// The same of what is all about the same.
+    fn all_cannot_be(
+        &self,
+        question: Pred,
+        ask: &dyn Fn(Pred) -> Option<bool>,
+        rounds: usize,
+    ) -> Option<bool> {
+        let ask = |known| ask(smt::and(question, known));
+        let is_found = |v: &Option<bool>| *v == Some(true);
+        let ask = &|known| self.where_they_agree(question, known, &ask, &is_found, &smt::held);
+        self.put_off.set(false);
+        let mut known = smt::truth(true);
+        let mut budget = MAX_INSTANCES;
         for round in 0..=rounds {
-            match ask(known) {
-                Some(false) => return true,
-                Some(true) if round < rounds => {}
-                _ => return false,
-            }
-            if self.has_no_facts() {
-                return false;
+            let can = ask(known)?;
+            if !can || round == rounds || self.has_no_facts() {
+                return Some(!can);
             }
             let (more, m) = self.agree(question, known);
-            let facts = self.instances(&m, &self.read(&m.elements), &mut budget);
+            let facts = self.instances(&m, &self.read(&m.elements), &[], &mut budget);
             let (more, _) = self.agree(question, smt::and(more, facts));
             if more == known {
-                return false;
+                return Some(false);
             }
             known = more;
         }
-        false
+        Some(false)
     }
 
     /// The numbers at which the quantifiers that a question can need to fail do so.
@@ -544,7 +607,7 @@ impl<'a> Symbols<'a> {
         let mut asked = self.read(&m.elements);
         let witnesses = self.witnesses(&m);
         for round in 0..ROUNDS {
-            let facts = self.instances(&m, &asked, &mut budget);
+            let facts = self.instances(&m, &asked, &[], &mut budget);
             (more, m) = self.agree(question, smt::and(more, facts));
             if round == 0 && !m.sums.is_empty() {
                 // Where what the question says of each is wrong is something it is about too.
@@ -567,7 +630,42 @@ impl<'a> Symbols<'a> {
         if m.quantifiers.is_empty() && m.sums.is_empty() {
             return self.short(question, known, ask, settled, answer);
         }
-        self.confirm(question, known, ask, settled)
+        let more = self.with_those_before(question, known, m, ask, settled, &mut budget);
+        more.unwrap_or_else(|| self.confirm(question, known, ask, settled))
+    }
+
+    /// The answer where the properties are asked about the byte before each of a text too, if that
+    /// settles it. Whether a character begins at a place is told by the byte before: there is one
+    /// after each that is a character by itself.
+    fn with_those_before(
+        &self,
+        question: Pred,
+        mut known: Pred,
+        mut m: Mentions,
+        ask: &dyn Fn(Pred) -> Verdict,
+        settled: &dyn Fn(&Verdict) -> bool,
+        budget: &mut usize,
+    ) -> Option<Verdict> {
+        for _ in 0..ROUNDS {
+            let bytes = self.bytes.borrow();
+            let is_before = |v: &&u32| bytes.get(v).is_some_and(|b| !b.asked && b.is_before);
+            let before = self.places_of(m.elements.iter().filter(is_before));
+            drop(bytes);
+            if before.is_empty() {
+                return None;
+            }
+            let facts = self.instances(&m, &self.read(&m.elements), &before, budget);
+            let (more, next) = self.agree(question, smt::and(known, facts));
+            if more == known {
+                return None;
+            }
+            match ask(more) {
+                v if settled(&v) => return Some(v),
+                Verdict::Unknown => return None,
+                _ => (known, m) = (more, next),
+            }
+        }
+        None
     }
 
     /// Look for an input with short sequences where there is one with others, which is
@@ -740,7 +838,7 @@ pub(super) fn number_at(at: Var, d: Distance) -> Var {
 }
 
 /// How the elements that were read depend on `probe`, for those that do.
-pub(super) fn distances(reads: &[(u32, Index)], probe: Var) -> Vec<(u32, Distance)> {
+pub(super) fn distances(reads: &[(u32, Index)], probe: Var) -> Vec<Read> {
     let mut out = Vec::new();
     for (origin, at) in reads {
         let Index::Sym(at) = at else { continue };

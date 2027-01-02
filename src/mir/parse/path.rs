@@ -57,6 +57,70 @@ pub(crate) fn std_path(head: &str) -> Option<&str> {
     ["std::", "core::", "alloc::"].iter().find_map(|c| head.strip_prefix(c))
 }
 
+/// Whether the standard library has the type of this path, which is without the name of its crate,
+/// by another name too. `rustc` prints that one.
+pub(crate) fn is_std_alias(path: &str) -> bool {
+    const MORE: [&str; 9] = [
+        "LayoutErr",
+        "LockResult",
+        "PanicInfo",
+        "ParseError",
+        "RawFd",
+        "RawHandle",
+        "RawOsError",
+        "RawSocket",
+        "TryLockResult",
+    ];
+    let name = tail(path);
+    let of_c = name.starts_with("c_") || name.ends_with("_t");
+    path.starts_with("primitive::") || path.starts_with("simd::") || of_c || MORE.contains(&name)
+}
+
+/// Whether a path of the standard library, without the name of its crate, is another name of a
+/// type that has none there, such as a number. What the numbers of C are hangs on the target.
+pub(crate) fn can_stand_for(path: &str, ty: &str) -> bool {
+    if let Some(name) = path.strip_prefix("primitive::") {
+        return name == ty;
+    }
+    let of: &[&str] = match tail(path) {
+        "c_char" => &["i8", "u8"],
+        "c_schar" => &["i8"],
+        "c_uchar" => &["u8"],
+        "c_short" => &["i16"],
+        "c_ushort" => &["u16"],
+        "c_int" => &["i16", "i32"],
+        "c_uint" => &["u16", "u32"],
+        "c_long" => &["i32", "i64"],
+        "c_ulong" => &["u32", "u64"],
+        "c_longlong" => &["i64"],
+        "c_ulonglong" => &["u64"],
+        "c_float" => &["f32"],
+        "c_double" => &["f32", "f64"],
+        "RawFd" => &["i32"],
+        "ParseError" => &["!"],
+        _ => &[],
+    };
+    of.contains(&ty)
+}
+
+/// Whether two paths of the standard library, without the names of its crates, are of one type
+/// that is in two modules of it.
+pub(crate) fn is_one_of_std(a: &str, b: &str) -> bool {
+    const TWICE: [(&str, &str); 9] = [
+        ("collections::binary_heap::BinaryHeap", "collections::BinaryHeap"),
+        ("collections::btree_map::BTreeMap", "collections::BTreeMap"),
+        ("collections::btree_set::BTreeSet", "collections::BTreeSet"),
+        ("collections::hash_map::DefaultHasher", "hash::DefaultHasher"),
+        ("collections::hash_map::HashMap", "collections::HashMap"),
+        ("collections::hash_map::RandomState", "hash::RandomState"),
+        ("collections::hash_set::HashSet", "collections::HashSet"),
+        ("collections::linked_list::LinkedList", "collections::LinkedList"),
+        ("collections::vec_deque::VecDeque", "collections::VecDeque"),
+    ];
+    let one = |p: &str| TWICE.iter().find(|(of, _)| *of == p).map(|(_, by)| *by);
+    one(a).unwrap_or(a) == one(b).unwrap_or(b)
+}
+
 /// Whether `path` ends with the whole segments of `suffix`, and is longer.
 pub(crate) fn is_path_suffix(path: &str, suffix: &str) -> bool {
     let rest = path.strip_suffix(suffix);
@@ -157,10 +221,13 @@ pub(crate) fn substitute_text(text: &str, known: &dyn Fn(&str) -> Option<Ty>) ->
             rest = &rest[c.len_utf8()..];
             continue;
         }
-        if rest.starts_with("impl ") && !out.ends_with("::<") {
+        if rest.starts_with("impl ") {
             // It runs to the bracket or ` as ` that ends the type.
             let len = impl_type_len(rest);
-            if let Some(ty) = known(&rest[..len]) {
+            // `core::num::<impl u8>::pow` is in an `impl`, and `f::<impl Tr>` is given a type.
+            let goes_on = rest[len..].strip_prefix(">::").is_some_and(|t| t.starts_with(word));
+            let is_a_block = out.ends_with("::<") && goes_on;
+            if let Some(ty) = known(&rest[..len]).filter(|_| !is_a_block) {
                 out.push_str(&ty.label());
                 rest = &rest[len..];
                 continue;
@@ -194,7 +261,7 @@ pub(crate) fn impl_types(ty: &str) -> Vec<&str> {
 }
 
 /// How much of `s`, which starts with `impl `, is the type.
-fn impl_type_len(s: &str) -> usize {
+pub(crate) fn impl_type_len(s: &str) -> usize {
     let mut depth = 0i32;
     for (i, c) in s.char_indices() {
         match c {
@@ -231,9 +298,99 @@ pub(crate) fn readable(text: &str) -> String {
     out
 }
 
+/// What everybody calls by its name alone.
+const BY_NAME: [&str; 51] = [
+    "Add",
+    "AddAssign",
+    "AsMut",
+    "AsRef",
+    "BitAnd",
+    "BitAndAssign",
+    "BitOr",
+    "BitOrAssign",
+    "BitXor",
+    "BitXorAssign",
+    "Box",
+    "BuildHasher",
+    "Clone",
+    "Debug",
+    "Default",
+    "Deref",
+    "DerefMut",
+    "Display",
+    "Div",
+    "DivAssign",
+    "DoubleEndedIterator",
+    "Drop",
+    "Eq",
+    "Extend",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "From",
+    "FromStr",
+    "Hash",
+    "Hasher",
+    "Index",
+    "IndexMut",
+    "Into",
+    "IntoIterator",
+    "Iterator",
+    "Mul",
+    "Neg",
+    "Not",
+    "Option",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "Rem",
+    "Result",
+    "Shl",
+    "Shr",
+    "String",
+    "Sub",
+    "Vec",
+    "Write",
+];
+
+/// A text of a report without the paths of what everybody calls by its name alone:
+/// `<T as Clone>::clone`.
+pub(crate) fn said(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("std::") {
+        let is_start = !rest[..i].ends_with(|c: char| c.is_alphanumeric() || "_:".contains(c));
+        let end = rest[i..].find(|c: char| !(c.is_alphanumeric() || "_:".contains(c)));
+        let path = &rest[i..end.map_or(rest.len(), |end| i + end)];
+        // `std::vec::Vec::<u8>`
+        let of = path.trim_end_matches(':');
+        out.push_str(&rest[..i]);
+        out.push_str(if is_start && BY_NAME.contains(&tail(of)) { tail(of) } else { of });
+        out.push_str(&path[of.len()..]);
+        rest = &rest[i + path.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_everybody_knows_is_said_without_its_path() {
+        for (from, to) in [
+            ("<T as std::clone::Clone>::clone", "<T as Clone>::clone"),
+            (
+                "<my_std::ops::Add as std::ops::Add<std::io::Error>>::add",
+                "<my_std::ops::Add as Add<std::io::Error>>::add",
+            ),
+            ("std::vec::Vec::<std::string::String>::push", "Vec::<String>::push"),
+            ("std::mem::take::<a::std::ops::Mul>", "std::mem::take::<a::std::ops::Mul>"),
+        ] {
+            assert_eq!(said(from), to);
+        }
+    }
 
     #[test]
     fn a_parameter_is_replaced_where_it_stands_alone() {
@@ -253,6 +410,9 @@ mod tests {
             ("{closure@T.rs:1:2: 3:4}", "{closure@T.rs:1:2: 3:4}"),
             ("<impl Tr<T> as Tr<T>>::b", "<u16 as Tr<m::S<u8>>>::b"),
             ("core::num::<impl u8>::pow", "core::num::<impl u8>::pow"),
+            ("f::<impl Tr<T>>", "f::<u16>"),
+            ("m::f::<impl Tr<T>, T>", "m::f::<u16, m::S<u8>>"),
+            ("m::<impl Tr<T>>::f", "m::<impl Tr<m::S<u8>>>::f"),
             ("TT", "TT"),
         ] {
             assert_eq!(substitute_text(from, &known), to);

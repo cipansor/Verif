@@ -9,7 +9,7 @@
 //! decide whether there is a proof and never whether there is a counterexample.
 
 use crate::mir::exec::arith::overflow_pred;
-use crate::mir::exec::quantifier::{Distance, Property, Range, SPELLED_OUT, distances, number_at};
+use crate::mir::exec::quantifier::{Property, Range, Read, SPELLED_OUT, distances, number_at};
 use crate::mir::exec::symbols::Symbols;
 use crate::mir::exec::value::constant;
 use crate::mir::parse::BinOp;
@@ -33,9 +33,11 @@ pub(crate) struct Sum {
     /// No term is larger than this, or for signed ones farther from zero.
     most: Option<u128>,
     /// The elements that a term is about, by the distance from its position.
-    reads: Vec<(u32, Distance)>,
+    reads: Vec<Read>,
     /// Positions of a term that is not zero, and of one that is, where there are any.
     witnesses: [Var; 2],
+    /// What a term is about, whatever its position.
+    about: Var,
 }
 
 impl Sum {
@@ -72,6 +74,15 @@ pub(crate) struct Sums {
 impl Sums {
     pub(super) fn is_empty(&self) -> bool {
         self.all.is_empty()
+    }
+
+    /// What the facts about a variable are about, where it stands for one of these.
+    pub(super) fn brings_in(&self, v: u32, reads: &mut dyn FnMut(&[Read]), also: &mut Vec<Var>) {
+        if let Some(s) = self.all.get(&v) {
+            reads(&s.reads);
+            also.extend([s.value, s.over, s.n, s.about]);
+            also.extend(s.witnesses);
+        }
     }
 
     /// The sum that a variable stands for, by the variable that is its value.
@@ -119,6 +130,7 @@ impl Symbols<'_> {
             most: most.or((!signed).then_some(largest)),
             reads: distances(&reads, probe),
             witnesses: [self.hidden(64), self.hidden(64)],
+            about: one,
         });
         let mut sums = self.sums.borrow_mut();
         sums.all.insert(smt::index(s.value), s.clone());

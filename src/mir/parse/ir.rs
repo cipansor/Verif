@@ -459,6 +459,23 @@ impl Term {
 const MAX_FLEETING: usize = 64;
 
 impl MirFn {
+    /// Whether all that this does is to give back a copy of what its only argument points at.
+    pub(crate) fn only_copies_what_it_is_given(&self) -> bool {
+        let ([block], [arg]) = (&self.blocks[..], &self.arg_locals[..]) else { return false };
+        let mut does = block.stmts.iter().filter(|s| **s != Stmt::Nop);
+        let (Some(Stmt::Assign(to, Rvalue::Use(Operand::Copy(from)))), None) =
+            (does.next(), does.next())
+        else {
+            return false;
+        };
+        let is_ref = matches!(self.ty_of(*arg), Some(Ty::Ref { mutable: false, .. }));
+        *to == Place::new(0)
+            && from.local == *arg
+            && from.proj == [Proj::Deref]
+            && is_ref
+            && block.term == Term::Return
+    }
+
     /// Whether this is what a tuple struct or a variant is as a function: `Some`, for one.
     pub(crate) fn is_constructor(&self) -> bool {
         let [block] = &self.blocks[..] else { return false };
@@ -549,8 +566,9 @@ impl MirFn {
                 Term::Call { callee, args, .. } => {
                     let copies =
                         |name: &str| name.contains("transmute") || Self::makes_a_copy(name);
+                    let keeps = matches!(callee, Callee::Name(name) if only_keeps(name));
                     matches!(callee, Callee::Name(name) if copies(name))
-                        || args.iter().filter_map(Operand::place).any(is_one)
+                        || !keeps && args.iter().filter_map(Operand::place).any(is_one)
                 }
                 _ => false,
             };
@@ -589,11 +607,15 @@ impl MirFn {
                 is_measured &= !is_read || matches!(value, Rvalue::Len(_));
                 if dest.local == l {
                     is_measured &= dest.proj.is_empty();
-                    is_boxed &= matches!(all[1..], [of] if of_a_box(of));
+                    // `vec![a, b]` writes through the pointer of a box that it just made.
+                    is_boxed &= dest.proj.first() == Some(&Proj::Deref)
+                        || matches!(all[1..], [of] if of_a_box(of));
                 }
             }
-            if b.term.places().iter().any(|p| p.local == l) {
-                (is_boxed, is_measured) = (false, false);
+            // What is in the box can be dropped or given on, and not the pointer.
+            for p in b.term.places().iter().filter(|p| p.local == l) {
+                is_boxed &= p.proj.first() == Some(&Proj::Deref);
+                is_measured = false;
             }
         }
         l != 0 && !self.arg_locals.contains(&l) && (is_boxed || is_measured)
@@ -861,6 +883,10 @@ pub struct MirProgram {
     pub files: Vec<String>,
     /// The first line of each function and constant that could not be read.
     pub unread: Vec<String>,
+    /// Whether every path is printed whole, and not only the end of it that no other item has.
+    pub whole: bool,
+    /// Where the functions of other crates begin, when theirs are behind those of the first.
+    pub others_from: Option<usize>,
 }
 
 impl MirProgram {
@@ -905,7 +931,7 @@ impl MirProgram {
             let mut same = self.statics.iter().filter(|s| s.name == path);
             return same.next().filter(|_| same.next().is_none());
         }
-        let is = |s: &&ConstDef| s.name == path || is_path_suffix(path, &s.name);
+        let is = |s: &&ConstDef| s.name == path || !self.whole && is_path_suffix(path, &s.name);
         let hits: Vec<_> = self.statics.iter().filter(is).collect();
         let longest = hits.iter().map(|s| s.name.len()).max()?;
         let mut found = hits.iter().filter(|s| s.name.len() == longest);
@@ -924,4 +950,26 @@ impl MirProgram {
         let first = hits.next()?;
         hits.next().is_none().then_some(first)
     }
+}
+
+/// Whether a function is one of the library that only compares a raw pointer that it is given, or
+/// puts it into a table of them, and never looks through it. None of these is `unsafe`.
+fn only_keeps(name: &str) -> bool {
+    const TABLES: [&str; 8] = [
+        "collections::HashMap",
+        "collections::HashSet",
+        "collections::BTreeMap",
+        "collections::BTreeSet",
+        "collections::hash_map::HashMap",
+        "collections::hash_set::HashSet",
+        "collections::btree_map::BTreeMap",
+        "collections::btree_set::BTreeSet",
+    ];
+    const METHODS: [&str; 2] = ["entry", "insert"];
+    let path = without_arguments(name);
+    let Some(path) = std_path(&path) else { return false };
+    matches!(path, "ptr::eq" | "ptr::addr_eq")
+        || path
+            .rsplit_once("::")
+            .is_some_and(|(of, f)| TABLES.contains(&of) && METHODS.contains(&f))
 }

@@ -16,12 +16,16 @@ use crate::mir::exec::promised::Promised;
 use crate::mir::exec::symbols::is_code;
 use crate::mir::exec::value::Grant;
 use crate::mir::link::{Bindings, Linked};
-use crate::mir::parse::path::{is_path_suffix, std_path, tail, type_args, type_head};
+use crate::mir::parse::path::{
+    can_stand_for, is_one_of_std, is_std_alias, std_path, tail, type_args, type_head,
+};
 use crate::mir::parse::{Int, Len, Proj, Real, Ty, split_top_level};
 use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{
-    self, By, Crate, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId, TraitRef,
+    self, By, Crate, Fields, Generic, ImplDef, Item, Repr, Rules, StructDef, TraitDef, TraitId,
+    TraitRef,
 };
+use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::specs::DERIVED;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -379,6 +383,11 @@ impl<'a> Layouts<'a> {
         !matches!(self.declared(path), Ok(None))
     }
 
+    /// Whether a path certainly names a type that the crate declares.
+    pub(super) fn is_declared(&self, path: &str) -> bool {
+        matches!(self.declared(path), Ok(Some(_)))
+    }
+
     /// Whether the crate declares a `union` at all.
     pub(crate) fn has_unions(&self) -> bool {
         !self.krate.unions.is_empty()
@@ -449,6 +458,22 @@ impl<'a> Layouts<'a> {
                 let of = Ty::parse(&of.to_lowercase());
                 Int::of(&of).map(|_| of)
             }
+            _ => None,
+        }
+    }
+
+    /// What is in a `NonZero` of the library: a `u32` for a `NonZero<u32>`, and for a
+    /// `NonZeroU32`, which is another name of it.
+    fn non_zero(&self, ty: &Ty) -> Option<Ty> {
+        let Ty::Other(name) = ty else { return None };
+        let head = type_head(name);
+        if !matches!(self.declared(head), Ok(None)) {
+            return None;
+        }
+        let path = std_path(head).unwrap_or(head);
+        match (path, type_args(name).as_slice()) {
+            ("num::NonZero" | "NonZero", [of]) => Some(of.clone()),
+            (path, []) => old_non_zero(path),
             _ => None,
         }
     }
@@ -707,7 +732,7 @@ impl<'a> Layouts<'a> {
 
     /// Whether a printed path is of one trait only.
     pub(crate) fn is_one_trait(&self, path: &str) -> bool {
-        let own = |t: &TraitDef| t.path == path || is_path_suffix(&t.path, path);
+        let own = |t: &TraitDef| self.krate.prints(&t.path, path);
         let alike = self.krate.traits_ending(path).iter().map(|&t| &self.krate.traits[t]);
         match alike.filter(|t| own(t)).count() {
             0 => std_path(path).is_some(),
@@ -1037,7 +1062,7 @@ impl<'a> Layouts<'a> {
     /// Whether two types are certainly one. The dump prints `Option<T>` for what a field of the
     /// source is, by its whole path.
     pub(crate) fn is_one(&self, a: &Ty, b: &Ty) -> bool {
-        a == b || self.unify(a, &[], b, &mut Bindings::new())
+        a == b || self.unify(a, &[], b, &mut Bindings::new(), Want::Certain)
     }
 
     /// Whether a pointer to this type is certainly nothing but an address.
@@ -1333,12 +1358,34 @@ impl<'a> Layouts<'a> {
             says.filter(|_| self.leads_to_one(&i.ty, &is_it))
         });
         by_trait.or_else(|| {
-            let mut structs = self.krate.structs.iter();
-            let by = structs.find_map(|s| {
-                let ty = Ty::Other(s.path.clone());
-                s.remade.as_ref().filter(|_| self.leads_to_one(&ty, &is_it))
-            })?;
-            Some(format!("what `#[{by}]` makes of it is not known, {could}"))
+            let mut given = self.krate.not_seen.given.iter();
+            let name = given.find(|name| self.can_name_one(name, &is_it))?;
+            Some(format!("what a macro of another crate makes of `{name}` is not known, {could}"))
+        })
+    }
+
+    /// Whether a word is, anywhere in the crate, the name of a type that leads to one of a struct
+    /// of some kind.
+    fn can_name_one(&self, name: &str, is: &dyn Fn(&StructDef) -> bool) -> bool {
+        let of_it = |item: Item| match item {
+            Item::Alias(i) => {
+                let of = &self.krate.aliases[i];
+                self.leads_to_one(&self.krate.ty(&of.ty, of.scope, &of.params), is)
+            }
+            Item::Struct(_) | Item::Enum(_) | Item::Union(_) => {
+                self.item_leads_to_one(item, &mut BTreeSet::new(), is)
+            }
+            _ => false,
+        };
+        self.krate.scopes.iter().enumerate().any(|(scope, s)| {
+            let mut declared = s.names.get(name).into_iter().flatten();
+            let imported = || s.uses.iter().any(|u| u.name.as_deref() == Some(name));
+            declared.any(|n| of_it(n.item))
+                || imported()
+                    && match self.krate.resolve(scope, name, Space::Types) {
+                        Res::Item(item) => of_it(item),
+                        _ => false,
+                    }
         })
     }
 
@@ -1378,16 +1425,37 @@ impl<'a> Layouts<'a> {
             Shape::Opaque(name) => {
                 let words = name.split(|c: char| !(c.is_alphanumeric() || c == '_'));
                 let mut all = words.flat_map(|w| self.krate.types_ending(w));
-                all.any(|(path, item)| match item {
-                    Item::Struct(i) if is(&self.krate.structs[i]) => true,
-                    Item::Struct(_) | Item::Enum(_) => {
-                        self.find_struct(&Ty::Other(path.to_string()), seen, is)
-                    }
-                    // Its fields are not known.
-                    _ => true,
-                })
+                all.any(|(_, item)| self.item_leads_to_one(item, seen, is))
             }
         }
+    }
+
+    /// The same for a type of the crate, whatever its parameters stand for.
+    fn item_leads_to_one(
+        &self,
+        item: Item,
+        seen: &mut BTreeSet<String>,
+        is: &dyn Fn(&StructDef) -> bool,
+    ) -> bool {
+        if !seen.insert(format!("{item:?}")) {
+            return false;
+        }
+        let defaults = self.krate.params_of(item).iter().filter_map(|p| p.default.as_ref());
+        let by_default = defaults.into_iter().any(|ty| self.find_struct(ty, seen, is));
+        let mut any = |f: &Fields| f.list.iter().any(|(_, ty)| self.find_struct(ty, seen, is));
+        // Where the fields are not known, there can be one.
+        by_default
+            || match item {
+                Item::Struct(i) => {
+                    let def = &self.krate.structs[i];
+                    is(def) || def.fields.as_ref().is_none_or(any)
+                }
+                Item::Enum(i) => {
+                    let variants = self.krate.enums[i].variants.as_ref();
+                    variants.is_none_or(|all| all.iter().any(|v| any(&v.fields)))
+                }
+                _ => true,
+            }
     }
 
     /// Whether code outside the crate cannot name this field of a record.
@@ -1590,12 +1658,8 @@ impl<'a> Layouts<'a> {
             ("rc::RcInner" | "sync::ArcInner", [t]) => {
                 Shape::Record(Rc::new(RecordDef::with_counts(path == "sync::ArcInner", t)))
             }
-            // What it was called before there was one for all of them.
-            (path, []) if path.strip_prefix("num::").unwrap_or(path).starts_with("NonZero") => {
-                let of = path.strip_prefix("num::").unwrap_or(path).strip_prefix("NonZero")?;
-                let of = Ty::parse(&of.to_ascii_lowercase());
-                Int::of(&of)?;
-                Shape::Record(RecordDef::non_zero(&of))
+            (path, []) if old_non_zero(path).is_some() => {
+                Shape::Record(RecordDef::non_zero(&old_non_zero(path)?))
             }
             (path, args) => {
                 let (name, fields) = match (path.strip_prefix("ops::").unwrap_or(path), args) {
@@ -1613,38 +1677,6 @@ impl<'a> Layouts<'a> {
         })
     }
 
-    /// The `impl`s a call or an associated type can go to, with what their parameters
-    /// are bound to.
-    ///
-    /// None where whoever calls the function decides that. An `impl<T> Tr for T` applies only
-    /// where its bounds hold, which is not checked here. Where another `impl` is written for the type itself, the two cannot both
-    /// apply, so that one is it.
-    pub(crate) fn blocks(&self, path: &CalleeName) -> Vec<(usize, Bindings)> {
-        let Some(ty) = path.self_ty.as_ref().map(|ty| self.normal(ty)) else { return Vec::new() };
-        let of = path.trait_path.as_ref().map(|want| self.trait_named(want));
-        let some = match &of {
-            None => ImplOf::Nothing,
-            Some(Named::Local(t)) => ImplOf::Trait(*t),
-            Some(Named::External(path)) => ImplOf::Another(tail(path)),
-            Some(Named::Unclear) => return Vec::new(),
-        };
-        if of.as_ref().is_some_and(|of| self.may_be_promised(&ty, &path.trait_args, of)) {
-            return Vec::new();
-        }
-        let all = self.krate.impls_for(some, &ty).into_iter();
-        let all = all
-            .filter_map(|i| Some((i, self.applies(&self.krate.impls[i], path, of.as_ref(), &ty)?)));
-        let mut hits: Vec<(usize, Bindings)> = all.collect();
-        let blanket = |i: usize| {
-            let b = &self.krate.impls[i];
-            matches!(&b.ty, Ty::Other(n) if b.params.iter().any(|p| p.name == *n))
-        };
-        if hits.iter().any(|(i, _)| !blanket(*i)) {
-            hits.retain(|(i, _)| !blanket(*i));
-        }
-        hits
-    }
-
     /// The arguments of a trait of the crate in the only `impl` of it that a type can have.
     pub(crate) fn only_impl(&self, t: usize, ty: &Ty) -> Option<Vec<Ty>> {
         let ty = self.normal(ty);
@@ -1652,10 +1684,11 @@ impl<'a> Layouts<'a> {
             self.krate.impls_for(ImplOf::Trait(t), &ty).into_iter().map(|i| &self.krate.impls[i]);
         let mut hits = all.filter_map(|b| {
             let of = b.of.as_ref().filter(|of| of.id == TraitId::Local(t))?;
-            let mut bound = Bindings::new();
-            self.unify(&b.ty, &b.params, &ty, &mut bound).then_some((of, b, bound))
+            let bound = &mut Bindings::new();
+            self.unify(&b.ty, &b.params, &ty, bound, Want::Possible).then_some((of, b))
         });
-        let (Some((of, b, bound)), None) = (hits.next(), hits.next()) else { return None };
+        let (Some((of, b)), None) = (hits.next(), hits.next()) else { return None };
+        let bound = self.bound_by(b, &ty)?;
         let known = |g: &Generic| bound.contains_key(&g.name);
         let args = of.args.iter().map(|a| a.substitute(&|n| bound.get(n).cloned()));
         // One that only the trait's argument says, as in `impl<U> Tr<U> for S`.
@@ -1665,7 +1698,7 @@ impl<'a> Layouts<'a> {
     /// What an `impl`'s parameters are when it is the one a path goes through, or `None`
     /// when it is another type's or another trait's. `of` and `ty` are the trait and the type
     /// in the path.
-    fn applies(
+    pub(super) fn applies(
         &self,
         block: &ImplDef,
         path: &CalleeName,
@@ -1675,11 +1708,10 @@ impl<'a> Layouts<'a> {
         let mut bound = Bindings::new();
         match (of, &block.of) {
             (Some(want), Some(have)) => {
-                if !want.is(&have.id) || path.trait_args.len() != have.args.len() {
-                    return None;
-                }
-                let mut args = have.args.iter().zip(&path.trait_args);
-                if !args.all(|(h, w)| self.unify(h, &block.params, w, &mut bound)) {
+                let is_it = self.is_trait(want, &have.id) == Some(true);
+                if !is_it
+                    || !self.unify_all(&have.args, &block.params, &path.trait_args, &mut bound)
+                {
                     return None;
                 }
             }
@@ -1687,14 +1719,13 @@ impl<'a> Layouts<'a> {
             // `core::num::<impl u8>::m` says in which module its `impl` stands, or how the path of
             // that ends. No type has two methods of one name.
             (None, of) => {
-                let elsewhere =
-                    |m: &String| *m != block.within && !is_path_suffix(&block.within, m);
+                let elsewhere = |m: &String| !self.krate.prints(&block.within, m);
                 if of.is_some() || path.impl_in.as_ref().is_some_and(elsewhere) {
                     return None;
                 }
             }
         }
-        self.unify(&block.ty, &block.params, ty, &mut bound).then_some(bound)
+        self.unify(&block.ty, &block.params, ty, &mut bound, Want::Certain).then_some(bound)
     }
 
     /// The trait of this crate that a printed path is of.
@@ -1713,7 +1744,7 @@ impl<'a> Layouts<'a> {
         let alike = self.krate.traits_ending(want).iter().copied();
         let path = |t: &usize| self.krate.traits[*t].path.as_str();
         let whole = alike.clone().find(|t| path(t) == want);
-        let mut ends = alike.filter(|t| is_path_suffix(path(t), want));
+        let mut ends = alike.filter(|t| self.krate.prints(path(t), want));
         match (whole, ends.next(), ends.next()) {
             (Some(t), ..) | (None, Some(t), None) => Named::Local(t),
             (None, None, _) => Named::External(want),
@@ -1721,45 +1752,64 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    /// Whether a type of an `impl` header can be the printed `ty`, and with what for each
+    /// Whether a type of an `impl` header is the printed `ty`, or can be, and with what for each
     /// of the `impl`'s parameters.
-    fn unify(&self, have: &Ty, params: &[Generic], ty: &Ty, bound: &mut Bindings) -> bool {
+    fn unify(
+        &self,
+        have: &Ty,
+        params: &[Generic],
+        ty: &Ty,
+        bound: &mut Bindings,
+        want: Want,
+    ) -> bool {
+        let is_possible = want == Want::Possible;
+        let all = |have: &[Ty], tys: &[Ty], bound: &mut Bindings| match want {
+            Want::Certain => self.unify_all(have, params, tys, bound),
+            Want::Possible => self.may_unify_all(have, params, tys, bound),
+        };
         match (have, ty) {
             (Ty::Other(name), _) if params.iter().any(|p| p.name == *name) => {
                 match bound.get(name) {
-                    Some(known) => known == ty,
+                    Some(known) => {
+                        known == ty && (is_possible || !self.has_a_double(ty))
+                            || is_possible && self.may_be(known, ty)
+                    }
                     None => {
                         bound.insert(name.clone(), ty.clone());
                         true
                     }
                 }
             }
+            (Ty::Other(n), _) | (_, Ty::Other(n)) if is_possible && is_unsaid(n) => true,
+            (Ty::Other(h), Ty::Other(t)) if is_possible && is_literal(h) != is_literal(t) => true,
             // `[T; N]` of a const parameter, for an array of a known length or not.
             (Ty::Other(h), Ty::Array(elem, n)) => match array_of(h) {
                 Some(have) => {
                     let known = [(**elem).clone(), Ty::Other(n.to_string())];
-                    self.unify_all(&have, params, &known, bound)
+                    all(&have, &known, bound)
                 }
-                None => false,
+                None => is_possible && self.is_alias(h),
             },
             (Ty::Other(h), Ty::Other(t)) if h.starts_with('[') => {
                 match (array_of(h), array_of(t)) {
-                    (Some(have), Some(ty)) => self.unify_all(&have, params, &ty, bound),
-                    _ => false,
+                    (Some(have), Some(ty)) => all(&have, &ty, bound),
+                    _ => is_possible && self.is_alias(t),
                 }
             }
-            (Ty::Other(h), Ty::Other(t)) => {
-                self.same_head(type_head(h), type_head(t))
-                    && self.unify_all(&self.args_of(h), params, &self.args_of(t), bound)
-            }
-            (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, params, ys, bound),
-            (Ty::Array(x, n), Ty::Array(y, m)) if n == m => self.unify(x, params, y, bound),
-            (Ty::Slice(x), Ty::Slice(y)) => self.unify(x, params, y, bound),
+            (Ty::Other(h), Ty::Other(t)) => match self.is_one_type(type_head(h), type_head(t)) {
+                Some(true) => all(&self.args_of(h), &self.args_of(t), bound),
+                Some(false) => is_possible && self.is_one_number(have, ty),
+                None => is_possible,
+            },
+            (Ty::Other(n), _) | (_, Ty::Other(n)) if is_possible => self.is_alias(n),
+            (Ty::Tuple(xs), Ty::Tuple(ys)) => all(xs, ys, bound),
+            (Ty::Array(x, n), Ty::Array(y, m)) if n == m => self.unify(x, params, y, bound, want),
+            (Ty::Slice(x), Ty::Slice(y)) => self.unify(x, params, y, bound, want),
             (Ty::Ref { to: x, mutable: m }, Ty::Ref { to: y, mutable: n })
             | (Ty::Ptr { to: x, mutable: m }, Ty::Ptr { to: y, mutable: n })
                 if m == n =>
             {
-                self.unify(x, params, y, bound)
+                self.unify(x, params, y, bound, want)
             }
             (x, y) => x == y,
         }
@@ -1772,14 +1822,42 @@ impl<'a> Layouts<'a> {
         tys: &[Ty],
         bound: &mut Bindings,
     ) -> bool {
-        have.len() == tys.len()
-            && have.iter().zip(tys).all(|(h, t)| self.unify(h, params, t, bound))
+        let mut all = have.iter().zip(tys);
+        have.len() == tys.len() && all.all(|(h, t)| self.unify(h, params, t, bound, Want::Certain))
+    }
+
+    pub(super) fn may_unify_all(
+        &self,
+        have: &[Ty],
+        params: &[Generic],
+        tys: &[Ty],
+        bound: &mut Bindings,
+    ) -> bool {
+        // One that is left out has its default.
+        have.iter().zip(tys).all(|(h, t)| self.may_unify(h, params, t, bound))
+    }
+
+    /// Whether a type of an `impl` header can be the printed `ty`.
+    pub(super) fn may_unify(
+        &self,
+        have: &Ty,
+        params: &[Generic],
+        ty: &Ty,
+        bound: &mut Bindings,
+    ) -> bool {
+        self.unify(have, params, ty, bound, Want::Possible)
     }
 
     /// What the parameters of an `impl` are for a type, if it is for that.
     pub(crate) fn bound_by(&self, b: &ImplDef, ty: &Ty) -> Option<Bindings> {
         let mut bound = Bindings::new();
-        self.unify(&b.ty, &b.params, &self.normal(ty), &mut bound).then_some(bound)
+        self.unify(&b.ty, &b.params, &self.normal(ty), &mut bound, Want::Certain).then_some(bound)
+    }
+
+    /// Whether an `impl` can be for a type. Where a type of another crate is in it, that can be
+    /// known by another name.
+    pub(crate) fn may_be_of(&self, b: &ImplDef, ty: &Ty) -> bool {
+        self.unify(&b.ty, &b.params, &self.normal(ty), &mut Bindings::new(), Want::Possible)
     }
 
     /// Whether a type is a parameter, or one that is not known.
@@ -1790,25 +1868,47 @@ impl<'a> Layouts<'a> {
     /// Whether a type of the source can be what the dump prints as `printed`. True when
     /// either is not known well enough to say.
     pub(crate) fn may_be(&self, ty: &Ty, printed: &Ty) -> bool {
+        self.agree(ty, printed, Want::Possible)
+    }
+
+    /// Whether the source and the dump say the same of a type, as far as either is known. What
+    /// has another name in another crate is not the same.
+    pub(crate) fn is_read_as(&self, ty: &Ty, printed: &Ty) -> bool {
+        self.agree(ty, printed, Want::Certain)
+    }
+
+    fn agree(&self, ty: &Ty, printed: &Ty, want: Want) -> bool {
         let all = |a: &[Ty], b: &[Ty]| {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.may_be(a, b))
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| self.agree(a, b, want))
         };
+        let is_path = |t: &Ty| matches!(t, Ty::Other(name) if name.starts_with('<'));
+        if want == Want::Certain && (is_path(ty) || is_path(printed)) {
+            let (a, b) = (self.normal(ty), self.normal(printed));
+            if (&a, &b) != (ty, printed) {
+                return self.agree(&a, &b, want);
+            }
+        }
         match (ty, printed) {
-            _ if self.atomic(ty).is_some_and(|of| Some(of) == self.atomic(printed)) => true,
+            _ if self.is_one_number(ty, printed) => true,
             (Ty::Other(a), Ty::Other(b)) => {
                 // A parameter, a projection, an `impl Tr` or a name nothing declares.
                 let open =
                     |t: &str| t.starts_with(['<', '?', '{']) || t.contains(' ') || self.is_loose(t);
-                open(a) || open(b) || self.same_head(type_head(a), type_head(b))
+                let is_one = self.is_one_type(type_head(a), type_head(b));
+                open(a) || open(b) || is_one.unwrap_or(want == Want::Possible)
             }
-            (Ty::Other(t), _) | (_, Ty::Other(t)) => {
-                t.starts_with(['<', '?', '{']) || t.contains(' ') || self.is_loose(t)
+            (Ty::Other(t), other) | (other, Ty::Other(t)) => {
+                t.starts_with(['<', '?', '{'])
+                    || t.contains(' ')
+                    || self.is_loose(t)
+                    || std_path(t).is_some_and(|p| can_stand_for(p, &other.label()))
+                    || want == Want::Possible && self.is_alias(t)
             }
             (Ty::Tuple(a), Ty::Tuple(b)) => all(a, b),
-            (Ty::Array(a, n), Ty::Array(b, m)) => n == m && self.may_be(a, b),
-            (Ty::Slice(a), Ty::Slice(b)) => self.may_be(a, b),
-            (Ty::Ptr { to: a, .. }, Ty::Ptr { to: b, .. }) => self.may_be(a, b),
-            (Ty::Ref { to: a, .. }, Ty::Ref { to: b, .. }) => self.may_be(a, b),
+            (Ty::Array(a, n), Ty::Array(b, m)) => n == m && self.agree(a, b, want),
+            (Ty::Slice(a), Ty::Slice(b)) => self.agree(a, b, want),
+            (Ty::Ptr { to: a, .. }, Ty::Ptr { to: b, .. }) => self.agree(a, b, want),
+            (Ty::Ref { to: a, .. }, Ty::Ref { to: b, .. }) => self.agree(a, b, want),
             (a, b) => a == b,
         }
     }
@@ -1818,40 +1918,140 @@ impl<'a> Layouts<'a> {
         !name.contains("::") && !self.declares(type_head(name)) && !name.contains('<')
     }
 
-    /// Two paths naming one type. Each is resolved to its declaration first, so a short
-    /// name meets the full path; a library type may be spelled bare.
+    /// Two paths naming one type, and certainly that.
     pub(crate) fn same_head(&self, a: &str, b: &str) -> bool {
+        self.is_one_type(a, b) == Some(true)
+    }
+
+    /// Whether two paths name one type: `None` where that is not certain. Each is resolved to its
+    /// declaration first, so a short name meets the full path; a library type may be spelled
+    /// bare.
+    fn is_one_type(&self, a: &str, b: &str) -> Option<bool> {
         match (self.declared(a), self.declared(b)) {
-            (Ok(Some((x, _))), Ok(Some((y, _)))) => x == y,
-            (Ok(None), Ok(None)) => {
-                let (x, y) = (std_path(a).unwrap_or(a), std_path(b).unwrap_or(b));
-                x == y || is_path_suffix(x, y) || is_path_suffix(y, x)
+            (Ok(Some((x, _))), Ok(Some((y, _)))) => Some(x == y),
+            (Ok(None), Ok(None)) => self.is_one_elsewhere(a, b),
+            // A crate that is not joined can have a `pub use` of what is in one that is.
+            (Ok(None), Ok(Some(_))) => (!self.may_lead_here(a)).then_some(false),
+            (Ok(Some(_)), Ok(None)) => (!self.may_lead_here(b)).then_some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether another type can be printed like this one.
+    fn has_a_double(&self, ty: &Ty) -> bool {
+        let is_in_a_path = |c: char| c.is_alphanumeric() || matches!(c, '_' | ':');
+        self.krate.has_doubles()
+            && ty.label().split(|c| !is_in_a_path(c)).any(|path| self.krate.is_in_either(path))
+    }
+
+    /// Whether two paths that are of nothing in the crate are of one item.
+    ///
+    /// An item can have several paths, and a `pub use` can give it another name. `rustc` prints
+    /// one of them and the source can have any other, so two that differ say nothing, unless both
+    /// are the library's: there an item has the same name everywhere.
+    fn is_one_elsewhere(&self, a: &str, b: &str) -> Option<bool> {
+        let is_bare = |p: &str| !p.contains("::");
+        match (std_path(a), std_path(b)) {
+            _ if a == b => (!self.krate.is_in_either(a)).then_some(true),
+            (Some(x), Some(y)) if is_one_of_std(x, y) => Some(true),
+            (Some(x), Some(y)) => {
+                (tail(x) != tail(y) && !is_std_alias(x) && !is_std_alias(y)).then_some(false)
             }
-            _ => false,
+            (Some(x), None) if is_bare(b) => Some(tail(x) == b),
+            (None, Some(y)) if is_bare(a) => Some(tail(y) == a),
+            // What only one item is called is printed by its name alone, but for a dump in which
+            // every path is whole.
+            (None, None) if is_bare(a) && is_bare(b) => Some(false),
+            (None, None) if !self.krate.whole && (is_bare(a) || is_bare(b)) => {
+                Some(tail(a) == tail(b))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a path that nothing in the crate has can be of something in a crate that is joined
+    /// to it.
+    fn may_lead_here(&self, path: &str) -> bool {
+        self.krate.is_joined() && path.contains("::") && std_path(path).is_none()
+    }
+
+    /// Whether a name of a type can be an alias of a type that has no name.
+    fn is_alias(&self, name: &str) -> bool {
+        let head = type_head(name);
+        match std_path(head) {
+            Some(path) => is_std_alias(path),
+            None => {
+                head.contains("::")
+                    && !head.starts_with(['<', '?', '{', '['])
+                    && !self.declares(head)
+            }
+        }
+    }
+
+    /// Whether two names are of one type of the library which has an old name too.
+    fn is_one_number(&self, a: &Ty, b: &Ty) -> bool {
+        self.atomic(a).is_some_and(|of| Some(of) == self.atomic(b))
+            || self.non_zero(a).is_some_and(|of| Some(of) == self.non_zero(b))
+    }
+
+    /// Whether a printed path of a trait is of this one: `None` where that is not certain.
+    pub(super) fn is_trait(&self, want: &Named<'_>, have: &TraitId) -> Option<bool> {
+        match (want, have) {
+            (Named::Local(i), TraitId::Local(j)) => Some(i == j),
+            (Named::External(want), TraitId::External(have)) => {
+                match (std_path(want), std_path(have)) {
+                    // `std::prelude::v1::Drop`
+                    (Some(x), Some(y)) if tail(x) == tail(y) => {
+                        let (x, y) = (x.split("::").next(), y.split("::").next());
+                        (x == y || [x, y].contains(&Some("prelude"))).then_some(true)
+                    }
+                    // A bound of a `dyn Tr` is printed without a path.
+                    _ if !want.contains("::") || !have.contains("::") => {
+                        Some(tail(want) == tail(have))
+                    }
+                    _ => self.is_one_elsewhere(want, have),
+                }
+            }
+            (Named::Local(_), TraitId::External(path)) => {
+                (!self.may_lead_here(path)).then_some(false)
+            }
+            (Named::External(path), TraitId::Local(_)) => {
+                (!self.may_lead_here(path)).then_some(false)
+            }
+            (Named::Unclear, _) | (_, TraitId::Unknown) => None,
         }
     }
 }
 
+/// Whether the text of a type does not say which one it is, or can say it in several ways: that of
+/// an associated type, of a `dyn Tr` or of a pointer to a function.
+fn is_unsaid(ty: &str) -> bool {
+    let head = type_head(ty);
+    ty.starts_with(['<', '?', '{']) || head.contains(' ') || head.contains("fn(")
+}
+
+/// Whether an argument is the value of a const parameter, and not the name of one.
+fn is_literal(arg: &str) -> bool {
+    arg.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '\'' | '"'))
+        || matches!(arg, "true" | "false")
+}
+
+/// What is asked of two types.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    /// That they are certainly one.
+    Certain,
+    /// That they can be one, by all that is known of them.
+    Possible,
+}
+
 /// What a printed path of a trait is of.
-pub(super) enum Named<'p> {
+pub(crate) enum Named<'p> {
     Local(usize),
     /// Another crate's, by the path.
     External(&'p str),
     /// More than one of this crate.
     Unclear,
-}
-
-impl Named<'_> {
-    pub(super) fn is(&self, have: &TraitId) -> bool {
-        match (self, have) {
-            (Named::Local(i), TraitId::Local(j)) => i == j,
-            (Named::External(want), TraitId::External(p)) => {
-                let std = |p: &str| std_path(p).is_some();
-                tail(want) == tail(p) && (!want.contains("::") || std(want) == std(p))
-            }
-            _ => false,
-        }
-    }
 }
 
 /// What the address of a place is a multiple of.
@@ -1881,6 +2081,14 @@ pub(crate) struct Counted {
     pub(crate) atomic: bool,
     pub(crate) weak: bool,
     pub(crate) of: Ty,
+}
+
+/// The `u32` of `NonZeroU32`, which was a type of its own before there was one for all of them.
+fn old_non_zero(path: &str) -> Option<Ty> {
+    let of = path.strip_prefix("num::").unwrap_or(path).strip_prefix("NonZero")?;
+    let is_old = of.starts_with(['U', 'I']);
+    let of = Ty::parse(&of.to_ascii_lowercase());
+    Int::of(&of).filter(|_| is_old).map(|_| of)
 }
 
 /// The element of `[T; N]` and its length, where that has a name.

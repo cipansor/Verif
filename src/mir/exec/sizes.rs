@@ -69,8 +69,9 @@ impl Symbols<'_> {
             }
             // A pointer to a type that may have no size has one word or two.
             Shape::Slice(_) | Shape::Str | Shape::Pointer { .. } | Shape::Box(_) => return None,
-            // No pointer that is not raw is null, and an `Option` of one makes use of that.
-            Shape::Enum(def) if self.is_option_of_pointer(def) => {
+            // No pointer that is not raw is null, and an `Option` of one makes use of that. So
+            // does one of a `NonZero`.
+            Shape::Enum(def) if self.has_none_for_zero(def) => {
                 return self.size_of(&def.variants[1].payload.fields[0].ty);
             }
             // It has the same layout as what is in it.
@@ -273,17 +274,20 @@ impl Symbols<'_> {
             Shape::Int(_) | Shape::Float(_) => true,
             Shape::Pointer { raw, .. } => raw,
             Shape::Array(elem, _) => self.has_every_value(&elem),
+            Shape::Record(def) if def.is_limited() => false,
             Shape::Record(def) => def.fields.iter().all(|f| self.has_every_value(&f.ty)),
             _ => false,
         }
     }
 
-    fn is_option_of_pointer(&self, def: &EnumDef) -> bool {
+    /// Whether this is an `Option` of something that is never 0, which is 0 for `None`.
+    fn has_none_for_zero(&self, def: &EnumDef) -> bool {
         let of = def.variants.get(1).and_then(|v| v.payload.fields.first());
         def.name == "std::option::Option"
             && of.is_some_and(|f| match self.layouts.shape(&f.ty) {
                 Shape::Box(_) => true,
                 Shape::Pointer { .. } => !matches!(f.ty, Ty::Ptr { .. }),
+                Shape::Record(def) => def.is_non_zero(),
                 _ => false,
             })
     }

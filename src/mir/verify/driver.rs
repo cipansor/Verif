@@ -3,9 +3,11 @@
 use crate::mir::cache::{Cached, Entries, Known, Store};
 use crate::mir::exec;
 use crate::mir::link::Linked;
+use crate::mir::link::joined::{Names, take_in};
 use crate::mir::link::nested::{by_declaration, shown};
-use crate::mir::parse;
+use crate::mir::parse::{self, MirProgram};
 use crate::mir::spec::Specs;
+use crate::mir::spec::joined::Root;
 use crate::mir::verify::dump::Dump;
 use crate::mir::verify::function::{Check, check};
 use crate::mir::verify::linear;
@@ -52,7 +54,7 @@ impl Dump {
         opts: &MirOptions,
     ) -> Result<FileReport, String> {
         self.supported()?;
-        let prog = parse::parse_program(&by_declaration(&self.mir, specs));
+        let prog = self.program(specs);
         let env = Linked::new(&prog, specs);
         // Everything a verdict depends on, and the engine itself.
         let store = opts.cache.as_deref().map(|dir| {
@@ -60,7 +62,10 @@ impl Dump {
             let checks = if self.overflow_checks { "checked" } else { "unchecked" };
             let search = if opts.search { "search" } else { "" };
             let build = self.cfg.describe();
-            Store::new(dir, &[&self.mir, specs.text(), edition, checks, &build, search])
+            let mut all = vec![&self.mir, specs.text(), edition, checks, &build, search];
+            // The code of the crates that it is built with is run with its own.
+            all.extend(self.joined(specs).flat_map(|d| [d.name.as_str(), &d.mir]));
+            Store::new(dir, &all)
         });
         let mut known = store.as_ref().map(Store::load).unwrap_or_default();
         let before = known.len();
@@ -71,6 +76,37 @@ impl Dump {
         }
         (report.source, report.edition) = (self.source.clone(), Some(self.edition));
         Ok(report)
+    }
+
+    /// The dumps of the crates that were joined to this one.
+    fn joined<'s>(&'s self, specs: &'s Specs) -> impl Iterator<Item = &'s Dump> {
+        let named = |name: &str| self.with.iter().find(|d| d.name == name);
+        specs.krate.roots.iter().skip(1).filter_map(move |r| named(&r.name))
+    }
+
+    /// Everything that there is to run.
+    fn program(&self, specs: &Specs) -> MirProgram {
+        let read = |d: &Dump, n: usize| {
+            let mir = by_declaration(&d.mir, specs.parts.get(n).unwrap_or(specs));
+            let mut prog = parse::parse_program(&mir);
+            let is_clear = |root: &Root| {
+                specs.krate.of_two(root).is_empty() && root.called_otherwise().next().is_none()
+            };
+            if specs.krate.is_joined() || !specs.krate.roots.iter().all(is_clear) {
+                Names::of(&specs.krate, n).apply(&mut prog);
+            }
+            prog
+        };
+        let others: Vec<(usize, &Dump)> = (1..).zip(self.joined(specs)).collect();
+        let (mut all, others) = std::thread::scope(|s| {
+            let others: Vec<_> =
+                others.into_iter().map(|(n, d)| s.spawn(move || read(d, n))).collect();
+            let done = others.into_iter().map(|t| t.join().expect("it reads any text"));
+            (read(self, 0), done.collect::<Vec<_>>())
+        });
+        others.into_iter().for_each(|other| take_in(&mut all, other));
+        all.whole = specs.krate.whole;
+        all
     }
 
     /// Refuse a target whose integers are not the ones the executor computes with.
@@ -176,6 +212,8 @@ fn run(
         report.outcomes.push((t.label, outcome));
     }
     (report.missing, report.left_out) = (targets.missing, targets.left_out);
+    report.relies_on = env.specs.krate.taken_at_their_word();
+    report.apart.clone_from(&env.specs.apart);
     let rests = |f: &Found| {
         let given =
             |o: &FnOutcome| matches!(o, FnOutcome::Verified { given, .. } if given.contains(&f.of));

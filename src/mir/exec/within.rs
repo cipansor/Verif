@@ -8,7 +8,7 @@ use crate::mir::exec::brought::{Lasts, Visit};
 use crate::mir::exec::call::{Call, Returns};
 use crate::mir::exec::callee::CalleeName;
 use crate::mir::exec::destructor::{Runs, is_function};
-use crate::mir::exec::layout::{Shape, ty_label};
+use crate::mir::exec::layout::{RecordDef, Shape, ty_label};
 use crate::mir::exec::machine::{Machine, Stuck};
 use crate::mir::exec::state::State;
 use crate::mir::exec::symbols::GUESSED;
@@ -231,7 +231,15 @@ impl<'a> Machine<'_, 'a> {
         if *tr == "Hash" {
             // What a `Hasher` of the library makes of it is never known.
             let by = path.generics.first()?;
-            run.push((by, self.parts_run(by, ("Hasher", "write"), 0)));
+            let runs = match self.is_hasher_of_library(by) {
+                true => Runs::Nothing,
+                false => self.parts_run(by, ("Hasher", "write"), 0),
+            };
+            let is_plain = run.iter().all(|(_, runs)| *runs == Runs::Nothing);
+            if runs == Runs::Something && is_plain && path.method == "hash" {
+                return self.hashed_by_ours(st, c, (ty, by));
+            }
+            run.push((by, runs));
         }
         let mut most = run.iter().map(|(_, runs)| *runs).max()?;
         if let (Runs::Nothing, "fmt") = (most, of.1) {
@@ -268,6 +276,13 @@ impl<'a> Machine<'_, 'a> {
             };
             return Some(self.dispatch(st.clone(), &c));
         }
+        if most == Runs::Something {
+            if !matches!(method, "fmt" | "hash") {
+                return None;
+            }
+            let by = run.pop().filter(|_| *tr == "Hash");
+            return self.runs_for_any_part(st, c, (ty, of), by);
+        }
         let label = format!("{GUESSED}{}(..)", Self::short_name(&c.name));
         let takes = match most {
             Runs::Something => None,
@@ -288,12 +303,124 @@ impl<'a> Machine<'_, 'a> {
                 let tr = if Some(*ty) == path.generics.first() { "Hasher" } else { tr };
                 let name = format!("the `{tr}` of `{}`", ty_label(ty));
                 let (args, tys, ret, lasts) = (&c.args, &c.tys, &c.ret, Lasts::Steps(takes));
-                let visit = Visit { name: &name, label, args, tys, ret, lasts };
+                let visit =
+                    Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false };
                 let done = self.visit(st.clone(), &visit);
                 self.notes_what_is_not_printed(&path, &done);
                 Some(done)
             }
         }
+    }
+
+    /// The types of the crate whose own code such a method runs for a value of this one. `None`
+    /// where it can be the code of somebody else, or that of a pointer to one.
+    fn run_for_parts(&self, ty: &Ty, of: (&str, &str), seen: &mut Vec<String>) -> Option<Vec<Ty>> {
+        let label = ty_label(ty);
+        if seen.contains(&label) || self.parts_run(ty, of, 0) == Runs::Nothing {
+            return Some(Vec::new());
+        }
+        seen.push(label);
+        // A `ManuallyDrop` of it is seen as the type itself.
+        let itself = |name: &str, ty| (!self.cx.does_otherwise(name, of.0)).then(|| vec![ty]);
+        let is_written = |name: &str| !name.is_empty() && self.cx.does_itself(name, of);
+        let fields = |def: &RecordDef| def.fields.iter().map(|f| f.ty.clone()).collect::<Vec<_>>();
+        let parts = match self.cx.layouts.shape(ty) {
+            Shape::Record(def) if is_written(&def.name) => return itself(&def.name, def.ty()),
+            Shape::Enum(def) if is_written(&def.name) => return itself(&def.name, def.ty()),
+            Shape::Record(def) => fields(&def),
+            Shape::Enum(def) => def.variants.iter().flat_map(|v| fields(&v.payload)).collect(),
+            Shape::Array(to, _) | Shape::Slice(to) | Shape::Vec(to) | Shape::Box(to) => vec![to],
+            Shape::Iter { elem, .. } => vec![elem],
+            Shape::Pointer { to, raw: false, .. } => match self.cx.layouts.shape(&to) {
+                Shape::Record(def) if def.has_counts() => vec![def.args.first()?.clone()],
+                _ => vec![to],
+            },
+            Shape::Opaque(name) if of.1 == "fmt" => self.prints_with(&name)?,
+            _ => return None,
+        };
+        let mut all = Vec::new();
+        for ty in parts {
+            all.extend(self.run_for_parts(&ty, of, seen)?);
+        }
+        Some(all)
+    }
+
+    /// Print or hash a value of the library with what the crate has for its parts. Each of those
+    /// is run for any value of its type, and as often as you like. A `Hasher` of the crate is
+    /// called for the other parts too.
+    fn runs_for_any_part(
+        &mut self,
+        st: &State,
+        c: &Call,
+        (ty, of): (&Ty, (&str, &str)),
+        by: Option<(&Ty, Runs)>,
+    ) -> Option<Result<Returns, Stuck>> {
+        let ([_, to], [_, to_ty]) = (&c.args[..], &c.tys[..]) else { return None };
+        let parts = self.run_for_parts(ty, of, &mut Vec::new())?;
+        let (by_ours, by_brought) = match by {
+            Some((by, Runs::Something)) => (Some(by), false),
+            Some((_, runs)) => (None, runs == Runs::Brought),
+            None => (None, false),
+        };
+        let sink = match of.1 {
+            "fmt" => self.sink_of(st, to),
+            _ => None,
+        };
+        // What they are given to write to. Nothing is known of a `Formatter` that is not for a
+        // text, and of a `Hasher` only if it is of the crate.
+        let out = match (&sink, by) {
+            (_, Some(_)) => to.clone(),
+            (Some(_), None) => Value::Ref(self.any_sink()),
+            (None, None) => Value::Unknown,
+        };
+        let mut calls = match by_ours {
+            Some(by) => self.writes_to_ours(c, (ty, by))?,
+            None => Vec::new(),
+        };
+        let method = match by {
+            Some((by, _)) => format!("std::hash::Hash>::hash::<{}>", ty_label(by)),
+            None => format!("std::fmt::{}>::fmt", of.0),
+        };
+        calls.extend(parts.iter().map(|part| Call {
+            name: format!("<{} as {method}", ty_label(part)),
+            args: vec![Value::Unknown, out.clone()],
+            tys: vec![Ty::Ref { to: Box::new(part.clone()), mutable: false }, to_ty.clone()],
+            ret: c.ret.clone(),
+            depth: c.depth,
+        }));
+        let mut st = st.clone();
+        if let Some((at, _)) = &sink {
+            if let Err(why) = self.writes(&mut st, at, None) {
+                return Some(Err(why));
+            }
+        }
+        let n = if by_ours.is_some() { 2 } else { 1 };
+        let who = format!("the `{}` of `{}`", of.0, ty_label(ty));
+        let gave = match self.call_often(&mut st, (&c.args[..n], &c.tys[..n]), &calls, &who) {
+            Ok(gave) => gave,
+            Err(why) => return Some(Err(why)),
+        };
+        if by_brought {
+            // What the library writes itself goes to one that came with a type.
+            let (by, _) = by?;
+            let (name, label) = (format!("the `Hasher` of `{}`", ty_label(by)), GUESSED.into());
+            let (args, tys, ret, lasts) = (&c.args, &c.tys, &c.ret, Lasts::Steps(None));
+            let visit = Visit { name: &name, label, args, tys, ret, lasts, is_of_library: false };
+            return Some(self.visit(st, &visit));
+        }
+        // To write to a text works always, so an error can only be one of a part.
+        let works = |(st, v): &(State, Value)| match self.cx.force(v) {
+            Value::Enum(e) => e.is(1).is_some_and(|fails| self.never(smt::and(st.path, fails))),
+            _ => false,
+        };
+        let ret = match sink {
+            Some(_) if gave.iter().all(works) => {
+                self.construct("Ok", vec![Value::unit()], Some(&c.ret))?
+            }
+            _ => self.cx.given(&c.ret, &format!("{GUESSED}{}(..)", Self::short_name(&c.name))),
+        };
+        st.absorb(self.cx);
+        Some(Ok(vec![(st, ret)]))
     }
 
     /// Print some values one after another, as long as there is no error, and give each state in

@@ -121,7 +121,9 @@ impl Crate {
             return every();
         }
         let mut traits = BTreeSet::new();
+        // Each of those that are joined can be a crate that others have as well.
         let mut modules = BTreeSet::from([0]);
+        modules.extend(self.roots.iter().map(|r| r.scope));
         let words = &self.not_seen.words;
         for named in self.scopes.iter().flat_map(|s| &s.names) {
             // What a macro that was not expanded can import again.

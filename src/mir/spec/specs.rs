@@ -1,7 +1,6 @@
 //! The crate's source, read and resolved.
 
-use crate::mir::parse::path::is_path_suffix;
-use crate::mir::parse::path::std_path;
+use crate::mir::parse::path::{is_path_suffix, std_path, tail};
 use crate::mir::parse::{Int, Ty};
 use crate::mir::spec::cfg::{CfgSet, Presence};
 use crate::mir::spec::contract::FnContract;
@@ -9,7 +8,9 @@ use crate::mir::spec::krate::*;
 use crate::mir::spec::names::{Res, Space};
 use crate::mir::spec::read::{names, read_crate};
 use crate::mir::verify::Site;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What the reader has to know about a build besides its source.
 #[derive(Clone, Debug, Default)]
@@ -24,6 +25,12 @@ pub struct Build {
 #[derive(Clone, Debug, Default)]
 pub struct Specs {
     pub(crate) krate: Crate,
+    /// Where these are several crates, each of them alone, in the same order.
+    pub(crate) parts: Arc<Vec<Specs>>,
+    /// The crates of which there is a dump and that are not part of this, each with the reason.
+    pub(crate) apart: Vec<String>,
+    /// The methods that owe something by a trait of one of those, each with the crate.
+    pub(crate) owed_apart: BTreeMap<String, String>,
 }
 
 /// Read the contracts in one file's text. A `mod name;` in it is not followed.
@@ -39,9 +46,56 @@ pub fn extract_crate(root: &Path, text: &str) -> Specs {
 impl Specs {
     /// Read a crate as one build of it sees it.
     pub fn read(root: Option<&Path>, text: &str, build: &Build) -> Specs {
-        let mut krate = read_crate(root, text, build);
+        Specs::of(read_crate(root, text, build))
+    }
+
+    fn of(mut krate: Crate) -> Specs {
         krate.settle();
-        Specs { krate }
+        Specs { krate, ..Specs::default() }
+    }
+
+    /// Make one program of a crate and of those that it is built with, as far as each can be
+    /// taken together with the ones before it. A path in one of them still means what it does
+    /// there, and what is in one that is left out is not known.
+    pub(crate) fn of_all(first: Crate, others: Vec<Crate>) -> Specs {
+        let (mut apart, mut owed_apart) = (Vec::new(), BTreeMap::new());
+        let of_two = first.roots.first().map(|root| first.of_two(root)).unwrap_or_default();
+        let others_named: Vec<String> = others.iter().map(|k| k.roots[0].name.clone()).collect();
+        let mut kept = vec![first];
+        for k in others {
+            let mut before = kept.iter().enumerate();
+            match before.find_map(|(i, a)| a.is_at_odds_with(&k, i == 0)) {
+                Some(why) => {
+                    apart.push(format!("`{}`: {why}", k.roots[0].name));
+                    owed_apart.extend(k.promises());
+                }
+                None => kept.push(k),
+            }
+        }
+        for name in of_two.iter().filter(|n| !others_named.contains(*n)) {
+            apart.push(format!("`{name}`: a path of it reads like one of this crate"));
+        }
+        if kept.len() == 1 {
+            return Specs { apart, owed_apart, ..Specs::of(kept.remove(0)) };
+        }
+        let alone: Vec<Specs> = kept.iter().cloned().map(Specs::of).collect();
+        let mut parts = Vec::new();
+        let mut all: Option<Crate> = None;
+        for (k, alone) in kept.into_iter().zip(alone) {
+            match &mut all {
+                None => all = Some(k),
+                Some(all) => match alone.unreadable() {
+                    Some(why) => {
+                        apart.push(format!("`{}`: {why}", k.roots[0].name));
+                        owed_apart.extend(k.promises());
+                        continue;
+                    }
+                    None => all.take_in(k),
+                },
+            }
+            parts.push(alone);
+        }
+        Specs { parts: Arc::new(parts), apart, owed_apart, ..Specs::of(all.unwrap_or_default()) }
     }
 
     /// The contract of the function at a path, or of the only one whose path ends so.
@@ -78,10 +132,17 @@ impl Specs {
     }
 
     /// Why nothing can be said of this crate: a type of its own that a dump prints like a
-    /// primitive one.
+    /// primitive one, or a crate that it is built with and that has the name of something else.
     pub(crate) fn unreadable(&self) -> Option<String> {
-        self.krate.like_a_primitive().map(|n| {
+        let of_a_type = self.krate.like_a_primitive().map(|n| {
             format!("the crate declares a type named `{n}`, which prints like the primitive one")
+        });
+        of_a_type.or_else(|| {
+            let n = self.krate.built_with_a_double()?;
+            Some(format!(
+                "the crate is built with one named `{n}`, whose items print like those of the \
+                 standard library or of a primitive type"
+            ))
         })
     }
 }
@@ -127,10 +188,14 @@ impl Crate {
         };
         let mut structs = self.structs.clone();
         for s in &mut structs {
-            s.fields = s.fields.as_ref().map(|f| fields(f, s.scope, &s.path, &s.params));
+            let known = s.fields.as_ref().filter(|_| !self.is_remade(&s.over));
+            s.fields = known.map(|f| fields(f, s.scope, &s.path, &s.params));
         }
         let mut enums = self.enums.clone();
         for e in &mut enums {
+            if self.is_remade(&e.over) {
+                e.variants = None;
+            }
             let Some(variants) = &mut e.variants else { continue };
             let mut next = Some(0i128);
             for v in variants.iter_mut() {
@@ -154,7 +219,10 @@ impl Crate {
                 let own = |n: &str| (n == "Self").then(|| i.ty.clone());
                 let args = of.args.iter().map(|a| self.ty(a, i.scope, &i.params).substitute(&own));
                 of.args = args.collect();
-                of.id = self.trait_named(&of.path, i.scope, derived);
+                of.id = match derived {
+                    true => self.trait_derived(&of.path, i.scope),
+                    false => self.trait_named(&of.path, i.scope),
+                };
                 // `impl Add<S> for S` is `impl Add for S`, and that is what rustc prints.
                 if of.args == [i.ty.clone()] && self.is_of_itself(&of.id) {
                     of.args.clear();
@@ -224,19 +292,58 @@ impl Crate {
         }
     }
 
-    /// The trait a path names in an `impl` header or a `#[derive]`.
-    fn trait_named(&self, path: &str, scope: ScopeId, derived: bool) -> TraitId {
-        let found = self.resolve(scope, path, Space::Types);
-        let builtin = DERIVED.iter().find(|(n, _)| *n == path);
-        match (found, builtin) {
-            // The derive macro of this name is a different item than a trait of the crate.
-            (Res::External(p), Some((n, m))) if derived && !p.ends_with(&format!("{m}::{n}")) => {
-                TraitId::Unknown
-            }
-            (_, Some((n, m))) if derived => TraitId::External(format!("std::{m}::{n}")),
-            (Res::Item(Item::Trait(i)), _) if !derived => TraitId::Local(i),
-            (Res::External(p), _) => TraitId::External(p),
+    /// The trait a path names in an `impl` header.
+    fn trait_named(&self, path: &str, scope: ScopeId) -> TraitId {
+        match self.resolve(scope, path, Space::Types) {
+            Res::Item(Item::Trait(i)) => TraitId::Local(i),
+            Res::External(p) => TraitId::External(p),
             _ => TraitId::Unknown,
+        }
+    }
+
+    /// The trait a path names in a `#[derive]`.
+    ///
+    /// What the library's macros make of a type is known without a look at it. A macro of another
+    /// crate can have the same name and make anything, so a name that could be of one is of
+    /// nothing that is known.
+    fn trait_derived(&self, path: &str, scope: ScopeId) -> TraitId {
+        let found = self.resolve(scope, path, Space::Types);
+        let Some((name, module)) = DERIVED.iter().find(|(n, _)| *n == tail(path)) else {
+            return match found {
+                Res::External(p) => TraitId::External(p),
+                _ => TraitId::Unknown,
+            };
+        };
+        let is_it = |p: &str| {
+            std_path(p).and_then(|p| p.strip_suffix(name)?.strip_suffix("::")).is_some_and(
+                |within| {
+                    within == *module || within == "prelude" || within.starts_with("prelude::")
+                },
+            )
+        };
+        let is_certain = match path == *name {
+            false => matches!(&found, Res::External(p) if is_it(p)),
+            // An import goes before what `#[macro_use]` brings in, and that before the prelude. A
+            // macro is another item than a trait or a type, so the module can have one of these by
+            // the same name.
+            true => {
+                let here = self.scopes[scope].module;
+                let around = std::iter::successors(Some(scope), |&s| self.scopes[s].parent);
+                let mut imports = around
+                    .take_while(|&s| self.scopes[s].module == here)
+                    .flat_map(|s| self.scopes[s].uses.iter().map(move |u| (s, u)))
+                    .filter(|(_, u)| u.name.as_deref() == Some(*name))
+                    .map(|(s, u)| self.import(s, u, Space::Types))
+                    .peekable();
+                match imports.peek() {
+                    Some(_) => imports.all(|i| matches!(i, Res::External(p) if is_it(&p))),
+                    None => !self.uses_macros_of_another || self.has_no_derives,
+                }
+            }
+        };
+        match is_certain {
+            true => TraitId::External(format!("std::{module}::{name}")),
+            false => TraitId::Unknown,
         }
     }
 

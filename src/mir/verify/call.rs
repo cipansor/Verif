@@ -1,6 +1,6 @@
 //! A run of `rustc`, as Cargo asks for it.
 
-use crate::mir::verify::dump::{Checks, Dump};
+use crate::mir::verify::dump::{Checks, Dump, dump_beside};
 use crate::mir::verify::edition::Edition;
 use crate::mir::verify::options::MirOptions;
 use std::ffi::OsString;
@@ -209,10 +209,11 @@ impl Call {
 
 impl Dump {
     /// The dump a wrapper left beside a file Cargo built: crate `x`'s library is
-    /// `libx-1.rmeta`, and its dump `x-1.verif`.
+    /// `libx-1.rmeta`, and its dump `x-1.verif`. Those of the crates that it is built with are in
+    /// [`Dump::with`].
     pub fn beside(artifact: &Path) -> Option<Dump> {
-        let stem = artifact.file_stem()?.to_str()?;
-        let name = format!("{}.verif", stem.strip_prefix("lib").unwrap_or(stem));
-        Dump::load(&artifact.with_file_name(name))
+        let mut dump = Dump::load(&dump_beside(artifact)?)?;
+        dump.find_others();
+        Some(dump)
     }
 }

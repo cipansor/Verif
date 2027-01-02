@@ -143,6 +143,9 @@ impl<'a> Machine<'_, 'a> {
         }
         let around = self.cx.source.take();
         let mut done = self.dispatched(st, c);
+        if let Ok([(st, _)]) = done.as_deref() {
+            self.cx.has_written(&st.mem);
+        }
         self.cx.source.set(around);
         for (st, v) in done.iter_mut().flatten() {
             *v = self.by_elements(st, v, Some(&c.ret));
@@ -218,6 +221,12 @@ impl<'a> Machine<'_, 'a> {
         self.spent.truncate(before);
         if self.owed.is_some() {
             return Err(format!("it calls `{}`, whose body is not here", c.name));
+        }
+        if let Some(done) = self.table_function(&st, c) {
+            return done;
+        }
+        if let Some(done) = self.unfollowed_function(&st, c) {
+            return done;
         }
         if let Some(done) = self.over_parts(&st, c) {
             return done;
@@ -435,6 +444,7 @@ impl<'a> Machine<'_, 'a> {
                         false => answer(self),
                     };
                     self.report.relied.extend(fact.relied.iter().cloned());
+                    self.report.may_not_end.extend(&fact.may_not_end);
                     return Some(done);
                 }
                 Some(None) => {}
@@ -850,12 +860,18 @@ impl<'a> Machine<'_, 'a> {
         }
         let ret = format!("{}(..)", Self::short_name(name));
         let ret = self.cx.any_at(&c.ret, &ret, None, by);
+        self.cx.has_written(&st.mem);
         let (post, needs) = self
             .holds(&promises.ensures, names(Some((&values, &entry))), &st.mem, Some(&ret))
             .map_err(|e| format!("unreadable `ensures` on the callee `{name}`: {e}"))?;
         st.absorb(self.cx);
         self.meaningful(st.path, &needs)?;
-        if measure.is_none() {
+        if smt::truth_of(post.yes) == Some(true) {
+            // It says nothing but that the callee returns.
+            if self.is_dead(st.path) {
+                return Ok(Vec::new());
+            }
+        } else if measure.is_none() {
             // A postcondition nothing satisfies says the callee does not return, and
             // everything after the call would hold because it is never reached.
             let after = self.find_any(smt::and(st.path, post.yes));

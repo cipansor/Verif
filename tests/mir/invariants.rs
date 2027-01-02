@@ -5,7 +5,7 @@
 //! to `map`, a `CAP` of zero.
 
 use crate::support::{
-    Files, SPEC, names, pick, probe_opts, rustc, told_apart, verdict, verify_all_outcomes,
+    Files, SPEC, names, pick, probe_opts, rustc, sorted, told_apart, verdict, verify_all_outcomes,
 };
 use verif::mir::verify::{self, FnOutcome, MirOptions};
 
@@ -499,21 +499,80 @@ fn a_type_that_any_bytes_are_has_no_invariant() {
                    #[proc_macro_derive(Pod)]
                    pub fn pod(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
                        Default::default()
+                   }
+                   #[proc_macro]
+                   pub fn nothing(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+                       Default::default()
+                   }
+                   #[proc_macro_attribute]
+                   pub fn same(
+                       _: proc_macro::TokenStream,
+                       item: proc_macro::TokenStream,
+                   ) -> proc_macro::TokenStream {
+                       item
                    }";
+    const TWO: &str = "pub struct Two { pub odd: Odd }";
+    const GEN: &str = "pub struct Gen<T> { pub odd: Odd, pub t: T }";
+    let two = |more: &str| format!("{TWO} {more}");
+    let gen_of = |more: &str| format!("{GEN} {more}");
+    let other = |more: &str| format!("pub struct Other(u8); {more}");
     let cases = [
-        ("plain", "unsafe impl plain::Pod for Odd {}", false),
-        ("plain", "use plain::Pod as Sync; unsafe impl Sync for Odd {}", false),
-        ("plain", "pub struct Two { pub odd: Odd } unsafe impl plain::Pod for Two {}", false),
-        ("plain", "pub struct Other(u8); unsafe impl plain::Pod for Other {}", true),
-        ("plain", "unsafe impl Send for Odd {} unsafe impl core::marker::Sync for Odd {}", true),
-        ("plain", "unsafe trait Pod {} unsafe impl Pod for Odd {}", true),
-        ("derives", "#[derive(derives::Pod)] pub struct Two { pub odd: Odd }", false),
-        ("derives", "#[derive(derives::Pod)] pub enum May { Be(Odd), No }", false),
-        ("derives", "#[derive(derives::Pod)] pub struct Other(u8);", true),
-        ("derives", "#[derive(Clone, Default)] pub struct Two { pub odd: Option<Odd> }", true),
+        ("plain", "unsafe impl plain::Pod for Odd {}".to_string(), false),
+        ("plain", "use plain::Pod as Sync; unsafe impl Sync for Odd {}".to_string(), false),
+        (
+            "plain",
+            "pub struct Two { pub odd: Odd } unsafe impl plain::Pod for Two {}".to_string(),
+            false,
+        ),
+        ("plain", "pub struct Other(u8); unsafe impl plain::Pod for Other {}".to_string(), true),
+        (
+            "plain",
+            "unsafe impl Send for Odd {} unsafe impl core::marker::Sync for Odd {}".to_string(),
+            true,
+        ),
+        ("plain", "unsafe trait Pod {} unsafe impl Pod for Odd {}".to_string(), true),
+        ("derives", "#[derive(derives::Pod)] pub struct Two { pub odd: Odd }".to_string(), false),
+        ("derives", "#[derive(derives::Pod)] pub enum May { Be(Odd), No }".to_string(), false),
+        ("derives", "#[derive(derives::Pod)] pub struct Other(u8);".to_string(), true),
+        (
+            "derives",
+            "#[derive(Clone, Default)] pub struct Two { pub odd: Option<Odd> }".to_string(),
+            true,
+        ),
+        // A field of which it is not known whether it is there, and one for every `T`.
+        (
+            "plain",
+            "pub struct Two { pub odd: Odd, #[cfg(nothing_known)] pub x: u8 }
+             unsafe impl plain::Pod for Two {}"
+                .to_string(),
+            false,
+        ),
+        ("plain", gen_of("unsafe impl plain::Pod for Gen<u8> {}"), false),
+        // What another macro makes of the names that it is given.
+        ("derives", "#[derives::same] pub struct Two { pub odd: Odd }".to_string(), false),
+        ("derives", "#[derives::same] pub enum May { Be(Odd), No }".to_string(), false),
+        ("derives", format!("#[derives::same] pub mod a {{ use super::Odd; {TWO} }}"), false),
+        ("derives", two("#[derives::same(Two)] pub fn f() {}"), false),
+        ("derives", two("#[derives::same] pub const N: Option<Two> = None;"), false),
+        ("derives", two("derives::nothing!(Two);"), false),
+        ("derives", two("pub fn f() { derives::nothing!(Two); }"), false),
+        ("derives", two("pub type Al = Two; derives::nothing!(Al);"), false),
+        ("derives", gen_of("pub type Al<T> = Gen<T>; derives::nothing!(Al<u8>);"), false),
+        ("derives", "mod a { pub use super::Odd as Im; } derives::nothing!(a::Im);".into(), false),
+        (
+            "derives",
+            two("macro_rules! own { ($t:ty) => { derives::nothing!{$t} } } own!(Two);"),
+            false,
+        ),
+        ("derives", two("macro_rules! own { () => { derives::nothing!{Two} } } own!();"), false),
+        ("derives", two("derives::nothing!(a b c);"), true),
+        ("derives", two("#[derives::same] pub fn f(n: u8) -> u8 { n }"), true),
+        ("derives", other("derives::nothing!(Other);"), true),
+        ("derives", other("#[derives::same] pub fn f(o: &Other) -> u8 { o.0 }"), true),
+        ("derives", two("macro_rules! own { ($t:ty) => { impl $t {} } } own!(Two);"), true),
     ];
     let named: Vec<String> = (0..cases.len()).map(|n| format!("case{n}.rs")).collect();
-    let sources = cases.map(|(_, says, _)| source(says));
+    let sources: Vec<String> = cases.iter().map(|(_, says, _)| source(says)).collect();
     let mut all = vec![("plain.rs", plain), ("derives.rs", derives)];
     all.extend(named.iter().zip(&sources).map(|(n, s)| (n.as_str(), s.as_str())));
     let files = Files::new(&all);
@@ -723,4 +782,79 @@ fn only_a_destructor_may_leave_it_broken() {
     for another in [source("m::Drop"), imported] {
         assert!(matches!(of(&another, "drop"), FnOutcome::Failed { .. }), "{another}");
     }
+}
+
+/// Whoever prints a value gives its `Formatter` back, and that leads to nothing with an invariant.
+/// What it writes to is changed by a `write_str`, and one of the crate is checked on its own.
+#[test]
+fn a_formatter_leads_to_no_invariant() {
+    sorted(
+        r#"
+use std::fmt;
+/// invariant: self.n < 10
+#[derive(Debug, Clone)] pub struct S { n: u8, v: Vec<u8> }
+#[derive(Debug)] pub struct Two { a: S, b: Option<S> }
+#[derive(Debug)] pub enum Of { One(S), Other }
+impl fmt::Display for S {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.n) }
+}
+impl fmt::Write for S {
+    fn write_str(&mut self, x: &str) -> fmt::Result { self.n = (x.len() % 10) as u8; Ok(()) }
+}
+pub struct Log_cannot_prove_this(S);
+impl fmt::Write for Log_cannot_prove_this {
+    fn write_str(&mut self, x: &str) -> fmt::Result { self.0.n = x.len() as u8; Ok(()) }
+}
+pub fn handed_on<'a, 'b>(s: &mut S, f: &'a mut fmt::Formatter<'b>) -> &'a mut fmt::Formatter<'b> {
+    s.n = 1;
+    f
+}
+pub fn broken_cannot_prove_this(s: &mut S, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    s.n = 10;
+    f.write_str("x")
+}
+"#,
+    );
+}
+
+/// The library has some types in two modules. The source can say either, and rustc prints one.
+#[test]
+fn a_type_of_two_modules_is_one() {
+    sorted(
+        r#"
+use std::collections::hash_map::{DefaultHasher, RandomState};
+pub struct S { h: RandomState, d: DefaultHasher, m: std::collections::btree_map::BTreeMap<u8, u8>, k: u8 }
+pub fn renewed(s: &mut S, h: RandomState) -> u8 { s.h = h; s.k }
+pub fn hashed(s: &mut S, d: DefaultHasher) -> u8 { s.d = d; s.k }
+pub fn of_a_map(s: &mut S) -> usize { s.k = 1; s.m.len() }
+pub fn another_cannot_prove_this(s: &mut S, h: RandomState) { s.h = h; assert!(s.k == 1); }
+"#,
+    );
+}
+
+/// Nothing is written through a `Cow` of a text or of bytes. One of cells leads to them.
+#[test]
+fn a_cow_that_is_given_out_leads_to_nothing_that_can_be_written() {
+    sorted(
+        r#"
+use std::borrow::Cow;
+use std::cell::Cell;
+/// invariant: self.n <= 9
+pub struct Small { n: u8 }
+impl Small {
+    pub fn new() -> Self { Small { n: 3 } }
+    pub fn add(&mut self) { if self.n < 9 { self.n += 1; } }
+    pub fn add_cannot_prove_this(&mut self) { self.n += 1; }
+    pub fn name(&mut self) -> Cow<'static, str> { self.n = 2; Cow::Borrowed("x") }
+    pub fn name_cannot_prove_this(&mut self) -> Cow<'static, str> { self.n = 20; Cow::Borrowed("x") }
+    pub fn part<'a>(&mut self, of: &'a str) -> Cow<'a, str> {
+        if of.len() > 3 { Cow::Borrowed(of) } else { Cow::Owned(of.to_string()) }
+    }
+    pub fn bytes<'a>(&mut self, of: &'a [u8]) -> Cow<'a, [u8]> { Cow::Borrowed(of) }
+    pub fn cells_is_not_known<'a>(&mut self, of: &'a [Cell<u8>]) -> Cow<'a, [Cell<u8>]> {
+        Cow::Borrowed(of)
+    }
+}
+"#,
+    );
 }

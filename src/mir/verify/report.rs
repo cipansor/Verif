@@ -49,6 +49,9 @@ pub enum FnOutcome {
         /// undefined on one that has not, and neither the build, nor the function's own
         /// `#[target_feature]`, nor a test when it runs says that it has.
         processor: Vec<String>,
+        /// Where the loops are of which it is not shown that they end. The contract is true of
+        /// what the function returns, and it need not return.
+        may_not_end: Vec<Site>,
     },
     /// A definite failure, with the obligation that failed.
     Failed {
@@ -113,6 +116,7 @@ impl fmt::Display for FnOutcome {
                 as_long_as,
                 one_step_each,
                 processor,
+                may_not_end,
                 ..
             } => {
                 write!(
@@ -122,6 +126,12 @@ impl fmt::Display for FnOutcome {
                 for (i, name) in processor.iter().enumerate() {
                     let before = if i == 0 { ", on a processor with" } else { " and" };
                     write!(f, "{before} `{name}`")?;
+                }
+                let loops: Vec<String> = may_not_end.iter().map(Site::to_string).collect();
+                match loops.as_slice() {
+                    [] => {}
+                    [one] => write!(f, ", if the loop at {one} ends")?,
+                    all => write!(f, ", if the loops at {} end", listed(all))?,
                 }
                 let does = if as_long_as.len() == 1 { "does" } else { "do" };
                 if !as_long_as.is_empty() {
@@ -175,6 +185,12 @@ pub struct FileReport {
     /// Functions that can break the `invariant:` of a struct, where only some functions were
     /// asked for and these are not among them. What is verified holds if they keep it.
     pub not_run: Vec<String>,
+    /// The crates whose `invariant:`s and trait promises were taken at their word. They are
+    /// checked where those crates are.
+    pub relies_on: Vec<String>,
+    /// The crates of the workspace that this one is built with and whose code was not looked at,
+    /// each with the reason.
+    pub apart: Vec<String>,
     /// What was found to be true of every value of some structs, where a proof rests on it.
     pub found: Vec<Found>,
 }
@@ -324,6 +340,11 @@ impl fmt::Display for FileReport {
             }
         }
         self.unknown.iter().try_for_each(|n| writeln!(f, "  {n:<28} no such function"))?;
+        self.apart.iter().try_for_each(|why| writeln!(f, "  not read with this crate: {why}"))?;
+        if !self.relies_on.is_empty() && !self.outcomes.is_empty() {
+            let all: Vec<String> = self.relies_on.iter().map(|n| format!("`{n}`")).collect();
+            writeln!(f, "  what {} says of its own is checked there, not here", all.join(", "))?;
+        }
         if !self.not_run.is_empty() && !self.outcomes.is_empty() {
             let some: Vec<String> = self.not_run.iter().take(3).map(|n| format!("`{n}`")).collect();
             let more = match self.not_run.len() - some.len() {

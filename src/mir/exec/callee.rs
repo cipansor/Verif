@@ -6,22 +6,40 @@
 //! that fits two bodies is refused. Picking one would check the caller against code
 //! it may not run.
 
+use crate::mir::exec::blocks::Open;
 use crate::mir::exec::closed::through;
 use crate::mir::exec::layout::Layouts;
 use crate::mir::link::nested::is_in_an_impl;
 use crate::mir::link::{Bindings, Definition, Linked};
 use crate::mir::parse::path::{
-    impl_types, is_path_suffix, split_as, split_impl, split_last, tail, type_args, type_head,
-    without_arguments,
+    impl_types, split_as, split_impl, split_last, tail, type_args, type_head, without_arguments,
 };
 use crate::mir::parse::{MirFn, Ty};
 use crate::mir::spec::index::ImplOf;
 use crate::mir::spec::krate::{ImplDef, Item, Owner, SourceFn, TraitId, TraitRef};
 use crate::mir::spec::names::{Res, Space};
-use std::collections::BTreeSet;
 
 /// How far what an `impl` asks of its parameters is followed.
 const MAX_ASKED: usize = 4;
+
+/// What a pointer leads to, where a crate may have its own `impl`s for one to its types.
+fn pointed_at(ty: &Ty) -> Option<Ty> {
+    match ty {
+        Ty::Ref { to, .. } => Some((**to).clone()),
+        Ty::Other(name) if matches!(tail(type_head(name)), "Box" | "Pin") => {
+            type_args(name).into_iter().next()
+        }
+        _ => None,
+    }
+}
+
+fn behind_pointers(ty: &Ty) -> Ty {
+    let mut ty = ty.clone();
+    while let Some(to) = pointed_at(&ty) {
+        ty = to;
+    }
+    ty
+}
 
 /// A printed callee, taken apart.
 #[derive(Clone, Debug)]
@@ -120,6 +138,10 @@ const NOT_TOLD_APART: &str = "has parameters whose arguments could not be told a
 const AMBIGUOUS: &str = "has a type parameter with the name of a type, and the MIR does not say \
                          which of the two is meant";
 
+pub(super) const ONE_OF_SEVERAL: &str = "may be of another `impl`: one that asks for something that is not \
+                              known to hold, one for another name of the type, or one that a macro \
+                              made";
+
 impl Resolved {
     fn only(hits: Vec<Hit>) -> Option<Resolved> {
         let mut hits = hits.into_iter();
@@ -169,7 +191,7 @@ impl<'a> Linked<'a> {
             // `f::<u8>` calls the generic body printed as `f`.
             return free(type_head(name), &call.generics).unwrap_or_else(elsewhere);
         }
-        if let Some(found) = Resolved::only(self.methods(layouts, &call)) {
+        if let Some(found) = self.own_method(layouts, &call) {
             return found;
         }
         // `m::f::<u8>`: a free function in a module parses like a method of `m`.
@@ -229,16 +251,21 @@ impl<'a> Linked<'a> {
         Ok(bound)
     }
 
-    /// The methods an `impl` of this crate defines that the call may name.
-    fn methods(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Vec<Hit> {
+    /// The method an `impl` of this crate defines that the call names.
+    pub(super) fn own_method(&self, layouts: &Layouts<'_>, call: &CalleeName) -> Option<Resolved> {
+        let blocks = match layouts.certain_blocks(call) {
+            Ok(blocks) => blocks,
+            Err(Open::NotKnown) => return None,
+            Err(Open::OneOfSeveral) => return Some(Resolved::Unsure(ONE_OF_SEVERAL)),
+        };
         let mut out = Vec::new();
-        for (block, bound) in layouts.blocks(call) {
+        for (block, bound) in blocks {
             for i in self.in_block(block, &call.method) {
                 let own = self.generics(layouts, i, &call.generics);
                 out.push((i, own.map(|own| bound.clone().into_iter().chain(own).collect())));
             }
         }
-        out
+        Resolved::only(out)
     }
 
     /// The body a trait provides, when the type implements the trait and leaves the
@@ -317,7 +344,7 @@ impl<'a> Linked<'a> {
         }
         let named = krate.fns_named(tail(&call.method));
         only(named, &|f| f.owner == Owner::Free && f.path == path)
-            .or_else(|| only(named, &|f| f.owner == Owner::Free && is_path_suffix(&f.path, &path)))
+            .or_else(|| only(named, &|f| f.owner == Owner::Free && krate.prints(&f.path, &path)))
     }
 
     /// The destructor the crate writes for a type: `Ok(None)` when it writes none.
@@ -374,7 +401,7 @@ impl<'a> Linked<'a> {
         };
         let hit = match only(&|p| p == path)? {
             Some(i) => Some(i),
-            None => only(&|p| is_path_suffix(p, &path))?,
+            None => only(&|p| krate.prints(p, &path))?,
         };
         if let Some(i) = hit {
             // Known to the source, so what the dump defines under a like name is another.
@@ -414,7 +441,12 @@ impl<'a> Linked<'a> {
         let krate = &self.specs.krate;
         let named = |owner: Owner| krate.const_in(owner, &call.method);
         let mut hits = Vec::new();
-        for (block, bound) in layouts.blocks(call) {
+        let blocks = match layouts.certain_blocks(call) {
+            Ok(blocks) => blocks,
+            Err(Open::NotKnown) => Vec::new(),
+            Err(Open::OneOfSeveral) => return Err(()),
+        };
+        for (block, bound) in blocks {
             if let Some(i) = named(Owner::Impl(block)) {
                 hits.push((i, bound));
             }
@@ -435,6 +467,7 @@ impl<'a> Linked<'a> {
     /// as for a constant.
     pub(crate) fn contract_fn(
         &self,
+        layouts: &Layouts<'_>,
         scope: usize,
         path: &str,
         of: Option<(&SourceFn, &Bindings)>,
@@ -450,30 +483,8 @@ impl<'a> Linked<'a> {
             return call?.through_a_trait();
         }
         let known = !matches!(&ty, Ty::Other(n) if n.starts_with('?'));
+        let known = known && !self.is_passed_over(layouts, &ty, method, scope);
         known.then(|| format!("{}::{method}", ty.label()))
-    }
-
-    /// The body that a method call in a contract runs.
-    pub(crate) fn method(&self, layouts: &Layouts<'_>, ty: &Ty, method: &str) -> Resolved {
-        let mut call = CalleeName::parse(method);
-        call.self_ty = Some(ty.clone());
-        if let Some(found) = Resolved::only(self.methods(layouts, &call)) {
-            return found;
-        }
-        let krate = &self.specs.krate;
-        let blocks = krate.impls_for(ImplOf::Whatever, &layouts.normal(ty)).into_iter();
-        let traits = blocks.filter_map(|i| match krate.impls[i].of.as_ref()?.id {
-            TraitId::Local(t) => krate.fn_in(Owner::Trait(t), method).map(|_| t),
-            _ => None,
-        });
-        let all = traits.collect::<BTreeSet<_>>().into_iter();
-        let all = all.map(|t| self.trait_method(layouts, ty, t, None, method));
-        let mut found = all.filter(|r| !matches!(r, Resolved::Elsewhere));
-        match (found.next(), found.next()) {
-            (None, _) => Resolved::Elsewhere,
-            (Some(one), None) => one,
-            _ => Resolved::Unsure("names more than one function of this crate"),
-        }
     }
 
     /// Whether an `impl` gives its type a method of this name by a trait.
@@ -513,12 +524,17 @@ impl<'a> Linked<'a> {
     pub(crate) fn does_itself(&self, layouts: &Layouts<'_>, ty: &Ty, of: (&str, &str)) -> bool {
         let (name, method) = of;
         let krate = &self.specs.krate;
-        let known = krate.impls_for(ImplOf::Another(name), ty);
-        let known = known.into_iter().map(|i| &krate.impls[i]);
+        let known = krate.impls_for(ImplOf::Another(name), ty).into_iter();
+        // One that gives back the value as it is does what `#[derive]` would do.
+        let known = known.filter(|&i| of != ("Clone", "clone") || !self.only_copies(i));
+        let known = known.map(|i| &krate.impls[i]);
         let is_it = |b: &ImplDef| match (&b.ty, ty) {
             (Ty::Other(a), Ty::Other(b)) => layouts.same_head(type_head(a), type_head(b)),
             _ => false,
         };
+        if self.does_it_otherwise(layouts, ty, name) {
+            return true;
+        }
         if known.clone().any(|b| b.derived && is_it(b)) {
             return false;
         }
@@ -527,8 +543,45 @@ impl<'a> Linked<'a> {
             of.is_some_and(|of| tail(&of.path) == name || krate.renames(name))
         };
         let unknown = krate.impls_of_unknown().iter().map(|&i| &krate.impls[i]).filter(may_be_one);
-        known.filter(|b| !b.derived).chain(unknown).any(|b| layouts.may_be(&b.ty, ty))
-            || self.is_unread(method)
+        // Another crate can have a `pub use` of the library's trait, and give it any name.
+        let others = krate.impls_of_others().iter();
+        let others = others.filter(|&&i| krate.fn_in(Owner::Impl(i), method).is_some());
+        let others = others.map(|&i| &krate.impls[i]).filter(|b| !b.derived);
+        let mut all = known.filter(|b| !b.derived).chain(unknown).chain(others);
+        // The type is given without its arguments.
+        all.any(|b| layouts.may_be(&behind_pointers(&b.ty), ty)) || self.is_unread(method)
+    }
+
+    /// Whether a trait of the library does something for a pointer to a type of the crate, or for
+    /// the type with other arguments, that somebody wrote. There can be an `impl` for a `Box<T>`
+    /// where `T` has none, and one that compares a `Box<T>` with a `T` where it has. Who goes over
+    /// the parts of a value sees the same type in all of them.
+    pub(crate) fn does_it_otherwise(&self, layouts: &Layouts<'_>, ty: &Ty, name: &str) -> bool {
+        let krate = &self.specs.krate;
+        let to_a_number = ["Box<usize>", "Pin<usize>"].map(|p| Ty::Other(p.into()));
+        let lent = Ty::Ref { to: Box::new(Ty::Usize), mutable: false };
+        let mut all = [ty, &lent].into_iter().chain(&to_a_number).flat_map(|of| {
+            let all = krate.impls_for(ImplOf::Another(name), of).into_iter();
+            all.map(|i| &krate.impls[i]).filter(|b| !b.derived)
+        });
+        let can_be = |of: &Ty| layouts.may_be(&behind_pointers(of), ty);
+        all.any(|b| {
+            let with = b.of.as_ref().and_then(|of| of.args.first());
+            let with = with.filter(|with| with.label() != "Self").unwrap_or(&b.ty);
+            let is_of_itself = pointed_at(&b.ty).is_none() && with.label() == b.ty.label();
+            !is_of_itself && can_be(&b.ty) && can_be(with)
+        })
+    }
+
+    /// Whether an `impl` of `Clone` has nothing but `fn clone(&self) -> Self { *self }`.
+    fn only_copies(&self, block: usize) -> bool {
+        let krate = &self.specs.krate;
+        let [only] = krate.fns_in(Owner::Impl(block)) else { return false };
+        let source = &krate.fns[*only];
+        let body = self.body(*only).map(|body| self.at(body));
+        source.name == "clone"
+            && source.contract.is_none()
+            && body.is_some_and(MirFn::only_copies_what_it_is_given)
     }
 
     /// Whether the crate says that a type of it is `Copy`.
@@ -540,7 +593,7 @@ impl<'a> Linked<'a> {
 
     /// Whether an `impl` can be for a type, by what it asks of its parameters.
     fn may_be_for(&self, layouts: &Layouts<'_>, b: &ImplDef, ty: &Ty, more: usize) -> bool {
-        let Some(bound) = layouts.bound_by(b, ty) else { return false };
+        let Some(bound) = layouts.bound_by(b, ty) else { return layouts.may_be_of(b, ty) };
         let krate = &self.specs.krate;
         // One of a trait that is not known can be of any.
         let has = |t: usize, ty: &Ty| {
@@ -576,7 +629,7 @@ impl<'a> Linked<'a> {
         });
         let (false, Some(args)) = (def.path.is_empty(), args) else { return Resolved::Elsewhere };
         let call = CalleeName { method: method.into(), ..through(ty, def.path.clone(), args) };
-        let own = Resolved::only(self.methods(layouts, &call));
+        let own = self.own_method(layouts, &call);
         own.or_else(|| self.default_body(layouts, &call)).unwrap_or(Resolved::Elsewhere)
     }
 
@@ -617,6 +670,7 @@ impl<'a> Linked<'a> {
         match self.of_a_parameter(&ty, item, of) {
             Some(Some(of_the_trait)) => call = of_the_trait,
             Some(None) => return Ok(None),
+            None if self.is_passed_over(layouts, &ty, item, scope) => return Err(()),
             None => call.self_ty = Some(ty),
         }
         self.associated(layouts, &call)

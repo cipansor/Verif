@@ -3,13 +3,21 @@
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::types::declared;
 use crate::mir::contract::eval::{Eval, Known, Term, Truth, USIZE, show};
-use crate::mir::exec::{CalleeName, Meant, Target, Value};
+use crate::mir::exec::{Answer, CalleeName, Meant, Memory, Target, Value};
 use crate::mir::parse::{BinOp, Int, MirFn, Ty};
 use crate::smt::{self, Pred};
 
 impl<'a> Eval<'_, 'a> {
     /// `f(x)`
     pub(super) fn call(&self, path: &str, args: &[Expr]) -> Result<Known, String> {
+        // A variable hides a function of its name.
+        if self.is_variable(path) {
+            let f = self.name(path)?;
+            let is_code = matches!(self.settled(&f), Value::Closure(..) | Value::Fn(_));
+            if is_code || !matches!(path, "valid" | "written") {
+                return self.call_value(path, &f, args);
+            }
+        }
         let f = match self.s.words.consts.get(&format!("{path}()")) {
             Some(Value::Fn(name)) => match self.s.cx.function(name, Meant::Path) {
                 Err(_) if matches!(path, "std::ptr::eq" | "core::ptr::eq") => {
@@ -23,6 +31,57 @@ impl<'a> Eval<'_, 'a> {
             _ => return Err(format!("a contract cannot call `{path}`")),
         }?;
         self.run(f, path, None, args)
+    }
+
+    /// `f(x)` of a variable that is a closure or a function. What it writes is forgotten.
+    fn call_value(&self, name: &str, f: &Known, args: &[Expr]) -> Result<Known, String> {
+        let (cx, code) = (self.s.cx, self.settled(f));
+        let tys = match &code {
+            Value::Closure(..) | Value::Fn(_) => cx.taken_by(&code),
+            _ => return Err(format!("what `{name}` does is not known")),
+        };
+        if tys.as_ref().is_some_and(|tys| tys.len() != args.len()) {
+            return Err(format!("`{name}` does not take {} values", args.len()));
+        }
+        let outer = self.computed.replace(false);
+        let mut given = f.given;
+        let mut values = Vec::new();
+        for (i, e) in args.iter().enumerate() {
+            let k = match &tys {
+                Some(tys) => self.argument(e, &tys[i])?,
+                None => self.known(e, None)?,
+            };
+            given = smt::and(given, k.given);
+            values.push(k.value);
+        }
+        // What a closure took with it can have changed, as what a reference leads to can.
+        let holds = matches!(&code, Value::Closure(_, held) if !held.is_empty());
+        let (mem, computed) = self.read_by(&values, holds);
+        self.computed.set(outer || computed);
+        let answer = cx.run_value(&code, values, mem)?;
+        self.owes(name, &answer, computed);
+        Ok(Known { given, ..Known::plain(answer.value) })
+    }
+
+    /// The memory that a function is run from with these values, and whether what it gives can be
+    /// another thing than when the function was entered.
+    fn read_by(&self, values: &[Value], holds: bool) -> (&Memory, bool) {
+        let entry = self.s.entry.filter(|_| self.past.get()).map(|(_, mem)| mem);
+        let refers = |v: &Value| matches!(self.s.cx.force(v), Value::Ref(_));
+        let reads = holds || values.iter().any(refers);
+        (entry.unwrap_or(self.s.now), self.computed.get() || reads && entry.is_none())
+    }
+
+    /// What has to be so for an answer to mean something.
+    fn owes(&self, name: &str, answer: &Answer, computed: bool) {
+        for (panics, message) in &answer.panics {
+            let what = format!("`{name}(..)` not to panic ({message})");
+            self.need(smt::not(*panics), what, !computed);
+        }
+        for (when, why) in &answer.unclear {
+            let what = format!("that `{name}(..)` does nothing undefined ({why})");
+            self.need(smt::not(*when), what, !computed);
+        }
     }
 
     /// `valid(p, n)`
@@ -224,19 +283,10 @@ impl<'a> Eval<'_, 'a> {
         }
         // What a reference among them points at can have changed since the function was
         // entered.
-        let entry = self.s.entry.filter(|_| self.past.get()).map(|(_, mem)| mem);
-        let reads = values.iter().any(|v| matches!(cx.force(v), Value::Ref(_)));
-        let computed = self.computed.get() || (reads && entry.is_none());
+        let (mem, computed) = self.read_by(&values, false);
         self.computed.set(outer || computed);
-        let answer = cx.run(f, values, entry.unwrap_or(self.s.now))?;
-        for (panics, message) in answer.panics {
-            let what = format!("`{name}(..)` not to panic ({message})");
-            self.need(smt::not(panics), what, !computed);
-        }
-        for (when, why) in answer.unclear {
-            let what = format!("that `{name}(..)` does nothing undefined ({why})");
-            self.need(smt::not(when), what, !computed);
-        }
+        let answer = cx.run(f, values, mem)?;
+        self.owes(name, &answer, computed);
         Ok(Known { given, ..Known::plain(answer.value) })
     }
 

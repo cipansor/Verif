@@ -36,6 +36,20 @@ The dump prints what is in the `impl`s that a macro makes under one name, for th
 place. It goes through the crate in the order that the reader does, so where both have as many of
 them, the first is the first.
 
+**Several crates are one program.** `cargo verif` leaves a dump beside each library, and `rustc` says
+which libraries it read (`-Zbinary-dep-depinfo`), so there is no guess about what belongs together.
+The sources become one tree, in which each crate is a module with the name of the crate
+(`src/mir/spec/joined.rs`), and `src/mir/link/joined.rs` gives every path in every dump the name
+that the item has in that tree. A dump names what is its own from its root, and the rest by a path
+that everybody can use. A type has the name there that a `pub use` gives it, and a function the one
+that it was declared with. So some paths can be of two items. Such a path gets a name that nothing
+has, and a crate that has a name in common with another one at its root is not joined at all.
+
+What is in a crate that was not joined is only a name, and an item can have several. Whether two
+names are of one item has three answers: yes, no and that it is not certain. An `impl` is run where
+the answer is yes, and only a no rules another one out. An alias can have any name too, so an
+`impl Tr for x::Byte` can be the one for a `u8`.
+
 **A generic function is run as it is written, or once for each type that it can have.** What is true
 of it with a type of which nothing is known is true for all of them, and most of the time that is
 enough. That the crate has an `impl<U: Copy> Tr for U` does not say what a `T: Tr` does:
@@ -294,6 +308,8 @@ call of one that has a loop or many blocks is answered by what was shown of that
 own contract, as a call of a function to itself is. Each of these is proved once for the whole run
 of `verif`, so what a function needs grows with its own text and not with all that is below it.
 Only a proof counts, for what goes wrong may do so only for something that the helper never gives.
+It also counts the ways from the start of each function to its end. Where there are more of them than
+can be followed one by one, paths that come to one block go on as one from the first attempt on.
 
 What a helper is not known to do to what it was given a `&mut` to must not be more than it can do.
 `untouched.rs` goes through its body, and through those that it passes the reference on to, for the
@@ -538,6 +554,18 @@ tried on the next before anything is searched (`recall.rs`). What a term is for 
 same, so only what is new in the question is computed. Where it is none, the condition that
 fails is followed down to a variable, that is changed, and the formula is computed again, a few
 times over (`nearby.rs`). Of the paths of a long function hardly any needs more than that.
+
+Most of what is known on a path has nothing to do with its last condition. So the question is taken
+apart first (`src/mir/exec/parted.rs`): conditions that are about the same input, or about elements
+of the same sequence, are in one part. Each part is asked about once, and where one cannot be, all
+of it cannot. Whether a path can be taken at all is given up after so many steps, and then it is
+followed: what is asked about on the way is mostly easier.
+
+Of what may go wrong a few conditions are asked about before the whole path is
+(`src/mir/exec/few.rs`): those about the elements that this is about, with what is known of each
+element of theirs. They are some of the conditions, so what they rule out cannot be, and where they do
+not, the whole is asked. Whether a loop goes on is not searched for long where an invariant is looked
+for next. It is asked again where none is found.
 
 What two paths have in common is kept on the outside when they go on as one: `p && (a || b)`, and
 not `(p && a) || (p && b)`. Else nothing would be known for certain after the first `if`.

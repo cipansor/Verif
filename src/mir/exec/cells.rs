@@ -50,6 +50,12 @@ const WAY_IN: &str = "code that is not here can write through a pointer that is 
 /// Why nothing is said where something is freed that a cell had.
 const FREED: &str = "a raw pointer leads to what a cell owned, and it can be freed by now";
 
+/// Why a raw pointer is not followed that is made of a reference which a call gave, or a round of a
+/// loop left. It leads to one of the places that were there before, and what is there is looked at
+/// as if it had a place of its own. It has, for as long as the reference is used.
+pub(crate) const STANDS: &str =
+    "a raw pointer to what a reference leads to that a call gave or a round of a loop left";
+
 /// Why a raw pointer to what is in a cell is not followed.
 pub(crate) const MOVES: &str = "a raw pointer to what is in a cell or an `Rc`, which can be moved, freed or replaced before \
      it is used";
