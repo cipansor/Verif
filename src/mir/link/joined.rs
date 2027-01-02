@@ -104,6 +104,8 @@ pub(crate) struct Names<'k> {
     root: &'k Root,
     is_first: bool,
     params: BTreeSet<&'k str>,
+    /// What a path starts with that can be for an item of a library and for one of this crate.
+    of_two: BTreeSet<&'k str>,
     /// The texts met so far, for most are there many times: those of types, and the others.
     types: BTreeMap<String, String>,
     values: BTreeMap<String, String>,
@@ -117,6 +119,7 @@ impl<'k> Names<'k> {
             root: &krate.roots[n],
             is_first: n == 0,
             params: krate.all_params(),
+            of_two: krate.of_two(&krate.roots[n]),
             types: BTreeMap::new(),
             values: BTreeMap::new(),
         }
@@ -363,7 +366,19 @@ impl<'k> Names<'k> {
             return path.to_string();
         }
         let nobody = |path: &str| format!("{NOBODY}::{path}");
-        if matches!(first, "std" | "core" | "alloc") {
+        // `f::<u8>`, and what belongs to a body is in the dump that the body is in.
+        let is_given =
+            names.len() == 1 && after.starts_with("::<") && !after.starts_with("::<impl ");
+        let is_promoted = names.last() == Some(&"promoted") && after.starts_with('[');
+        let is_own = role == Role::Definition;
+        let is_either = !(is_own || is_alone || is_given || is_promoted);
+        if is_either && self.of_two.contains(first) {
+            return match self.is_first {
+                true => nobody(path),
+                false => nobody(&format!("{}::{path}", self.root.name)),
+            };
+        }
+        if matches!(first, "std" | "core" | "alloc") && !(is_own && self.of_two.contains(first)) {
             return path.to_string();
         }
         // A crate never has its own name in front of what is in it.

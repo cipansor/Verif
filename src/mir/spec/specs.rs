@@ -57,6 +57,9 @@ impl Specs {
     /// there, and what is in one that is left out is not known.
     pub(crate) fn of_all(first: Crate, others: Vec<Crate>) -> Specs {
         let mut apart = Vec::new();
+        let of_two = first.roots.first().map(|root| first.of_two(root)).unwrap_or_default();
+        let of_two: Vec<String> = of_two.into_iter().map(str::to_string).collect();
+        let others_named: Vec<String> = others.iter().map(|k| k.roots[0].name.clone()).collect();
         let mut kept = vec![first];
         for k in others {
             let mut before = kept.iter().enumerate();
@@ -64,6 +67,9 @@ impl Specs {
                 Some(why) => apart.push(format!("`{}`: {why}", k.roots[0].name)),
                 None => kept.push(k),
             }
+        }
+        for name in of_two.iter().filter(|n| !others_named.contains(*n)) {
+            apart.push(format!("`{name}`: a path of it reads like one of this crate"));
         }
         if kept.len() == 1 {
             return Specs { apart, ..Specs::of(kept.remove(0)) };

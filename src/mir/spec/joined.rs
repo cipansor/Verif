@@ -97,6 +97,39 @@ impl Crate {
         self.roots = vec![Root { name: name.to_string(), externs, libraries, ..Root::default() }];
     }
 
+    /// Whether a path in the dump of one of the crates that starts with a name can be that of an
+    /// item of its own or that of an item of a library: `m::f` is the `f` of the module `m` or of
+    /// the crate.
+    fn is_of_two(&self, root: &Root, name: &str) -> bool {
+        let is_std = matches!(name, "std" | "core" | "alloc");
+        let is_library = is_std || root.libraries.contains(name);
+        let here = || self.scopes[root.scope].names.get(name).into_iter().flatten();
+        // A function has a path in front of what is declared in its body.
+        let holds = |n: &Named| match n.item {
+            Item::Fn(_) | Item::Const(_) | Item::Static => {
+                let path = path_within(&self.scopes[root.scope].path, name, 0);
+                self.scopes.iter().any(|s| s.path == path && !s.names.is_empty())
+            }
+            _ => true,
+        };
+        // A macro that was not expanded makes such an item with one of these words, and all that
+        // the standard library has is in a module of it.
+        let words = &self.not_seen.of_items;
+        let kinds: &[&str] = match is_std {
+            true => &["mod"],
+            false => &["mod", "struct", "enum", "union", "trait", "type", "fn", "const", "static"],
+        };
+        let can_make = || words.contains(name) && kinds.iter().any(|k| words.contains(*k));
+        is_library && (here().any(holds) || can_make())
+    }
+
+    /// The names of which that is so, in one of the crates.
+    pub(crate) fn of_two<'k>(&'k self, root: &'k Root) -> BTreeSet<&'k str> {
+        let libraries = root.libraries.iter().map(String::as_str);
+        let all = libraries.chain(["std", "core", "alloc"]);
+        all.filter(|name| self.is_of_two(root, name)).collect()
+    }
+
     /// Whether this is more than one crate.
     pub(crate) fn is_joined(&self) -> bool {
         self.roots.len() > 1

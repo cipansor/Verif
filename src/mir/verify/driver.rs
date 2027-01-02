@@ -88,7 +88,8 @@ impl Dump {
         let read = |d: &Dump, n: usize| {
             let mir = by_declaration(&d.mir, specs.parts.get(n).unwrap_or(specs));
             let mut prog = parse::parse_program(&mir);
-            if specs.krate.is_joined() {
+            let is_clear = |root| specs.krate.of_two(root).is_empty();
+            if specs.krate.is_joined() || !specs.krate.roots.iter().all(is_clear) {
                 Names::of(&specs.krate, n).apply(&mut prog);
             }
             prog

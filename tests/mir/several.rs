@@ -11,7 +11,11 @@ use verif::mir::verify::{Dump, FileReport, FnOutcome, MirOptions};
 /// Compile some crates, each with the one before it, and leave a dump beside each library as
 /// `cargo verif` does.
 fn compiled(crates: &[(&str, &str)], opts: &MirOptions) -> Files {
-    let text = |t: &str| format!("{SPEC}{t}");
+    // An attribute of the crate is in front of everything.
+    let text = |t: &str| {
+        let asks = if t.starts_with("#![") { t.find('\n').unwrap() + 1 } else { 0 };
+        format!("{}{SPEC}{}", &t[..asks], &t[asks..])
+    };
     let named: Vec<(String, String)> =
         crates.iter().map(|(n, t)| (format!("{n}.rs"), text(t))).collect();
     let files = Files::new(&named.iter().map(|(n, t)| (&**n, &**t)).collect::<Vec<_>>());
@@ -303,6 +307,52 @@ fn a_function_is_printed_by_its_own_name() {
              spec! { ensures: ret == 8 } pub fn of_a_type_cannot_prove_this() -> u32 { b::t::Other(7).get() }
              spec! { ensures: ret == 2 } pub fn inside() -> u32 { b::n::two() }";
     told_apart(&[("c", c), ("b", b), ("a", a)]);
+}
+
+/// `m::f` in a dump is the `f` of the crate `m`, or that of a module which is called so. It was
+/// taken for the one in the module.
+#[test]
+fn a_module_can_be_called_like_a_crate() {
+    let m = "pub fn f() -> u8 { 1 } pub static T: u8 = 1; pub struct S; impl S { pub fn f(&self) -> u8 { 1 } }
+         pub mod k { pub fn f() -> u8 { 1 } } pub const K: u8 = 1;";
+    let own = "pub fn f() -> u8 { 2 } pub static T: u8 = 2; pub struct S; impl S { pub fn f(&self) -> u8 { 2 } }
+         pub mod k { pub fn f() -> u8 { 2 } } pub const K: u8 = 2;";
+    let main = format!(
+        "mod m {{ {own} }}
+         spec! {{ ensures: ret == 2 }} pub fn a_is_not_known() -> u8 {{ ::m::f() }}
+         spec! {{ ensures: ret == 1 }} pub fn b_is_not_known() -> u8 {{ m::f() }}
+         spec! {{ ensures: ret == 2 }} pub fn c_is_not_known() -> u8 {{ ::m::T }}
+         spec! {{ ensures: ret == 2 }} pub fn d_is_not_known() -> u8 {{ ::m::S.f() }}
+         spec! {{ ensures: ret == 2 }} pub fn e_is_not_known() -> u8 {{ ::m::k::f() }}
+         mod n {{ spec! {{ ensures: ret == 2 }} pub fn i_is_not_known() -> u8 {{ m::f() }} }}
+         spec! {{ ensures: ret == 3 }} pub fn plain() -> u8 {{ 3 }}"
+    );
+    told_apart(&[("m", m), ("main", &main)]);
+    // One that is in no such module is no danger, and neither is one of a body.
+    let main = "pub mod k { pub mod m { pub fn f() -> u8 { 2 } } }
+         spec! { ensures: ret == 1 } pub fn theirs() -> u8 { m::f() }
+         spec! { ensures: ret == 2 } pub fn ours() -> u8 { k::m::f() }
+         spec! { ensures: ret == 2 } pub fn ours_cannot_prove_this() -> u8 { k::m::f() - m::f() }";
+    told_apart(&[("m", m), ("main", main)]);
+}
+
+/// The same with the crates that every other has.
+#[test]
+fn a_module_can_be_called_like_the_standard_library() {
+    told_apart(&[(
+        "main",
+        "#![no_std]
+         pub mod core { pub mod mem { pub fn swap<T>(_a: &mut T, _b: &mut T) { } } }
+         spec! { ensures: ret == a } pub fn theirs_is_not_known(mut a: u8, mut b: u8) -> u8 { let c = a; ::core::mem::swap(&mut a, &mut b); let _ = c; a }
+         spec! { ensures: ret == 3 } pub fn plain() -> u8 { 3 }",
+    )]);
+    // A function of that name has nothing in it.
+    told_apart(&[(
+        "main",
+        "pub fn core(n: u8) -> u8 { n } pub fn alloc<T>(n: T) -> T { n } pub fn std() -> u8 { let f = |x: u8| x; f(1) }
+         spec! { ensures: ret == 9 } pub fn all() -> u8 { core(4).max(3) + alloc::<u8>(4) + std() }
+         spec! { ensures: ret == 8 } pub fn all_cannot_prove_this() -> u8 { core(4).max(3) + alloc::<u8>(4) + std() }",
+    )]);
 }
 
 /// Another crate can have an `impl` of a trait that everybody can name, and call what is `pub`.
