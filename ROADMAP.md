@@ -128,6 +128,8 @@ everything is decided. The gap is in what can be read and not in what can be pro
     an item that is called like another crate is left out as a whole, and only the paths that could
     be of both would have to be. What a crate that is not of the workspace does is never read, but
     its source is there too.
+18. **A method by the path of its trait.** A contract can say `s.t()`, but not `Tr::t(s)` or
+    `<S as Tr>::t(s)`, which is what Rust has for where `t` can be of two.
 
 ## Trust
 

@@ -511,6 +511,21 @@ says why. The list `apart` has the same. It is so for a crate
 And where a crate has a module `m` and is built with a crate `m`, `m::f` is not known: rustc prints
 the same for both.
 
+An `impl` of a trait of a crate that is left out may owe what the trait says, and where that crate is
+checked it is taken to keep it. So each method with the name of one that has a contract there is
+`NOT CHECKED` here, unless it is certainly of another trait.
+
+### What a name in a contract is
+
+No compiler sees a contract, so Verif looks up what is meant as Rust would. A method, a constant or a
+field that is private elsewhere is passed over, and so is a method of a trait that is not in scope
+where the contract is. A method that takes the value goes before one that takes a reference, the
+type's own before that of a trait, and both before those of what the type derefs to.
+
+Where it is not certain which one Rust would take, the contract is not read and says so: ``cannot
+read contract `ret == s.t()`: `t` is not for everybody, and something else can be meant here``. A
+contract cannot call a method by the path of its trait, as in `Tr::t(s)`.
+
 ### A type parameter with few types
 
 A trait that code outside of the crate cannot name has all of its `impl`s in the crate. A generic
