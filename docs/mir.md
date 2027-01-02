@@ -165,6 +165,10 @@ pub fn terminator(xs: &[u8]) -> Option<usize> {
   bound on how many items there are: `ret == xs.iter().filter(|x| **x > t).count()`.
 - **Functions** of the crate that only compute something can be called, and so can the
   integer methods [below](#the-standard-library).
+- **A closure** or a function that a variable holds is called by the name of the variable:
+  `(0..i).all(|k| more(xs[k]))` for a `more: impl Fn(u8) -> bool`. It may write nothing. What it
+  does is known where the function is run for somebody who calls it, and on its own the function is
+  `incomplete` or `skipped`.
 - **`x.clone()`** is the value of `x`, or what the type's own `Clone` makes of it where somebody
   wrote one. Within an `Option`, a tuple or a sequence such a type has to be named part by part.
 - **Arithmetic** is that of the types. Where the code would panic, the clause does not hold:

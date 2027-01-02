@@ -3,7 +3,7 @@
 use crate::mir::contract::ast::Expr;
 use crate::mir::contract::eval::number::type_constant;
 use crate::mir::contract::eval::{Eval, Known, Term, USIZE, show};
-use crate::mir::exec::{EnumValue, Index, Seq, Step, Value, constant};
+use crate::mir::exec::{EnumValue, Index, Seq, Step, Text, Value, constant};
 use crate::mir::parse::Int;
 use crate::smt::{self, Pred, Var};
 
@@ -64,6 +64,19 @@ impl Eval<'_, '_> {
         Err(format!("unknown name `{n}`"))
     }
 
+    /// Whether a name is one of a variable here.
+    pub(super) fn is_variable(&self, n: &str) -> bool {
+        let then = self.s.entry.filter(|_| self.past.get()).is_some_and(|e| e.0.contains_key(n));
+        let local = self.locals.borrow().iter().any(|(m, _)| m == n);
+        local || then || self.s.names.contains_key(n) || self.s.unclear.contains_key(n)
+    }
+
+    /// The sequence that a place is, which has elements where it was declared as one of bytes. What
+    /// `as_bytes()` gave is known to be a text, and is none.
+    pub(super) fn as_written(&self, e: &Expr, s: Seq) -> Seq {
+        if s.is_text() && self.is_of_elements(e) { Seq { text: Text::No, ..s } } else { s }
+    }
+
     pub(super) fn field(&self, e: &Expr, name: &str) -> Result<Known, String> {
         let k = self.place(e)?;
         let base = match k.fields {
@@ -118,7 +131,7 @@ impl Eval<'_, '_> {
         let outer = self.computed.replace(false);
         let k = self.place(e)?;
         let seq = match self.settled(&k) {
-            Value::Seq(s) => s,
+            Value::Seq(s) => self.as_written(e, s),
             v => return Err(self.not_a(e, &v, "an array, a slice or a `Vec`")),
         };
         if seq.is_text() {
@@ -165,7 +178,7 @@ impl Eval<'_, '_> {
         let outer = self.computed.replace(false);
         let k = self.place(e)?;
         let seq = match self.settled(&k) {
-            Value::Seq(s) => s,
+            Value::Seq(s) => self.as_written(e, s),
             v => return Err(self.not_a(e, &v, "an array, a slice or a `Vec`")),
         };
         let len = self.s.cx.settled(seq.len);

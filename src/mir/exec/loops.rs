@@ -196,9 +196,20 @@ impl<'a> Machine<'_, 'a> {
         let bound = f.debug_bindings.iter().map(|b| &b.name);
         let known: BTreeSet<String> = f.local_names.values().chain(bound).cloned().collect();
         let whose = if frame.call == 0 { Whose::Mine } else { Whose::Another };
-        let words = self.words(&clauses, &known, place, whose)?;
-        let Promises { invariants, variant, unwind, .. } = p;
+        let mut words = self.words(&clauses, &known, place, whose)?;
+        let bound: BTreeSet<&str> = clauses.iter().flat_map(|c| c.expr.bound()).collect();
         let (names, counter) = self.names_at(frame, header, written);
+        for (name, of) in names.iter().flatten() {
+            let ty = match of.as_slice() {
+                [Some(one)] => one.as_local().and_then(|l| f.ty_of(l)),
+                _ => None,
+            };
+            match ty.filter(|_| !bound.contains(name.as_str())) {
+                Some(ty) => _ = words.types.insert(name.clone(), ty.clone()),
+                None => _ = words.types.remove(name),
+            }
+        }
+        let Promises { invariants, variant, unwind, .. } = p;
         let inferred = false;
         let c = LoopContract { invariants, variant, unwind, words, names, counter, inferred };
         Ok(Rc::new(c))

@@ -320,27 +320,55 @@ impl<'a> Symbols<'a> {
         while let Value::Ref(at) = &f {
             f = self.force(&mem.read_target(self, at));
         }
-        let body = match &f {
+        let code = self.code_of(&f)?;
+        if matches!(f, Value::Closure(..)) {
+            args.insert(0, f);
+        }
+        self.answer(code, args, mem, false)
+    }
+
+    /// The same for a contract that calls a variable.
+    pub(crate) fn run_value(
+        &self,
+        f: &Value,
+        mut args: Vec<Value>,
+        mem: &Memory,
+    ) -> Result<Answer, String> {
+        let code = self.code_of(f)?;
+        if matches!(f, Value::Closure(..)) {
+            args.insert(0, f.clone());
+        }
+        self.ask_for(code, args, mem, true)
+            .map_err(|why| format!("this closure cannot be used in a contract: {why}"))
+    }
+
+    /// The types of what a closure or a function takes, where that is known.
+    pub(crate) fn taken_by(&self, f: &Value) -> Option<Vec<Ty>> {
+        let Code::Body(body) = self.code_of(f).ok()? else { return None };
+        // A closure takes itself first.
+        let own = usize::from(matches!(f, Value::Closure(..)));
+        Some(self.parameters(body).split_off(own))
+    }
+
+    /// What is run where a closure or a function is called.
+    fn code_of(&self, f: &Value) -> Result<Code<'a>, String> {
+        match f {
             Value::Fn(name) => match self.function(name, Meant::Path) {
-                Ok(f) => f,
+                Ok(f) => Ok(Code::Body(f)),
                 Err(why) => {
                     let (env, _) = self.code.ok_or("there is no code")?;
                     let Resolved::Elsewhere = env.resolve(&self.layouts, name) else {
                         return Err(why);
                     };
-                    let code = Code::Library(name.clone(), Ty::Other("?".into()));
-                    return self.answer(code, args, mem, false);
+                    Ok(Code::Library(name.clone(), Ty::Other("?".into())))
                 }
             },
             Value::Closure(ty, _) => {
                 let (env, _) = self.code.ok_or("there is no code")?;
-                let body = env.closure_body(ty)?;
-                args.insert(0, f);
-                body
+                Ok(Code::Body(env.closure_body(ty)?))
             }
-            _ => return Err("a call through a value that is not known".into()),
-        };
-        self.answer(Code::Body(body), args, mem, false)
+            _ => Err("a call through a value that is not known".into()),
+        }
     }
 
     fn answer(

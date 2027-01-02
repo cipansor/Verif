@@ -106,7 +106,7 @@ pub(crate) use models::CHANGES;
 pub(crate) use models::shared::VALUE;
 pub(crate) use obligation::MirReport;
 pub(crate) use order::Trust;
-pub(crate) use pure::Meant;
+pub(crate) use pure::{Answer, Meant};
 pub(crate) use quantifier::{Property, Range};
 pub(crate) use rvalue::{convert, discriminant};
 pub(crate) use sums::Term as Number;

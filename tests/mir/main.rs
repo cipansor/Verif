@@ -67,6 +67,7 @@ mod found;
 mod given;
 mod guessed;
 mod guide;
+mod handed;
 mod heaps;
 mod inner;
 mod intrinsics;

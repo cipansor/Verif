@@ -332,7 +332,7 @@ impl Eval<'_, '_> {
     fn sequence(&self, e: &Expr) -> Result<(Known, Seq), String> {
         let k = self.known(e, None)?;
         match self.settled(&k) {
-            Value::Seq(s) => Ok((k, s)),
+            Value::Seq(s) => Ok((k, self.as_written(e, s))),
             v => Err(self.not_a(e, &v, "an array, a slice or a `Vec`")),
         }
     }

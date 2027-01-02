@@ -154,6 +154,12 @@ impl<'a> Eval<'_, 'a> {
         }
     }
 
+    /// Whether an expression is certainly of a type that has elements, and no text.
+    pub(super) fn is_of_elements(&self, e: &Expr) -> bool {
+        let shape = self.written(e).map(|ty| self.s.cx.layouts.shape(&through(ty)));
+        matches!(shape, Some(Shape::Slice(_) | Shape::Array(..) | Shape::Vec(_)))
+    }
+
     /// The type of an expression where the contract is written, if that is certain.
     fn written(&self, e: &Expr) -> Option<Ty> {
         let layouts = &self.s.cx.layouts;

@@ -593,10 +593,7 @@ impl<'a> Machine<'_, 'a> {
         };
         let called: BTreeSet<&str> = clauses.iter().flat_map(|c| c.expr.methods()).collect();
         let bound = clauses.iter().flat_map(|c| c.expr.bound());
-        let mut words = match called.is_empty() {
-            true => Words::default(),
-            false => self.env.typed(&by, &called, of.map(|of| of.1)),
-        };
+        let mut words = self.env.typed(&by, &called, of.map(|of| of.1));
         bound.for_each(|n| drop(words.types.remove(n)));
         words.scope = Some(scope);
         let all = self.env.specs.krate.generics(scope).into_iter().chain(generics);
